@@ -384,9 +384,22 @@
   gap: 8px 12px;
 }
 
-.note-head h1 {
+.note-head h1,
+.note-head__title {
+  font-family: var(--font-display);
   font-size: clamp(28px, 4vw, 38px);
+  font-weight: 600;
   line-height: 1.16;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.page.notes-catalog--embedded {
+  padding-block: 28px 64px;
+}
+
+.page.note-reader--embedded {
+  padding-block: 24px 64px;
 }
 
 .note-head__summary {
@@ -585,6 +598,56 @@
 
   .note-sheet {
     padding: 24px 18px 28px;
+  }
+
+  .note-head__rule {
+    margin: 20px 0;
+  }
+
+  .note-toc {
+    margin-bottom: 22px;
+    padding: 12px 10px 10px;
+  }
+
+  .note-toc__item--sub .note-toc__link {
+    padding-left: 22px;
+  }
+
+  .note-next {
+    padding: 16px;
+  }
+}
+
+@container wb-pane (max-width: 560px) {
+  .notes-controls {
+    margin-bottom: 20px;
+  }
+
+  .note-groups {
+    gap: 22px;
+  }
+
+  .note-row {
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .note-row__icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+  }
+
+  .note-row__title {
+    font-size: 18px;
+  }
+
+  .note-sheet {
+    padding: 24px 20px 28px;
+  }
+
+  .note-head__title {
+    font-size: clamp(24px, 5cqi, 32px);
   }
 
   .note-head__rule {

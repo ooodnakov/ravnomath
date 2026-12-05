@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent, MouseEvent } from 'react';
 import { ArrowLeft, ChevronDown, ChevronRight } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
@@ -13,6 +13,7 @@ import {
   plural,
   questionCountLabel,
 } from '../format';
+import { isPlainLeftClick } from '../navigation';
 import type { Answers, Homework, Question, SelfCheck } from '../types';
 import { AppHeader } from '../components/AppHeader';
 import { MathText } from '../math/MathText';
@@ -28,6 +29,8 @@ const CHOICE_ERROR = 'Выберите один из вариантов';
 const FRACTION_ERROR = 'Введите целые числа, знаменатель не 0';
 const NO_ANSWER_ERROR = 'Ответьте хотя бы на одно задание или верните пропущенные';
 const SELF_CHECK_OPTIONS: SelfCheck[] = ['alone', 'hint', 'stuck'];
+
+export const DRAFT_CHANGE_EVENT = 'anymath:draft-change';
 
 interface Draft {
   answers: Record<string, string>;
@@ -72,6 +75,17 @@ function stringList(value: unknown): string[] {
   return result;
 }
 
+function isDraftEmpty(draft: Draft): boolean {
+  const hasAnyAnswer = Object.values(draft.answers).some(
+    (value) => value.replace(/\//g, '').trim() !== '',
+  );
+  if (hasAnyAnswer) return false;
+  if (Object.keys(draft.selfChecks).length > 0) return false;
+  if (draft.hintsOpened.length > 0) return false;
+  if (draft.skipped.length > 0) return false;
+  return true;
+}
+
 function readDraft(homeworkId: string): Draft {
   try {
     const raw = localStorage.getItem(draftKey(homeworkId));
@@ -105,17 +119,38 @@ function readDraft(homeworkId: string): Draft {
   }
 }
 
-function saveDraft(homeworkId: string, draft: Draft): void {
+export function hasHomeworkDraft(homeworkId: string): boolean {
+  return !isDraftEmpty(readDraft(homeworkId));
+}
+
+function notifyDraftChange(homeworkId: string): void {
   try {
-    localStorage.setItem(draftKey(homeworkId), JSON.stringify(draft));
+    window.dispatchEvent(new CustomEvent(DRAFT_CHANGE_EVENT, { detail: homeworkId }));
+  } catch {
+    // Ignore event dispatch failures in non-browser environments.
+  }
+}
+
+function saveDraft(homeworkId: string, draft: Draft): string | null {
+  try {
+    const key = draftKey(homeworkId);
+    const serialized = JSON.stringify(draft);
+    if (localStorage.getItem(key) === serialized) return serialized;
+    localStorage.setItem(key, serialized);
+    notifyDraftChange(homeworkId);
+    return serialized;
   } catch {
     // Storage can be unavailable or full; the draft is a best-effort convenience.
+    return null;
   }
 }
 
 function clearDraft(homeworkId: string): void {
   try {
-    localStorage.removeItem(draftKey(homeworkId));
+    const key = draftKey(homeworkId);
+    if (localStorage.getItem(key) === null) return;
+    localStorage.removeItem(key);
+    notifyDraftChange(homeworkId);
   } catch {
     // Ignore storage failures.
   }
@@ -198,108 +233,130 @@ function validateAnswers(
   return { answers, errors };
 }
 
-function HomeworkList({ onOpen }: { onOpen: (homework: Homework) => void }) {
-  const [state, setState] = useState<ListState>({
-    status: 'loading',
-    homeworks: [],
-    message: '',
-  });
-  const [reloadToken, setReloadToken] = useState(0);
+export interface HomeworkCatalogProps {
+  status: 'loading' | 'error' | 'ready';
+  homeworks: Homework[];
+  error: string;
+  onRetry: () => void;
+  onOpen: (homework: Homework) => void;
+  draftIds?: ReadonlySet<string>;
+  embedded?: boolean;
+}
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setState({ status: 'loading', homeworks: [], message: '' });
+export function HomeworkCatalog({
+  status,
+  homeworks,
+  error,
+  onRetry,
+  onOpen,
+  draftIds,
+  embedded = false,
+}: HomeworkCatalogProps) {
+  const handleRowClick = (homework: Homework) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    onOpen(homework);
+  };
 
-    fetchHomeworks(controller.signal)
-      .then((response) => {
-        setState({ status: 'ready', homeworks: response.homeworks, message: '' });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setState({
-          status: 'error',
-          homeworks: [],
-          message: error instanceof ApiError ? error.message : LIST_ERROR,
-        });
-      });
+  const content = (
+    <div className="wrap">
+      <header className="student-intro">
+        <h1>Домашние работы</h1>
+        <p className="student-lead">
+          Решай в своём темпе. Черновик сохраняется на этом устройстве.
+        </p>
+      </header>
 
-    return () => controller.abort();
-  }, [reloadToken]);
+      {status === 'loading' ? (
+        <p className="notice" role="status" aria-live="polite">
+          Загружаем задания…
+        </p>
+      ) : null}
+
+      {status === 'error' ? (
+        <div className="notice notice--error student-error" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="btn btn--quiet student-error__action"
+            onClick={onRetry}
+          >
+            Повторить
+          </button>
+        </div>
+      ) : null}
+
+      {status === 'ready' && homeworks.length === 0 ? (
+        <div className="sheet student-empty">
+          <p className="student-empty__title">Пока нет домашних работ</p>
+          <p className="meta">Преподаватель опубликует их здесь.</p>
+        </div>
+      ) : null}
+
+      {status === 'ready' && homeworks.length > 0 ? (
+        <div className="hw-list">
+          {homeworks.map((homework) => {
+            const date = formatDate(homework.createdAt);
+            const hasDraft = draftIds ? draftIds.has(homework.id) : false;
+            return (
+              <a
+                key={homework.id}
+                href={`/homework/${encodeURIComponent(homework.id)}`}
+                className="hw-row"
+                onClick={handleRowClick(homework)}
+              >
+                <span className="hw-row__body">
+                  <span className="hw-row__title">{homework.title}</span>
+                  <span className="hw-row__meta meta num">
+                    <span>
+                      {questionCountLabel(homework.questions.length)}
+                      {date ? `, ${date}` : ''}
+                    </span>
+                    {hasDraft ? (
+                      <span className="hw-row__draft">
+                        <span className="hw-row__draft-dot" aria-hidden="true" />
+                        <span>Черновик</span>
+                      </span>
+                    ) : null}
+                  </span>
+                </span>
+                <ChevronRight className="hw-row__chevron" size={20} aria-hidden="true" />
+              </a>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+
+  if (embedded) {
+    return <div className="page page-enter student-catalog--embedded">{content}</div>;
+  }
 
   return (
     <div className="student-app">
       <AppHeader activeSection="homeworks" />
-      <main className="page page-enter">
-        <div className="wrap">
-          <header className="student-intro">
-            <h1>Домашние работы</h1>
-            <p className="student-lead">
-              Решай в своём темпе. Черновик сохраняется на этом устройстве.
-            </p>
-          </header>
-
-          {state.status === 'loading' ? (
-            <p className="notice" aria-live="polite">
-              Загружаем задания…
-            </p>
-          ) : null}
-
-          {state.status === 'error' ? (
-            <div className="notice notice--error student-error" aria-live="polite">
-              <span>{state.message}</span>
-              <button
-                type="button"
-                className="btn btn--quiet student-error__action"
-                onClick={() => setReloadToken((token) => token + 1)}
-              >
-                Повторить
-              </button>
-            </div>
-          ) : null}
-
-          {state.status === 'ready' && state.homeworks.length === 0 ? (
-            <div className="sheet student-empty">
-              <p className="student-empty__title">Пока нет домашних работ</p>
-              <p className="meta">Преподаватель опубликует их здесь.</p>
-            </div>
-          ) : null}
-
-          {state.status === 'ready' && state.homeworks.length > 0 ? (
-            <div className="hw-list">
-              {state.homeworks.map((homework) => {
-                const date = formatDate(homework.createdAt);
-                return (
-                  <button
-                    key={homework.id}
-                    type="button"
-                    className="hw-row"
-                    onClick={() => onOpen(homework)}
-                  >
-                    <span className="hw-row__body">
-                      <span className="hw-row__title">{homework.title}</span>
-                      <span className="hw-row__meta meta">
-                        {questionCountLabel(homework.questions.length)}
-                        {date ? `, ${date}` : ''}
-                      </span>
-                    </span>
-                    <ChevronRight className="hw-row__chevron" size={20} aria-hidden="true" />
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      </main>
+      <main className="page page-enter">{content}</main>
     </div>
   );
 }
 
-interface ExerciseScreenProps {
+export interface ExerciseSheetProps {
   homework: Homework;
   onBack: () => void;
+  embedded?: boolean;
+  isSecondaryPane?: boolean;
+  onSubmitted?: (homeworkId: string) => void;
 }
 
-function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
+export function ExerciseSheet({
+  homework,
+  onBack,
+  embedded = false,
+  isSecondaryPane = false,
+  onSubmitted,
+}: ExerciseSheetProps) {
+  const paneUid = useId();
   const [draft, setDraft] = useState<Draft>(() => readDraft(homework.id));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState<string | null>(null);
@@ -307,6 +364,8 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
+  const lastSerializedRef = useRef<string | null>(null);
+  const didMountRef = useRef(false);
 
   const total = homework.questions.length;
   const skippedSet = new Set(draft.skipped);
@@ -318,15 +377,47 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
   ).length;
 
   useEffect(() => {
+    if (embedded) return;
     document.title = `${homework.title} | ${BASE_TITLE}`;
     return () => {
       document.title = BASE_TITLE;
     };
-  }, [homework.title]);
+  }, [embedded, homework.title]);
 
   useEffect(() => {
-    saveDraft(homework.id, draft);
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      lastSerializedRef.current = isDraftEmpty(draft) ? null : JSON.stringify(draft);
+      return;
+    }
+    if (isDraftEmpty(draft)) {
+      lastSerializedRef.current = null;
+      clearDraft(homework.id);
+    } else {
+      lastSerializedRef.current = saveDraft(homework.id, draft);
+    }
   }, [homework.id, draft]);
+
+  useEffect(() => {
+    const syncFromStorage = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail !== homework.id) return;
+      if (event instanceof StorageEvent && event.key !== draftKey(homework.id)) return;
+      try {
+        const raw = localStorage.getItem(draftKey(homework.id));
+        if (raw === lastSerializedRef.current) return;
+        lastSerializedRef.current = raw;
+        setDraft(readDraft(homework.id));
+      } catch {
+        // Ignore storage read failures.
+      }
+    };
+    window.addEventListener(DRAFT_CHANGE_EVENT, syncFromStorage);
+    window.addEventListener('storage', syncFromStorage);
+    return () => {
+      window.removeEventListener(DRAFT_CHANGE_EVENT, syncFromStorage);
+      window.removeEventListener('storage', syncFromStorage);
+    };
+  }, [homework.id]);
 
   const clearQuestionError = (questionId: string) => {
     setErrors((current) => {
@@ -456,8 +547,11 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
         selfChecks,
         hintsOpened,
       });
+      lastSerializedRef.current = null;
       clearDraft(homework.id);
+      setDraft(emptyDraft());
       setSubmitted(true);
+      onSubmitted?.(homework.id);
     } catch (error: unknown) {
       setSubmitError(error instanceof ApiError ? error.message : SUBMIT_ERROR);
     } finally {
@@ -465,135 +559,169 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
     }
   };
 
+  const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
+
   if (submitted) {
-    return (
-      <div className="student-app">
-        <AppHeader activeSection="homeworks" onBrandClick={onBack} />
-        <main className="page page-enter">
-          <div className="wrap">
-            <div className="sheet student-success" role="status">
-              <h1>Ответы отправлены</h1>
-              <p className="student-success__text">Спасибо. Работа у преподавателя.</p>
+    const successBody = (
+      <div className="wrap">
+        <div className="sheet student-success" role="status">
+          <HeadingTag className="student-head__title">Ответы отправлены</HeadingTag>
+          <p className="student-success__text">Спасибо. Работа у преподавателя.</p>
+          <div className="student-success__actions">
+            {isSecondaryPane ? (
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => setSubmitted(false)}
+              >
+                Открыть задания снова
+              </button>
+            ) : (
               <button type="button" className="btn btn--secondary" onClick={onBack}>
                 К домашним работам
               </button>
-            </div>
+            )}
           </div>
-        </main>
+        </div>
+      </div>
+    );
+
+    if (embedded) {
+      return <div className="page page-enter student-success-page--embedded">{successBody}</div>;
+    }
+
+    return (
+      <div className="student-app">
+        <AppHeader activeSection="homeworks" onBrandClick={onBack} />
+        <main className="page page-enter">{successBody}</main>
       </div>
     );
   }
 
   const errorCount = Object.keys(errors).length;
 
+  const formContent = (
+    <form className="student-form" onSubmit={handleSubmit} noValidate>
+      <div className="wrap student-exercise__body page-enter">
+        {!isSecondaryPane ? (
+          <button type="button" className="btn btn--quiet student-back" onClick={onBack}>
+            <ArrowLeft size={18} aria-hidden="true" />
+            Все работы
+          </button>
+        ) : null}
+
+        <header className="student-head">
+          <HeadingTag className="student-head__title">{homework.title}</HeadingTag>
+          {homework.description ? (
+            <p className="student-desc">
+              <MathText text={homework.description} />
+            </p>
+          ) : null}
+          <div className="student-progress-row">
+            <span className="student-progress-text num">
+              {answered} из {total}
+            </span>
+            <Progress.Root
+              className="student-progress"
+              value={answered}
+              max={total || 1}
+              aria-label="Отвечено заданий"
+            >
+              <Progress.Track className="student-progress__track">
+                <Progress.Indicator className="student-progress__indicator" />
+              </Progress.Track>
+            </Progress.Root>
+          </div>
+        </header>
+
+        {formMessage ? (
+          <p className="notice notice--error student-summary" aria-live="polite">
+            {formMessage}
+          </p>
+        ) : null}
+
+        {errorCount > 0 ? (
+          <p className="notice notice--error student-summary" aria-live="polite">
+            Проверьте ответы: {errorCount}{' '}
+            {plural(errorCount, ['задание', 'задания', 'заданий'])}.
+          </p>
+        ) : null}
+
+        <div className="sheet question-sheet">
+          {homework.questions.map((question, index) => (
+            <QuestionRow
+              key={question.id}
+              idPrefix={paneUid}
+              question={question}
+              number={index + 1}
+              value={draft.answers[question.id] ?? ''}
+              selfCheck={draft.selfChecks[question.id]}
+              hintOpened={draft.hintsOpened.includes(question.id)}
+              skipped={skippedSet.has(question.id)}
+              error={errors[question.id]}
+              onAnswerChange={handleAnswerChange}
+              onFractionChange={handleFractionChange}
+              onSelfCheckChange={handleSelfCheckChange}
+              onHintOpen={handleHintOpen}
+              onToggleSkip={handleToggleSkip}
+              registerControl={(element) => {
+                controlRefs.current[question.id] = element;
+              }}
+            />
+          ))}
+        </div>
+      </div>
+
+      {submitError ? (
+        <div className="wrap">
+          <div className="notice notice--error student-error student-submit-error" aria-live="polite">
+            <span>{submitError}</span>
+            <button
+              type="button"
+              className="btn btn--quiet student-error__action"
+              onClick={() => {
+                void handleSubmit();
+              }}
+              disabled={sending}
+            >
+              Повторить
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="submit-bar">
+        <div className="wrap submit-bar__inner">
+          <span className="meta num">
+            Отвечено {answered} из {total}
+            {skippedCount > 0 ? `, пропущено ${skippedCount}` : ''}
+          </span>
+          <button type="submit" className="btn" disabled={sending}>
+            {sending ? 'Отправляем…' : 'Отправить ответы'}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+
+  if (embedded) {
+    return (
+      <div className="page student-exercise student-exercise--embedded">
+        {formContent}
+      </div>
+    );
+  }
+
   return (
     <div className="student-app">
       <AppHeader activeSection="homeworks" onBrandClick={onBack} />
-      <main className="page student-exercise">
-        <form className="student-form" onSubmit={handleSubmit} noValidate>
-          <div className="wrap student-exercise__body page-enter">
-            <button type="button" className="btn btn--quiet student-back" onClick={onBack}>
-              <ArrowLeft size={18} aria-hidden="true" />
-              Все работы
-            </button>
-
-            <header className="student-head">
-              <h1>{homework.title}</h1>
-              {homework.description ? (
-                <p className="student-desc">
-                  <MathText text={homework.description} />
-                </p>
-              ) : null}
-              <div className="student-progress-row">
-                <span className="student-progress-text num">
-                  {answered} из {total}
-                </span>
-                <Progress.Root
-                  className="student-progress"
-                  value={answered}
-                  max={total || 1}
-                  aria-label="Отвечено заданий"
-                >
-                  <Progress.Track className="student-progress__track">
-                    <Progress.Indicator className="student-progress__indicator" />
-                  </Progress.Track>
-                </Progress.Root>
-              </div>
-            </header>
-
-            {formMessage ? (
-              <p className="notice notice--error student-summary" aria-live="polite">
-                {formMessage}
-              </p>
-            ) : null}
-
-            {errorCount > 0 ? (
-              <p className="notice notice--error student-summary" aria-live="polite">
-                Проверьте ответы: {errorCount}{' '}
-                {plural(errorCount, ['задание', 'задания', 'заданий'])}.
-              </p>
-            ) : null}
-
-            <div className="sheet question-sheet">
-              {homework.questions.map((question, index) => (
-                <QuestionRow
-                  key={question.id}
-                  question={question}
-                  number={index + 1}
-                  value={draft.answers[question.id] ?? ''}
-                  selfCheck={draft.selfChecks[question.id]}
-                  hintOpened={draft.hintsOpened.includes(question.id)}
-                  skipped={skippedSet.has(question.id)}
-                  error={errors[question.id]}
-                  onAnswerChange={handleAnswerChange}
-                  onFractionChange={handleFractionChange}
-                  onSelfCheckChange={handleSelfCheckChange}
-                  onHintOpen={handleHintOpen}
-                  onToggleSkip={handleToggleSkip}
-                  registerControl={(element) => {
-                    controlRefs.current[question.id] = element;
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-
-          {submitError ? (
-            <div className="wrap">
-              <div className="notice notice--error student-error student-submit-error" aria-live="polite">
-                <span>{submitError}</span>
-                <button
-                  type="button"
-                  className="btn btn--quiet student-error__action"
-                  onClick={() => {
-                    void handleSubmit();
-                  }}
-                  disabled={sending}
-                >
-                  Повторить
-                </button>
-              </div>
-            </div>
-          ) : null}
-
-          <div className="submit-bar">
-            <div className="wrap submit-bar__inner">
-              <span className="meta num">
-                Отвечено {answered} из {total}
-                {skippedCount > 0 ? `, пропущено ${skippedCount}` : ''}
-              </span>
-              <button type="submit" className="btn" disabled={sending}>
-                {sending ? 'Отправляем…' : 'Отправить ответы'}
-              </button>
-            </div>
-          </div>
-        </form>
-      </main>
+      <main className="page student-exercise">{formContent}</main>
     </div>
   );
 }
 
 interface QuestionRowProps {
+  idPrefix: string;
   question: Question;
   number: number;
   value: string;
@@ -614,6 +742,7 @@ interface QuestionRowProps {
 }
 
 function QuestionRow({
+  idPrefix,
   question,
   number,
   value,
@@ -629,8 +758,10 @@ function QuestionRow({
   registerControl,
 }: QuestionRowProps) {
   const invalid = Boolean(error) && !skipped;
-  const errorId = `question-${question.id}-error`;
-  const promptId = `question-${question.id}-prompt`;
+  const errorId = `${idPrefix}-q-${question.id}-error`;
+  const promptId = `${idPrefix}-q-${question.id}-prompt`;
+  const numId = `${idPrefix}-q-${question.id}-numerator`;
+  const denId = `${idPrefix}-q-${question.id}-denominator`;
   const [numerator, denominator] = splitFraction(value);
 
   return (
@@ -698,12 +829,12 @@ function QuestionRow({
                 <div className="fraction-field__part">
                   <label
                     className="field__label question__label"
-                    htmlFor={`question-${question.id}-numerator`}
+                    htmlFor={numId}
                   >
                     Числитель
                   </label>
                   <input
-                    id={`question-${question.id}-numerator`}
+                    id={numId}
                     className="input num"
                     type="text"
                     inputMode="numeric"
@@ -725,12 +856,12 @@ function QuestionRow({
                 <div className="fraction-field__part">
                   <label
                     className="field__label question__label"
-                    htmlFor={`question-${question.id}-denominator`}
+                    htmlFor={denId}
                   >
                     Знаменатель
                   </label>
                   <input
-                    id={`question-${question.id}-denominator`}
+                    id={denId}
                     className="input num"
                     type="text"
                     inputMode="numeric"
@@ -821,13 +952,47 @@ function QuestionRow({
 }
 
 export function StudentApp() {
+  const [state, setState] = useState<ListState>({
+    status: 'loading',
+    homeworks: [],
+    message: '',
+  });
+  const [reloadToken, setReloadToken] = useState(0);
   const [active, setActive] = useState<Homework | null>(null);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    setState({ status: 'loading', homeworks: [], message: '' });
+
+    fetchHomeworks(controller.signal)
+      .then((response) => {
+        setState({ status: 'ready', homeworks: response.homeworks, message: '' });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setState({
+          status: 'error',
+          homeworks: [],
+          message: error instanceof ApiError ? error.message : LIST_ERROR,
+        });
+      });
+
+    return () => controller.abort();
+  }, [reloadToken]);
+
   if (!active) {
-    return <HomeworkList onOpen={setActive} />;
+    return (
+      <HomeworkCatalog
+        status={state.status}
+        homeworks={state.homeworks}
+        error={state.message}
+        onRetry={() => setReloadToken((token) => token + 1)}
+        onOpen={setActive}
+      />
+    );
   }
 
   return (
-    <ExerciseScreen key={active.id} homework={active} onBack={() => setActive(null)} />
+    <ExerciseSheet key={active.id} homework={active} onBack={() => setActive(null)} />
   );
 }

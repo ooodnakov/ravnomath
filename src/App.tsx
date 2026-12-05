@@ -1,17 +1,7 @@
 import { useEffect, useState } from 'react';
-import { StudentApp } from './student/StudentApp';
-import { NotesApp } from './notes/NotesApp';
 import { AdminApp } from './admin/AdminApp';
-
-function noteIdFromPath(path: string): string | null {
-  const match = /^\/notes\/([^/]+)\/?$/.exec(path);
-  if (!match) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
-  }
-}
+import { parseStudentRoute } from './navigation';
+import { StudyWorkbench } from './workspace/StudyWorkbench';
 
 export function App() {
   const [path, setPath] = useState(() => window.location.pathname);
@@ -26,9 +16,5 @@ export function App() {
     return <AdminApp />;
   }
 
-  if (path === '/notes' || path.startsWith('/notes/')) {
-    return <NotesApp noteId={noteIdFromPath(path)} />;
-  }
-
-  return <StudentApp />;
+  return <StudyWorkbench route={parseStudentRoute(path)} />;
 }
