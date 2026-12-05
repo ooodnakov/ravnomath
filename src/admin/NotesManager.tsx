@@ -1,11 +1,27 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { ChangeEvent, DragEvent, FormEvent, KeyboardEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
 import { Toast } from '@base-ui/react/toast';
-import { ArrowLeft, ExternalLink, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Download,
+  ExternalLink,
+  FileText,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { ApiError, createNote, deleteNote, updateNote } from '../api';
 import { TOPIC_FALLBACK, formatDate, noteCountLabel, sectionCountLabel } from '../format';
+import {
+  formatNoteMarkdown,
+  humanizeSlug,
+  numericPrefixOf,
+  parseNoteMarkdown,
+  slugifyFilename,
+} from '../math/frontmatter.js';
 import { MathText } from '../math/MathText';
 import { hasMath } from '../math/parse.js';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -120,7 +136,57 @@ function emptyDraft(): NoteInput {
   return { title: '', topic: '', summary: '', content: '' };
 }
 
-function validateDraft(draft: NoteInput): Record<string, string> {
+function isMarkdownFile(file: File): boolean {
+  return /\.(md|markdown)$/i.test(file.name) || file.type === 'text/markdown';
+}
+
+function parseOrderInput(raw: string): { value: number | null; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: null };
+  if (!/^-?\d+$/.test(trimmed)) {
+    return { value: null, error: 'Укажите целое число от -100000 до 100000' };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || Math.abs(parsed) > 100000) {
+    return { value: null, error: 'Число от -100000 до 100000' };
+  }
+  return { value: parsed };
+}
+
+function downloadNoteMarkdown(note: {
+  id?: string;
+  title: string;
+  topic?: string;
+  summary?: string;
+  order?: number | null;
+  content: string;
+}): void {
+  const markdown = formatNoteMarkdown(note);
+  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${slugifyFilename(note.title)}.md`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function sortAdminNotes(list: Note[]): Note[] {
+  return [...list].sort((a, b) => {
+    const orderDiff = (a.order ?? 1000) - (b.order ?? 1000);
+    if (orderDiff !== 0) return orderDiff;
+    const timeA = Date.parse(a.updatedAt || a.createdAt || '');
+    const timeB = Date.parse(b.updatedAt || b.createdAt || '');
+    if (Number.isFinite(timeA) && Number.isFinite(timeB) && timeB !== timeA) {
+      return timeB - timeA;
+    }
+    return a.title.localeCompare(b.title, 'ru');
+  });
+}
+
+function validateDraft(draft: NoteInput, orderInput?: string): Record<string, string> {
   const errors: Record<string, string> = {};
   const title = draft.title.trim();
   const topic = draft.topic.trim();
@@ -131,6 +197,17 @@ function validateDraft(draft: NoteInput): Record<string, string> {
 
   if (topic.length > 60) errors.topic = 'Не больше 60 символов';
   if (summary.length > 300) errors.summary = 'Не больше 300 символов';
+
+  if (orderInput !== undefined) {
+    const parsedOrder = parseOrderInput(orderInput);
+    if (parsedOrder.error) errors.order = parsedOrder.error;
+  } else if (
+    draft.order !== undefined &&
+    draft.order !== null &&
+    (typeof draft.order !== 'number' || !Number.isFinite(draft.order) || Math.abs(draft.order) > 100000)
+  ) {
+    errors.order = 'Число от -100000 до 100000';
+  }
 
   if (!draft.content.trim()) errors.content = 'Добавьте текст конспекта';
   else if (draft.content.length > 40000) errors.content = 'Текст конспекта слишком длинный';
@@ -165,7 +242,12 @@ export function NotesManager({
   const [editing, setEditing] = useState<'new' | Note | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Note | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<string>(ALL_TOPICS);
+
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
 
   const sectionCountById = useMemo(() => {
     const map = new Map<string, number>();
@@ -200,9 +282,136 @@ export function NotesManager({
   }, [selectedTopic, topicStats]);
 
   const visibleNotes = useMemo(() => {
-    if (selectedTopic === ALL_TOPICS) return notes;
-    return notes.filter((note) => noteTopic(note) === selectedTopic);
+    const filtered =
+      selectedTopic === ALL_TOPICS
+        ? notes
+        : notes.filter((note) => noteTopic(note) === selectedTopic);
+    return sortAdminNotes(filtered);
   }, [notes, selectedTopic]);
+
+  const importMarkdownFiles = async (files: File[]) => {
+    if (importing || files.length === 0) return;
+    setImporting(true);
+    let imported = 0;
+    const skipped: string[] = [];
+
+    try {
+      for (const file of files) {
+        if (!isMarkdownFile(file)) {
+          skipped.push(`${file.name}: нужен файл .md`);
+          continue;
+        }
+
+        let raw = '';
+        try {
+          raw = await file.text();
+        } catch {
+          skipped.push(`${file.name}: не удалось прочитать файл`);
+          continue;
+        }
+
+        const parsed = parseNoteMarkdown(raw, {
+          fallbackTitle: humanizeSlug(file.name),
+          fallbackOrder: numericPrefixOf(file.name),
+        });
+
+        const payload: NoteInput = {
+          title: parsed.title,
+          topic: parsed.topic,
+          summary: parsed.summary,
+          content: parsed.content,
+          ...(parsed.order !== null ? { order: parsed.order } : {}),
+        };
+
+        const validationErrors = validateDraft(payload);
+        const firstError = Object.values(validationErrors)[0];
+        if (firstError) {
+          skipped.push(`${file.name}: ${firstError}`);
+          continue;
+        }
+
+        try {
+          const response = await createNote(secret, payload);
+          onNoteSaved(response.note);
+          imported += 1;
+        } catch (error) {
+          const reason =
+            error instanceof ApiError ? error.message : 'не удалось сохранить конспект';
+          skipped.push(`${file.name}: ${reason}`);
+        }
+      }
+    } finally {
+      setImporting(false);
+    }
+
+    const skippedPreview =
+      skipped.length > 3
+        ? `${skipped.slice(0, 3).join('; ')} и ещё ${skipped.length - 3}`
+        : skipped.join('; ');
+
+    if (imported > 0 && skipped.length === 0) {
+      toast.add({
+        title: `Импортировано: ${noteCountLabel(imported)}`,
+        type: 'success',
+        timeout: 4500,
+      });
+    } else if (imported > 0 && skipped.length > 0) {
+      toast.add({
+        title: `Импортировано: ${noteCountLabel(imported)}, пропущено: ${skipped.length}`,
+        description: skippedPreview,
+        type: 'success',
+        timeout: 7000,
+      });
+    } else if (skipped.length > 0) {
+      toast.add({
+        title: 'Не получилось импортировать файлы',
+        description: skippedPreview,
+        type: 'error',
+        timeout: 7000,
+      });
+    }
+  };
+
+  const handleImportInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (selected.length > 0) {
+      void importMarkdownFiles(selected);
+    }
+  };
+
+  const hasDraggedFiles = (event: DragEvent<HTMLDivElement>): boolean =>
+    Array.from(event.dataTransfer?.types ?? []).includes('Files');
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    if (!dragging) setDragging(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(event)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = 0;
+    setDragging(false);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (dropped.length > 0) {
+      void importMarkdownFiles(dropped);
+    }
+  };
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete || deleting) return;
@@ -240,7 +449,13 @@ export function NotesManager({
   }
 
   return (
-    <div className="admin-notes">
+    <div
+      className={`admin-notes${dragging ? ' admin-notes--dragging' : ''}`}
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div className="admin-notes__toolbar">
         <p className="meta num" role="status" aria-live="polite">
           {notes.length === 0
@@ -249,15 +464,43 @@ export function NotesManager({
               ? `Показано: ${noteCountLabel(visibleNotes.length)} из ${notes.length}`
               : noteCountLabel(notes.length)}
         </p>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => setEditing('new')}
-        >
-          <Plus size={18} aria-hidden="true" />
-          Новый конспект
-        </button>
+        <div className="admin-notes__toolbar-actions">
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".md,.markdown,text/markdown"
+            multiple
+            className="sr-only"
+            tabIndex={-1}
+            aria-hidden="true"
+            onChange={handleImportInputChange}
+          />
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={importing}
+            onClick={() => importInputRef.current?.click()}
+          >
+            <Upload size={17} aria-hidden="true" />
+            {importing ? 'Импортируем…' : 'Импорт .md'}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={importing}
+            onClick={() => setEditing('new')}
+          >
+            <Plus size={18} aria-hidden="true" />
+            Новый конспект
+          </button>
+        </div>
       </div>
+
+      {dragging ? (
+        <div className="admin-notes__drop-banner" role="status" aria-live="polite">
+          Отпустите файлы .md, чтобы импортировать конспекты
+        </div>
+      ) : null}
 
       {topicStats.length > 1 ? (
         <div className="admin-notes__topics" role="group" aria-label="Фильтр по темам">
@@ -308,6 +551,9 @@ export function NotesManager({
               const sections = sectionCountById.get(note.id) ?? 0;
               const metaParts = [
                 sections > 0 ? sectionCountLabel(sections) : '',
+                typeof note.order === 'number' && note.order !== 1000
+                  ? `порядок ${note.order}`
+                  : '',
                 date,
               ].filter(Boolean);
 
@@ -319,6 +565,9 @@ export function NotesManager({
                   <div className="admin-note__main">
                     <div className="admin-note__head">
                       {topic ? <span className="topic-tag">{topic}</span> : null}
+                      {note.source === 'repo' ? (
+                        <span className="admin-note__source">Из файла</span>
+                      ) : null}
                       {metaParts.length > 0 ? (
                         <span className="meta num">{metaParts.join(', ')}</span>
                       ) : null}
@@ -342,6 +591,15 @@ export function NotesManager({
                       <ExternalLink size={16} aria-hidden="true" />
                       <span>Открыть</span>
                     </a>
+                    <button
+                      type="button"
+                      className="btn btn--quiet admin-note__action"
+                      onClick={() => downloadNoteMarkdown(note)}
+                      aria-label={`Скачать конспект «${note.title}» в формате .md`}
+                    >
+                      <Download size={16} aria-hidden="true" />
+                      <span>Скачать .md</span>
+                    </button>
                     <button
                       type="button"
                       className="btn btn--secondary admin-note__action"
@@ -427,8 +685,10 @@ function NoteEditorForm({
   const formRef = useRef<HTMLFormElement | null>(null);
   const titleRef = useRef<HTMLInputElement | null>(null);
   const topicRef = useRef<HTMLInputElement | null>(null);
+  const orderRef = useRef<HTMLInputElement | null>(null);
   const summaryRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const loadFileRef = useRef<HTMLInputElement | null>(null);
 
   const initialDraft = useMemo<NoteInput>(
     () =>
@@ -442,8 +702,11 @@ function NoteEditorForm({
         : emptyDraft(),
     [initialNote],
   );
+  const initialOrderInput =
+    initialNote && typeof initialNote.order === 'number' ? String(initialNote.order) : '';
 
   const [draft, setDraft] = useState<NoteInput>(initialDraft);
+  const [orderInput, setOrderInput] = useState<string>(initialOrderInput);
   const [mode, setMode] = useState<EditorViewMode>(() => (isCompactViewport ? 'write' : 'split'));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -456,7 +719,8 @@ function NoteEditorForm({
     draft.title !== initialDraft.title ||
     draft.topic !== initialDraft.topic ||
     draft.summary !== initialDraft.summary ||
-    draft.content !== initialDraft.content;
+    draft.content !== initialDraft.content ||
+    orderInput.trim() !== initialOrderInput.trim();
 
   useEffect(() => {
     if (!isDirty || saving) return;
@@ -523,11 +787,73 @@ function NoteEditorForm({
     }
   };
 
+  const updateOrderInput = (value: string) => {
+    setOrderInput(value);
+    setErrors((prev) => {
+      if (!prev.order) return prev;
+      const next = { ...prev };
+      delete next.order;
+      return next;
+    });
+    setSubmitError(null);
+  };
+
+  const handleLoadMarkdownFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+
+    try {
+      const raw = await file.text();
+      const parsed = parseNoteMarkdown(raw, {
+        fallbackTitle: humanizeSlug(file.name),
+        fallbackOrder: numericPrefixOf(file.name),
+      });
+      setDraft((prev) => ({
+        title: parsed.title || prev.title,
+        topic: parsed.topic || prev.topic,
+        summary: parsed.summary,
+        content: parsed.content,
+      }));
+      if (parsed.order !== null) {
+        setOrderInput(String(parsed.order));
+      }
+      setErrors({});
+      setSubmitError(null);
+      toast.add({
+        title: `Загружен файл «${file.name}»`,
+        type: 'success',
+        timeout: 3500,
+      });
+    } catch {
+      toast.add({
+        title: 'Не получилось прочитать файл',
+        description: file.name,
+        type: 'error',
+        timeout: 5000,
+      });
+    }
+  };
+
+  const handleExportCurrent = () => {
+    const parsedOrder = parseOrderInput(orderInput);
+    downloadNoteMarkdown({
+      ...(initialNote?.id ? { id: initialNote.id } : {}),
+      title: draft.title.trim() || 'Конспект',
+      topic: draft.topic.trim(),
+      summary: draft.summary.trim(),
+      order: parsedOrder.error ? null : parsedOrder.value,
+      content: draft.content,
+    });
+  };
+
   const focusFirstInvalid = (validationErrors: Record<string, string>) => {
     if (validationErrors.title) {
       titleRef.current?.focus();
     } else if (validationErrors.topic) {
       topicRef.current?.focus();
+    } else if (validationErrors.order) {
+      orderRef.current?.focus();
     } else if (validationErrors.summary) {
       summaryRef.current?.focus();
     } else if (validationErrors.content) {
@@ -542,7 +868,7 @@ function NoteEditorForm({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const validationErrors = validateDraft(draft);
+    const validationErrors = validateDraft(draft, orderInput);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
       setSubmitError('Проверьте отмеченные поля.');
@@ -550,12 +876,21 @@ function NoteEditorForm({
       return;
     }
 
+    const parsedOrder = parseOrderInput(orderInput);
+    const payload: NoteInput = {
+      title: draft.title,
+      topic: draft.topic,
+      summary: draft.summary,
+      content: draft.content,
+      ...(parsedOrder.value !== null ? { order: parsedOrder.value } : {}),
+    };
+
     setSaving(true);
     setSubmitError(null);
     try {
       const response = initialNote
-        ? await updateNote(secret, initialNote.id, draft)
-        : await createNote(secret, draft);
+        ? await updateNote(secret, initialNote.id, payload)
+        : await createNote(secret, payload);
       toast.add({
         title: initialNote ? 'Конспект сохранён' : 'Конспект опубликован',
         type: 'success',
@@ -585,13 +920,49 @@ function NoteEditorForm({
           <ArrowLeft size={17} aria-hidden="true" />
           Все конспекты
         </button>
-        <h2 className="note-editor__heading">
-          {initialNote ? 'Редактирование конспекта' : 'Новый конспект'}
-        </h2>
+        <div className="note-editor__top-row">
+          <div className="note-editor__heading-group">
+            <h2 className="note-editor__heading">
+              {initialNote ? 'Редактирование конспекта' : 'Новый конспект'}
+            </h2>
+            {initialNote?.source === 'repo' ? (
+              <span className="admin-note__source">Из файла</span>
+            ) : null}
+          </div>
+          <div className="note-editor__file-actions">
+            <input
+              ref={loadFileRef}
+              type="file"
+              accept=".md,.markdown,text/markdown"
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => void handleLoadMarkdownFile(event)}
+            />
+            <button
+              type="button"
+              className="btn btn--quiet note-editor__file-btn"
+              onClick={() => loadFileRef.current?.click()}
+              disabled={saving}
+            >
+              <Upload size={16} aria-hidden="true" />
+              Загрузить .md
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet note-editor__file-btn"
+              onClick={handleExportCurrent}
+              disabled={saving || (!draft.title.trim() && !draft.content.trim())}
+            >
+              <Download size={16} aria-hidden="true" />
+              Скачать .md
+            </button>
+          </div>
+        </div>
       </div>
 
       <div className="note-editor__meta">
-        <Field.Root className="field">
+        <Field.Root className="field note-editor__meta-title">
           <Field.Label className="field__label">Название</Field.Label>
           <Field.Control
             ref={titleRef}
@@ -633,6 +1004,30 @@ function NoteEditorForm({
           {errors.topic ? (
             <p className="field__error" role="alert">
               {errors.topic}
+            </p>
+          ) : null}
+        </Field.Root>
+
+        <Field.Root className="field">
+          <Field.Label className="field__label">Порядок</Field.Label>
+          <Field.Control
+            ref={orderRef}
+            type="number"
+            inputMode="numeric"
+            step={1}
+            min={-100000}
+            max={100000}
+            name="note-order"
+            autoComplete="off"
+            className="input num"
+            value={orderInput}
+            placeholder="1000"
+            aria-invalid={errors.order ? true : undefined}
+            onChange={(event) => updateOrderInput(event.target.value)}
+          />
+          {errors.order ? (
+            <p className="field__error" role="alert">
+              {errors.order}
             </p>
           ) : null}
         </Field.Root>

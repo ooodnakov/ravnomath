@@ -129,6 +129,11 @@ try {
   if (!Array.isArray(notesList.structuredContent?.notes) || !Array.isArray(notesList.structuredContent?.topics)) {
     throw new Error('list_notes не вернул notes и topics');
   }
+  for (const item of notesList.structuredContent.notes) {
+    if (typeof item.order !== 'number' || (item.source !== 'repo' && item.source !== 'db')) {
+      throw new Error('list_notes вернул конспект без order или source');
+    }
+  }
   show('list_notes', notesList);
 
   const createdNote = await client.callTool({
@@ -137,17 +142,25 @@ try {
       title: `Проверка MCP ${new Date().toISOString()}`,
       topic: 'Проверка',
       summary: 'Тестовый конспект с формулой $a^2 + b^2 = c^2$.',
+      order: 25,
       content: '## Теорема\n\n> **Правило.** $a^2 + b^2 = c^2$.',
     },
   });
   if (createdNote.isError) throw new Error('publish_note вернул ошибку');
   const noteId = createdNote.structuredContent?.id;
   if (typeof noteId !== 'string' || !noteId) throw new Error('publish_note не вернул id');
+  if (createdNote.structuredContent?.note?.order !== 25 || createdNote.structuredContent?.note?.source !== 'db') {
+    throw new Error('publish_note не сохранил order или source');
+  }
   show('publish_note', createdNote);
 
   const fetchedNote = await client.callTool({ name: 'get_note', arguments: { id: noteId } });
-  if (fetchedNote.isError || fetchedNote.structuredContent?.note?.id !== noteId) {
-    throw new Error('get_note не вернул созданный конспект');
+  if (
+    fetchedNote.isError ||
+    fetchedNote.structuredContent?.note?.id !== noteId ||
+    fetchedNote.structuredContent?.note?.order !== 25
+  ) {
+    throw new Error('get_note не вернул созданный конспект с order');
   }
 
   const updatedNote = await client.callTool({
@@ -157,11 +170,17 @@ try {
       title: 'Обновлённый конспект MCP',
       topic: 'Проверка',
       summary: 'Обновлённое описание',
+      order: 15,
       content: '## Итог\n\n$$\n\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6}\n$$',
     },
   });
-  if (updatedNote.isError || updatedNote.structuredContent?.note?.title !== 'Обновлённый конспект MCP') {
-    throw new Error('update_note не обновил конспект');
+  if (
+    updatedNote.isError ||
+    updatedNote.structuredContent?.note?.title !== 'Обновлённый конспект MCP' ||
+    updatedNote.structuredContent?.note?.order !== 15 ||
+    updatedNote.structuredContent?.note?.source !== 'db'
+  ) {
+    throw new Error('update_note не обновил конспект или order');
   }
 
   const deletedNote = await client.callTool({ name: 'delete_note', arguments: { id: noteId } });

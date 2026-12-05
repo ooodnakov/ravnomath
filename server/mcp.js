@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { validateHomework, validateNote, normalizeNote } from '../lib.js';
+import { noteContentHash } from './notes-sync.js';
 
 const NO_TOPIC = 'Без темы';
 const MAX_BODY = 200000;
@@ -105,6 +106,8 @@ function noteItem(row) {
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
     content: row.content,
+    order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+    source: row.source === 'repo' ? 'repo' : 'db',
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
   };
@@ -116,6 +119,8 @@ function noteSummaryItem(row) {
     title: row.title,
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
+    order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+    source: row.source === 'repo' ? 'repo' : 'db',
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
   };
@@ -123,6 +128,10 @@ function noteSummaryItem(row) {
 
 async function ensureNotesTable(sql) {
   await sql`CREATE TABLE IF NOT EXISTS notes (id text PRIMARY KEY, title text NOT NULL, topic text NOT NULL DEFAULT '', summary text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`;
+  await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 1000`;
+  await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'db'`;
+  await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT ''`;
+  await sql`CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL)`;
 }
 
 const annotationsRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
@@ -337,6 +346,8 @@ export function createMcpServer({ sql, key }) {
     topic: z.string(),
     summary: z.string(),
     content: z.string(),
+    order: z.number().int(),
+    source: z.enum(['repo', 'db']),
     created_at: z.string(),
     updated_at: z.string(),
   });
@@ -357,6 +368,8 @@ export function createMcpServer({ sql, key }) {
             title: z.string(),
             topic: z.string(),
             summary: z.string(),
+            order: z.number().int(),
+            source: z.enum(['repo', 'db']),
             created_at: z.string(),
             updated_at: z.string(),
           }),
@@ -372,7 +385,7 @@ export function createMcpServer({ sql, key }) {
     },
     async ({ topic }) => {
       await ensureNotesTable(sql);
-      const allRows = await sql`SELECT id,title,topic,summary,created_at,updated_at FROM notes ORDER BY updated_at DESC, created_at DESC LIMIT 100`;
+      const allRows = await sql`SELECT id,title,topic,summary,sort_order,source,created_at,updated_at FROM notes ORDER BY sort_order ASC, updated_at DESC, created_at DESC LIMIT 100`;
       const counts = new Map();
       for (const row of allRows) {
         const label = typeof row.topic === 'string' && row.topic.trim() ? row.topic.trim() : NO_TOPIC;
@@ -394,7 +407,7 @@ export function createMcpServer({ sql, key }) {
         : allRows;
       const notes = filteredRows.map(noteSummaryItem);
       const lines = notes.map(
-        item => `- ${item.title} [${item.topic || NO_TOPIC}] (${item.id}), обновлён ${item.updated_at}`,
+        item => `- ${item.title} [${item.topic || NO_TOPIC}, порядок ${item.order}] (${item.id}), обновлён ${item.updated_at}`,
       );
       const topicsLine = topics.length
         ? `Темы: ${topics.map(t => `${t.topic} (${t.count})`).join(', ')}`
@@ -425,7 +438,7 @@ export function createMcpServer({ sql, key }) {
     },
     async ({ id }) => {
       await ensureNotesTable(sql);
-      const rows = await sql`SELECT id,title,topic,summary,content,created_at,updated_at FROM notes WHERE id=${id}`;
+      const rows = await sql`SELECT id,title,topic,summary,content,sort_order,source,created_at,updated_at FROM notes WHERE id=${id}`;
       if (!rows.length) {
         return { content: [{ type: 'text', text: 'Конспект не найден' }], isError: true };
       }
@@ -442,26 +455,29 @@ export function createMcpServer({ sql, key }) {
     {
       title: 'Добавить конспект в учебник',
       description:
-        'Проверяет и публикует новый конспект в раздел учебника. Поддерживаются Markdown (заголовки ##, списки, таблицы, блоки > **Правило.** / > **Пример.** / > **Важно.**) и формулы KaTeX ($...$ и $$...$$). Поле topic задаёт тему учебника (существующую или новую).',
+        'Проверяет и публикует новый конспект в раздел учебника. Поддерживаются Markdown (заголовки ##, списки, таблицы, блоки > **Правило.** / > **Пример.** / > **Важно.**) и формулы KaTeX ($...$ и $$...$$). Поле topic задаёт тему учебника (существующую или новую), order — порядок сортировки.',
       inputSchema: {
         title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
         topic: z.string().max(60).optional().describe('Тема учебника (например: Дроби, Уравнения, Алгебра). Новое значение автоматически создаст новую тему в каталоге.'),
         summary: z.string().max(300).optional().describe('Краткое описание для карточки в списке (до 300 символов, можно с $...$)'),
+        order: z.number().int().min(-100000).max(100000).optional().describe('Порядок сортировки в учебнике (меньше — выше, по умолчанию 1000)'),
         content: z.string().min(1).max(40000).describe('Текст конспекта в Markdown + KaTeX'),
       },
       outputSchema: { id: z.string(), note: noteOutputShape },
       annotations: annotationsWrite,
     },
-    async ({ title, topic, summary, content }) => {
+    async ({ title, topic, summary, order, content }) => {
       await ensureNotesTable(sql);
-      const input = { title, topic: topic ?? '', summary: summary ?? '', content };
+      const input = { title, topic: topic ?? '', summary: summary ?? '', order, content };
       const error = validateNote(input);
       if (error) {
         return { content: [{ type: 'text', text: error }], isError: true };
       }
       const clean = normalizeNote(input);
+      const sortOrder = clean.order ?? 1000;
+      const hash = noteContentHash({ ...clean, order: sortOrder });
       const id = randomUUID();
-      const rows = await sql`INSERT INTO notes (id, title, topic, summary, content) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}) RETURNING id,title,topic,summary,content,created_at,updated_at`;
+      const rows = await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}) RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
       const note = noteItem(rows[0]);
       return {
         content: [
@@ -480,26 +496,29 @@ export function createMcpServer({ sql, key }) {
     {
       title: 'Обновить конспект',
       description:
-        'Обновляет существующий конспект учебника по id: можно изменить название, тему, краткое описание или текст Markdown + KaTeX.',
+        'Обновляет существующий конспект учебника по id: можно изменить название, тему, краткое описание, порядок сортировки или текст Markdown + KaTeX.',
       inputSchema: {
         id: z.string().min(1).describe('id конспекта из list_notes'),
         title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
         topic: z.string().max(60).optional().describe('Тема учебника (до 60 символов)'),
         summary: z.string().max(300).optional().describe('Краткое описание (до 300 символов)'),
+        order: z.number().int().min(-100000).max(100000).optional().describe('Порядок сортировки в учебнике (если не указан, сохраняется текущий)'),
         content: z.string().min(1).max(40000).describe('Обновлённый текст конспекта в Markdown + KaTeX'),
       },
       outputSchema: { note: noteOutputShape },
       annotations: annotationsWrite,
     },
-    async ({ id, title, topic, summary, content }) => {
+    async ({ id, title, topic, summary, order, content }) => {
       await ensureNotesTable(sql);
-      const input = { title, topic: topic ?? '', summary: summary ?? '', content };
+      const input = { title, topic: topic ?? '', summary: summary ?? '', order, content };
       const error = validateNote(input);
       if (error) {
         return { content: [{ type: 'text', text: error }], isError: true };
       }
       const clean = normalizeNote(input);
-      const rows = await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,created_at,updated_at`;
+      const rows = clean.order !== null
+        ? await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, sort_order=${clean.order}, source='db', content_hash=${noteContentHash({ ...clean, order: clean.order })}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`
+        : await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, source='db', updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
       if (!rows.length) {
         return { content: [{ type: 'text', text: 'Конспект не найден' }], isError: true };
       }
@@ -523,9 +542,13 @@ export function createMcpServer({ sql, key }) {
     },
     async ({ id }) => {
       await ensureNotesTable(sql);
-      const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id`;
+      const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id, source, content_hash`;
       if (!rows.length) {
         return { content: [{ type: 'text', text: 'Конспект не найден' }], isError: true };
+      }
+      if (rows[0].source === 'repo' && rows[0].content_hash) {
+        const deletedKey = `deleted_repo_note:${id}`;
+        await sql`INSERT INTO app_meta (key, value) VALUES (${deletedKey}, ${rows[0].content_hash}) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`;
       }
       return {
         content: [{ type: 'text', text: 'Удалено конспектов: 1' }],
