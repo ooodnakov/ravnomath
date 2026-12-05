@@ -66,6 +66,8 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 | `scripts/schema.sql` | Reference schema |
 | `scripts/tutor.mjs` | CLI for the assistant: results, homework, publish, delete |
 | `scripts/mcp-smoke.mjs` | End-to-end MCP check |
+| `scripts/library/` | Python-скраперы учебных материалов (см. «Библиотека материалов») |
+| `library/` | Локальная выгрузка материалов; в `.gitignore`, в репозиторий не попадает |
 | `plugins/anymath/` | ChatGPT plugin package (manifest, MCP config, skill) |
 | `Dockerfile`, `docker-compose.yml` | Production image and service |
 | `deploy/setup.sh`, `deploy/update.sh` | Provisioning and one-command deploy |
@@ -120,6 +122,25 @@ Production (`~/Projects/anymath/.env`, never committed):
 `DATABASE_URL` is built by `docker-compose.yml` as `postgresql://anymath:<password>@postgres:5432/anymath`.
 
 Local (`.env.local`): `ADMIN_SECRET` and `TUTOR_SECRET` are read by the Vite plugin; a development fallback admin key is `local-dev-admin-secret-0123456789abcdef`. `DATABASE_URL` is ignored locally because PGlite is used.
+
+## Библиотека материалов
+
+Локальная выгрузка чужих учебных текстов для подготовки заданий. Живёт в `library/` и полностью в `.gitignore`: материалы не коммитятся, скрипты — да.
+
+```sh
+uv venv .venv && uv pip install --python .venv/Scripts/python.exe -r scripts/library/requirements.txt
+.venv/Scripts/python.exe scripts/library/fetch.py            # все источники
+.venv/Scripts/python.exe scripts/library/fetch.py sdamgia --problems 5
+.venv/Scripts/python.exe scripts/library/textbooks.py        # PDF 5–6 класса
+.venv/Scripts/python.exe scripts/library/extra_sources.py    # проверка других порталов
+.venv/Scripts/python.exe scripts/library/build_index.py      # library/INDEX.md
+```
+
+- `fetch.py`: ИнтернетУрок (программа 5–6 класса), РЕШУ ЕГЭ (каталог + задачи с решениями, раскладка по темам `02-drobi`…`09-podgotovka-k-ege`), ФИПИ (навигатор, демоверсия/спецификация/кодификатор 2026), федеральная программа 5–9 (PDF и текст).
+- `textbooks.py`: учебники 5–6 класса; проверяет текстовый слой через pypdf, у сканов OCR первых страниц через `rapidocr-onnxruntime`.
+- Формулы РЕШУ ЕГЭ и math-prosto — картинки, лежат рядом в `images/`.
+- ЯКласс и моиуроки.рф без браузерной сессии недоступны; статус пишется в `library/00-programma-i-karta-tem/`.
+- `.venv/` тоже в `.gitignore`; это окружение только для скраперов, приложение от него не зависит.
 
 ## Verification
 
