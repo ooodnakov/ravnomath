@@ -1,0 +1,4 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';import {validateHomework,grade,sanitizeHomework} from './lib.js';
+const h={title:'Проверка',questions:[{id:'a',type:'number',prompt:'2+2',answer:4},{id:'b',type:'choice',prompt:'Дробь',options:['1/2','1/3'],answer:'1/2'}]};
+test('validates homework and hides correct answers',()=>{assert.equal(validateHomework(h),null);assert.equal(JSON.stringify(sanitizeHomework(h)).includes('"answer"'),false);assert.ok(validateHomework({...h,questions:[h.questions[0],h.questions[0]]}))});
+test('grades typed answers without accepting malformed submissions',()=>{assert.deepEqual(grade(h,{a:4,b:'1/3'}).results,{a:true,b:false});assert.ok(grade(h,{a:4}).error);assert.ok(grade(h,{a:'4',b:'1/2'}).error);assert.ok(grade(h,{a:4,b:'bad'}).error)});
