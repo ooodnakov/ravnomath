@@ -606,23 +606,35 @@
   }
 
   .self-check {
+    flex-direction: column;
+    align-items: stretch;
     align-self: stretch;
     gap: 2px;
     padding: 3px;
   }
 
   .self-check__option {
-    flex: 1 1 auto;
-    justify-content: center;
-    gap: 5px;
+    justify-content: flex-start;
+    gap: 8px;
     min-width: 0;
-    padding: 8px 4px;
-    font-size: 13px;
+    padding: 8px 10px;
+    font-size: 14px;
+    line-height: 1.2;
+  }
+
+  .self-check__control {
+    width: 14px;
+    height: 14px;
+  }
+
+  .self-check__indicator {
+    width: 6px;
+    height: 6px;
   }
 
   .self-check__text {
-    white-space: normal;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow-wrap: normal;
   }
 
   .student-success {

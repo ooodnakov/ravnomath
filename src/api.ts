@@ -120,6 +120,17 @@ export function publishHomework<T extends object>(
   });
 }
 
+export function deleteSubmission(
+  secret: string,
+  submissionId: string,
+): Promise<{ ok: true }> {
+  return request<{ ok: true }>('/api/admin/delete', {
+    method: 'POST',
+    secret,
+    body: { id: submissionId },
+  });
+}
+
 export function saveComment(
   secret: string,
   submissionId: string,

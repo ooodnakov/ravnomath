@@ -101,7 +101,8 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
 
   return async function handler(req, res) {
     try {
-      const path = new URL(req.url, 'http://local').pathname;
+      const url = new URL(req.url, 'http://local');
+      const path = url.pathname;
       if (path.startsWith('/api/tutor') && !hasSecret(req, tutorSecret)) return reply(res, 401, { error: 'Нет доступа' });
       if (path.startsWith('/api/admin') && !hasSecret(req, adminSecret)) return reply(res, 401, { error: 'Нет доступа' });
       await initialize();
@@ -151,6 +152,15 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
         if (comment) comments[body.questionId] = comment;
         else delete comments[body.questionId];
         await sql`UPDATE submissions SET comments=${JSON.stringify(comments)}::jsonb WHERE id=${body.submissionId}`;
+        return reply(res, 200, { ok: true });
+      }
+      if (path === '/api/admin/delete' && (req.method === 'POST' || req.method === 'DELETE')) {
+        const body = req.method === 'POST' ? await readBody(req) : null;
+        const raw = body && typeof body.id === 'string' ? body.id : url.searchParams.get('id');
+        const id = typeof raw === 'string' ? raw.trim() : '';
+        if (!id) return reply(res, 404, { error: 'Ответы не найдены' });
+        const rows = await sql`DELETE FROM submissions WHERE id=${id} RETURNING id`;
+        if (!rows.length) return reply(res, 404, { error: 'Ответы не найдены' });
         return reply(res, 200, { ok: true });
       }
       if (path === '/api/admin/homework' && req.method === 'GET') {

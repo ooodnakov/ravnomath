@@ -4,6 +4,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
 import { Plus, X } from 'lucide-react';
 import { ApiError, publishHomework } from '../api';
+import { MathText } from '../math/MathText';
 import type { QuestionType } from '../types';
 import './editor.css';
 
@@ -449,6 +450,19 @@ export function HomeworkEditor({
                       }
                       rows={2}
                     />
+                    <p className="field__hint">
+                      Формулы пишите в <code>$...$</code>, например{' '}
+                      <MathText text="$\\frac{1}{2}$" />.
+                    </p>
+                    {draft.prompt.trim() ? (
+                      <div className="editor-preview">
+                        <span className="meta">Предпросмотр</span>
+                        <MathText
+                          className="editor-preview__value"
+                          text={draft.prompt}
+                        />
+                      </div>
+                    ) : null}
                     {promptError ? (
                       <p className="field__error" id={`${draft.key}-prompt-error`}>
                         {promptError}
@@ -506,6 +520,15 @@ export function HomeworkEditor({
                       rows={2}
                     />
                     <p className="field__hint">Необязательно.</p>
+                    {draft.hint.trim() ? (
+                      <div className="editor-preview">
+                        <span className="meta">Предпросмотр</span>
+                        <MathText
+                          className="editor-preview__value"
+                          text={draft.hint}
+                        />
+                      </div>
+                    ) : null}
                   </Field.Root>
 
                   {draft.type === 'choice' ? (
@@ -514,16 +537,30 @@ export function HomeworkEditor({
                         <legend className="field__label">Варианты ответа</legend>
                         {draft.options.map((option, optionIndex) => (
                           <div className="editor-option" key={option.key}>
-                            <input
-                              className="input"
-                              type="text"
-                              value={option.text}
-                              placeholder={`Вариант ${optionIndex + 1}`}
-                              aria-label={`Вариант ${optionIndex + 1}`}
-                              onChange={(event) =>
-                                updateOptionText(draft.key, option.key, event.target.value)
-                              }
-                            />
+                            <div className="editor-option__field">
+                              <input
+                                className="input"
+                                type="text"
+                                value={option.text}
+                                placeholder={`Вариант ${optionIndex + 1}`}
+                                aria-label={`Вариант ${optionIndex + 1}`}
+                                onChange={(event) =>
+                                  updateOptionText(
+                                    draft.key,
+                                    option.key,
+                                    event.target.value,
+                                  )
+                                }
+                              />
+                              {option.text.includes('$') ? (
+                                <div className="editor-option__preview">
+                                  <MathText
+                                    className="editor-preview__value"
+                                    text={option.text}
+                                  />
+                                </div>
+                              ) : null}
+                            </div>
                             <button
                               className="btn btn--quiet editor-option__remove"
                               type="button"

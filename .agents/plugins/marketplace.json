@@ -1,0 +1,20 @@
+{
+  "name": "anymath-local",
+  "interface": {
+    "displayName": "AnyMath"
+  },
+  "plugins": [
+    {
+      "name": "anymath",
+      "source": {
+        "source": "local",
+        "path": "./plugins/anymath"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

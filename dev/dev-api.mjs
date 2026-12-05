@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createHandler } from '../server/handler.js';
+import { handleMcpRequest } from '../server/mcp.js';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
 
@@ -26,7 +27,7 @@ export function devApiPlugin(env) {
             };
             const handler = createHandler({ sql, adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET, tutorSecret: env.TUTOR_SECRET });
             console.log('[dev-api] PGlite → .dev/pgdata');
-            return handler;
+            return { sql, handler };
           })();
         }
         return ready;
@@ -36,7 +37,11 @@ export function devApiPlugin(env) {
         const pathname = new URL(req.url, 'http://local').pathname;
         if (pathname !== '/api' && !pathname.startsWith('/api/')) return next();
         try {
-          const handler = await ensure();
+          const { sql, handler } = await ensure();
+          if (pathname === '/api/mcp') {
+            await handleMcpRequest({ req, res, sql, key: env.TUTOR_SECRET });
+            return;
+          }
           await handler(req, res);
         } catch (e) {
           console.error('[dev-api]', e);

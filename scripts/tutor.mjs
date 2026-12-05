@@ -33,18 +33,19 @@ const env = loadEnv();
 const site = (env.SITE_URL || DEFAULT_SITE).replace(/\/+$/, '');
 const token = env.TUTOR_SECRET;
 
-if (!token) {
+if (!token && process.argv[2] !== 'delete') {
   console.error('TUTOR_SECRET не задан. Добавьте его в .env.local или окружение.');
   process.exit(1);
 }
 
 async function call(path, options = {}) {
+  const { token: bearer, ...init } = options;
   const response = await fetch(`${site}${path}`, {
-    ...options,
+    ...init,
     headers: {
-      Authorization: `Bearer ${token}`,
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(options.headers || {}),
+      Authorization: `Bearer ${bearer || token}`,
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers || {}),
     },
   });
   const raw = await response.text();
@@ -158,8 +159,9 @@ async function main() {
   bun scripts/tutor.mjs results [--json]
   bun scripts/tutor.mjs homework [--json]
   bun scripts/tutor.mjs publish <file.json>
+  bun scripts/tutor.mjs delete <id>
 
-Переменные: SITE_URL (по умолчанию ${DEFAULT_SITE}), TUTOR_SECRET.`);
+Переменные: SITE_URL (по умолчанию ${DEFAULT_SITE}), TUTOR_SECRET, ADMIN_SECRET (для delete).`);
     return;
   }
 
@@ -187,6 +189,26 @@ async function main() {
       body: JSON.stringify(homework),
     });
     console.log(`Опубликовано: ${data.id}`);
+    return;
+  }
+  if (command === 'delete') {
+    const adminSecret = env.ADMIN_SECRET;
+    if (!adminSecret) {
+      console.error('Нужен ADMIN_SECRET');
+      process.exitCode = 1;
+      return;
+    }
+    if (!argument) {
+      console.error('Укажите id ответа: bun scripts/tutor.mjs delete <id>');
+      process.exitCode = 1;
+      return;
+    }
+    await call('/api/admin/delete', {
+      method: 'POST',
+      token: adminSecret,
+      body: JSON.stringify({ id: argument }),
+    });
+    console.log(`Удалено: ${argument}`);
     return;
   }
   console.error(`Неизвестная команда: ${command}`);

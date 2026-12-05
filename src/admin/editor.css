@@ -174,13 +174,21 @@
 .editor-option {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
 }
 
-.editor-option .input {
+.editor-option__field {
+  display: flex;
   flex: 1 1 220px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.editor-option .input {
+  width: 100%;
   min-width: 0;
 }
 
@@ -195,6 +203,43 @@
   align-self: flex-start;
   margin-top: 2px;
   font-size: var(--text-sm);
+}
+
+/* Live math preview */
+
+.editor-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.editor-preview__value,
+.editor-option__preview {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+
+.editor-preview .math-inline,
+.editor-preview .math-block,
+.editor-option__preview .math-inline,
+.editor-option__preview .math-block {
+  max-width: 100%;
+  white-space: normal;
+  overflow-x: auto;
+}
+
+.editor-preview .math-inline,
+.editor-option__preview .math-inline {
+  display: inline-block;
+}
+
+.editor-preview .math-block,
+.editor-option__preview .math-block {
+  margin: 2px 0;
 }
 
 /* Fraction answer */

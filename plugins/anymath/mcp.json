@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "anymath": {
+      "type": "streamable-http",
+      "url": "https://anymath.example.com/api/mcp?key=YOUR_TUTOR_SECRET"
+    }
+  }
+}

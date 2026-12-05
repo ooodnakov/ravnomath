@@ -15,6 +15,7 @@ import {
 } from '../format';
 import type { Answers, Homework, Question, SelfCheck } from '../types';
 import { AppHeader } from '../components/AppHeader';
+import { MathText } from '../math/MathText';
 import './student.css';
 
 const BASE_TITLE = 'Математика';
@@ -499,7 +500,9 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
             <header className="student-head">
               <h1>{homework.title}</h1>
               {homework.description ? (
-                <p className="student-desc">{homework.description}</p>
+                <p className="student-desc">
+                  <MathText text={homework.description} />
+                </p>
               ) : null}
               <div className="student-progress-row">
                 <span className="student-progress-text num">
@@ -638,7 +641,7 @@ function QuestionRow({
       <div className="question__content">
         <div className="question__top">
           <p className="question__prompt" id={promptId}>
-            {question.prompt}
+            <MathText text={question.prompt} />
           </p>
           <div className="question__actions">
             {skipped ? <span className="question__skipped">Пропущено</span> : null}
@@ -675,7 +678,7 @@ function QuestionRow({
                     <Radio.Root value={option} className="choice__control">
                       <Radio.Indicator className="choice__indicator" />
                     </Radio.Root>
-                    <span className="choice__text">{option}</span>
+                    <MathText className="choice__text" text={option} />
                   </label>
                 ))}
               </RadioGroup>
@@ -786,7 +789,9 @@ function QuestionRow({
                 <ChevronDown className="question__hint-icon" size={16} aria-hidden="true" />
               </Collapsible.Trigger>
               <Collapsible.Panel className="question__hint-panel">
-                <p className="question__hint-text">{question.hint}</p>
+                <p className="question__hint-text">
+                  <MathText text={question.hint} />
+                </p>
               </Collapsible.Panel>
             </Collapsible.Root>
           ) : null}

@@ -184,6 +184,9 @@ export function AdminApp() {
           loadError={loadError}
           onRefresh={handleRefresh}
           onLogout={handleLogout}
+          onSubmissionDeleted={(id) =>
+            setResults((current) => (current ? current.filter((item) => item.id !== id) : current))
+          }
           onReload={() => {
             void loadData(secret);
           }}
@@ -246,6 +249,7 @@ interface AdminWorkspaceProps {
   onRefresh: () => Promise<LoadResult>;
   onReload: () => void;
   onLogout: () => void;
+  onSubmissionDeleted: (id: string) => void;
 }
 
 function AdminWorkspace({
@@ -257,6 +261,7 @@ function AdminWorkspace({
   onRefresh,
   onReload,
   onLogout,
+  onSubmissionDeleted,
 }: AdminWorkspaceProps) {
   const toast = Toast.useToastManager();
 
@@ -356,7 +361,11 @@ function AdminWorkspace({
             ) : loadError && results === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : results ? (
-              <ResultsView submissions={results} secret={secret} />
+              <ResultsView
+                submissions={results}
+                secret={secret}
+                onDeleted={onSubmissionDeleted}
+              />
             ) : null}
           </Tabs.Panel>
 

@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Toast } from '@base-ui/react/toast';
-import { Check, ChevronDown, Minus, X } from 'lucide-react';
-import { ApiError, saveComment } from '../api';
+import { Check, ChevronDown, Minus, Trash2, X } from 'lucide-react';
+import { ApiError, deleteSubmission, saveComment } from '../api';
 import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, topicOf } from '../format';
+import { MathText } from '../math/MathText';
 import type { AdminSubmission } from '../types';
 import './results.css';
 
@@ -77,9 +79,11 @@ function topicStatsOf(
 export function ResultsView({
   submissions,
   secret,
+  onDeleted,
 }: {
   submissions: AdminSubmission[];
   secret: string;
+  onDeleted: (id: string) => void;
 }) {
   const toast = Toast.useToastManager();
   const [savedComments, setSavedComments] = useState<CommentMap>(() =>
@@ -87,6 +91,8 @@ export function ResultsView({
   );
   const [drafts, setDrafts] = useState<CommentMap>({});
   const [saving, setSaving] = useState<SavingMap>({});
+  const [pendingDelete, setPendingDelete] = useState<AdminSubmission | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
     setSavedComments(commentsFromSubmissions(submissions));
@@ -95,6 +101,29 @@ export function ResultsView({
   if (submissions.length === 0) {
     return <p className="results-empty muted">Ответов пока нет.</p>;
   }
+
+  const handleDelete = async () => {
+    if (!pendingDelete || deletingId !== null) return;
+
+    const id = pendingDelete.id;
+    setDeletingId(id);
+
+    try {
+      await deleteSubmission(secret, id);
+      toast.add({ title: 'Ответы удалены', type: 'success', timeout: 4000 });
+      setPendingDelete(null);
+      onDeleted(id);
+    } catch (error) {
+      toast.add({
+        title:
+          error instanceof ApiError && error.message ? error.message : GENERIC_ERROR,
+        type: 'error',
+        timeout: 6000,
+      });
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const handleSave = async (submissionId: string, questionId: string) => {
     const key = commentKey(submissionId, questionId);
@@ -129,7 +158,8 @@ export function ResultsView({
   };
 
   return (
-    <ul className="results-list">
+    <>
+      <ul className="results-list">
       {submissions.map((submission) => {
         const questions = submission.data.questions ?? [];
         const { correct, answered } = scoreOf(submission);
@@ -139,23 +169,33 @@ export function ResultsView({
         return (
           <li className="sheet results-card" key={submission.id}>
             <Collapsible.Root>
-              <Collapsible.Trigger className="results-trigger">
-                <span className="results-main">
-                  <span className="results-date meta">
-                    {formatDateTime(submission.created_at)}
+              <div className="results-header">
+                <Collapsible.Trigger className="results-trigger">
+                  <span className="results-main">
+                    <span className="results-date meta">
+                      {formatDateTime(submission.created_at)}
+                    </span>
+                    <span className="results-title">{submission.title}</span>
                   </span>
-                  <span className="results-title">{submission.title}</span>
-                </span>
-                <span className="results-aside">
-                  <span className="results-score num">
-                    {correct} из {answered}
+                  <span className="results-aside">
+                    <span className="results-score num">
+                      {correct} из {answered}
+                    </span>
+                    {skipped > 0 && (
+                      <span className="results-skipped">пропущено {skipped}</span>
+                    )}
+                    <ChevronDown className="results-chevron" size={18} aria-hidden="true" />
                   </span>
-                  {skipped > 0 && (
-                    <span className="results-skipped">пропущено {skipped}</span>
-                  )}
-                  <ChevronDown className="results-chevron" size={18} aria-hidden="true" />
-                </span>
-              </Collapsible.Trigger>
+                </Collapsible.Trigger>
+                <button
+                  type="button"
+                  className="results-delete"
+                  aria-label="Удалить ответы"
+                  onClick={() => setPendingDelete(submission)}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+              </div>
 
               <Collapsible.Panel className="results-panel">
                 {topics.length > 0 && (
@@ -196,9 +236,11 @@ export function ResultsView({
                       <div className="results-question" key={question.id}>
                         <span className="results-question__index num">{index + 1}.</span>
                         <div className="results-question__body">
-                          <p className="results-question__prompt">{question.prompt}</p>
+                          <p className="results-question__prompt">
+                            <MathText text={question.prompt} />
+                          </p>
                           <p className="results-question__given">
-                            Ответ: {formatAnswer(submission.answers?.[question.id])}
+                            Ответ: <MathText text={formatAnswer(submission.answers?.[question.id])} />
                           </p>
 
                           {isCorrect ? (
@@ -209,7 +251,10 @@ export function ResultsView({
                           ) : isWrong ? (
                             <p className="results-question__verdict results-question__verdict--bad">
                               <X size={16} aria-hidden="true" />
-                              <span>Правильный ответ: {formatAnswer(question.answer)}</span>
+                              <span>
+                                Правильный ответ:{' '}
+                                <MathText text={formatAnswer(question.answer)} />
+                              </span>
                             </p>
                           ) : (
                             <p className="results-question__verdict results-question__verdict--skip muted">
@@ -241,6 +286,11 @@ export function ResultsView({
                                 setDrafts((prev) => ({ ...prev, [key]: value }));
                               }}
                             />
+                            {draft.includes('$') && draft.trim() ? (
+                              <p className="admin-comment__preview">
+                                <MathText text={draft.trim()} />
+                              </p>
+                            ) : null}
                             <div className="admin-comment__actions">
                               <button
                                 type="button"
@@ -264,6 +314,41 @@ export function ResultsView({
           </li>
         );
       })}
-    </ul>
+      </ul>
+
+      <AlertDialog.Root
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDelete(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="results-dialog-backdrop" />
+          <AlertDialog.Popup className="results-dialog-popup">
+            <AlertDialog.Title className="results-dialog-title">
+              Удалить ответы?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="results-dialog-text">
+              Попытка и комментарии будут удалены без возможности восстановления.
+            </AlertDialog.Description>
+            <div className="results-dialog-actions">
+              <AlertDialog.Close className="btn btn--secondary">
+                Отмена
+              </AlertDialog.Close>
+              <button
+                type="button"
+                className="btn results-dialog-confirm"
+                disabled={deletingId !== null}
+                onClick={() => {
+                  void handleDelete();
+                }}
+              >
+                Удалить
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
+    </>
   );
 }
