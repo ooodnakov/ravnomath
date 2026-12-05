@@ -61,11 +61,24 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
     const data = rows[0].data;
     const questions = data && Array.isArray(data.questions) ? data.questions : [];
     const topics = new Map(initialHomework.questions.map(q => [q.id, q.topic]));
+    const canonical = new Map(initialHomework.questions.map(q => [q.id, q]));
     let changed = false;
     for (const question of questions) {
-      if (question.topic || !topics.has(question.id)) continue;
-      question.topic = topics.get(question.id);
-      changed = true;
+      if (!question.topic && topics.has(question.id)) {
+        question.topic = topics.get(question.id);
+        changed = true;
+      }
+      const source = canonical.get(question.id);
+      if (!source) continue;
+      // The seed content was later rewritten with LaTeX prompts and options.
+      // Apply it once per question, keeping ids, types, and answers aligned.
+      if (typeof question.prompt === 'string' && !question.prompt.includes('$') && source.prompt.includes('$')) {
+        question.prompt = source.prompt;
+        question.hint = source.hint;
+        question.options = source.options;
+        question.answer = source.answer;
+        changed = true;
+      }
     }
     if (changed) await sql`UPDATE homework SET data=${JSON.stringify(data)}::jsonb WHERE id='initial-homework-01'`;
   }
