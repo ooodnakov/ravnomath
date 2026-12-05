@@ -75,8 +75,19 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
       if (typeof question.prompt === 'string' && !question.prompt.includes('$') && source.prompt.includes('$')) {
         question.prompt = source.prompt;
         question.hint = source.hint;
-        question.options = source.options;
         question.answer = source.answer;
+        changed = true;
+      }
+      if (
+        Array.isArray(source.options) &&
+        Array.isArray(question.options) &&
+        source.options.length === question.options.length &&
+        source.options.some(option => option.includes('$')) &&
+        !question.options.some(option => option.includes('$'))
+      ) {
+        const index = question.options.indexOf(question.answer);
+        question.options = source.options;
+        if (index >= 0) question.answer = source.options[index];
         changed = true;
       }
     }
