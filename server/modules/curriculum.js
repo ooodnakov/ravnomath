@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { grade, sanitizeHomework } from '../../lib.js';
 import { canAccessStudent, writeAuditLog } from './auth.js';
+import { updateTopicMastery } from './mastery.js';
 
 async function readJsonBody(c) {
   try {
@@ -1082,6 +1083,21 @@ export function registerCurriculumRoutes(app, deps) {
     await sql`DELETE FROM drafts WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}`;
     await sql`UPDATE assignments SET status = 'submitted' WHERE id = ${assignmentId}`;
     await sql`UPDATE plan_items SET status = 'submitted' WHERE assignment_id = ${assignmentId}`;
+
+    const masteryOutcomes = [];
+    for (const q of questions) {
+      const res = graded.results[q.id];
+      if (res === true || res === false) {
+        masteryOutcomes.push({
+          topic: q.topic || 'Без темы',
+          correct: res === true,
+          selfCheck: selfChecks[q.id],
+        });
+      }
+    }
+    if (masteryOutcomes.length) {
+      await updateTopicMastery({ sql, studentId: user.id, outcomes: masteryOutcomes });
+    }
 
     // Notify teacher(s)
     const notifyTeachers = new Set();

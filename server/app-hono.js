@@ -8,6 +8,11 @@ import { checkAccess } from './shared/entitlements.js';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
 import { registerCurriculumRoutes } from './modules/curriculum.js';
 import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
+import { registerMediaRoutes } from './modules/media.js';
+import { registerReviewRoutes } from './modules/review.js';
+import { registerMasteryRoutes } from './modules/mastery.js';
+import { registerNotificationRoutes } from './modules/notifications.js';
+import { registerBankRoutes } from './modules/bank.js';
 import { handleMcpWebRequest } from './mcp.js';
 
 export function registerModule(app, registerFn, customDeps = null) {
@@ -141,6 +146,11 @@ export function createApp({
   registerAuthRoutes(app, deps);
   registerCurriculumRoutes(app, deps);
   registerLegacyRoutes(app, deps);
+  registerMediaRoutes(app, deps);
+  registerReviewRoutes(app, deps);
+  registerMasteryRoutes(app, deps);
+  registerNotificationRoutes(app, deps);
+  registerBankRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {
