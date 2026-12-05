@@ -44,18 +44,20 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 
 | Path | Purpose |
 |---|---|
-| `src/main.tsx`, `src/App.tsx` | Entry; routes `/admin*` to admin, `/notes*` to notes, `/` to student app |
+| `src/main.tsx`, `src/App.tsx` | Entry; routes `/admin*` to admin, all student routes (`/`, `/homework/:id`, `/notes`, `/notes/:id`) to `StudyWorkbench` |
 | `src/navigation.ts` | Client-side SPA navigation helper (`pushState` + `popstate`) |
-| `src/components/AppHeader.tsx` | Top bar (`Математика` wordmark + `Задания` / `Конспекты` switcher) |
-| `src/student/StudentApp.tsx` | Homework list, exercise sheet, drafts, validation, submit |
-| `src/notes/NotesApp.tsx`, `src/notes/notes.css` | Notes catalog (topics, search), reading sheet, TOC, next-note nav |
+| `src/workspace/StudyWorkbench.tsx`, `src/workspace/workbench.css` | Collapsible left sidebar (homeworks + topic tree), top open tabs, desktop split view |
+| `src/components/AppHeader.tsx` | Top bar (`Математика` wordmark, used in `/admin`) |
+| `src/student/StudentApp.tsx` | Embedded `HomeworkCatalog` & `ExerciseSheet` (drafts, validation, submit) |
+| `src/notes/NotesApp.tsx`, `src/notes/notes.css` | Embedded `NotesCatalog` & `NoteReader` (topics, search, TOC, next-note nav) |
 | `src/admin/AdminApp.tsx` | Login, shell, tabs, data loading, toasts |
 | `src/admin/ResultsView.tsx` | Submissions, topic breakdown, per-question review, comments, delete |
 | `src/admin/ProgressView.tsx` | Per-topic history and rate-based trend in percentage points |
 | `src/admin/HomeworkEditor.tsx` | Visual constructor plus JSON mode with LaTeX previews |
-| `src/admin/NotesManager.tsx`, `src/admin/notes-admin.css` | Admin notes list (topic filters, delete dialog) and Markdown+KaTeX editor |
+| `src/admin/NotesManager.tsx`, `src/admin/notes-admin.css` | Admin notes list (topic filters, `.md` import/export, delete dialog) and Markdown+KaTeX editor |
 | `src/math/parse.js` | `$…$` tokenizer (plain JS so `node --test` can load it) |
 | `src/math/markdown.js` | Math-first Markdown AST parser (plain JS with `.d.ts` for `node --test`) |
+| `src/math/frontmatter.js` | YAML frontmatter parser/serializer for `.md` notes (shared by browser, server, CLI, tests) |
 | `src/math/MathText.tsx` | KaTeX renderer (`MathFormula` + `MathText`, sole HTML injection boundary) |
 | `src/math/MathMarkdown.tsx`, `src/math/markdown.css` | Pure-React Markdown + KaTeX renderer and notebook typography |
 | `src/api.ts` | Typed fetch client, `ApiError` |
@@ -63,16 +65,18 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 | `src/format.ts` | Russian plurals, dates, answer formatting, self-check labels |
 | `src/styles.css` | Design tokens and shared primitives |
 | `server/handler.js` | API routes, secrets, schema bootstrap, seed migration |
+| `server/notes-sync.js` | Scans `content/notes/**/*.md` and syncs into `notes` by content hash |
 | `server/mcp.js` | MCP tools and auth |
 | `server/app.js` | Production HTTP server: API, MCP, static SPA |
 | `server/db.js` | `pg` pool and sql template adapter |
-| `dev/dev-api.mjs` | Vite plugin: PGlite and the same handler |
+| `dev/dev-api.mjs` | Vite plugin: PGlite, handler, MCP, and `content/notes/` file watcher |
 | `lib.js` | Validation and grading for homeworks and notes, shared by both runtimes and tests |
-| `test.js` | Tests for grading, validation, math parsing, and Markdown+KaTeX AST |
+| `test.js` | Tests for grading, validation, math parsing, Markdown AST, and frontmatter/sync |
 | `homework-01.json` | Seed homework, published only when the row is missing |
-| `notes-01.json` | Initial study notes, seeded once per DB (guarded by `app_meta`) |
+| `content/notes/` | Local `.md` study notes with YAML frontmatter, auto-synced on startup |
 | `scripts/schema.sql` | Reference schema |
 | `scripts/tutor.mjs` | CLI for the assistant: results, homework, publish, delete |
+| `scripts/sync-notes.mjs` | CLI to push local `.md` files to local or production `/api/admin/notes` |
 | `scripts/mcp-smoke.mjs` | End-to-end MCP check |
 | `scripts/library/` | Python-скраперы учебных материалов (см. «Библиотека материалов») |
 | `library/` | Локальная выгрузка материалов; в `.gitignore`, в репозиторий не попадает |
@@ -116,6 +120,7 @@ submissions(id text pk, homework_id text fk, answers jsonb, results jsonb,
             skipped jsonb, self_checks jsonb, hints_opened jsonb, comments jsonb,
             created_at timestamptz)
 notes(id text pk, title text, topic text, summary text, content text,
+      sort_order integer, source text, content_hash text,
       created_at timestamptz, updated_at timestamptz)
 app_meta(key text pk, value text)
 ```
@@ -124,7 +129,7 @@ app_meta(key text pk, value text)
 
 Schema changes must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) because they run on the first request of every environment. Add them to `server/handler.js` (`ensureSchema`) and mirror in `scripts/schema.sql`. Old submissions may lack optional fields; every reader must tolerate that.
 
-`seedTopicBackfill` is a one-time content migration: it copies topics, LaTeX prompts, and LaTeX options from `homework-01.json` into the already-published `initial-homework-01` row without touching ids, types, or answers. Keep that property if you edit the seed. `seedInitialNotes` inserts `notes-01.json` once when `app_meta` lacks `notes_seeded` and `notes` is empty, so deleted seed notes never resurrect.
+`seedTopicBackfill` is a one-time content migration: it copies topics, LaTeX prompts, and LaTeX options from `homework-01.json` into the already-published `initial-homework-01` row without touching ids, types, or answers. Keep that property if you edit the seed. `syncRepoNotes` syncs `content/notes/**/*.md` on startup (and on file change in `bun run dev`) by `content_hash`, preserving manually edited (`source = 'db'`) notes and recording tombstones for deleted repo notes in `app_meta`.
 
 ## Environment
 
