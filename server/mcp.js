@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { z } from 'zod';
 import { validateHomework, validateNote, normalizeNote } from '../lib.js';
 import { noteContentHash } from './notes-sync.js';
@@ -560,8 +561,28 @@ export function createMcpServer({ sql, key }) {
   return server;
 }
 
+async function authorizeMcpToken({ token, sql, key }) {
+  if (!token) return false;
+  if (safeEqual(token, key)) return true;
+  if (token.length >= 16) {
+    try {
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+      const rows = await sql`
+        UPDATE mcp_tokens
+        SET last_used_at = now()
+        WHERE token_hash = ${tokenHash}
+        RETURNING id
+      `;
+      if (rows.length) return true;
+    } catch {
+      // mcp_tokens table may not exist on unmigrated DB
+    }
+  }
+  return false;
+}
+
 export async function handleMcpRequest({ req, res, sql, key }) {
-  if (!safeEqual(tokenFrom(req), key)) {
+  if (!(await authorizeMcpToken({ token: tokenFrom(req), sql, key }))) {
     sendJson(res, 401, { error: 'Нет доступа' });
     return;
   }
@@ -578,5 +599,43 @@ export async function handleMcpRequest({ req, res, sql, key }) {
   } catch (error) {
     console.error('[mcp]', error);
     sendJson(res, 500, { error: 'Ошибка сервера' });
+  }
+}
+
+export async function handleMcpWebRequest({ request, sql, key }) {
+  const url = new URL(request.url, 'http://local');
+  const fromQuery = url.searchParams.get('key');
+  const authHeader = request.headers.get('authorization') || '';
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  const token = fromQuery || (match ? match[1].trim() : '');
+
+  if (!(await authorizeMcpToken({ token, sql, key }))) {
+    return new Response(JSON.stringify({ error: 'Нет доступа' }), {
+      status: 401,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  try {
+    const server = createMcpServer({ sql, key });
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    await server.connect(transport);
+    const response = await transport.handleRequest(request);
+    return response;
+  } catch (error) {
+    console.error('[mcp]', error);
+    return new Response(JSON.stringify({ error: 'Ошибка сервера' }), {
+      status: 500,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
   }
 }

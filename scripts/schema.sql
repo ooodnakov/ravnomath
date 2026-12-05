@@ -1,11 +1,322 @@
-CREATE TABLE IF NOT EXISTS homework (id text PRIMARY KEY, title text NOT NULL, data jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS submissions (id text PRIMARY KEY, homework_id text NOT NULL REFERENCES homework(id), answers jsonb NOT NULL, results jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+-- AnyMath full reference schema (mirrors server/migrations/0001..0005)
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version text PRIMARY KEY,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 0001_baseline
+CREATE TABLE IF NOT EXISTS homework (
+  id text PRIMARY KEY,
+  title text NOT NULL,
+  data jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS submissions (
+  id text PRIMARY KEY,
+  homework_id text NOT NULL REFERENCES homework(id),
+  answers jsonb NOT NULL,
+  results jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS skipped jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS self_checks jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS hints_opened jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS comments jsonb NOT NULL DEFAULT '{}'::jsonb;
-CREATE TABLE IF NOT EXISTS notes (id text PRIMARY KEY, title text NOT NULL, topic text NOT NULL DEFAULT '', summary text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
+
+CREATE TABLE IF NOT EXISTS notes (
+  id text PRIMARY KEY,
+  title text NOT NULL,
+  topic text NOT NULL DEFAULT '',
+  summary text NOT NULL DEFAULT '',
+  content text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
 ALTER TABLE notes ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 1000;
 ALTER TABLE notes ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'db';
 ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT '';
-CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key text PRIMARY KEY,
+  value text NOT NULL
+);
+
+-- 0002_users_auth
+CREATE TABLE IF NOT EXISTS users (
+  id text PRIMARY KEY,
+  email text UNIQUE NOT NULL,
+  password_hash text NOT NULL,
+  full_name text NOT NULL,
+  role text NOT NULL CHECK (role IN ('student', 'teacher', 'admin')),
+  telegram_id text,
+  timezone text NOT NULL DEFAULT 'Europe/Moscow',
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash text UNIQUE NOT NULL,
+  user_agent text NOT NULL DEFAULT '',
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS invites (
+  id text PRIMARY KEY,
+  code_hash text UNIQUE NOT NULL,
+  code_preview text NOT NULL DEFAULT '',
+  role text NOT NULL CHECK (role IN ('student', 'teacher')),
+  created_by text REFERENCES users(id) ON DELETE SET NULL,
+  teacher_id text REFERENCES users(id) ON DELETE SET NULL,
+  course_id text,
+  max_uses integer NOT NULL DEFAULT 1,
+  used_count integer NOT NULL DEFAULT 0,
+  expires_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS teacher_students (
+  teacher_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  notes text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (teacher_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label text NOT NULL,
+  token_hash text UNIQUE NOT NULL,
+  last_used_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 0003_courses_plans_assignments
+CREATE TABLE IF NOT EXISTS courses (
+  id text PRIMARY KEY,
+  slug text UNIQUE NOT NULL,
+  title text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  grade_range text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'active',
+  owner_id text REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS modules (
+  id text PRIMARY KEY,
+  course_id text NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  title text NOT NULL,
+  topic text NOT NULL DEFAULT '',
+  sort_order integer NOT NULL DEFAULT 100,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS module_id text REFERENCES modules(id) ON DELETE SET NULL;
+
+ALTER TABLE homework ADD COLUMN IF NOT EXISTS module_id text REFERENCES modules(id) ON DELETE SET NULL;
+ALTER TABLE homework ADD COLUMN IF NOT EXISTS grading_mode text NOT NULL DEFAULT 'auto';
+ALTER TABLE homework ADD COLUMN IF NOT EXISTS allow_attachments boolean NOT NULL DEFAULT true;
+ALTER TABLE homework ADD COLUMN IF NOT EXISTS created_by text REFERENCES users(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS enrollments (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  course_id text NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  teacher_id text REFERENCES users(id) ON DELETE SET NULL,
+  status text NOT NULL DEFAULT 'active',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(user_id, course_id)
+);
+
+CREATE TABLE IF NOT EXISTS study_plans (
+  id text PRIMARY KEY,
+  student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  teacher_id text REFERENCES users(id) ON DELETE SET NULL,
+  title text NOT NULL,
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS plan_items (
+  id text PRIMARY KEY,
+  plan_id text NOT NULL REFERENCES study_plans(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('lesson', 'assignment', 'milestone')),
+  lesson_id text REFERENCES notes(id) ON DELETE SET NULL,
+  assignment_id text,
+  title text NOT NULL,
+  due_at timestamptz,
+  sort_order integer NOT NULL DEFAULT 100,
+  status text NOT NULL DEFAULT 'todo',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS assignments (
+  id text PRIMARY KEY,
+  student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  homework_id text NOT NULL REFERENCES homework(id) ON DELETE CASCADE,
+  teacher_id text REFERENCES users(id) ON DELETE SET NULL,
+  title_override text NOT NULL DEFAULT '',
+  due_at timestamptz,
+  max_attempts integer NOT NULL DEFAULT 3,
+  status text NOT NULL DEFAULT 'todo',
+  show_answers_after_review boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+  assignment_id text NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (assignment_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS lesson_progress (
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  lesson_id text NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  status text NOT NULL DEFAULT 'reading',
+  scroll_pct integer NOT NULL DEFAULT 0,
+  bookmarks jsonb NOT NULL DEFAULT '[]'::jsonb,
+  completed_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, lesson_id)
+);
+
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS student_id text REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS assignment_id text REFERENCES assignments(id) ON DELETE SET NULL;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS attempt_no integer NOT NULL DEFAULT 1;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'submitted';
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS auto_score numeric;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS manual_score numeric;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS max_score numeric;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS summary_comment text NOT NULL DEFAULT '';
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
+
+-- 0004_media_reviews_annotations
+CREATE TABLE IF NOT EXISTS submission_attachments (
+  id text PRIMARY KEY,
+  submission_id text REFERENCES submissions(id) ON DELETE CASCADE,
+  assignment_id text REFERENCES assignments(id) ON DELETE CASCADE,
+  question_id text NOT NULL DEFAULT '',
+  uploader_id text REFERENCES users(id) ON DELETE SET NULL,
+  storage_key text NOT NULL,
+  original_name text NOT NULL DEFAULT '',
+  mime_type text NOT NULL,
+  size_bytes integer NOT NULL,
+  width integer,
+  height integer,
+  page_order integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS submission_reviews (
+  id text PRIMARY KEY,
+  submission_id text NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+  reviewer_id text REFERENCES users(id) ON DELETE SET NULL,
+  question_id text NOT NULL,
+  verdict text NOT NULL CHECK (verdict IN ('correct', 'partial', 'incorrect', 'revision')),
+  points numeric NOT NULL DEFAULT 0,
+  max_points numeric NOT NULL DEFAULT 1,
+  comment_md text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(submission_id, question_id)
+);
+
+CREATE TABLE IF NOT EXISTS attachment_annotations (
+  id text PRIMARY KEY,
+  attachment_id text NOT NULL REFERENCES submission_attachments(id) ON DELETE CASCADE,
+  author_id text REFERENCES users(id) ON DELETE SET NULL,
+  kind text NOT NULL CHECK (kind IN ('pin', 'rect')),
+  geometry jsonb NOT NULL,
+  comment_md text NOT NULL DEFAULT '',
+  color text NOT NULL DEFAULT '#1f4fd8',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS qr_upload_tokens (
+  token_hash text PRIMARY KEY,
+  assignment_id text NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  question_id text NOT NULL,
+  student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- 0005_mastery_notifications_jobs_bank
+CREATE TABLE IF NOT EXISTS topic_mastery (
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topic text NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  correct integer NOT NULL DEFAULT 0,
+  stability numeric NOT NULL DEFAULT 1.0,
+  difficulty numeric NOT NULL DEFAULT 5.0,
+  mastery_score numeric NOT NULL DEFAULT 0,
+  last_practiced_at timestamptz NOT NULL DEFAULT now(),
+  next_review_at timestamptz,
+  PRIMARY KEY (user_id, topic)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind text NOT NULL,
+  title text NOT NULL,
+  body text NOT NULL DEFAULT '',
+  link text NOT NULL DEFAULT '',
+  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  read_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id text PRIMARY KEY,
+  queue text NOT NULL,
+  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'pending',
+  attempts integer NOT NULL DEFAULT 0,
+  max_attempts integer NOT NULL DEFAULT 5,
+  run_at timestamptz NOT NULL DEFAULT now(),
+  locked_at timestamptz,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS question_bank (
+  id text PRIMARY KEY,
+  topic text NOT NULL DEFAULT '',
+  difficulty integer NOT NULL DEFAULT 2,
+  question jsonb NOT NULL,
+  created_by text REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS entitlements (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope_type text NOT NULL,
+  scope_id text NOT NULL DEFAULT '',
+  status text NOT NULL DEFAULT 'active',
+  starts_at timestamptz NOT NULL DEFAULT now(),
+  ends_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id text PRIMARY KEY,
+  actor_id text REFERENCES users(id) ON DELETE SET NULL,
+  action text NOT NULL,
+  entity_type text NOT NULL,
+  entity_id text NOT NULL DEFAULT '',
+  meta jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);

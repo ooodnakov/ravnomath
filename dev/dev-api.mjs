@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
-import { createHandler } from '../server/handler.js';
-import { handleMcpRequest } from '../server/mcp.js';
+import { getRequestListener } from '@hono/node-server';
+import { createApp } from '../server/app-hono.js';
+import { createPgliteSql } from '../server/db.js';
 import { syncRepoNotes } from '../server/notes-sync.js';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
@@ -18,17 +19,23 @@ export function devApiPlugin(env) {
           ready = (async () => {
             const { PGlite } = await import('@electric-sql/pglite');
             const dataDir = path.resolve(process.cwd(), '.dev/pgdata');
+            const uploadDir = path.resolve(process.cwd(), env.UPLOAD_DIR || '.dev/uploads');
             mkdirSync(dataDir, { recursive: true });
+            mkdirSync(uploadDir, { recursive: true });
+
             const db = new PGlite(dataDir);
             await db.waitReady;
-            const sql = async (strings, ...values) => {
-              const text = strings.reduce((acc, part, i) => acc + part + (i < values.length ? '$' + (i + 1) : ''), '');
-              const result = await db.query(text, values);
-              return result.rows;
-            };
-            const handler = createHandler({ sql, adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET, tutorSecret: env.TUTOR_SECRET });
-            console.log('[dev-api] PGlite → .dev/pgdata');
-            return { sql, handler };
+            const sql = createPgliteSql(db);
+            const app = createApp({
+              sql,
+              adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET,
+              tutorSecret: env.TUTOR_SECRET,
+              uploadDir,
+              isDev: true,
+            });
+            const listener = getRequestListener(app.fetch);
+            console.log('[dev-api] Hono + PGlite → .dev/pgdata');
+            return { sql, app, listener };
           })();
         }
         return ready;
@@ -39,7 +46,8 @@ export function devApiPlugin(env) {
         if (!filePath || !filePath.startsWith(notesDir) || !/\.md$/i.test(filePath)) return;
         if (!ready) return;
         try {
-          const { sql } = await ready;
+          const { sql, app } = await ready;
+          await app.ensureInitialized();
           const result = await syncRepoNotes({ sql, notesDir });
           if (result.inserted || result.updated) {
             console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
@@ -56,18 +64,16 @@ export function devApiPlugin(env) {
         const pathname = new URL(req.url, 'http://local').pathname;
         if (pathname !== '/api' && !pathname.startsWith('/api/')) return next();
         try {
-          const { sql, handler } = await ensure();
-          if (pathname === '/api/mcp') {
-            await handleMcpRequest({ req, res, sql, key: env.TUTOR_SECRET });
-            return;
-          }
-          await handler(req, res);
+          const { listener } = await ensure();
+          await listener(req, res);
         } catch (e) {
           console.error('[dev-api]', e);
-          res.statusCode = 500;
-          res.setHeader('Cache-Control', 'no-store');
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ error: 'Ошибка сервера. Проверьте подключение базы и настройки.' }));
+          if (!res.headersSent) {
+            res.statusCode = 500;
+            res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ error: 'Ошибка сервера. Проверьте подключение базы и настройки.' }));
+          }
         }
       });
     },

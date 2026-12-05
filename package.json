@@ -9,14 +9,16 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test",
+    "test": "node --test test.js test-core.js",
     "mcp:smoke": "bun scripts/mcp-smoke.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@fontsource-variable/golos-text": "^5.3.0",
     "@fontsource-variable/literata": "^5.3.0",
+    "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "hono": "^4.13.23",
     "katex": "^0.19.1",
     "lucide-react": "^1.88.0",
     "pg": "^8.23.1",

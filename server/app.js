@@ -1,8 +1,9 @@
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep } from 'node:path';
-import { createHandler } from './handler.js';
-import { handleMcpRequest } from './mcp.js';
+import { Readable } from 'node:stream';
+import { createApp } from './app-hono.js';
 import { createPool, createSql } from './db.js';
+import { createLogger } from './shared/logger.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -12,6 +13,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
@@ -19,10 +21,12 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+const logger = createLogger({ service: 'anymath-server' });
+
 function requireEnv(name) {
   const value = process.env[name];
   if (!value) {
-    console.error(`[startup] ${name} is missing`);
+    logger.error('startup_missing_env', { name });
     process.exit(1);
   }
   return value;
@@ -30,92 +34,123 @@ function requireEnv(name) {
 
 const staticRoot = resolve(process.env.STATIC_DIR || 'dist');
 if (!existsSync(join(staticRoot, 'index.html'))) {
-  console.error(`[startup] ${staticRoot}/index.html is missing; run the build first`);
+  logger.error('startup_missing_dist', { staticRoot });
   process.exit(1);
 }
 
 const pool = createPool(requireEnv('DATABASE_URL'));
 const sql = createSql(pool);
-const handler = createHandler({
+const app = createApp({
   sql,
   adminSecret: process.env.ADMIN_SECRET,
   tutorSecret: process.env.TUTOR_SECRET,
+  logger,
+  isDev: false,
 });
 
-function sendFile(req, res, filePath) {
+function buildStaticResponse(method, filePath) {
   const type = MIME[extname(filePath)] || 'application/octet-stream';
   const stats = statSync(filePath);
   const immutable = filePath.includes(`${sep}assets${sep}`);
-  res.writeHead(200, {
+  const headers = {
     'Content-Type': type,
-    'Content-Length': stats.size,
+    'Content-Length': String(stats.size),
     'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
-  });
-  if (req.method === 'HEAD') {
-    res.end();
-    return;
+  };
+
+  if (method === 'HEAD') {
+    return new Response(null, { status: 200, headers });
   }
-  createReadStream(filePath).pipe(res);
+  if (typeof globalThis.Bun !== 'undefined') {
+    return new Response(globalThis.Bun.file(filePath), { status: 200, headers });
+  }
+  return new Response(Readable.toWeb(createReadStream(filePath)), { status: 200, headers });
 }
 
-function serveStatic(req, res, pathname) {
-  const relative = normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, '');
-  let filePath = join(staticRoot, relative);
+function serveStatic(method, pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return new Response('Bad request', { status: 400 });
+  }
+
+  const relative = normalize(decoded).replace(/^(\.\.[/\\])+/, '');
+  const filePath = join(staticRoot, relative);
   if (!filePath.startsWith(staticRoot)) {
-    res.writeHead(403).end('Forbidden');
-    return;
+    return new Response('Forbidden', { status: 403 });
   }
 
   if (existsSync(filePath) && statSync(filePath).isFile()) {
-    sendFile(req, res, filePath);
-    return;
+    return buildStaticResponse(method, filePath);
   }
 
-  // SPA routes: /admin, /admin/ and anything without a file extension.
+  // SPA routes: /admin, /notes, /assignments/* and anything without a file extension
   if (!extname(filePath)) {
-    sendFile(req, res, join(staticRoot, 'index.html'));
-    return;
+    return buildStaticResponse(method, join(staticRoot, 'index.html'));
   }
 
-  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
+  return new Response('Not found', {
+    status: 404,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
 }
 
-const server = (await import('node:http')).createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://local');
-  try {
-    if (url.pathname === '/api/mcp') {
-      await handleMcpRequest({ req, res, sql, key: process.env.TUTOR_SECRET });
-      return;
-    }
-    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-      await handler(req, res);
-      return;
-    }
-    if (req.method === 'GET' || req.method === 'HEAD') {
-      serveStatic(req, res, url.pathname);
-      return;
-    }
-    res.writeHead(405, { Allow: 'GET, HEAD' }).end('Method not allowed');
-  } catch (error) {
-    console.error('[server]', error);
-    if (!res.headersSent) {
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'Ошибка сервера' }));
-    }
+async function handleFetch(request) {
+  const url = new URL(request.url);
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+    return app.fetch(request);
   }
-});
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    return serveStatic(request.method, url.pathname);
+  }
+  return new Response('Method not allowed', {
+    status: 405,
+    headers: { Allow: 'GET, HEAD' },
+  });
+}
 
 const port = Number(process.env.PORT || 8095);
 const host = process.env.HOST || '0.0.0.0';
+const jobWorker = app.deps.jobs.startWorker({ intervalMs: 10_000 });
 
-server.listen(port, host, () => {
-  console.log(`[server] listening on http://${host}:${port}`);
-});
+let stopServer;
+if (typeof globalThis.Bun !== 'undefined') {
+  const server = globalThis.Bun.serve({
+    port,
+    hostname: host,
+    fetch: handleFetch,
+  });
+  logger.info('server_started', { runtime: 'bun', host, port });
+  stopServer = async () => {
+    server.stop(true);
+  };
+} else {
+  const { serve } = await import('@hono/node-server');
+  const server = serve({
+    fetch: handleFetch,
+    port,
+    hostname: host,
+  }, () => {
+    logger.info('server_started', { runtime: 'node', host, port });
+  });
+  stopServer = () =>
+    new Promise((resolveClose) => {
+      server.close(() => resolveClose());
+    });
+}
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.on(signal, () => {
-    server.close(() => pool.end().then(() => process.exit(0)));
+  process.on(signal, async () => {
+    logger.info('server_stopping', { signal });
+    jobWorker.stop();
+    try {
+      await stopServer();
+    } finally {
+      await pool.end().catch(() => {});
+      process.exit(0);
+    }
   });
 }
