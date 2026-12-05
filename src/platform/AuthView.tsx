@@ -1,0 +1,410 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import type { FormEvent, MouseEvent } from 'react';
+import { ArrowLeft, Eye, EyeOff, LogOut } from 'lucide-react';
+import { ApiError } from '../api';
+import { isPlainLeftClick, navigate } from '../navigation';
+import { fetchAuthMe, loginUser, logoutUser, registerUser } from './studentApi';
+import type { PlatformUser } from './studentTypes';
+import './platform.css';
+
+export interface AuthViewProps {
+  initialMode: 'login' | 'register';
+  initialInviteCode?: string;
+  onAuthChange?: (user: PlatformUser | null) => void;
+}
+
+const ROLE_LABELS: Record<PlatformUser['role'], string> = {
+  student: 'Ученик',
+  teacher: 'Преподаватель',
+  admin: 'Администратор',
+};
+
+const DEV_ACCOUNTS = [
+  { label: 'Ученик', email: 'student@math.local', note: 'Софья Орлова' },
+  { label: 'Преподаватель', email: 'teacher@math.local', note: 'Мария Петровна' },
+  { label: 'Администратор', email: 'admin@math.local', note: 'Полный доступ' },
+] as const;
+
+function isLocalhost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+function safeNextTarget(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const next = params.get('next');
+    if (next && next.startsWith('/') && !next.startsWith('//')) {
+      return next;
+    }
+  } catch {
+    // Ignore malformed search params.
+  }
+  return null;
+}
+
+function defaultHomeForRole(role: PlatformUser['role']): string {
+  return role === 'teacher' || role === 'admin' ? '/teacher' : '/plan';
+}
+
+export function AuthView({
+  initialMode,
+  initialInviteCode = '',
+  onAuthChange,
+}: AuthViewProps) {
+  const uid = useId();
+  const [mode, setMode] = useState<'login' | 'register'>(
+    initialInviteCode ? 'register' : initialMode,
+  );
+  const [currentUser, setCurrentUser] = useState<PlatformUser | null>(null);
+  const [hasUsers, setHasUsers] = useState(true);
+  const [checking, setChecking] = useState(true);
+
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [inviteCode, setInviteCode] = useState(initialInviteCode);
+  const [showPassword, setShowPassword] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const emailRef = useRef<HTMLInputElement | null>(null);
+  const showDevHint = isLocalhost();
+
+  useEffect(() => {
+    setMode(initialInviteCode ? 'register' : initialMode);
+    if (initialInviteCode) setInviteCode(initialInviteCode);
+  }, [initialMode, initialInviteCode]);
+
+  useEffect(() => {
+    document.title = mode === 'register' ? 'Регистрация — Математика' : 'Вход — Математика';
+    return () => {
+      document.title = 'Математика';
+    };
+  }, [mode]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAuthMe(controller.signal)
+      .then((res) => {
+        setCurrentUser(res.user);
+        setHasUsers(res.hasUsers);
+        if (!res.hasUsers && !initialInviteCode) {
+          setMode('register');
+        }
+      })
+      .catch(() => {
+        // Allow login form even if /me transiently failed.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setChecking(false);
+      });
+    return () => controller.abort();
+  }, [initialInviteCode]);
+
+  const handleModeSwitch = (nextMode: 'login' | 'register') => {
+    setMode(nextMode);
+    setError(null);
+    if (nextMode === 'login') {
+      navigate('/login', { replace: true });
+    } else if (!initialInviteCode) {
+      navigate('/register', { replace: true });
+    }
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting) return;
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Укажите электронную почту.');
+      emailRef.current?.focus();
+      return;
+    }
+    if (password.length < 6) {
+      setError('Пароль должен содержать не меньше 6 символов.');
+      return;
+    }
+    if (mode === 'register') {
+      if (!fullName.trim()) {
+        setError('Укажите имя.');
+        return;
+      }
+      if (hasUsers && !inviteCode.trim()) {
+        setError('Для регистрации нужен код приглашения от преподавателя.');
+        return;
+      }
+    }
+
+    setError(null);
+    setSubmitting(true);
+    try {
+      const response =
+        mode === 'login'
+          ? await loginUser(cleanEmail, password)
+          : await registerUser({
+              email: cleanEmail,
+              password,
+              fullName: fullName.trim(),
+              inviteCode: inviteCode.trim() || undefined,
+            });
+      onAuthChange?.(response.user);
+      const next = safeNextTarget();
+      navigate(next ?? defaultHomeForRole(response.user.role));
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось выполнить вход. Попробуйте ещё раз.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await logoutUser();
+      setCurrentUser(null);
+      onAuthChange?.(null);
+    } catch {
+      setError('Не получилось выйти из аккаунта. Попробуйте ещё раз.');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const handleNavClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    navigate(to);
+  };
+
+  const applyDevAccount = (devEmail: string) => {
+    setMode('login');
+    setEmail(devEmail);
+    setPassword('demo1234');
+    setError(null);
+  };
+
+  return (
+    <div className="auth-page">
+      <div className="auth-shell page-enter">
+        <div className="auth-top">
+          <a href="/" className="wordmark" onClick={handleNavClick('/')}>
+            <span className="wordmark__mark" aria-hidden="true" />
+            <span>Математика</span>
+          </a>
+          <a href="/" className="btn btn--quiet auth-back" onClick={handleNavClick('/')}>
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>К материалам</span>
+          </a>
+        </div>
+
+        <main className="sheet auth-card">
+          {checking ? (
+            <p className="meta" role="status" aria-live="polite">
+              Проверяем сессию…
+            </p>
+          ) : currentUser ? (
+            <div className="auth-signed">
+              <h1 className="auth-title">Вы уже вошли</h1>
+              <p className="auth-subtitle">
+                {currentUser.fullName} · {ROLE_LABELS[currentUser.role]} ({currentUser.email})
+              </p>
+              <div className="auth-signed__actions">
+                <a
+                  href={defaultHomeForRole(currentUser.role)}
+                  className="btn"
+                  onClick={handleNavClick(defaultHomeForRole(currentUser.role))}
+                >
+                  {currentUser.role === 'student' ? 'Открыть мой план' : 'Кабинет преподавателя'}
+                </a>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogout()}
+                >
+                  <LogOut size={16} aria-hidden="true" />
+                  <span>{loggingOut ? 'Выходим…' : 'Выйти'}</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="auth-tabs" role="tablist" aria-label="Вход или регистрация">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'login'}
+                  className={`auth-tab${mode === 'login' ? ' auth-tab--active' : ''}`}
+                  onClick={() => handleModeSwitch('login')}
+                >
+                  Вход
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'register'}
+                  className={`auth-tab${mode === 'register' ? ' auth-tab--active' : ''}`}
+                  onClick={() => handleModeSwitch('register')}
+                >
+                  Регистрация
+                </button>
+              </div>
+
+              <header className="auth-head">
+                <h1 className="auth-title">
+                  {mode === 'login' ? 'Вход в кабинет' : 'Создание аккаунта'}
+                </h1>
+                <p className="auth-subtitle">
+                  {mode === 'login'
+                    ? 'Чтобы видеть учебный план, отправлять решения и получать комментарии преподавателя.'
+                    : !hasUsers
+                      ? 'Первый зарегистрированный аккаунт получит права администратора.'
+                      : 'Введите данные и код приглашения от преподавателя.'}
+                </p>
+              </header>
+
+              {error ? (
+                <p className="notice notice--error" role="alert" aria-live="polite">
+                  {error}
+                </p>
+              ) : null}
+
+              <form className="auth-form" onSubmit={handleSubmit} noValidate>
+                {mode === 'register' ? (
+                  <div className="field">
+                    <label className="field__label" htmlFor={`${uid}-name`}>
+                      Имя и фамилия
+                    </label>
+                    <input
+                      id={`${uid}-name`}
+                      name="fullName"
+                      type="text"
+                      autoComplete="name"
+                      className="input"
+                      placeholder="Софья Орлова…"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      required
+                    />
+                  </div>
+                ) : null}
+
+                <div className="field">
+                  <label className="field__label" htmlFor={`${uid}-email`}>
+                    Электронная почта
+                  </label>
+                  <input
+                    ref={emailRef}
+                    id={`${uid}-email`}
+                    name="email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    spellCheck={false}
+                    className="input"
+                    placeholder="name@example.ru…"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="field">
+                  <label className="field__label" htmlFor={`${uid}-password`}>
+                    Пароль
+                  </label>
+                  <div className="auth-password-wrap">
+                    <input
+                      id={`${uid}-password`}
+                      name="password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                      className="input auth-password-input"
+                      placeholder="Не меньше 6 символов…"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-password-toggle"
+                      aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                      onClick={() => setShowPassword((v) => !v)}
+                    >
+                      {showPassword ? (
+                        <EyeOff size={18} aria-hidden="true" />
+                      ) : (
+                        <Eye size={18} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {mode === 'register' && hasUsers ? (
+                  <div className="field">
+                    <label className="field__label" htmlFor={`${uid}-invite`}>
+                      Код приглашения
+                    </label>
+                    <input
+                      id={`${uid}-invite`}
+                      name="inviteCode"
+                      type="text"
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="input"
+                      placeholder="Вставьте код из ссылки…"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value)}
+                      required
+                    />
+                  </div>
+                ) : null}
+
+                <button type="submit" className="btn btn--block" disabled={submitting}>
+                  {submitting
+                    ? mode === 'login'
+                      ? 'Входим…'
+                      : 'Создаём аккаунт…'
+                    : mode === 'login'
+                      ? 'Войти'
+                      : 'Зарегистрироваться'}
+                </button>
+              </form>
+
+              {showDevHint ? (
+                <div className="auth-dev">
+                  <p className="auth-dev__title">Локальные тестовые аккаунты (пароль demo1234)</p>
+                  <div className="auth-dev__list">
+                    {DEV_ACCOUNTS.map((acc) => (
+                      <button
+                        key={acc.email}
+                        type="button"
+                        className="auth-dev__btn"
+                        onClick={() => applyDevAccount(acc.email)}
+                      >
+                        <span className="auth-dev__role">{acc.label}</span>
+                        <span className="meta" translate="no">
+                          {acc.email}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

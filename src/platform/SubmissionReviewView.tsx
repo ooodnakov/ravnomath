@@ -1,0 +1,625 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  FileText,
+  RotateCcw,
+  X,
+  ZoomIn,
+} from 'lucide-react';
+import { Dialog } from '@base-ui/react/dialog';
+import { ApiError } from '../api';
+import { formatAnswer, formatDateTime, plural, topicOf } from '../format';
+import { MathMarkdown } from '../math/MathMarkdown';
+import { MathText } from '../math/MathText';
+import { formatFileSize, isImageMime } from './SolutionUploader';
+import { fetchSubmissionDetail } from './studentApi';
+import type {
+  AttachmentAnnotation,
+  QuestionReview,
+  ReviewVerdict,
+  RevisionDraftContext,
+  SubmissionAttachment,
+  SubmissionDetail,
+  SubmissionStatus,
+} from './studentTypes';
+
+export interface SubmissionReviewViewProps {
+  submissionId: string;
+  onBack: () => void;
+  onRevise?: (context: RevisionDraftContext) => void;
+  embedded?: boolean;
+  isSecondaryPane?: boolean;
+}
+
+const SUBMISSION_STATUS_META: Record<
+  SubmissionStatus,
+  { label: string; tone: 'neutral' | 'accent' | 'warn' | 'success' }
+> = {
+  submitted: { label: 'На проверке', tone: 'neutral' },
+  in_review: { label: 'Проверяется', tone: 'accent' },
+  needs_revision: { label: 'На доработке', tone: 'warn' },
+  reviewed: { label: 'Проверено', tone: 'success' },
+};
+
+const VERDICT_META: Record<
+  ReviewVerdict,
+  { label: string; tone: 'success' | 'accent' | 'warn' | 'danger' }
+> = {
+  correct: { label: 'Верно', tone: 'success' },
+  partial: { label: 'Частично', tone: 'accent' },
+  revision: { label: 'На доработку', tone: 'warn' },
+  incorrect: { label: 'Неверно', tone: 'danger' },
+};
+
+function pointsLabel(score: number, max: number): string {
+  const formattedScore = Number.isInteger(score)
+    ? String(score)
+    : score.toFixed(1).replace('.', ',');
+  const formattedMax = Number.isInteger(max)
+    ? String(max)
+    : max.toFixed(1).replace('.', ',');
+  const word = plural(Math.round(max), ['балл', 'балла', 'баллов']);
+  return `${formattedScore} из ${formattedMax} ${word}`;
+}
+
+function annotationColor(color?: string): string {
+  if (color && /^#[0-9a-f]{3,8}$/i.test(color.trim())) return color.trim();
+  return '#1f4fd8';
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+interface AnnotatedPhotoProps {
+  attachment: SubmissionAttachment;
+  large?: boolean;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onZoom?: () => void;
+}
+
+function AnnotatedPhotoCanvas({
+  attachment,
+  large = false,
+  selectedId,
+  onSelect,
+  onZoom,
+}: AnnotatedPhotoProps) {
+  const annotations = attachment.annotations;
+
+  return (
+    <div className={`annot-stage${large ? ' annot-stage--large' : ''}`}>
+      <img
+        src={attachment.url}
+        alt={attachment.originalName}
+        className="annot-stage__img"
+        loading={large ? 'eager' : 'lazy'}
+      />
+
+      {annotations.length > 0 ? (
+        <svg
+          className="annot-stage__svg"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          {annotations.map((ann) => {
+            if (ann.kind !== 'rect') return null;
+            const x = clamp01(ann.geometry.x) * 100;
+            const y = clamp01(ann.geometry.y) * 100;
+            const w = clamp01(ann.geometry.w ?? 0) * 100;
+            const h = clamp01(ann.geometry.h ?? 0) * 100;
+            const active = selectedId === ann.id;
+            const stroke = annotationColor(ann.color);
+            return (
+              <rect
+                key={ann.id}
+                x={x}
+                y={y}
+                width={w}
+                height={h}
+                fill={stroke}
+                fillOpacity={active ? 0.18 : 0.08}
+                stroke={stroke}
+                strokeWidth={active ? 0.9 : 0.55}
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          })}
+        </svg>
+      ) : null}
+
+      {annotations.map((ann, idx) => {
+        const number = idx + 1;
+        const active = selectedId === ann.id;
+        const color = annotationColor(ann.color);
+        const xPct = clamp01(ann.geometry.x) * 100;
+        const yPct = clamp01(ann.geometry.y) * 100;
+
+        if (ann.kind === 'rect') {
+          const wPct = clamp01(ann.geometry.w ?? 0) * 100;
+          const hPct = clamp01(ann.geometry.h ?? 0) * 100;
+          return (
+            <button
+              key={ann.id}
+              type="button"
+              className={`annot-rect-hit${active ? ' annot-rect-hit--active' : ''}`}
+              style={{
+                left: `${xPct}%`,
+                top: `${yPct}%`,
+                width: `${Math.max(wPct, 4)}%`,
+                height: `${Math.max(hPct, 4)}%`,
+              }}
+              aria-pressed={active}
+              aria-label={`Выделенная область ${number}`}
+              onClick={() => onSelect(ann.id)}
+            >
+              <span
+                className="annot-pin-badge num"
+                style={{ backgroundColor: color }}
+                data-active={active || undefined}
+              >
+                {number}
+              </span>
+            </button>
+          );
+        }
+
+        return (
+          <button
+            key={ann.id}
+            type="button"
+            className="annot-pin-hit"
+            style={{ left: `${xPct}%`, top: `${yPct}%` }}
+            aria-pressed={active}
+            aria-label={`Метка ${number} на фото`}
+            onClick={() => onSelect(ann.id)}
+          >
+            <span
+              className="annot-pin-badge num"
+              style={{ backgroundColor: color }}
+              data-active={active || undefined}
+            >
+              {number}
+            </span>
+          </button>
+        );
+      })}
+
+      {onZoom ? (
+        <button
+          type="button"
+          className="annot-zoom-btn"
+          aria-label={`Увеличить «${attachment.originalName}»`}
+          title="Увеличить"
+          onClick={onZoom}
+        >
+          <ZoomIn size={16} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function AnnotatedAttachmentBlock({ attachment }: { attachment: SubmissionAttachment }) {
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => attachment.annotations[0]?.id ?? null,
+  );
+  const [zoomOpen, setZoomOpen] = useState(false);
+
+  const selectedAnnotation: AttachmentAnnotation | null = useMemo(
+    () =>
+      attachment.annotations.find((a) => a.id === selectedId) ??
+      attachment.annotations[0] ??
+      null,
+    [attachment.annotations, selectedId],
+  );
+
+  if (!isImageMime(attachment.mimeType)) {
+    return (
+      <a
+        href={attachment.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="review-pdf-row"
+      >
+        <FileText size={18} aria-hidden="true" />
+        <span className="review-pdf-row__name">{attachment.originalName}</span>
+        <span className="meta num">{formatFileSize(attachment.sizeBytes)}</span>
+      </a>
+    );
+  }
+
+  return (
+    <div className="annot-card">
+      <div className="annot-card__layout">
+        <AnnotatedPhotoCanvas
+          attachment={attachment}
+          selectedId={selectedAnnotation?.id ?? null}
+          onSelect={setSelectedId}
+          onZoom={() => setZoomOpen(true)}
+        />
+
+        {attachment.annotations.length > 0 ? (
+          <div className="annot-panel" aria-label="Замечания на фотографии">
+            <p className="annot-panel__head num">
+              Пометки на фото ({attachment.annotations.length})
+            </p>
+            <div className="annot-panel__chips" role="tablist" aria-label="Выбор пометки">
+              {attachment.annotations.map((ann, idx) => {
+                const active = selectedAnnotation?.id === ann.id;
+                const color = annotationColor(ann.color);
+                return (
+                  <button
+                    key={ann.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`annot-chip${active ? ' annot-chip--active' : ''}`}
+                    onClick={() => setSelectedId(ann.id)}
+                  >
+                    <span
+                      className="annot-chip__dot num"
+                      style={{ backgroundColor: color }}
+                      aria-hidden="true"
+                    >
+                      {idx + 1}
+                    </span>
+                    <span>{ann.kind === 'rect' ? 'Фрагмент' : 'Метка'}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedAnnotation ? (
+              <div className="annot-comment" role="tabpanel">
+                {selectedAnnotation.commentMd.trim() ? (
+                  <MathMarkdown content={selectedAnnotation.commentMd} />
+                ) : (
+                  <p className="meta">Комментарий без текста</p>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      <div className="annot-card__foot">
+        <span className="meta">{attachment.originalName}</span>
+        <span className="meta num">{formatFileSize(attachment.sizeBytes)}</span>
+      </div>
+
+      <Dialog.Root open={zoomOpen} onOpenChange={setZoomOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="pf-dialog-backdrop" />
+          <Dialog.Popup className="pf-dialog-popup pf-dialog-popup--wide">
+            <div className="pf-dialog-head">
+              <Dialog.Title className="pf-dialog-title">
+                {attachment.originalName}
+              </Dialog.Title>
+              <Dialog.Close className="wb-icon-btn" aria-label="Закрыть просмотр">
+                <X size={18} aria-hidden="true" />
+              </Dialog.Close>
+            </div>
+            <div className="annot-zoom-body">
+              <AnnotatedPhotoCanvas
+                attachment={attachment}
+                large
+                selectedId={selectedAnnotation?.id ?? null}
+                onSelect={setSelectedId}
+              />
+              {selectedAnnotation ? (
+                <div className="annot-comment annot-comment--modal">
+                  <p className="field__label num">
+                    Пометка №
+                    {attachment.annotations.findIndex((a) => a.id === selectedAnnotation.id) + 1}
+                  </p>
+                  {selectedAnnotation.commentMd.trim() ? (
+                    <MathMarkdown content={selectedAnnotation.commentMd} />
+                  ) : (
+                    <p className="meta">Комментарий без текста</p>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </div>
+  );
+}
+
+export function SubmissionReviewView({
+  submissionId,
+  onBack,
+  onRevise,
+  embedded = false,
+  isSecondaryPane = false,
+}: SubmissionReviewViewProps) {
+  const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [submission, setSubmission] = useState<SubmissionDetail | null>(null);
+  const [error, setError] = useState('');
+  const [reloadToken, setReloadToken] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatus('loading');
+    setError('');
+
+    fetchSubmissionDetail(submissionId, controller.signal)
+      .then((detail) => {
+        setSubmission(detail);
+        setStatus('ready');
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось загрузить работу. Попробуйте ещё раз.',
+        );
+        setStatus('error');
+      });
+
+    return () => controller.abort();
+  }, [submissionId, reloadToken]);
+
+  const reviewByQuestion = useMemo(() => {
+    const map = new Map<string, QuestionReview>();
+    if (!submission) return map;
+    for (const review of submission.reviews) {
+      map.set(review.questionId, review);
+    }
+    return map;
+  }, [submission]);
+
+  const attachmentsByQuestion = useMemo(() => {
+    const map = new Map<string, SubmissionAttachment[]>();
+    if (!submission) return map;
+    for (const att of submission.attachments) {
+      const list = map.get(att.questionId) ?? [];
+      list.push(att);
+      map.set(att.questionId, list);
+    }
+    return map;
+  }, [submission]);
+
+  const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
+
+  const handleReviseClick = () => {
+    if (!submission || !submission.assignmentId || !onRevise) return;
+    const revisionQuestionIds: string[] = [];
+    for (const q of submission.questions) {
+      const rev = reviewByQuestion.get(q.id);
+      if (rev && (rev.verdict === 'revision' || rev.verdict === 'incorrect')) {
+        revisionQuestionIds.push(q.id);
+      } else if (!rev && submission.results?.[q.id] === false) {
+        revisionQuestionIds.push(q.id);
+      }
+    }
+    onRevise({
+      assignmentId: submission.assignmentId,
+      submissionId: submission.id,
+      attemptNo: submission.attemptNo,
+      previousAnswers: submission.answers,
+      revisionQuestionIds,
+    });
+  };
+
+  return (
+    <div className={`page page-enter${embedded ? ' student-catalog--embedded' : ''}`}>
+      <div className="wrap">
+        {!isSecondaryPane ? (
+          <button type="button" className="btn btn--quiet student-back" onClick={onBack}>
+            <ArrowLeft size={18} aria-hidden="true" />
+            Назад
+          </button>
+        ) : null}
+
+        {status === 'loading' ? (
+          <p className="notice" role="status" aria-live="polite">
+            Загружаем результаты проверки…
+          </p>
+        ) : status === 'error' || !submission ? (
+          <div className="notice notice--error student-error" role="alert">
+            <span>{error || 'Работа не найдена.'}</span>
+            <button
+              type="button"
+              className="btn btn--quiet student-error__action"
+              onClick={() => setReloadToken((t) => t + 1)}
+            >
+              Повторить
+            </button>
+          </div>
+        ) : (
+          <div className="review-view">
+            <header className="review-head">
+              <div className="review-head__top">
+                <HeadingTag className="student-head__title">
+                  {submission.homeworkTitle}
+                </HeadingTag>
+                <span
+                  className={`status-pill status-pill--${SUBMISSION_STATUS_META[submission.status].tone}`}
+                >
+                  {SUBMISSION_STATUS_META[submission.status].label}
+                </span>
+              </div>
+
+              <div className="review-head__meta meta num">
+                <span>Попытка {submission.attemptNo}</span>
+                {submission.submittedAt ? (
+                  <span>Отправлено {formatDateTime(submission.submittedAt)}</span>
+                ) : null}
+                {submission.reviewedAt ? (
+                  <span>Проверено {formatDateTime(submission.reviewedAt)}</span>
+                ) : null}
+              </div>
+
+              {submission.maxScore !== null &&
+              (submission.manualScore !== null || submission.autoScore !== null) ? (
+                <div className="review-score-strip">
+                  <span className="review-score-value num">
+                    {pointsLabel(
+                      submission.manualScore ?? submission.autoScore ?? 0,
+                      submission.maxScore,
+                    )}
+                  </span>
+                </div>
+              ) : null}
+
+              {submission.status === 'needs_revision' &&
+              submission.assignmentId &&
+              onRevise ? (
+                <div className="review-revise-bar">
+                  <p className="review-revise-bar__text">
+                    Преподаватель вернул работу на доработку. Исправьте отмеченные задания и
+                    отправьте новую попытку.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={handleReviseClick}
+                  >
+                    <RotateCcw size={16} aria-hidden="true" />
+                    <span>Исправить и отправить заново</span>
+                  </button>
+                </div>
+              ) : null}
+            </header>
+
+            {submission.summaryComment.trim() ? (
+              <section className="sheet review-summary" aria-label="Комментарий преподавателя">
+                <p className="review-summary__label">Общий комментарий преподавателя</p>
+                <MathMarkdown content={submission.summaryComment} />
+              </section>
+            ) : null}
+
+            <div className="sheet question-sheet">
+              {submission.questions.map((question, index) => {
+                const review = reviewByQuestion.get(question.id);
+                const autoResult = submission.results?.[question.id];
+                const isSkipped = submission.skipped.includes(question.id);
+                const studentAnswer = submission.answers[question.id];
+                const qAttachments = attachmentsByQuestion.get(question.id) ?? [];
+                const commentText =
+                  review?.commentMd.trim() || submission.comments[question.id]?.trim() || '';
+
+                let verdictBadge: {
+                  label: string;
+                  tone: 'success' | 'accent' | 'warn' | 'danger' | 'neutral';
+                } | null = null;
+                if (review) {
+                  verdictBadge = VERDICT_META[review.verdict];
+                } else if (isSkipped) {
+                  verdictBadge = { label: 'Пропущено', tone: 'neutral' };
+                } else if (autoResult === true) {
+                  verdictBadge = { label: 'Верно', tone: 'success' };
+                } else if (autoResult === false) {
+                  verdictBadge = { label: 'Неверно', tone: 'danger' };
+                } else if (submission.status === 'submitted' || submission.status === 'in_review') {
+                  verdictBadge = { label: 'Ожидает проверки', tone: 'neutral' };
+                }
+
+                const maxPts = review?.maxPoints ?? question.maxPoints ?? 1;
+                const earnedPts =
+                  review !== undefined
+                    ? review.points
+                    : autoResult === true
+                      ? maxPts
+                      : autoResult === false
+                        ? 0
+                        : null;
+
+                return (
+                  <div key={question.id} className="question">
+                    <div className="question__gutter num" aria-hidden="true">
+                      {index + 1}
+                    </div>
+                    <div className="question__content">
+                      <div className="review-q__top">
+                        <div className="review-q__prompt-wrap">
+                          {question.topic ? (
+                            <span className="topic-tag">{topicOf(question)}</span>
+                          ) : null}
+                          <p className="question__prompt">
+                            <MathText text={question.prompt} />
+                          </p>
+                        </div>
+
+                        <div className="review-q__badges">
+                          {verdictBadge ? (
+                            <span className={`status-pill status-pill--${verdictBadge.tone}`}>
+                              {verdictBadge.label}
+                            </span>
+                          ) : null}
+                          {earnedPts !== null ? (
+                            <span className="meta num review-q__points">
+                              {earnedPts} / {maxPts} б.
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="review-q__answers">
+                        <div className="review-answer-box">
+                          <span className="review-answer-box__label meta">Ваш ответ</span>
+                          <div className="review-answer-box__val">
+                            {isSkipped ? (
+                              <span className="meta">Пропущено</span>
+                            ) : question.type === 'open' ? (
+                              typeof studentAnswer === 'string' && studentAnswer.trim() ? (
+                                <MathText text={studentAnswer} />
+                              ) : qAttachments.length > 0 ? (
+                                <span className="meta">Решение приложено файлом ниже</span>
+                              ) : (
+                                <span className="meta">Нет ответа</span>
+                              )
+                            ) : question.type === 'choice' && typeof studentAnswer === 'string' ? (
+                              <MathText text={studentAnswer} />
+                            ) : (
+                              <span className="num">{formatAnswer(studentAnswer)}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {submission.answersVisible && question.answer !== undefined ? (
+                          <div className="review-answer-box review-answer-box--ref">
+                            <span className="review-answer-box__label meta">Эталонный ответ</span>
+                            <div className="review-answer-box__val">
+                              {typeof question.answer === 'string' ? (
+                                <MathText text={question.answer} />
+                              ) : (
+                                <span className="num">{formatAnswer(question.answer)}</span>
+                              )}
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {commentText ? (
+                        <div className="review-comment-box">
+                          <span className="review-comment-box__label">Комментарий преподавателя</span>
+                          <MathMarkdown content={commentText} />
+                        </div>
+                      ) : null}
+
+                      {qAttachments.length > 0 ? (
+                        <div className="review-attachments">
+                          {qAttachments.map((att) => (
+                            <AnnotatedAttachmentBlock key={att.id} attachment={att} />
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

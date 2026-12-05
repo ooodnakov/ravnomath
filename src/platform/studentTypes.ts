@@ -1,0 +1,318 @@
+import type {
+  AnswerValue,
+  Answers,
+  ChoiceQuestion,
+  FractionQuestion,
+  NumberQuestion,
+  QuestionBase,
+  QuestionResult,
+  SelfCheck,
+} from '../types';
+
+export type UserRole = 'student' | 'teacher' | 'admin';
+
+export interface PlatformUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  telegramId?: string | null;
+  timezone: string;
+  active?: boolean;
+  createdAt?: string;
+}
+
+export interface AuthMeResponse {
+  user: PlatformUser | null;
+  unreadNotifications: number;
+  hasUsers: boolean;
+}
+
+export interface AuthUserResponse {
+  user: PlatformUser;
+}
+
+export interface OpenQuestion extends QuestionBase {
+  type: 'open';
+  maxPoints?: number;
+}
+
+export type PlatformQuestion =
+  | (ChoiceQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (NumberQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (FractionQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (OpenQuestion & { answer?: AnswerValue });
+
+export interface PlatformHomework {
+  id: string;
+  title: string;
+  description: string;
+  questions: PlatformQuestion[];
+  createdAt?: string;
+}
+
+export type AssignmentStatus =
+  | 'todo'
+  | 'in_progress'
+  | 'submitted'
+  | 'in_review'
+  | 'reviewed'
+  | 'needs_revision'
+  | 'revision';
+
+export type SubmissionStatus =
+  | 'submitted'
+  | 'in_review'
+  | 'reviewed'
+  | 'needs_revision';
+
+export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';
+
+export type PlanItemKind = 'lesson' | 'assignment' | 'milestone';
+
+export interface StudyPlanItem {
+  id: string;
+  planId?: string;
+  kind: PlanItemKind;
+  lessonId: string | null;
+  assignmentId: string | null;
+  title: string;
+  dueAt: string | null;
+  sortOrder: number;
+  status: string;
+  lessonTitle?: string;
+  lessonTopic?: string;
+  assignmentStatus?: string;
+  homeworkTitle?: string;
+}
+
+export interface StudyPlan {
+  id: string;
+  studentId?: string;
+  teacherId?: string | null;
+  title: string;
+  active: boolean;
+  createdAt?: string;
+  items: StudyPlanItem[];
+}
+
+export interface StudentAssignment {
+  id: string;
+  studentId?: string;
+  homeworkId: string;
+  teacherId?: string | null;
+  title: string;
+  titleOverride?: string;
+  description: string;
+  dueAt: string | null;
+  maxAttempts: number;
+  status: AssignmentStatus;
+  showAnswersAfterReview: boolean;
+  gradingMode?: string;
+  allowAttachments?: boolean;
+  attemptsUsed: number;
+  questionCount: number;
+  topics: string[];
+  lastSubmissionId: string | null;
+  lastSubmissionStatus: SubmissionStatus | null;
+  draftUpdatedAt: string | null;
+  createdAt: string;
+}
+
+export interface DraftPayload {
+  answers?: Record<string, string>;
+  selfChecks?: Record<string, SelfCheck>;
+  hintsOpened?: string[];
+  skipped?: string[];
+}
+
+export interface ServerDraft {
+  payload: DraftPayload;
+  updatedAt: string | null;
+}
+
+export interface AnnotationGeometry {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+}
+
+export interface AttachmentAnnotation {
+  id: string;
+  attachmentId?: string;
+  authorId?: string | null;
+  kind: 'pin' | 'rect';
+  geometry: AnnotationGeometry;
+  commentMd: string;
+  color?: string;
+  createdAt?: string;
+}
+
+export interface SubmissionAttachment {
+  id: string;
+  assignmentId?: string | null;
+  submissionId?: string | null;
+  questionId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  width?: number | null;
+  height?: number | null;
+  pageOrder?: number;
+  url: string;
+  createdAt?: string;
+  annotations: AttachmentAnnotation[];
+}
+
+export interface QuestionReview {
+  id?: string;
+  questionId: string;
+  reviewerId?: string | null;
+  verdict: ReviewVerdict;
+  points: number;
+  maxPoints: number;
+  commentMd: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AssignmentSubmissionSummary {
+  id: string;
+  attemptNo: number;
+  status: SubmissionStatus;
+  manualScore: number | null;
+  maxScore: number | null;
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface AssignmentDetail {
+  assignment: StudentAssignment;
+  homework: PlatformHomework;
+  draft: ServerDraft;
+  attachments: SubmissionAttachment[];
+  submissions: AssignmentSubmissionSummary[];
+}
+
+export interface AssignmentSubmitPayload {
+  answers: Answers;
+  skipped: string[];
+  selfChecks: Record<string, SelfCheck>;
+  hintsOpened: string[];
+  attachmentIds: string[];
+}
+
+export interface AssignmentSubmitResponse {
+  ok?: true;
+  submission: {
+    id: string;
+    assignmentId: string;
+    homeworkId: string;
+    attemptNo: number;
+    status: SubmissionStatus;
+    createdAt: string;
+  };
+}
+
+export interface StudentSubmissionSummary {
+  id: string;
+  homeworkId: string;
+  assignmentId: string | null;
+  title: string;
+  attemptNo: number;
+  status: SubmissionStatus;
+  autoScore: number | null;
+  manualScore: number | null;
+  maxScore: number | null;
+  summaryComment: string;
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface SubmissionDetail {
+  id: string;
+  homeworkId: string;
+  assignmentId: string | null;
+  homeworkTitle: string;
+  attemptNo: number;
+  status: SubmissionStatus;
+  answers: Answers;
+  results: Record<string, QuestionResult | undefined> | null;
+  skipped: string[];
+  selfChecks: Record<string, SelfCheck>;
+  hintsOpened: string[];
+  comments: Record<string, string>;
+  autoScore: number | null;
+  manualScore: number | null;
+  maxScore: number | null;
+  summaryComment: string;
+  submittedAt: string;
+  reviewedAt: string | null;
+  answersVisible: boolean;
+  questions: PlatformQuestion[];
+  reviews: QuestionReview[];
+  attachments: SubmissionAttachment[];
+}
+
+export interface LessonProgress {
+  userId?: string;
+  lessonId: string;
+  status: 'unread' | 'reading' | 'completed';
+  scrollPct: number;
+  bookmarks: unknown[];
+  completedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface QrTokenResponse {
+  token: string;
+  expiresAt: string;
+  uploadPath: string;
+}
+
+export interface QrSessionInfo {
+  assignmentId: string;
+  assignmentTitle: string;
+  questionId: string;
+  questionPrompt: string;
+  expiresAt: string;
+  attachments: SubmissionAttachment[];
+}
+
+export interface TopicMastery {
+  topic: string;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  stability: number;
+  difficulty: number;
+  masteryScore: number;
+  retrievability: number;
+  dueForReview: boolean;
+  lastPracticedAt: string | null;
+  nextReviewAt: string | null;
+}
+
+export interface NotificationItem {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  link: string | null;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationItem[];
+  unreadCount: number;
+}
+
+export interface RevisionDraftContext {
+  assignmentId: string;
+  submissionId: string;
+  attemptNo: number;
+  previousAnswers: Answers;
+  revisionQuestionIds: string[];
+}
