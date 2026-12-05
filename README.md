@@ -123,7 +123,7 @@ bun scripts/tutor.mjs publish homework.json
 
 ## ChatGPT-плагин
 
-Плагин устроен как удалённый MCP-сервер; адрес — `https://<ваш-домен>/api/mcp?key=<TUTOR_SECRET>`.
+Плагин устроен как удалённый MCP-сервер; адрес — `https://legacy.example.com/api/mcp?key=<TUTOR_SECRET>`.
 
 Готовый пакет лежит в `plugins/anymath`:
 

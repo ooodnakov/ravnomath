@@ -8,7 +8,7 @@ A homework site for one student (Student). The teacher publishes assignments, th
 
 One codebase, two runtimes:
 
-- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container. Vercel and Neon were removed on purpose; do not reintroduce either.
+- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container. Public URL `https://legacy.example.com` via Nginx Proxy Manager. Vercel and Neon were removed on purpose; do not reintroduce either.
 - **Local** — `bun run dev` runs Vite with `dev/dev-api.mjs`, which mounts the real `server/handler.js` on PGlite stored in `.dev/pgdata`. Production data is never touched.
 
 Frontend: React 19 + TypeScript (strict) + Base UI 1.9 + Vite 8, KaTeX for math, Literata and Golos Text (self-hosted via `@fontsource-variable`). Backend: plain Node.js 22 HTTP server, `pg`, and the MCP TypeScript SDK.
