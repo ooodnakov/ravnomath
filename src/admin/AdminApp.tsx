@@ -10,13 +10,15 @@ import {
   adminInit,
   deleteAllSubmissions,
   fetchAdminHomeworks,
+  fetchAdminNotes,
   fetchAdminResults,
 } from '../api';
 import { formatDate, questionCountLabel } from '../format';
-import type { AdminHomeworkRow, AdminSubmission } from '../types';
+import type { AdminHomeworkRow, AdminSubmission, Note } from '../types';
 import { ResultsView } from './ResultsView';
 import { ProgressView } from './ProgressView';
 import { HomeworkEditor } from './HomeworkEditor';
+import { NotesManager } from './NotesManager';
 import './admin.css';
 
 const STORAGE_KEY = 'admin-key';
@@ -26,6 +28,7 @@ const GENERIC_ERROR = 'Не получилось выполнить запрос
 interface LoadData {
   submissions: AdminSubmission[];
   homeworks: AdminHomeworkRow[];
+  notes: Note[];
 }
 
 type LoadResult = { ok: true } | { ok: false; message: string };
@@ -35,13 +38,15 @@ function messageOf(error: unknown): string {
 }
 
 async function loadAdminData(key: string): Promise<LoadData> {
-  const [resultsResponse, homeworksResponse] = await Promise.all([
+  const [resultsResponse, homeworksResponse, notesResponse] = await Promise.all([
     fetchAdminResults(key),
     fetchAdminHomeworks(key),
+    fetchAdminNotes(key),
   ]);
   return {
     submissions: resultsResponse.submissions,
     homeworks: homeworksResponse.homeworks,
+    notes: notesResponse.notes,
   };
 }
 
@@ -54,6 +59,7 @@ export function AdminApp() {
 
   const [results, setResults] = useState<AdminSubmission[] | null>(null);
   const [homeworks, setHomeworks] = useState<AdminHomeworkRow[] | null>(null);
+  const [notes, setNotes] = useState<Note[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -73,6 +79,7 @@ export function AdminApp() {
         if (cancelled) return;
         setResults(data.submissions);
         setHomeworks(data.homeworks);
+        setNotes(data.notes);
         setSecret(stored);
       } catch (error) {
         if (cancelled) return;
@@ -99,6 +106,7 @@ export function AdminApp() {
     setSecret(null);
     setResults(null);
     setHomeworks(null);
+    setNotes(null);
     setLoadError(null);
     setLoginError(INVALID_KEY_MESSAGE);
   }, []);
@@ -111,6 +119,7 @@ export function AdminApp() {
         const data = await loadAdminData(key);
         setResults(data.submissions);
         setHomeworks(data.homeworks);
+        setNotes(data.notes);
         return { ok: true };
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
@@ -144,6 +153,7 @@ export function AdminApp() {
       sessionStorage.setItem(STORAGE_KEY, key);
       setResults(data.submissions);
       setHomeworks(data.homeworks);
+      setNotes(data.notes);
       setLoadError(null);
       setKeyValue('');
       setSecret(key);
@@ -164,6 +174,7 @@ export function AdminApp() {
     setSecret(null);
     setResults(null);
     setHomeworks(null);
+    setNotes(null);
     setLoadError(null);
     setLoginError(null);
     setKeyValue('');
@@ -181,12 +192,23 @@ export function AdminApp() {
           secret={secret}
           results={results}
           homeworks={homeworks}
+          notes={notes}
           loading={loading}
           loadError={loadError}
           onRefresh={handleRefresh}
           onLogout={handleLogout}
           onSubmissionDeleted={(id) =>
             setResults((current) => (current ? current.filter((item) => item.id !== id) : current))
+          }
+          onNoteSaved={(saved) =>
+            setNotes((current) => {
+              const list = current ?? [];
+              const rest = list.filter((item) => item.id !== saved.id);
+              return [saved, ...rest];
+            })
+          }
+          onNoteDeleted={(id) =>
+            setNotes((current) => (current ? current.filter((item) => item.id !== id) : current))
           }
           onReload={() => {
             void loadData(secret);
@@ -213,7 +235,7 @@ export function AdminApp() {
           ) : (
             <form className="admin-login__form" onSubmit={handleLogin}>
               <Field.Root className="field">
-                <Field.Label>Ключ администратора</Field.Label>
+                <Field.Label className="field__label">Ключ администратора</Field.Label>
                 <Field.Control
                   type="password"
                   autoComplete="current-password"
@@ -245,28 +267,35 @@ interface AdminWorkspaceProps {
   secret: string;
   results: AdminSubmission[] | null;
   homeworks: AdminHomeworkRow[] | null;
+  notes: Note[] | null;
   loading: boolean;
   loadError: string | null;
   onRefresh: () => Promise<LoadResult>;
   onReload: () => void;
   onLogout: () => void;
   onSubmissionDeleted: (id: string) => void;
+  onNoteSaved: (note: Note) => void;
+  onNoteDeleted: (id: string) => void;
 }
 
 function AdminWorkspace({
   secret,
   results,
   homeworks,
+  notes,
   loading,
   loadError,
   onRefresh,
   onReload,
   onLogout,
   onSubmissionDeleted,
+  onNoteSaved,
+  onNoteDeleted,
 }: AdminWorkspaceProps) {
   const toast = Toast.useToastManager();
 
   const resultsCount = results?.length ?? 0;
+  const notesCount = notes?.length ?? 0;
   const [clearing, setClearing] = useState(false);
 
   const handleClearAll = async () => {
@@ -298,13 +327,16 @@ function AdminWorkspace({
   };
 
   const topics = Array.from(
-    new Set(
-      (homeworks ?? []).flatMap((homework) =>
+    new Set([
+      ...(homeworks ?? []).flatMap((homework) =>
         (homework.data.questions ?? [])
           .map((question) => question.topic?.trim())
           .filter((topic): topic is string => Boolean(topic)),
       ),
-    ),
+      ...(notes ?? [])
+        .map((note) => note.topic.trim())
+        .filter((topic): topic is string => Boolean(topic)),
+    ]),
   ).sort((a, b) => a.localeCompare(b, 'ru'));
 
   const handleRefresh = async () => {
@@ -352,7 +384,7 @@ function AdminWorkspace({
       />
 
       <main className="wrap wrap--wide page page-enter">
-        <h1 className="admin-title">Домашние задания</h1>
+        <h1 className="admin-title">Кабинет преподавателя</h1>
 
         <Tabs.Root defaultValue="results" className="admin-tabs">
           <div className="admin-tabbar">
@@ -368,6 +400,9 @@ function AdminWorkspace({
               </Tabs.Tab>
               <Tabs.Tab className="admin-tab" value="homeworks">
                 Задания
+              </Tabs.Tab>
+              <Tabs.Tab className="admin-tab" value="notes">
+                Конспекты ({notesCount})
               </Tabs.Tab>
               <Tabs.Indicator className="admin-tabindicator" />
             </Tabs.List>
@@ -452,6 +487,24 @@ function AdminWorkspace({
             ) : (
               <p className="admin-empty">Заданий пока нет.</p>
             )}
+          </Tabs.Panel>
+
+          <Tabs.Panel className="admin-panel" value="notes">
+            {loading && notes === null ? (
+              <p className="muted admin-status" role="status">
+                Загружаем конспекты…
+              </p>
+            ) : loadError && notes === null ? (
+              <LoadError message={loadError} onRetry={onReload} />
+            ) : notes ? (
+              <NotesManager
+                secret={secret}
+                notes={notes}
+                topics={topics}
+                onNoteSaved={onNoteSaved}
+                onNoteDeleted={onNoteDeleted}
+              />
+            ) : null}
           </Tabs.Panel>
         </Tabs.Root>
       </main>

@@ -36,6 +36,14 @@ export function questionCountLabel(count: number): string {
   return `${count} ${plural(count, ['задание', 'задания', 'заданий'])}`;
 }
 
+export function noteCountLabel(count: number): string {
+  return `${count} ${plural(count, ['конспект', 'конспекта', 'конспектов'])}`;
+}
+
+export function sectionCountLabel(count: number): string {
+  return `${count} ${plural(count, ['раздел', 'раздела', 'разделов'])}`;
+}
+
 export function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';

@@ -68,6 +68,11 @@ try {
     'publish_homework',
     'delete_submission',
     'delete_all_submissions',
+    'list_notes',
+    'get_note',
+    'publish_note',
+    'update_note',
+    'delete_note',
   ];
   const missing = required.filter(name => !names.includes(name));
   if (missing.length) throw new Error(`Не найдены инструменты: ${missing.join(', ')}`);
@@ -118,6 +123,52 @@ try {
     .map(item => item.text)
     .join('\n');
   if (!missingText.includes('Ответы не найдены')) throw new Error('delete_submission вернул другой текст ошибки');
+
+  const notesList = await client.callTool({ name: 'list_notes', arguments: {} });
+  if (notesList.isError) throw new Error('list_notes вернул ошибку');
+  if (!Array.isArray(notesList.structuredContent?.notes) || !Array.isArray(notesList.structuredContent?.topics)) {
+    throw new Error('list_notes не вернул notes и topics');
+  }
+  show('list_notes', notesList);
+
+  const createdNote = await client.callTool({
+    name: 'publish_note',
+    arguments: {
+      title: `Проверка MCP ${new Date().toISOString()}`,
+      topic: 'Проверка',
+      summary: 'Тестовый конспект с формулой $a^2 + b^2 = c^2$.',
+      content: '## Теорема\n\n> **Правило.** $a^2 + b^2 = c^2$.',
+    },
+  });
+  if (createdNote.isError) throw new Error('publish_note вернул ошибку');
+  const noteId = createdNote.structuredContent?.id;
+  if (typeof noteId !== 'string' || !noteId) throw new Error('publish_note не вернул id');
+  show('publish_note', createdNote);
+
+  const fetchedNote = await client.callTool({ name: 'get_note', arguments: { id: noteId } });
+  if (fetchedNote.isError || fetchedNote.structuredContent?.note?.id !== noteId) {
+    throw new Error('get_note не вернул созданный конспект');
+  }
+
+  const updatedNote = await client.callTool({
+    name: 'update_note',
+    arguments: {
+      id: noteId,
+      title: 'Обновлённый конспект MCP',
+      topic: 'Проверка',
+      summary: 'Обновлённое описание',
+      content: '## Итог\n\n$$\n\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6}\n$$',
+    },
+  });
+  if (updatedNote.isError || updatedNote.structuredContent?.note?.title !== 'Обновлённый конспект MCP') {
+    throw new Error('update_note не обновил конспект');
+  }
+
+  const deletedNote = await client.callTool({ name: 'delete_note', arguments: { id: noteId } });
+  if (deletedNote.isError || deletedNote.structuredContent?.deleted !== 1) {
+    throw new Error('delete_note не удалил тестовый конспект');
+  }
+  show('delete_note', deletedNote);
 
   console.log('\nПроверка завершена.');
 } catch (error) {

@@ -21,6 +21,7 @@ COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY lib.js ./
 COPY homework-01.json ./
+COPY notes-01.json ./
 COPY scripts/schema.sql ./scripts/schema.sql
 EXPOSE 8095
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

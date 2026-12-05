@@ -9,6 +9,38 @@ const KATEX_OPTIONS = {
   output: 'htmlAndMathml' as const,
 };
 
+interface MathFormulaProps {
+  value: string;
+  display?: boolean;
+  displayStyle?: boolean;
+}
+
+/**
+ * Renders a single KaTeX formula with `trust: false`. All HTML injection on the
+ * site stays confined to this component.
+ */
+export function MathFormula({
+  value,
+  display = false,
+  displayStyle = false,
+}: MathFormulaProps) {
+  const html = useMemo(
+    () =>
+      katex.renderToString(displayStyle && !display ? `\\displaystyle ${value}` : value, {
+        ...KATEX_OPTIONS,
+        displayMode: display,
+      }),
+    [value, display, displayStyle],
+  );
+
+  return (
+    <span
+      className={display ? 'math-block' : 'math-inline'}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
 interface MathTextProps {
   text: string;
   className?: string;
@@ -35,15 +67,11 @@ export function MathText({ text, className }: MathTextProps) {
         part.type === 'text' ? (
           <span key={index}>{part.value}</span>
         ) : (
-          <span
+          <MathFormula
             key={index}
-            className={part.display ? 'math-block' : 'math-inline'}
-            dangerouslySetInnerHTML={{
-              __html: katex.renderToString(onlyMath ? `\\displaystyle ${part.value}` : part.value, {
-                ...KATEX_OPTIONS,
-                displayMode: part.display,
-              }),
-            }}
+            value={part.value}
+            display={part.display}
+            displayStyle={onlyMath}
           />
         ),
       )}

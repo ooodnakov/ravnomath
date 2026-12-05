@@ -2,10 +2,10 @@ import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { validateHomework } from '../lib.js';
+import { validateHomework, validateNote, normalizeNote } from '../lib.js';
 
 const NO_TOPIC = 'Без темы';
-const MAX_BODY = 120000;
+const MAX_BODY = 200000;
 
 function iso(value) {
   const date = value instanceof Date ? value : new Date(value);
@@ -98,6 +98,33 @@ function submissionRow(row) {
   };
 }
 
+function noteItem(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    topic: typeof row.topic === 'string' ? row.topic : '',
+    summary: typeof row.summary === 'string' ? row.summary : '',
+    content: row.content,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+  };
+}
+
+function noteSummaryItem(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    topic: typeof row.topic === 'string' ? row.topic : '',
+    summary: typeof row.summary === 'string' ? row.summary : '',
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+  };
+}
+
+async function ensureNotesTable(sql) {
+  await sql`CREATE TABLE IF NOT EXISTS notes (id text PRIMARY KEY, title text NOT NULL, topic text NOT NULL DEFAULT '', summary text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`;
+}
+
 const annotationsRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const annotationsWrite = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const annotationsDelete = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
@@ -105,7 +132,10 @@ const annotationsDelete = { readOnlyHint: false, destructiveHint: true, openWorl
 export function createMcpServer({ sql, key }) {
   const server = new McpServer(
     { name: 'anymath', version: '1.0.0' },
-    { instructions: 'Работы по математике и ответы учеников. Начните со списка работ, затем откройте нужную работу или посмотрите ответы.' },
+    {
+      instructions:
+        'Домашние работы, ответы учеников и конспекты учебника по математике. Начните со списка работ или конспектов, чтобы увидеть существующие темы и материалы.',
+    },
   );
 
   server.registerTool(
@@ -297,6 +327,209 @@ export function createMcpServer({ sql, key }) {
       return {
         content: [{ type: 'text', text: `Удалено ответов: ${rows.length}` }],
         structuredContent: { deleted: rows.length },
+      };
+    },
+  );
+
+  const noteOutputShape = z.object({
+    id: z.string(),
+    title: z.string(),
+    topic: z.string(),
+    summary: z.string(),
+    content: z.string(),
+    created_at: z.string(),
+    updated_at: z.string(),
+  });
+
+  server.registerTool(
+    'list_notes',
+    {
+      title: 'Список конспектов и тем',
+      description:
+        'Показывает до 100 конспектов учебника и список существующих тем с количеством конспектов в каждой. Используйте перед добавлением нового конспекта, чтобы подобрать существующую тему или не создавать дубликат.',
+      inputSchema: {
+        topic: z.string().optional().describe('Необязательный фильтр по точному названию темы'),
+      },
+      outputSchema: {
+        notes: z.array(
+          z.object({
+            id: z.string(),
+            title: z.string(),
+            topic: z.string(),
+            summary: z.string(),
+            created_at: z.string(),
+            updated_at: z.string(),
+          }),
+        ),
+        topics: z.array(
+          z.object({
+            topic: z.string(),
+            count: z.number().int(),
+          }),
+        ),
+      },
+      annotations: annotationsRead,
+    },
+    async ({ topic }) => {
+      await ensureNotesTable(sql);
+      const allRows = await sql`SELECT id,title,topic,summary,created_at,updated_at FROM notes ORDER BY updated_at DESC, created_at DESC LIMIT 100`;
+      const counts = new Map();
+      for (const row of allRows) {
+        const label = typeof row.topic === 'string' && row.topic.trim() ? row.topic.trim() : NO_TOPIC;
+        counts.set(label, (counts.get(label) || 0) + 1);
+      }
+      const topics = [...counts.entries()]
+        .map(([label, count]) => ({ topic: label, count }))
+        .sort((a, b) => {
+          if (a.topic === NO_TOPIC) return 1;
+          if (b.topic === NO_TOPIC) return -1;
+          return a.topic.localeCompare(b.topic, 'ru');
+        });
+      const filterTopic = typeof topic === 'string' ? topic.trim() : '';
+      const filteredRows = filterTopic
+        ? allRows.filter(row => {
+            const label = typeof row.topic === 'string' && row.topic.trim() ? row.topic.trim() : NO_TOPIC;
+            return label.toLowerCase() === filterTopic.toLowerCase();
+          })
+        : allRows;
+      const notes = filteredRows.map(noteSummaryItem);
+      const lines = notes.map(
+        item => `- ${item.title} [${item.topic || NO_TOPIC}] (${item.id}), обновлён ${item.updated_at}`,
+      );
+      const topicsLine = topics.length
+        ? `Темы: ${topics.map(t => `${t.topic} (${t.count})`).join(', ')}`
+        : 'Тем пока нет.';
+      return {
+        content: [
+          {
+            type: 'text',
+            text: notes.length
+              ? `Конспектов: ${notes.length}\n${topicsLine}\n${lines.join('\n')}`
+              : `Конспектов не найдено.\n${topicsLine}`,
+          },
+        ],
+        structuredContent: { notes, topics },
+      };
+    },
+  );
+
+  server.registerTool(
+    'get_note',
+    {
+      title: 'Открыть конспект',
+      description:
+        'Возвращает полный текст конспекта в Markdown с формулами KaTeX по его id. Используйте, чтобы прочитать или отредактировать существующий конспект.',
+      inputSchema: { id: z.string().min(1).describe('id конспекта из list_notes') },
+      outputSchema: { note: noteOutputShape },
+      annotations: annotationsRead,
+    },
+    async ({ id }) => {
+      await ensureNotesTable(sql);
+      const rows = await sql`SELECT id,title,topic,summary,content,created_at,updated_at FROM notes WHERE id=${id}`;
+      if (!rows.length) {
+        return { content: [{ type: 'text', text: 'Конспект не найден' }], isError: true };
+      }
+      const note = noteItem(rows[0]);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(note, null, 2) }],
+        structuredContent: { note },
+      };
+    },
+  );
+
+  server.registerTool(
+    'publish_note',
+    {
+      title: 'Добавить конспект в учебник',
+      description:
+        'Проверяет и публикует новый конспект в раздел учебника. Поддерживаются Markdown (заголовки ##, списки, таблицы, блоки > **Правило.** / > **Пример.** / > **Важно.**) и формулы KaTeX ($...$ и $$...$$). Поле topic задаёт тему учебника (существующую или новую).',
+      inputSchema: {
+        title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
+        topic: z.string().max(60).optional().describe('Тема учебника (например: Дроби, Уравнения, Алгебра). Новое значение автоматически создаст новую тему в каталоге.'),
+        summary: z.string().max(300).optional().describe('Краткое описание для карточки в списке (до 300 символов, можно с $...$)'),
+        content: z.string().min(1).max(40000).describe('Текст конспекта в Markdown + KaTeX'),
+      },
+      outputSchema: { id: z.string(), note: noteOutputShape },
+      annotations: annotationsWrite,
+    },
+    async ({ title, topic, summary, content }) => {
+      await ensureNotesTable(sql);
+      const input = { title, topic: topic ?? '', summary: summary ?? '', content };
+      const error = validateNote(input);
+      if (error) {
+        return { content: [{ type: 'text', text: error }], isError: true };
+      }
+      const clean = normalizeNote(input);
+      const id = randomUUID();
+      const rows = await sql`INSERT INTO notes (id, title, topic, summary, content) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}) RETURNING id,title,topic,summary,content,created_at,updated_at`;
+      const note = noteItem(rows[0]);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Конспект «${note.title}» опубликован в теме «${note.topic || NO_TOPIC}». id: ${note.id}`,
+          },
+        ],
+        structuredContent: { id: note.id, note },
+      };
+    },
+  );
+
+  server.registerTool(
+    'update_note',
+    {
+      title: 'Обновить конспект',
+      description:
+        'Обновляет существующий конспект учебника по id: можно изменить название, тему, краткое описание или текст Markdown + KaTeX.',
+      inputSchema: {
+        id: z.string().min(1).describe('id конспекта из list_notes'),
+        title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
+        topic: z.string().max(60).optional().describe('Тема учебника (до 60 символов)'),
+        summary: z.string().max(300).optional().describe('Краткое описание (до 300 символов)'),
+        content: z.string().min(1).max(40000).describe('Обновлённый текст конспекта в Markdown + KaTeX'),
+      },
+      outputSchema: { note: noteOutputShape },
+      annotations: annotationsWrite,
+    },
+    async ({ id, title, topic, summary, content }) => {
+      await ensureNotesTable(sql);
+      const input = { title, topic: topic ?? '', summary: summary ?? '', content };
+      const error = validateNote(input);
+      if (error) {
+        return { content: [{ type: 'text', text: error }], isError: true };
+      }
+      const clean = normalizeNote(input);
+      const rows = await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,created_at,updated_at`;
+      if (!rows.length) {
+        return { content: [{ type: 'text', text: 'Конспект не найден' }], isError: true };
+      }
+      const note = noteItem(rows[0]);
+      return {
+        content: [{ type: 'text', text: `Конспект «${note.title}» обновлён.` }],
+        structuredContent: { note },
+      };
+    },
+  );
+
+  server.registerTool(
+    'delete_note',
+    {
+      title: 'Удалить конспект',
+      description:
+        'Удаляет один конспект учебника по id. Используйте только после явного подтверждения пользователя.',
+      inputSchema: { id: z.string().min(1).describe('id конспекта из list_notes') },
+      outputSchema: { deleted: z.number().int() },
+      annotations: annotationsDelete,
+    },
+    async ({ id }) => {
+      await ensureNotesTable(sql);
+      const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id`;
+      if (!rows.length) {
+        return { content: [{ type: 'text', text: 'Конспект не найден' }], isError: true };
+      }
+      return {
+        content: [{ type: 'text', text: 'Удалено конспектов: 1' }],
+        structuredContent: { deleted: 1 },
       };
     },
   );

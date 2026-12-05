@@ -104,3 +104,28 @@ export interface InitResponse {
 export interface CommentResponse {
   ok: true;
 }
+
+export interface Note {
+  id: string;
+  title: string;
+  topic: string;
+  summary: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NoteInput {
+  title: string;
+  topic: string;
+  summary: string;
+  content: string;
+}
+
+export interface NotesListResponse {
+  notes: Note[];
+}
+
+export interface NoteResponse {
+  note: Note;
+}

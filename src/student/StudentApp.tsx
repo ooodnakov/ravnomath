@@ -228,7 +228,7 @@ function HomeworkList({ onOpen }: { onOpen: (homework: Homework) => void }) {
 
   return (
     <div className="student-app">
-      <AppHeader />
+      <AppHeader activeSection="homeworks" />
       <main className="page page-enter">
         <div className="wrap">
           <header className="student-intro">
@@ -468,7 +468,7 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
   if (submitted) {
     return (
       <div className="student-app">
-        <AppHeader />
+        <AppHeader activeSection="homeworks" onBrandClick={onBack} />
         <main className="page page-enter">
           <div className="wrap">
             <div className="sheet student-success" role="status">
@@ -488,7 +488,7 @@ function ExerciseScreen({ homework, onBack }: ExerciseScreenProps) {
 
   return (
     <div className="student-app">
-      <AppHeader />
+      <AppHeader activeSection="homeworks" onBrandClick={onBack} />
       <main className="page student-exercise">
         <form className="student-form" onSubmit={handleSubmit} noValidate>
           <div className="wrap student-exercise__body page-enter">
