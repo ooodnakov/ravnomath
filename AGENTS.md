@@ -1,0 +1,168 @@
+# AGENTS.md
+
+Everything an agent needs to work on AnyMath without re-deriving it.
+
+## What this is
+
+A homework site for one student (Student). The teacher publishes assignments, the student solves them in the browser, answers are graded on the server, and the teacher reviews results per topic with comments, self-assessment, and progress history.
+
+One codebase, two runtimes:
+
+- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container. Vercel and Neon were removed on purpose; do not reintroduce either.
+- **Local** — `bun run dev` runs Vite with `dev/dev-api.mjs`, which mounts the real `server/handler.js` on PGlite stored in `.dev/pgdata`. Production data is never touched.
+
+Frontend: React 19 + TypeScript (strict) + Base UI 1.9 + Vite 8, KaTeX for math, Literata and Golos Text (self-hosted via `@fontsource-variable`). Backend: plain Node.js 22 HTTP server, `pg`, and the MCP TypeScript SDK.
+
+## Commands
+
+```sh
+bun install
+bun run dev        # http://localhost:5173 — Vite + PGlite API on the same port
+bun run test       # node --test over lib.js and the math tokenizer
+bun run typecheck  # tsc --noEmit
+bun run build      # typecheck + vite build into dist/
+bun scripts/mcp-smoke.mjs   # with BASE=... against a running server
+```
+
+No linter or formatter is configured. Do not add one as a side effect of an unrelated change. Bun is the package manager; `bun.lock` is the lockfile.
+
+## Features and invariants
+
+- **Question types**: `choice` (single option), `number` (finite number, compared with `1e-8` tolerance), `fraction` (user enters numerator and denominator; the correct answer is stored as `"a/b"` and compared by cross-multiplication, so `2/4` equals `1/2`).
+- **Topics**: optional `topic` on each question. Everything without a topic groups under `Без темы`. Topic breakdowns power the admin views.
+- **Self-check**: per question `alone` | `hint` | `stuck`. Opening a hint automatically marks `hint` unless the student already chose something. Stored in `self_checks`; opened hints in `hints_opened`.
+- **Skipping**: a question can be skipped; it is graded as `null`, excluded from the score, and requires no answer. At least one answered question is required to submit.
+- **Drafts**: `localStorage` key `hw-<id>`, shape `{ answers, selfChecks, hintsOpened, skipped }`; legacy flat drafts are still read. Cleared after a successful submit.
+- **Grading is server-side only.** The public `/api/homework` payload is sanitized: no answers, no comments.
+- **Comments**: teacher-only notes per question, stored in `submissions.comments` as a JSON object keyed by question id; an empty string deletes the entry.
+- **Deletion**: one submission at a time from the admin, with an explicit confirm dialog; bulk deletion only through MCP with `confirm: "DELETE"`.
+- **Math**: `$...$` inline, `$$...$$` display, authored text only. Rendering goes through `MathText` (`src/math/MathText.tsx`) with `katex.renderToString(..., { trust: false, throwOnError: false })`; nothing else is injected as HTML. A single math expression that fills the whole string is rendered with `\displaystyle` so fractions are not shrunk.
+- **Design**: cool paper background, graphite text, one cobalt accent, Literata headings + Golos Text UI, notebook gutter with question numbers. Russian copy, no emoji, no exclamation marks, no ALL CAPS labels, no gradients or glows.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `src/main.tsx`, `src/App.tsx` | Entry; switches `/admin*` to the admin app |
+| `src/student/StudentApp.tsx` | Homework list, exercise sheet, drafts, validation, submit |
+| `src/admin/AdminApp.tsx` | Login, shell, tabs, data loading, toasts |
+| `src/admin/ResultsView.tsx` | Submissions, topic breakdown, per-question review, comments, delete |
+| `src/admin/ProgressView.tsx` | Per-topic history and rate-based trend in percentage points |
+| `src/admin/HomeworkEditor.tsx` | Visual constructor plus JSON mode with LaTeX previews |
+| `src/math/parse.js` | `$…$` tokenizer (plain JS so `node --test` can load it) |
+| `src/math/MathText.tsx` | KaTeX renderer |
+| `src/api.ts` | Typed fetch client, `ApiError` |
+| `src/types.ts` | Shared data contracts |
+| `src/format.ts` | Russian plurals, dates, answer formatting, self-check labels |
+| `src/styles.css` | Design tokens and shared primitives |
+| `server/handler.js` | API routes, secrets, schema bootstrap, seed migration |
+| `server/mcp.js` | MCP tools and auth |
+| `server/app.js` | Production HTTP server: API, MCP, static SPA |
+| `server/db.js` | `pg` pool and sql template adapter |
+| `dev/dev-api.mjs` | Vite plugin: PGlite and the same handler |
+| `lib.js` | Validation and grading, shared by both runtimes and tests |
+| `test.js` | Tests for grading, validation, math parsing |
+| `homework-01.json` | Seed homework, published only when the row is missing |
+| `scripts/schema.sql` | Reference schema |
+| `scripts/tutor.mjs` | CLI for the assistant: results, homework, publish, delete |
+| `scripts/mcp-smoke.mjs` | End-to-end MCP check |
+| `plugins/anymath/` | ChatGPT plugin package (manifest, MCP config, skill) |
+| `Dockerfile`, `docker-compose.yml` | Production image and service |
+| `deploy/setup.sh`, `deploy/update.sh` | Provisioning and one-command deploy |
+
+## API
+
+Public:
+
+- `GET /api/homework` — up to 50 homework items, sanitized.
+- `POST /api/submit` — `{ homeworkId, answers, skipped?, selfChecks?, hintsOpened? }`; returns `{ ok: true }`, never correctness.
+
+Admin (`Authorization: Bearer <ADMIN_SECRET>`, prefix `/api/admin`):
+
+- `POST /api/admin/init` — idempotent schema bootstrap.
+- `GET /api/admin/results` — up to 200 submissions with homework data.
+- `GET /api/admin/homework` — up to 100 homework rows including answers.
+- `POST /api/admin/homework` — validate and publish.
+- `POST /api/admin/comment` — `{ submissionId, questionId, comment }`.
+- `POST|DELETE /api/admin/delete` — `{ id }` or `?id=`.
+- `POST /api/admin/delete-all` — `{ confirm: "DELETE" }`; wipe all submissions.
+
+Tutor (`Authorization: Bearer <TUTOR_SECRET>`, prefix `/api/tutor`): `GET /results`, `GET /homework`, `POST /homework`. MCP lives at `/api/mcp` and accepts the same key as `?key=` or a bearer header.
+
+MCP tools: `list_homeworks`, `get_homework`, `list_submissions` (with derived topic stats), `publish_homework`, `delete_submission`, `delete_all_submissions`.
+
+Auth uses sha256 + `timingSafeEqual` on both sides; secrets shorter than 32 characters are rejected. Admin and tutor keys are separate.
+
+## Data model
+
+```sql
+homework(id text pk, title text, data jsonb, created_at timestamptz)
+submissions(id text pk, homework_id text fk, answers jsonb, results jsonb,
+            skipped jsonb, self_checks jsonb, hints_opened jsonb, comments jsonb,
+            created_at timestamptz)
+```
+
+`results[id]` is `true`, `false`, or `null` (skipped). `answers` holds the graded values: strings for choice, numbers for number, `{numerator, denominator}` for fraction.
+
+Schema changes must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) because they run on the first request of every environment. Add them to `server/handler.js` (`ensureSchema`) and mirror in `scripts/schema.sql`. Old submissions may lack optional fields; every reader must tolerate that.
+
+`seedTopicBackfill` is a one-time content migration: it copies topics, LaTeX prompts, and LaTeX options from `homework-01.json` into the already-published `initial-homework-01` row without touching ids, types, or answers. Keep that property if you edit the seed.
+
+## Environment
+
+Production (`~/Projects/anymath/.env`, never committed):
+
+- `ANYMATH_DB_PASSWORD` — password for the `anymath` role.
+- `ADMIN_SECRET` — admin UI key.
+- `TUTOR_SECRET` — assistant, CLI, and MCP key.
+- Optional: `PORT` (8095), `PG_POOL_MAX` (10), `STATIC_DIR` (`dist`).
+
+`DATABASE_URL` is built by `docker-compose.yml` as `postgresql://anymath:<password>@postgres:5432/anymath`.
+
+Local (`.env.local`): `ADMIN_SECRET` and `TUTOR_SECRET` are read by the Vite plugin; a development fallback admin key is `local-dev-admin-secret-0123456789abcdef`. `DATABASE_URL` is ignored locally because PGlite is used.
+
+## Verification
+
+After the last edit, once:
+
+```sh
+bun run typecheck && bun run test && bun run build
+```
+
+For UI changes, open the page in a browser at 1440×900 and 390×844 and check the real surface: no horizontal scroll, focus visible, tap targets ≥ 44px. For server changes, exercise the route with `curl` against `bun run dev`. For MCP, run the smoke script against a running dev server.
+
+## Deploying
+
+After pushing to `main`, on `production-host`:
+
+```sh
+cd ~/Projects/anymath && ./deploy/update.sh
+```
+
+The script fetches, hard-resets to `origin/main`, rebuilds the image, and restarts the container. First-time provisioning is `./deploy/setup.sh`, which generates `.env`, creates the role and database in `postgres`, builds, and starts.
+
+- Container `anymath`, image `anymath:local`, port `8095`, network `proxy`.
+- Nginx Proxy Manager: forward hostname `anymath`, port `8095`, http.
+
+## Keeping this file current
+
+`AGENTS.md` is part of the deliverable, not a one-time dump. Update it in the same change whenever any of these moves:
+
+- a command, script, or tool the project relies on;
+- API routes, request/response shapes, auth keys, or MCP tools;
+- the data model, schema bootstrap, or migrations;
+- environment variables, ports, container names, networks, or deploy steps;
+- a file or directory listed in the layout table;
+- a convention that a future agent would otherwise have to rediscover.
+
+If you add a feature and skip this file, the change is incomplete: a later agent will re-derive the wrong assumptions. Keep it short, factual, and free of secrets.
+
+## Gotchas
+
+- Vite sometimes serves stale modules after a rapid edit; restart `bun run dev` if a change does not appear.
+- `src/math/parse.js` is deliberately plain JS with a sibling `.d.ts`; converting it to TS breaks `node --test`.
+- KaTeX CSS is imported once in `src/main.tsx`; the fonts are ~1 MB total but split per subset.
+- The production server serves any extensionless path as `index.html` (SPA routing) and caches `/assets/*` immutably; everything else is `no-cache`.
+- `.dockerignore` excludes `node_modules`, `dist`, `.env*`, and docs so the image build context stays small.
+- Tests use Node's built-in runner; there is no test framework dependency.
+- Images are built for `linux/arm64` (ARM64); avoid x86-only native dependencies.

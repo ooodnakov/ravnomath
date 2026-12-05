@@ -123,6 +123,21 @@
   font-size: var(--text-sm);
 }
 
+.admin-clear {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.admin-clear__button {
+  color: var(--ink-3);
+}
+
+.admin-clear__button:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
 /* Published homeworks */
 
 .admin-homeworks {

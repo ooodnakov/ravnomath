@@ -3,7 +3,7 @@
 Сайт домашних работ по математике: задания с выбором ответа, числовым и дробным ответом, подсказки, самооценка, пропуск задач, серверная проверка и закрытый кабинет преподавателя с разбором по темам.
 
 Фронтенд: React 19 + TypeScript + Base UI, сборка Vite, пакетный менеджер Bun.
-Бэкенд: serverless-функции Vercel (`api/`), Neon Postgres в production.
+Бэкенд: Node.js 22 (`server/app.js`), Postgres. Production — Docker Compose на домашнем сервере `production-host`, база в общем контейнере `postgres`.
 Локально: та же серверная логика работает на встроенном Postgres (PGlite), боевая база не затрагивается.
 
 ## Возможности
@@ -45,23 +45,39 @@ bun run build     # typecheck + production-сборка в dist/
 
 ## Деплой
 
-Проект Vercel: `owner/anymath`. Push в `main` запускает production-деплой.
+Production живёт на домашнем сервере `production-host` (`~/Projects/anymath`), в Docker Compose, за Nginx Proxy Manager. Vercel и Neon не используются.
+
+Первичная настройка на сервере (идемпотентно: создаёт роль и базу `anymath` в общем контейнере `postgres`, генерирует `.env`, собирает и запускает контейнер):
 
 ```sh
-git push origin main
+cd ~/Projects/anymath
+./deploy/setup.sh
 ```
 
-Vercel выполняет `bun install`, затем `bun run build` и раздаёт `dist/`. Функции из `api/` деплоятся отдельно на Node.js 22.
+Обновление после пуша в `main`:
 
-`vercel.json` задаёт команды сборки, `outputDirectory: dist` и rewrite `/admin` → `/index.html`.
+```sh
+cd ~/Projects/anymath && ./deploy/update.sh
+```
 
-Переменные окружения:
+Скрипт делает `git reset --hard origin/main`, пересобирает образ и перезапускает контейнер.
 
-- `DATABASE_URL` — подключение к Neon;
+- Контейнер: `anymath` (образ `anymath:local`).
+- Порт внутри Docker-сети: `8095`.
+- База: `postgres:5432`, база и роль `anymath`.
+- Сеть: внешняя `proxy`, чтобы Nginx Proxy Manager видел контейнер по имени.
+
+Внешний домен в Nginx Proxy Manager: forward hostname `anymath`, forward port `8095`, схема `http`.
+
+Переменные окружения лежат в `~/Projects/anymath/.env` (не в git):
+
+- `ANYMATH_DB_PASSWORD` — пароль роли `anymath`;
 - `ADMIN_SECRET` — ключ админки, минимум 32 символа;
-- `TUTOR_SECRET` — отдельный ключ ассистента для чтения результатов и публикации, минимум 32 символа.
+- `TUTOR_SECRET` — ключ ассистента и MCP, минимум 32 символа.
 
-Схема обновляется идемпотентно при первом запросе: добавляются колонки `skipped`, `self_checks`, `hints_opened`, `comments`, а опубликованной первой работе проставляются темы.
+Схема обновляется идемпотентно при первом запросе: добавляются колонки `skipped`, `self_checks`, `hints_opened`, `comments`, а опубликованной первой работе проставляются темы и LaTeX.
+
+Необязательно: `PORT` (по умолчанию 8095), `PG_POOL_MAX` (10), `STATIC_DIR` (`dist`).
 
 ## Формат домашней работы
 
@@ -107,7 +123,7 @@ bun scripts/tutor.mjs publish homework.json
 
 ## ChatGPT-плагин
 
-Плагин устроен как удалённый MCP-сервер; адрес — `https://anymath.example.com/api/mcp?key=<TUTOR_SECRET>`.
+Плагин устроен как удалённый MCP-сервер; адрес — `https://<ваш-домен>/api/mcp?key=<TUTOR_SECRET>`.
 
 Готовый пакет лежит в `plugins/anymath`:
 
@@ -115,6 +131,8 @@ bun scripts/tutor.mjs publish homework.json
 - `mcp.json` — подключение к серверу с плейсхолдером вместо ключа;
 - `skills/anymath-homework/SKILL.md` — инструкции для модели: как смотреть результаты и публиковать домашку;
 - `README.md` — как подключить в ChatGPT.
+
+Перед подключением замените в `plugins/anymath/mcp.json` домен на тот, что настроен в Nginx Proxy Manager, и вставьте `TUTOR_SECRET` из `~/Projects/anymath/.env`.
 
 Подключение: ChatGPT → Plugins → плюс → Add custom MCP server → вставить адрес с вашим `TUTOR_SECRET` → Create as a plugin. Запись/удаление доступны на Business и Enterprise; на Pro — только чтение.
 
@@ -135,14 +153,15 @@ bun scripts/tutor.mjs publish homework.json
 | `src/math/MathText.tsx` | Рендер LaTeX через KaTeX |
 | `src/math/parse.js` | Разбор `$...$` и `$$...$$` |
 | `server/mcp.js` | MCP-сервер для ChatGPT: инструменты и авторизация |
-| `api/mcp.js` | Vercel-маршрут MCP |
+| `server/app.js` | HTTP-сервер: API, MCP, статика SPA |
+| `server/db.js` | Пул node-postgres и sql-шим |
+| `dev/dev-api.mjs` | Локальный API на PGlite (только vite dev) |
 | `scripts/mcp-smoke.mjs` | Локальная проверка MCP-сервера |
 | `plugins/anymath/` | Пакет ChatGPT-плагина |
+| `docker-compose.yml`, `Dockerfile` | Production-образ и сервис |
+| `deploy/setup.sh`, `deploy/update.sh` | Первичная настройка и обновление |
 | `src/styles.css` | Токены, типографика, общие примитивы |
 | `server/handler.js` | Маршруты API, работа с базой, авторизация |
-| `api/[...path].js` | Vercel-адаптер: Neon + `server/handler.js` |
-| `api/admin/*.js` | Маршруты админки для Vercel |
-| `dev/dev-api.mjs` | Локальный API на PGlite |
 | `scripts/tutor.mjs` | CLI ассистента для результатов и публикации |
 | `lib.js` | Проверка структуры заданий и оценивание |
 | `homework-01.json` | Первая работа: публикуется при пустой базе |

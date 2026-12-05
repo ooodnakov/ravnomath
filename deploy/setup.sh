@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# First-time server setup: creates the Postgres role and database in the shared
+# `postgres` container, writes .env, builds and starts the app.
+# Idempotent: safe to re-run.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+ENV_FILE=.env
+if [ ! -f "$ENV_FILE" ]; then
+  DB_PASSWORD="$(openssl rand -hex 24)"
+  ADMIN_SECRET="$(openssl rand -hex 32)"
+  TUTOR_SECRET="$(openssl rand -hex 32)"
+  cat > "$ENV_FILE" <<EOF
+ANYMATH_DB_PASSWORD=$DB_PASSWORD
+ADMIN_SECRET=$ADMIN_SECRET
+TUTOR_SECRET=$TUTOR_SECRET
+EOF
+  chmod 600 "$ENV_FILE"
+  echo "Создан $ENV_FILE со сгенерированными секретами."
+else
+  echo "$ENV_FILE уже существует, секреты не меняются."
+fi
+
+set -a
+# shellcheck disable=SC1091
+. "./$ENV_FILE"
+set +a
+
+echo "Проверяю роль и базу anymath в postgres…"
+docker exec -i postgres psql -U postgres -v ON_ERROR_STOP=1 \
+  -v db_password="$ANYMATH_DB_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE anymath LOGIN PASSWORD %L', :'db_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anymath')\gexec
+SELECT format('ALTER ROLE anymath PASSWORD %L', :'db_password')\gexec
+SELECT 'CREATE DATABASE anymath OWNER anymath'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'anymath')\gexec
+SQL
+
+echo "Собираю образ и запускаю контейнер…"
+docker compose build anymath
+docker compose up -d anymath
+
+echo
+docker compose ps anymath
+echo
+echo "Дальше: в Nginx Proxy Manager проксируйте домен на anymath:8095 (сеть proxy)."

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const DEFAULT_SITE = 'https://anymath.example.com';
+const DEFAULT_SITE = 'https://legacy.example.com';
 
 function loadEnv() {
   const env = { ...process.env };

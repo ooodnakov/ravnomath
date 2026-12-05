@@ -8,6 +8,7 @@ import { AppHeader } from '../components/AppHeader';
 import {
   ApiError,
   adminInit,
+  deleteAllSubmissions,
   fetchAdminHomeworks,
   fetchAdminResults,
 } from '../api';
@@ -266,6 +267,36 @@ function AdminWorkspace({
   const toast = Toast.useToastManager();
 
   const resultsCount = results?.length ?? 0;
+  const [clearing, setClearing] = useState(false);
+
+  const handleClearAll = async () => {
+    if (clearing) return;
+    if (!window.confirm('Удалить все ответы? Отменить это будет нельзя.')) return;
+    setClearing(true);
+    try {
+      await deleteAllSubmissions(secret);
+      toast.add({ title: 'Все ответы удалены', type: 'success', timeout: 4000 });
+      const refreshed = await onRefresh();
+      if (!refreshed.ok && refreshed.message !== INVALID_KEY_MESSAGE) {
+        toast.add({
+          title: 'Список не обновился',
+          description: refreshed.message,
+          type: 'error',
+          timeout: 6000,
+        });
+      }
+    } catch (error) {
+      toast.add({
+        title: 'Не получилось удалить ответы',
+        description: messageOf(error),
+        type: 'error',
+        timeout: 6000,
+      });
+    } finally {
+      setClearing(false);
+    }
+  };
+
   const topics = Array.from(
     new Set(
       (homeworks ?? []).flatMap((homework) =>
@@ -361,11 +392,25 @@ function AdminWorkspace({
             ) : loadError && results === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : results ? (
-              <ResultsView
-                submissions={results}
-                secret={secret}
-                onDeleted={onSubmissionDeleted}
-              />
+              <>
+                {results.length > 0 ? (
+                  <div className="admin-clear">
+                    <button
+                      className="btn btn--quiet admin-clear__button"
+                      type="button"
+                      onClick={() => void handleClearAll()}
+                      disabled={clearing}
+                    >
+                      {clearing ? 'Удаляем…' : 'Удалить все ответы'}
+                    </button>
+                  </div>
+                ) : null}
+                <ResultsView
+                  submissions={results}
+                  secret={secret}
+                  onDeleted={onSubmissionDeleted}
+                />
+              </>
             ) : null}
           </Tabs.Panel>
 

@@ -13,7 +13,7 @@
 1. Откройте [chatgpt.com/plugins](https://chatgpt.com/plugins).
 2. Нажмите плюс и выберите **Add custom MCP server**.
 3. Вставьте адрес сервера, заменив `YOUR_TUTOR_SECRET` на текущий `TUTOR_SECRET`:
-   `https://anymath.example.com/api/mcp?key=YOUR_TUTOR_SECRET`
+   `https://legacy.example.com/api/mcp?key=YOUR_TUTOR_SECRET`
 4. Подтвердите предупреждение о рисках и нажмите **Create as a plugin**.
 5. Проверьте подключение в новом чате: попросите показать последние результаты.
 
@@ -29,9 +29,9 @@
 ## Ротация ключа
 
 1. Сгенерируйте новый `TUTOR_SECRET` длиной не менее 32 символов.
-2. Обновите переменную `TUTOR_SECRET` в настройках проекта на Vercel и перезапустите деплой.
+2. Обновите переменную `TUTOR_SECRET` в `~/Projects/anymath/.env` и выполните `./deploy/update.sh`.
 3. В ChatGPT откройте настройки плагина и замените URL на новый:
-   `https://anymath.example.com/api/mcp?key=НОВЫЙ_КЛЮЧ`.
+   `https://legacy.example.com/api/mcp?key=НОВЫЙ_КЛЮЧ`.
 4. Убедитесь, что старый ключ больше не работает.
 
 ## Безопасность

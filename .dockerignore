@@ -1,0 +1,12 @@
+node_modules
+dist
+.dev
+.vercel
+.git
+.gitignore
+*.md
+!README.md
+!AGENTS.md
+.env*
+docker-compose.yml
+deploy

@@ -1,0 +1,36 @@
+services:
+  anymath:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: anymath:local
+    container_name: anymath
+    restart: unless-stopped
+    environment:
+      PORT: "8095"
+      HOST: "0.0.0.0"
+      STATIC_DIR: "/app/dist"
+      DATABASE_URL: "postgresql://anymath:${ANYMATH_DB_PASSWORD}@postgres:5432/anymath"
+      ADMIN_SECRET: "${ADMIN_SECRET}"
+      TUTOR_SECRET: "${TUTOR_SECRET}"
+      PG_POOL_MAX: "10"
+    ports:
+      - "127.0.0.1:8095:8095"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8095/api/homework').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - proxy
+
+networks:
+  proxy:
+    external: true

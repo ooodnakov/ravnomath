@@ -131,6 +131,14 @@ export function deleteSubmission(
   });
 }
 
+export function deleteAllSubmissions(secret: string): Promise<{ deleted: number }> {
+  return request<{ deleted: number }>('/api/admin/delete-all', {
+    method: 'POST',
+    secret,
+    body: { confirm: 'DELETE' },
+  });
+}
+
 export function saveComment(
   secret: string,
   submissionId: string,

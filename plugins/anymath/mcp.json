@@ -3,7 +3,7 @@
   "mcpServers": {
     "anymath": {
       "type": "streamable-http",
-      "url": "https://anymath.example.com/api/mcp?key=YOUR_TUTOR_SECRET"
+      "url": "https://legacy.example.com/api/mcp?key=YOUR_TUTOR_SECRET"
     }
   }
 }

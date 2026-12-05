@@ -187,6 +187,12 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
         if (!rows.length) return reply(res, 404, { error: 'Ответы не найдены' });
         return reply(res, 200, { ok: true });
       }
+      if (path === '/api/admin/delete-all' && req.method === 'POST') {
+        const body = await readBody(req);
+        if (!body || body.confirm !== 'DELETE') return reply(res, 400, { error: 'Нужно подтверждение: {"confirm":"DELETE"}' });
+        const rows = await sql`DELETE FROM submissions RETURNING id`;
+        return reply(res, 200, { deleted: rows.length });
+      }
       if (path === '/api/admin/homework' && req.method === 'GET') {
         return reply(res, 200, await homeworkPayload(100));
       }
