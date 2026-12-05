@@ -373,6 +373,9 @@ function AdminWorkspace({
         wide
         actions={
           <>
+            <a className="btn btn--quiet" href="/teacher">
+              Кабинет преподавателя
+            </a>
             <a className="btn btn--quiet" href="/">
               На сайт
             </a>
