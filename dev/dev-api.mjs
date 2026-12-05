@@ -24,7 +24,7 @@ export function devApiPlugin(env) {
               const result = await db.query(text, values);
               return result.rows;
             };
-            const handler = createHandler({ sql, adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET });
+            const handler = createHandler({ sql, adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET, tutorSecret: env.TUTOR_SECRET });
             console.log('[dev-api] PGlite → .dev/pgdata');
             return handler;
           })();

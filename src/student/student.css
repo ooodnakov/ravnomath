@@ -203,10 +203,78 @@
 }
 
 .question__prompt {
+  min-width: 0;
   font-size: var(--text-md);
   font-weight: 500;
   line-height: 1.5;
   overflow-wrap: anywhere;
+}
+
+.question__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.question__actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: -8px -8px -8px auto;
+}
+
+.question__skipped {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.question__skip {
+  min-height: 44px;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+.question__skip:hover {
+  background: rgba(21, 27, 32, 0.06);
+  color: var(--ink);
+}
+
+.question__skip:active {
+  background: rgba(21, 27, 32, 0.1);
+}
+
+.question__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.question[data-skipped] .question__prompt {
+  color: var(--ink-3);
+}
+
+.question[data-skipped] .question__body {
+  opacity: 0.5;
 }
 
 .question__field {
@@ -293,6 +361,119 @@
 .choice__text {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Fractions */
+
+.fraction-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 280px;
+}
+
+.fraction-field__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fraction-field__part {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fraction-field__part .input {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--text-md);
+  text-align: center;
+}
+
+.fraction-field__slash {
+  padding-bottom: 11px;
+  color: var(--ink-3);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+/* Self-check */
+
+.self-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+
+.self-check__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: calc(var(--radius-control) - 3px);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+.self-check__option:hover {
+  background: rgba(21, 27, 32, 0.05);
+}
+
+.self-check__option:has(.self-check__control[data-checked]) {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.self-check__option:has(.self-check__control:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.self-check__control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  transition: border-color 160ms var(--ease-out);
+}
+
+.self-check__control[data-checked] {
+  border-color: var(--accent);
+}
+
+.self-check__control:focus-visible {
+  outline: none;
+}
+
+.self-check__indicator {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.self-check__text {
+  white-space: nowrap;
 }
 
 /* Hint */
@@ -416,11 +597,44 @@
     padding-bottom: 32px;
   }
 
+  .question__skip {
+    padding: 8px 6px;
+  }
+
+  .fraction-field__row {
+    gap: 6px;
+  }
+
+  .self-check {
+    align-self: stretch;
+    gap: 2px;
+    padding: 3px;
+  }
+
+  .self-check__option {
+    flex: 1 1 auto;
+    justify-content: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 8px 4px;
+    font-size: 13px;
+  }
+
+  .self-check__text {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .student-success {
     padding: 28px 20px;
   }
 
   .submit-bar__inner {
-    gap: 12px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .submit-bar__inner .btn {
+    margin-left: auto;
   }
 }

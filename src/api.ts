@@ -1,10 +1,11 @@
 import type {
   AdminHomeworkListResponse,
   AdminResultsResponse,
-  Answers,
+  CommentResponse,
   HomeworkListResponse,
   InitResponse,
   PublishHomeworkResponse,
+  SubmitPayload,
   SubmitResponse,
 } from './types';
 
@@ -83,13 +84,10 @@ export function fetchHomeworks(signal?: AbortSignal): Promise<HomeworkListRespon
   return request<HomeworkListResponse>('/api/homework', { signal });
 }
 
-export function submitHomework(
-  homeworkId: string,
-  answers: Answers,
-): Promise<SubmitResponse> {
+export function submitHomework(payload: SubmitPayload): Promise<SubmitResponse> {
   return request<SubmitResponse>('/api/submit', {
     method: 'POST',
-    body: { homeworkId, answers },
+    body: payload,
   });
 }
 
@@ -119,5 +117,18 @@ export function publishHomework<T extends object>(
     method: 'POST',
     secret,
     body: homework,
+  });
+}
+
+export function saveComment(
+  secret: string,
+  submissionId: string,
+  questionId: string,
+  comment: string,
+): Promise<CommentResponse> {
+  return request<CommentResponse>('/api/admin/comment', {
+    method: 'POST',
+    secret,
+    body: { submissionId, questionId, comment },
   });
 }

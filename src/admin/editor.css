@@ -1,0 +1,272 @@
+/* Homework editor: constructor and JSON modes */
+
+.editor {
+  min-width: 0;
+  max-width: 760px;
+}
+
+.editor .field > label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+/* Mode switch */
+
+.editor-modes {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 2px;
+  margin-bottom: 24px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.editor-mode {
+  position: relative;
+  min-height: 44px;
+  padding: 9px 18px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+.editor-mode:hover {
+  background: rgba(21, 27, 32, 0.04);
+  color: var(--ink-2);
+}
+
+.editor-mode[data-active] {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(18, 24, 32, 0.06);
+  color: var(--ink);
+}
+
+.editor-panel {
+  min-width: 0;
+}
+
+/* Shared field layout */
+
+.editor-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.editor-textarea {
+  min-height: 78px;
+  padding: 10px 12px;
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.editor-textarea--short {
+  min-height: 62px;
+}
+
+.editor-select {
+  min-height: 44px;
+}
+
+.editor-rule {
+  height: 1px;
+  margin: 24px 0 0;
+  border: 0;
+  background: var(--line);
+}
+
+.editor-summary {
+  margin: 18px 0;
+}
+
+.editor .field__error,
+.editor-summary {
+  overflow-wrap: anywhere;
+}
+
+/* Question list */
+
+.editor-questions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editor-question {
+  min-width: 0;
+  padding: 24px 0;
+}
+
+.editor-question + .editor-question {
+  border-top: 1px solid var(--line);
+}
+
+.editor-question:last-child {
+  padding-bottom: 0;
+}
+
+.editor-question__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+}
+
+.editor-question__title {
+  font-family: var(--font-ui);
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.editor-remove {
+  flex: none;
+  margin-right: -8px;
+  padding: 8px 10px;
+  font-size: var(--text-sm);
+}
+
+/* Choice options */
+
+.editor-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.editor-options legend {
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.editor-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.editor-option .input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.editor-option__remove {
+  flex: 0 0 auto;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+
+.editor-option__add {
+  align-self: flex-start;
+  margin-top: 2px;
+  font-size: var(--text-sm);
+}
+
+/* Fraction answer */
+
+.editor-fraction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.editor-fraction .field {
+  flex: 0 1 180px;
+  max-width: 180px;
+  min-width: 0;
+}
+
+.editor-fraction__slash {
+  align-self: flex-start;
+  margin-top: 30px;
+  color: var(--ink-3);
+  font-size: var(--text-lg);
+  line-height: 1;
+}
+
+/* Actions */
+
+.editor-add {
+  margin: 16px 0;
+}
+
+.editor-publish {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+/* JSON mode */
+
+.editor-json {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.editor-json__area {
+  min-height: 300px;
+}
+
+.editor-json__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .editor-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .editor-publish .btn,
+  .editor-add .btn,
+  .editor-json__actions .btn {
+    width: 100%;
+  }
+
+  .editor-fraction__slash {
+    display: none;
+  }
+}

@@ -1,3 +1,5 @@
+import type { AnswerValue, SelfCheck } from './types';
+
 const MONTHS = [
   'января',
   'февраля',
@@ -12,6 +14,14 @@ const MONTHS = [
   'ноября',
   'декабря',
 ];
+
+export const TOPIC_FALLBACK = 'Без темы';
+
+export const SELF_CHECK_LABELS: Record<SelfCheck, string> = {
+  alone: 'Сама',
+  hint: 'С подсказкой',
+  stuck: 'Не поняла',
+};
 
 export function plural(count: number, forms: [string, string, string]): string {
   const abs = Math.abs(count) % 100;
@@ -42,7 +52,15 @@ export function formatDateTime(iso: string): string {
   return `${date.getDate()} ${MONTHS[date.getMonth()]}, ${time}`;
 }
 
-export function formatAnswer(value: string | number | undefined): string {
+export function formatAnswer(value: AnswerValue | undefined): string {
   if (value === undefined || value === null || value === '') return 'нет ответа';
+  if (typeof value === 'object') {
+    return `${value.numerator}/${value.denominator}`;
+  }
   return String(value).replace('.', ',');
+}
+
+export function topicOf(question: { topic?: string }): string {
+  const topic = question.topic?.trim();
+  return topic ? topic : TOPIC_FALLBACK;
 }
