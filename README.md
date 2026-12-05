@@ -9,11 +9,12 @@
 ## Возможности
 
 - Список работ и лист заданий с черновиком в браузере.
+- Раздел конспектов (`/notes`) с темами, поиском, оглавлением, Markdown-форматированием и формулами KaTeX.
 - Типы заданий: `choice`, `number`, `fraction`. Дробный ответ вводится числителем и знаменателем; равнозначные дроби (1/2 и 2/4) считаются верными.
-- Формулы в условиях, вариантах и подсказках: LaTeX между `$...$` или `$$...$$`, рендер через KaTeX.
+- Формулы в условиях, вариантах, подсказках и конспектах: LaTeX между `$...$` или `$$...$$`, рендер через KaTeX.
 - Самооценка по каждому заданию: «Сама», «С подсказкой», «Не поняла». Открытие подсказки фиксируется автоматически.
 - Пропуск отдельных заданий и частичная отправка остальных.
-- Кабинет преподавателя: результат по темам, разбор каждого ответа, комментарии к заданиям, история прогресса по темам.
+- Кабинет преподавателя: результат по темам, разбор каждого ответа, комментарии к заданиям, история прогресса по темам, редактор конспектов с предпросмотром.
 - Удаление отдельной попытки с подтверждением и полная очистка ответов через MCP.
 - Конструктор домашней работы без JSON и импорт JSON.
 - MCP-сервер и плагин для ChatGPT: чтение результатов, публикация, удаление ответов.
@@ -136,7 +137,7 @@ bun scripts/tutor.mjs publish homework.json
 
 Подключение: ChatGPT → Plugins → плюс → Add custom MCP server → вставить адрес с вашим `TUTOR_SECRET` → Create as a plugin. Запись/удаление доступны на Business и Enterprise; на Pro — только чтение.
 
-Инструменты MCP: `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework`, `delete_submission`, `delete_all_submissions` (требует `confirm: "DELETE"`). Локальная проверка: `BASE=http://localhost:5173/api/mcp bun scripts/mcp-smoke.mjs`.
+Инструменты MCP: `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework`, `delete_submission`, `delete_all_submissions` (требует `confirm: "DELETE"`), `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`. Локальная проверка: `BASE=http://localhost:5173/api/mcp bun scripts/mcp-smoke.mjs`.
 
 Удаление в админке: у каждой попытки кнопка с корзиной и диалогом подтверждения. Тестовые ответы можно убрать по одному через `/api/admin/delete` или `bun scripts/tutor.mjs delete <id>` с `ADMIN_SECRET`.
 
@@ -146,12 +147,15 @@ bun scripts/tutor.mjs publish homework.json
 |---|---|
 | `index.html`, `src/` | React-приложение |
 | `src/student/` | Список работ, лист заданий, типы ответов, самооценка, пропуск, черновики |
+| `src/notes/` | Каталог конспектов по темам, поиск, чтение с оглавлением |
 | `src/admin/AdminApp.tsx` | Вход, оболочка, вкладки, загрузка данных |
 | `src/admin/ResultsView.tsx` | Результаты, темы, комментарии |
 | `src/admin/ProgressView.tsx` | История прогресса по темам |
 | `src/admin/HomeworkEditor.tsx` | Конструктор заданий и JSON-импорт |
+| `src/admin/NotesManager.tsx` | Управление конспектами и Markdown+KaTeX редактор |
 | `src/math/MathText.tsx` | Рендер LaTeX через KaTeX |
-| `src/math/parse.js` | Разбор `$...$` и `$$...$$` |
+| `src/math/MathMarkdown.tsx` | Рендер Markdown + KaTeX для конспектов |
+| `src/math/parse.js`, `src/math/markdown.js` | Разбор `$...$`/`$$...$$` и Markdown AST |
 | `server/mcp.js` | MCP-сервер для ChatGPT: инструменты и авторизация |
 | `server/app.js` | HTTP-сервер: API, MCP, статика SPA |
 | `server/db.js` | Пул node-postgres и sql-шим |
@@ -165,6 +169,7 @@ bun scripts/tutor.mjs publish homework.json
 | `scripts/tutor.mjs` | CLI ассистента для результатов и публикации |
 | `lib.js` | Проверка структуры заданий и оценивание |
 | `homework-01.json` | Первая работа: публикуется при пустой базе |
+| `notes-01.json` | Стартовые конспекты: добавляются один раз при пустой таблице `notes` |
 | `scripts/schema.sql` | SQL-схема |
 | `test.js` | Тесты проверки заданий и ответов |
 

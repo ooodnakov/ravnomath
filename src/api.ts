@@ -4,6 +4,9 @@ import type {
   CommentResponse,
   HomeworkListResponse,
   InitResponse,
+  NoteInput,
+  NoteResponse,
+  NotesListResponse,
   PublishHomeworkResponse,
   SubmitPayload,
   SubmitResponse,
@@ -22,7 +25,7 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
   secret?: string;
   signal?: AbortSignal;
@@ -149,5 +152,43 @@ export function saveComment(
     method: 'POST',
     secret,
     body: { submissionId, questionId, comment },
+  });
+}
+
+export function fetchNotes(signal?: AbortSignal): Promise<NotesListResponse> {
+  return request<NotesListResponse>('/api/notes', { signal });
+}
+
+export function fetchAdminNotes(
+  secret: string,
+  signal?: AbortSignal,
+): Promise<NotesListResponse> {
+  return request<NotesListResponse>('/api/admin/notes', { secret, signal });
+}
+
+export function createNote(secret: string, note: NoteInput): Promise<NoteResponse> {
+  return request<NoteResponse>('/api/admin/notes', {
+    method: 'POST',
+    secret,
+    body: note,
+  });
+}
+
+export function updateNote(
+  secret: string,
+  id: string,
+  note: NoteInput,
+): Promise<NoteResponse> {
+  return request<NoteResponse>('/api/admin/notes', {
+    method: 'PUT',
+    secret,
+    body: { id, ...note },
+  });
+}
+
+export function deleteNote(secret: string, id: string): Promise<{ ok: true }> {
+  return request<{ ok: true }>(`/api/admin/notes?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    secret,
   });
 }

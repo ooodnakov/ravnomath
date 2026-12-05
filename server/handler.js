@@ -1,6 +1,7 @@
 import { timingSafeEqual, createHash, randomUUID } from 'node:crypto';
-import { validateHomework, grade, sanitizeHomework } from '../lib.js';
+import { validateHomework, grade, sanitizeHomework, validateNote, normalizeNote } from '../lib.js';
 import initialHomework from '../homework-01.json' with { type: 'json' };
+import { syncRepoNotes, noteContentHash } from './notes-sync.js';
 
 function reply(res, status, data) {
   res.statusCode = status;
@@ -15,7 +16,7 @@ async function readBody(req) {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 120000) throw new Error('too large');
+    if (raw.length > 200000) throw new Error('too large');
   }
   return JSON.parse(raw || '{}');
 }
@@ -53,6 +54,15 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
     await sql`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS self_checks jsonb NOT NULL DEFAULT '{}'::jsonb`;
     await sql`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS hints_opened jsonb NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS comments jsonb NOT NULL DEFAULT '{}'::jsonb`;
+    await sql`CREATE TABLE IF NOT EXISTS notes (id text PRIMARY KEY, title text NOT NULL, topic text NOT NULL DEFAULT '', summary text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`;
+    await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 1000`;
+    await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'db'`;
+    await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT ''`;
+    await sql`CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL)`;
+  }
+
+  async function seedInitialNotes() {
+    await syncRepoNotes({ sql });
   }
 
   async function seedTopicBackfill() {
@@ -99,6 +109,7 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
     await ensureSchema();
     await sql`INSERT INTO homework (id, title, data) VALUES ('initial-homework-01', ${initialHomework.title}, ${JSON.stringify(initialHomework)}::jsonb) ON CONFLICT (id) DO NOTHING`;
     await seedTopicBackfill();
+    await seedInitialNotes();
     initialized = true;
   }
 
@@ -113,6 +124,25 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
 
   async function homeworkPayload(limit) {
     return { homeworks: await sql`SELECT id,title,data,created_at FROM homework ORDER BY created_at DESC LIMIT ${limit}` };
+  }
+
+  function noteRow(row) {
+    return {
+      id: row.id,
+      title: row.title,
+      topic: typeof row.topic === 'string' ? row.topic : '',
+      summary: typeof row.summary === 'string' ? row.summary : '',
+      content: row.content,
+      order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+      source: row.source === 'repo' ? 'repo' : 'db',
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async function notesPayload(limit) {
+    const rows = await sql`SELECT id,title,topic,summary,content,sort_order,source,created_at,updated_at FROM notes ORDER BY sort_order ASC, updated_at DESC, created_at DESC LIMIT ${limit}`;
+    return { notes: rows.map(noteRow) };
   }
 
   async function publishHomework(body) {
@@ -138,6 +168,9 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
       if (path === '/api/homework' && req.method === 'GET') {
         const rows = await sql`SELECT id,title,data,created_at FROM homework ORDER BY created_at DESC LIMIT 50`;
         return reply(res, 200, { homeworks: rows.map(r => ({ ...sanitizeHomework(r.data), id: r.id, createdAt: r.created_at })) });
+      }
+      if (path === '/api/notes' && req.method === 'GET') {
+        return reply(res, 200, await notesPayload(100));
       }
       if (path === '/api/admin/homework' && req.method === 'POST') {
         const result = await publishHomework(await readBody(req));
@@ -195,6 +228,55 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
       }
       if (path === '/api/admin/homework' && req.method === 'GET') {
         return reply(res, 200, await homeworkPayload(100));
+      }
+      if (path === '/api/admin/notes' && req.method === 'GET') {
+        return reply(res, 200, await notesPayload(200));
+      }
+      if (path === '/api/admin/notes' && req.method === 'POST') {
+        const body = await readBody(req);
+        const error = validateNote(body);
+        if (error) return reply(res, 400, { error });
+        const clean = normalizeNote(body);
+        const customId = typeof body.id === 'string' && body.id.trim() && body.id.trim().length <= 160 ? body.id.trim() : '';
+        const id = customId || randomUUID();
+        const sortOrder = clean.order ?? 1000;
+        const source = body.source === 'repo' ? 'repo' : 'db';
+        const hash = noteContentHash({ ...clean, order: sortOrder });
+        const rows = customId && body.upsert
+          ? await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}) ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, topic=EXCLUDED.topic, summary=EXCLUDED.summary, content=EXCLUDED.content, sort_order=EXCLUDED.sort_order, source=EXCLUDED.source, content_hash=EXCLUDED.content_hash, updated_at=now() RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`
+          : await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}) RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
+        return reply(res, 201, { note: noteRow(rows[0]) });
+      }
+      if (path === '/api/admin/notes' && req.method === 'PUT') {
+        const body = await readBody(req);
+        const id = typeof body?.id === 'string' ? body.id.trim() : '';
+        if (!id) return reply(res, 400, { error: 'Некорректные данные' });
+        const error = validateNote(body);
+        if (error) return reply(res, 400, { error });
+        const clean = normalizeNote(body);
+        const source = body.source === 'repo' ? 'repo' : 'db';
+        const hasOrder = clean.order !== null;
+        const rows = hasOrder
+          ? await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, sort_order=${clean.order}, source=${source}, content_hash=${noteContentHash({ ...clean, order: clean.order })}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`
+          : await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, source=${source}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
+        if (!rows.length) return reply(res, 404, { error: 'Конспект не найден' });
+        return reply(res, 200, { note: noteRow(rows[0]) });
+      }
+      if (path === '/api/admin/notes' && req.method === 'DELETE') {
+        let raw = url.searchParams.get('id');
+        if (!raw) {
+          const body = await readBody(req);
+          raw = body && typeof body.id === 'string' ? body.id : '';
+        }
+        const id = typeof raw === 'string' ? raw.trim() : '';
+        if (!id) return reply(res, 404, { error: 'Конспект не найден' });
+        const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id, source, content_hash`;
+        if (!rows.length) return reply(res, 404, { error: 'Конспект не найден' });
+        if (rows[0].source === 'repo' && rows[0].content_hash) {
+          const deletedKey = `deleted_repo_note:${id}`;
+          await sql`INSERT INTO app_meta (key, value) VALUES (${deletedKey}, ${rows[0].content_hash}) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`;
+        }
+        return reply(res, 200, { ok: true });
       }
       if (path === '/api/tutor/results' && req.method === 'GET') {
         return reply(res, 200, await resultsPayload());

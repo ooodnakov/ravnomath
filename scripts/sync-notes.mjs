@@ -1,0 +1,212 @@
+#!/usr/bin/env bun
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { validateNote, normalizeNote } from '../lib.js';
+import { loadMarkdownNotes } from '../server/notes-sync.js';
+import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.js';
+
+const DEFAULT_SITE = 'https://legacy.example.com';
+
+function loadEnv() {
+  const env = { ...process.env };
+  for (const file of ['.env.local', '.env']) {
+    let raw;
+    try {
+      raw = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of raw.split(/\r?\n/)) {
+      const match = /^([A-Za-z0-9_]+)=(.*)$/.exec(line.trim());
+      if (!match) continue;
+      let value = match[2].trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (!(match[1] in env)) env[match[1]] = value;
+    }
+  }
+  return env;
+}
+
+function loadSingleFile(filePath, baseDir) {
+  const full = path.resolve(filePath);
+  const raw = readFileSync(full, 'utf8');
+  const rel = path.relative(baseDir, full).split(path.sep).join('/');
+  const safeRel = rel.startsWith('..') ? path.basename(full) : rel;
+  const fileName = path.basename(full);
+  const dirName = path.basename(path.dirname(full));
+  const fileOrder = numericPrefixOf(fileName);
+  const parsed = parseNoteMarkdown(raw, {
+    fallbackTitle: humanizeSlug(fileName),
+    fallbackTopic: dirName && dirName !== 'notes' ? humanizeSlug(dirName) : '',
+    fallbackOrder: fileOrder !== null ? fileOrder * 10 : 500,
+  });
+  const error = validateNote(parsed);
+  if (error) {
+    throw new Error(`${filePath}: ${error}`);
+  }
+  const clean = normalizeNote(parsed);
+  const id = parsed.id || `repo:${safeRel.replace(/\.md$/i, '')}`;
+  return {
+    id,
+    rel: safeRel,
+    title: clean.title,
+    topic: clean.topic,
+    summary: clean.summary,
+    content: clean.content,
+    order: clean.order ?? 500,
+  };
+}
+
+function collectTargets(paths) {
+  const defaultDir = path.resolve(process.cwd(), 'content/notes');
+  if (!paths.length) {
+    return loadMarkdownNotes(defaultDir);
+  }
+  const items = [];
+  for (const target of paths) {
+    const resolved = path.resolve(target);
+    if (!existsSync(resolved)) {
+      throw new Error(`Путь не найден: ${target}`);
+    }
+    const stat = statSync(resolved);
+    if (stat.isDirectory()) {
+      items.push(...loadMarkdownNotes(resolved));
+    } else if (stat.isFile()) {
+      items.push(loadSingleFile(resolved, defaultDir));
+    }
+  }
+  return items;
+}
+
+function isSameNote(remote, local) {
+  return (
+    remote.title === local.title &&
+    (remote.topic || '') === local.topic &&
+    (remote.summary || '') === local.summary &&
+    remote.content === local.content &&
+    (typeof remote.order === 'number' ? remote.order : 1000) === local.order
+  );
+}
+
+const args = process.argv.slice(2);
+const dryRun = args.includes('--dry-run');
+const force = args.includes('--force');
+const help = args.includes('--help') || args.includes('-h');
+const paths = args.filter(arg => !arg.startsWith('--') && arg !== '-h');
+
+if (help) {
+  console.log(`Использование:
+  bun scripts/sync-notes.mjs [пути...] [--dry-run] [--force]
+
+Синхронизирует локальные .md-файлы (по умолчанию content/notes/) с сервером.
+Переменные окружения (.env.local / .env):
+  SITE_URL       адрес сайта (по умолчанию ${DEFAULT_SITE})
+  ADMIN_SECRET   ключ администратора (для локального dev подходит ключ по умолчанию)`);
+  process.exit(0);
+}
+
+const env = loadEnv();
+const siteUrl = (env.SITE_URL || DEFAULT_SITE).replace(/\/+$/, '');
+const adminSecret = env.ADMIN_SECRET;
+
+if (!adminSecret) {
+  console.error('ADMIN_SECRET не задан. Укажите его в окружении или в .env.local.');
+  process.exit(1);
+}
+
+const notes = collectTargets(paths);
+if (!notes.length) {
+  console.log('Подходящих .md-файлов не найдено.');
+  process.exit(0);
+}
+
+const headers = {
+  Authorization: `Bearer ${adminSecret}`,
+  'Content-Type': 'application/json',
+};
+
+const listRes = await fetch(`${siteUrl}/api/admin/notes`, { headers: { Authorization: headers.Authorization } });
+if (!listRes.ok) {
+  const err = await listRes.text();
+  console.error(`Не удалось получить список конспектов (${listRes.status}): ${err}`);
+  process.exit(1);
+}
+const { notes: remoteNotes } = await listRes.json();
+const byId = new Map((remoteNotes || []).map(note => [note.id, note]));
+
+let created = 0;
+let updated = 0;
+let unchanged = 0;
+let skipped = 0;
+
+for (const local of notes) {
+  const existing = byId.get(local.id);
+  if (!existing) {
+    console.log(`+ ${local.title} [${local.topic || 'Без темы'}] (${local.id})`);
+    if (!dryRun) {
+      const res = await fetch(`${siteUrl}/api/admin/notes`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          id: local.id,
+          upsert: true,
+          source: 'repo',
+          title: local.title,
+          topic: local.topic,
+          summary: local.summary,
+          order: local.order,
+          content: local.content,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.text();
+        throw new Error(`Ошибка создания ${local.id} (${res.status}): ${err}`);
+      }
+    }
+    created += 1;
+    continue;
+  }
+
+  if (existing.source === 'db' && !force) {
+    console.log(`= пропущен (изменён в админке, нужен --force): ${local.title} (${local.id})`);
+    skipped += 1;
+    continue;
+  }
+
+  if (isSameNote(existing, local)) {
+    unchanged += 1;
+    continue;
+  }
+
+  console.log(`~ ${local.title} [${local.topic || 'Без темы'}] (${local.id})`);
+  if (!dryRun) {
+    const res = await fetch(`${siteUrl}/api/admin/notes`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        id: local.id,
+        source: 'repo',
+        title: local.title,
+        topic: local.topic,
+        summary: local.summary,
+        order: local.order,
+        content: local.content,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(`Ошибка обновления ${local.id} (${res.status}): ${err}`);
+    }
+  }
+  updated += 1;
+}
+
+const prefix = dryRun ? '[dry-run] ' : '';
+console.log(
+  `\n${prefix}Готово: добавлено ${created}, обновлено ${updated}, без изменений ${unchanged}${skipped ? `, пропущено ${skipped}` : ''}.`,
+);

@@ -13,3 +13,251 @@ test('topic survives sanitization',()=>{const withTopic={...h,questions:[{...h.q
 import { splitMath, hasMath } from './src/math/parse.js';
 test('splits inline and display math',()=>{assert.deepEqual(splitMath('Найди $x^2$ и $$\\frac12$$'),[{type:'text',value:'Найди ',display:false},{type:'math',value:'x^2',display:false},{type:'text',value:' и ',display:false},{type:'math',value:'\\frac12',display:true},{type:'text',value:'',display:false}].filter((p,i,a)=>!(p.type==='text'&&p.value===''&&i===a.length-1)));assert.equal(hasMath('обычный текст'),false);assert.equal(hasMath('$a$'),true)});
 test('keeps escapes, unclosed and empty delimiters as text',()=>{assert.deepEqual(splitMath('цена \\$5 и \\$10'),[{type:'text',value:'цена $5 и $10',display:false}]);assert.deepEqual(splitMath('незакрытая $x'),[{type:'text',value:'незакрытая $x',display:false}]);assert.deepEqual(splitMath('пустые $$ и $'),[{type:'text',value:'пустые $$ и $',display:false}]);assert.deepEqual(splitMath(''),[{type:'text',value:'',display:false}])});
+
+import { fileURLToPath } from 'node:url';
+import { validateNote, normalizeNote } from './lib.js';
+import { loadMarkdownNotes } from './server/notes-sync.js';
+import {
+  formatNoteMarkdown,
+  humanizeSlug,
+  numericPrefixOf,
+  parseNoteMarkdown,
+  slugifyFilename,
+  stripNumericPrefix,
+} from './src/math/frontmatter.js';
+import { parseMarkdown, parseInline, extractHeadings } from './src/math/markdown.js';
+
+const CONTENT_NOTES_DIR = fileURLToPath(new URL('./content/notes', import.meta.url));
+
+test('loads, validates, and sorts all markdown notes from content/notes', () => {
+  const loaded = loadMarkdownNotes(CONTENT_NOTES_DIR);
+  assert.equal(loaded.length, 4);
+  for (const note of loaded) {
+    assert.equal(validateNote(note), null);
+    assert.ok(note.id.length > 0);
+    assert.ok(note.title.length > 0);
+    assert.ok(note.topic.length > 0);
+    assert.match(note.hash, /^[0-9a-f]{64}$/);
+  }
+  const sorted = [...loaded].sort((a, b) => a.order - b.order);
+  assert.deepEqual(
+    sorted.map(n => n.order),
+    [10, 20, 30, 40],
+  );
+  assert.deepEqual(
+    sorted.map(n => n.id),
+    ['initial-note-01', 'initial-note-03', 'initial-note-02', 'initial-note-04'],
+  );
+});
+
+test('validates and normalizes notes including order bounds', () => {
+  assert.equal(validateNote({ title: 'Дроби', content: 'Текст' }), null);
+  assert.equal(validateNote({ title: 'Дроби', content: 'Текст', order: null }), null);
+  assert.equal(validateNote({ title: 'Дроби', content: 'Текст', order: 0 }), null);
+  assert.equal(validateNote({ title: 'Дроби', content: 'Текст', order: -100000 }), null);
+  assert.equal(validateNote({ title: 'Дроби', content: 'Текст', order: 100000 }), null);
+
+  assert.ok(validateNote(null));
+  assert.ok(validateNote({ title: '  ', content: 'Текст' }));
+  assert.ok(validateNote({ title: 'Тема', content: '   ' }));
+  assert.ok(validateNote({ title: 'Тема', topic: 'а'.repeat(61), content: 'Текст' }));
+  assert.ok(validateNote({ title: 'Тема', summary: 'а'.repeat(301), content: 'Текст' }));
+  assert.ok(validateNote({ title: 'Тема', content: 'а'.repeat(40001) }));
+  assert.ok(validateNote({ title: 'Тема', content: 'Текст', order: 100001 }));
+  assert.ok(validateNote({ title: 'Тема', content: 'Текст', order: -100001 }));
+  assert.ok(validateNote({ title: 'Тема', content: 'Текст', order: Number.NaN }));
+  assert.ok(validateNote({ title: 'Тема', content: 'Текст', order: Number.POSITIVE_INFINITY }));
+  assert.ok(validateNote({ title: 'Тема', content: 'Текст', order: Number.NEGATIVE_INFINITY }));
+  assert.ok(validateNote({ title: 'Тема', content: 'Текст', order: '10' }));
+
+  const clean = normalizeNote({
+    title: '  Дроби  ',
+    topic: '  Числа ',
+    summary: '  Кратко  ',
+    content: 'Строка 1\r\nСтрока 2\n',
+  });
+  assert.deepEqual(clean, {
+    title: 'Дроби',
+    topic: 'Числа',
+    summary: 'Кратко',
+    order: null,
+    content: 'Строка 1\nСтрока 2',
+  });
+  assert.equal(normalizeNote({ title: 'А', content: 'Б', order: 12.9 }).order, 12);
+  assert.equal(normalizeNote({ title: 'А', content: 'Б', order: -7.8 }).order, -7);
+});
+
+test('parseNoteMarkdown handles frontmatter, quotes, BOM, CRLF, and fallbacks', () => {
+  const raw = [
+    '\uFEFF---',
+    '# комментарий в frontmatter',
+    'id: custom-note-1',
+    'title: "Дроби: \\"основное свойство\\""',
+    "topic: 'Дроби и ''проценты'''",
+    'order: -15',
+    'summary: Краткое описание с $a:b$',
+    '---',
+    '',
+    '## Раздел',
+    '',
+    'Текст конспекта.',
+  ].join('\r\n');
+
+  const parsed = parseNoteMarkdown(raw, {
+    fallbackTitle: 'Запасное название',
+    fallbackTopic: 'Запасная тема',
+    fallbackOrder: 99,
+  });
+  assert.deepEqual(parsed, {
+    id: 'custom-note-1',
+    title: 'Дроби: "основное свойство"',
+    topic: "Дроби и 'проценты'",
+    summary: 'Краткое описание с $a:b$',
+    order: -15,
+    content: '## Раздел\n\nТекст конспекта.',
+  });
+
+  const withFallback = parseNoteMarkdown('---\norder: not-a-number\n---\n\nТолько текст.', {
+    fallbackTitle: 'Из имени файла',
+    fallbackTopic: 'Алгебра',
+    fallbackOrder: 42,
+  });
+  assert.equal(withFallback.title, 'Из имени файла');
+  assert.equal(withFallback.topic, 'Алгебра');
+  assert.equal(withFallback.order, 42);
+  assert.equal(withFallback.content, 'Только текст.');
+});
+
+test('parseNoteMarkdown extracts leading H1 title only when frontmatter title is absent', () => {
+  const plainH1 = '# Линейные уравнения ###\n\n## Шаг 1\nПеренос слагаемых.';
+  const parsedPlain = parseNoteMarkdown(plainH1, { fallbackTitle: 'Fallback' });
+  assert.equal(parsedPlain.title, 'Линейные уравнения');
+  assert.equal(parsedPlain.content, '## Шаг 1\nПеренос слагаемых.');
+
+  const fmWithoutTitle = '---\ntopic: Уравнения\norder: 5\n---\n\n# Пропорции\n\nТекст про пропорции.';
+  const parsedFm = parseNoteMarkdown(fmWithoutTitle);
+  assert.equal(parsedFm.title, 'Пропорции');
+  assert.equal(parsedFm.topic, 'Уравнения');
+  assert.equal(parsedFm.order, 5);
+  assert.equal(parsedFm.content, 'Текст про пропорции.');
+
+  const fmWithTitle = '---\ntitle: Название из YAML\n---\n\n# Внутренний заголовок\n\nТекст.';
+  const parsedKeep = parseNoteMarkdown(fmWithTitle);
+  assert.equal(parsedKeep.title, 'Название из YAML');
+  assert.equal(parsedKeep.content, '# Внутренний заголовок\n\nТекст.');
+});
+
+test('formatNoteMarkdown roundtrips full and minimal notes safely', () => {
+  const full = {
+    id: 'note-roundtrip-1',
+    title: 'Формулы: "квадрат суммы" #1',
+    topic: 'Алгебра: 7 класс',
+    order: 0,
+    summary: 'Тождество $(a + b)^2 = a^2 + 2ab + b^2$ и примеры: разбор',
+    content: '## Тождество\n\n$$\n(a + b)^2 = a^2 + 2ab + b^2\n$$\n\n> **Правило.** Не теряй $2ab$.',
+  };
+  const formattedFull = formatNoteMarkdown(full);
+  assert.deepEqual(parseNoteMarkdown(formattedFull), full);
+
+  const negativeOrder = { ...full, id: '', order: -25 };
+  const formattedNeg = formatNoteMarkdown(negativeOrder);
+  assert.equal(formattedNeg.includes('id:'), false);
+  assert.deepEqual(parseNoteMarkdown(formattedNeg), negativeOrder);
+
+  const minimal = {
+    title: 'Простой конспект',
+    content: 'Абзац с формулой $x + 1 = 2$.',
+  };
+  const formattedMinimal = formatNoteMarkdown(minimal);
+  assert.equal(formattedMinimal.includes('topic:'), false);
+  assert.equal(formattedMinimal.includes('order:'), false);
+  assert.equal(formattedMinimal.includes('summary:'), false);
+  assert.deepEqual(parseNoteMarkdown(formattedMinimal), {
+    id: '',
+    title: 'Простой конспект',
+    topic: '',
+    summary: '',
+    order: null,
+    content: 'Абзац с формулой $x + 1 = 2$.',
+  });
+});
+
+test('slugifyFilename and filename helpers handle Cyrillic, punctuation, length, and fallbacks', () => {
+  assert.equal(slugifyFilename('Дроби и проценты'), 'drobi-i-protsenty');
+  assert.equal(slugifyFilename('Степени и ФСУ: 7 класс!'), 'stepeni-i-fsu-7-klass');
+  assert.equal(slugifyFilename('Щука, ёжик и подъезд'), 'schuka-ezhik-i-podezd');
+  assert.equal(slugifyFilename('  ---Привет / Мир___2026---  '), 'privet-mir-2026');
+  assert.equal(slugifyFilename('???'), 'note');
+  assert.equal(slugifyFilename('', 'custom'), 'custom');
+  assert.equal(slugifyFilename('а'.repeat(100)).length, 64);
+
+  assert.equal(stripNumericPrefix('01-drobi-i-procenty'), 'drobi-i-procenty');
+  assert.equal(numericPrefixOf('02-slozhenie-drobei.md'), 2);
+  assert.equal(numericPrefixOf('intro.md'), null);
+  assert.equal(humanizeSlug('01-drobi-i-procenty.md'), 'Drobi i procenty');
+});
+
+test('markdown parser preserves inline and multi-line KaTeX math without emphasis corruption', () => {
+  const md = [
+    '## Формулы с $a_1 + a_2$',
+    '',
+    'Проверим **жирный $x_1 * y_2$** и *курсив* и переменную foo_bar_baz.',
+    '',
+    '$$',
+    '\\begin{aligned}',
+    'a_1 + b_1 &= c_1 \\\\',
+    'a_2 + b_2 &= c_2',
+    '\\end{aligned}',
+    '$$',
+  ].join('\n');
+  const blocks = parseMarkdown(md);
+  assert.equal(blocks.length, 3);
+  assert.equal(blocks[0].type, 'heading');
+  assert.equal(blocks[0].level, 2);
+  assert.deepEqual(extractHeadings(blocks).map(h => h.id), ['sec-1']);
+
+  assert.equal(blocks[1].type, 'paragraph');
+  const strong = blocks[1].children.find(n => n.type === 'strong');
+  assert.ok(strong);
+  assert.ok(strong.children.some(n => n.type === 'math' && n.value === 'x_1 * y_2'));
+  assert.ok(blocks[1].children.some(n => n.type === 'text' && n.value.includes('foo_bar_baz')));
+
+  assert.equal(blocks[2].type, 'math_block');
+  assert.ok(blocks[2].value.includes('a_1 + b_1 &= c_1 \\\\'));
+});
+
+test('markdown tables keep pipes inside KaTeX and blockquotes detect callout variants', () => {
+  const md = [
+    '| Выражение | Значение |',
+    '| :--- | ---: |',
+    '| $|x|$ | $5$ |',
+    '',
+    '> **Правило.** Знаменатель не равен нулю.',
+    '',
+    '> **Пример.** Вычислим $\\frac{4}{2}$.',
+    '> $$\\frac{4}{2} = 2$$',
+    '',
+    '> **Важно.** Проверяй знак при переносе.',
+  ].join('\n');
+  const blocks = parseMarkdown(md);
+  assert.equal(blocks[0].type, 'table');
+  assert.deepEqual(blocks[0].alignments, ['left', 'right']);
+  assert.equal(blocks[0].rows[0].length, 2);
+  assert.deepEqual(blocks[0].rows[0][0], [{ type: 'math', value: '|x|', display: false }]);
+  assert.equal(blocks[1].type, 'blockquote');
+  assert.equal(blocks[1].variant, 'rule');
+  assert.equal(blocks[2].type, 'blockquote');
+  assert.equal(blocks[2].variant, 'example');
+  assert.equal(blocks[2].blocks.some(b => b.type === 'math_block'), true);
+  assert.equal(blocks[3].type, 'blockquote');
+  assert.equal(blocks[3].variant, 'important');
+});
+
+test('markdown inline links reject unsafe schemes and keep raw HTML as plain text', () => {
+  const safe = parseInline('Смотри [раздел](/notes) и [сайт](https://legacy.example.com)');
+  assert.equal(safe.filter(n => n.type === 'link').length, 2);
+
+  const unsafe = parseInline('[клик](javascript:alert(1)) и <script>alert(1)</script>');
+  assert.equal(unsafe.some(n => n.type === 'link'), false);
+  assert.ok(unsafe.some(n => n.type === 'text' && n.value.includes('<script>alert(1)</script>')));
+});

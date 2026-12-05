@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { StudentApp } from './student/StudentApp';
 import { AdminApp } from './admin/AdminApp';
+import { parseStudentRoute } from './navigation';
+import { StudyWorkbench } from './workspace/StudyWorkbench';
 
 export function App() {
   const [path, setPath] = useState(() => window.location.pathname);
@@ -11,6 +12,9 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const isAdmin = path === '/admin' || path.startsWith('/admin/');
-  return isAdmin ? <AdminApp /> : <StudentApp />;
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    return <AdminApp />;
+  }
+
+  return <StudyWorkbench route={parseStudentRoute(path)} />;
 }
