@@ -20,8 +20,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY lib.js ./
+COPY src/math/frontmatter.js ./src/math/frontmatter.js
 COPY homework-01.json ./
-COPY notes-01.json ./
+COPY content ./content
 COPY scripts/schema.sql ./scripts/schema.sql
 EXPOSE 8095
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

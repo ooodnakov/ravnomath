@@ -111,6 +111,8 @@ export interface Note {
   topic: string;
   summary: string;
   content: string;
+  order?: number;
+  source?: 'repo' | 'db';
   createdAt: string;
   updatedAt: string;
 }
@@ -120,6 +122,7 @@ export interface NoteInput {
   topic: string;
   summary: string;
   content: string;
+  order?: number | null;
 }
 
 export interface NotesListResponse {

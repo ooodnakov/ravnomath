@@ -1,7 +1,7 @@
 import { timingSafeEqual, createHash, randomUUID } from 'node:crypto';
 import { validateHomework, grade, sanitizeHomework, validateNote, normalizeNote } from '../lib.js';
 import initialHomework from '../homework-01.json' with { type: 'json' };
-import initialNotes from '../notes-01.json' with { type: 'json' };
+import { syncRepoNotes, noteContentHash } from './notes-sync.js';
 
 function reply(res, status, data) {
   res.statusCode = status;
@@ -55,20 +55,14 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
     await sql`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS hints_opened jsonb NOT NULL DEFAULT '[]'::jsonb`;
     await sql`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS comments jsonb NOT NULL DEFAULT '{}'::jsonb`;
     await sql`CREATE TABLE IF NOT EXISTS notes (id text PRIMARY KEY, title text NOT NULL, topic text NOT NULL DEFAULT '', summary text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`;
+    await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 1000`;
+    await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'db'`;
+    await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT ''`;
     await sql`CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL)`;
   }
 
   async function seedInitialNotes() {
-    const marker = await sql`SELECT value FROM app_meta WHERE key='notes_seeded'`;
-    if (marker.length) return;
-    const existing = await sql`SELECT id FROM notes LIMIT 1`;
-    if (!existing.length) {
-      for (const note of initialNotes) {
-        const clean = normalizeNote(note);
-        await sql`INSERT INTO notes (id, title, topic, summary, content) VALUES (${note.id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}) ON CONFLICT (id) DO NOTHING`;
-      }
-    }
-    await sql`INSERT INTO app_meta (key, value) VALUES ('notes_seeded', '1') ON CONFLICT (key) DO NOTHING`;
+    await syncRepoNotes({ sql });
   }
 
   async function seedTopicBackfill() {
@@ -139,13 +133,15 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
       topic: typeof row.topic === 'string' ? row.topic : '',
       summary: typeof row.summary === 'string' ? row.summary : '',
       content: row.content,
+      order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+      source: row.source === 'repo' ? 'repo' : 'db',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
   }
 
   async function notesPayload(limit) {
-    const rows = await sql`SELECT id,title,topic,summary,content,created_at,updated_at FROM notes ORDER BY updated_at DESC, created_at DESC LIMIT ${limit}`;
+    const rows = await sql`SELECT id,title,topic,summary,content,sort_order,source,created_at,updated_at FROM notes ORDER BY sort_order ASC, updated_at DESC, created_at DESC LIMIT ${limit}`;
     return { notes: rows.map(noteRow) };
   }
 
@@ -241,8 +237,14 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
         const error = validateNote(body);
         if (error) return reply(res, 400, { error });
         const clean = normalizeNote(body);
-        const id = randomUUID();
-        const rows = await sql`INSERT INTO notes (id, title, topic, summary, content) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}) RETURNING id,title,topic,summary,content,created_at,updated_at`;
+        const customId = typeof body.id === 'string' && body.id.trim() && body.id.trim().length <= 160 ? body.id.trim() : '';
+        const id = customId || randomUUID();
+        const sortOrder = clean.order ?? 1000;
+        const source = body.source === 'repo' ? 'repo' : 'db';
+        const hash = noteContentHash({ ...clean, order: sortOrder });
+        const rows = customId && body.upsert
+          ? await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}) ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title, topic=EXCLUDED.topic, summary=EXCLUDED.summary, content=EXCLUDED.content, sort_order=EXCLUDED.sort_order, source=EXCLUDED.source, content_hash=EXCLUDED.content_hash, updated_at=now() RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`
+          : await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}) RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
         return reply(res, 201, { note: noteRow(rows[0]) });
       }
       if (path === '/api/admin/notes' && req.method === 'PUT') {
@@ -252,7 +254,11 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
         const error = validateNote(body);
         if (error) return reply(res, 400, { error });
         const clean = normalizeNote(body);
-        const rows = await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,created_at,updated_at`;
+        const source = body.source === 'repo' ? 'repo' : 'db';
+        const hasOrder = clean.order !== null;
+        const rows = hasOrder
+          ? await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, sort_order=${clean.order}, source=${source}, content_hash=${noteContentHash({ ...clean, order: clean.order })}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`
+          : await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, source=${source}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
         if (!rows.length) return reply(res, 404, { error: 'Конспект не найден' });
         return reply(res, 200, { note: noteRow(rows[0]) });
       }
@@ -264,8 +270,12 @@ export function createHandler({ sql, adminSecret, tutorSecret }) {
         }
         const id = typeof raw === 'string' ? raw.trim() : '';
         if (!id) return reply(res, 404, { error: 'Конспект не найден' });
-        const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id`;
+        const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id, source, content_hash`;
         if (!rows.length) return reply(res, 404, { error: 'Конспект не найден' });
+        if (rows[0].source === 'repo' && rows[0].content_hash) {
+          const deletedKey = `deleted_repo_note:${id}`;
+          await sql`INSERT INTO app_meta (key, value) VALUES (${deletedKey}, ${rows[0].content_hash}) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`;
+        }
         return reply(res, 200, { ok: true });
       }
       if (path === '/api/tutor/results' && req.method === 'GET') {

@@ -2,6 +2,7 @@ import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createHandler } from '../server/handler.js';
 import { handleMcpRequest } from '../server/mcp.js';
+import { syncRepoNotes } from '../server/notes-sync.js';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
 
@@ -32,6 +33,24 @@ export function devApiPlugin(env) {
         }
         return ready;
       }
+
+      const notesDir = path.resolve(process.cwd(), 'content/notes');
+      const resync = async (filePath) => {
+        if (!filePath || !filePath.startsWith(notesDir) || !/\.md$/i.test(filePath)) return;
+        if (!ready) return;
+        try {
+          const { sql } = await ready;
+          const result = await syncRepoNotes({ sql, notesDir });
+          if (result.inserted || result.updated) {
+            console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
+          }
+        } catch (e) {
+          console.error('[dev-api] notes sync error:', e.message);
+        }
+      };
+      server.watcher.add(notesDir);
+      server.watcher.on('add', (filePath) => { void resync(filePath); });
+      server.watcher.on('change', (filePath) => { void resync(filePath); });
 
       server.middlewares.use(async (req, res, next) => {
         const pathname = new URL(req.url, 'http://local').pathname;
