@@ -1,0 +1,123 @@
+import type {
+  AdminHomeworkListResponse,
+  AdminResultsResponse,
+  Answers,
+  HomeworkListResponse,
+  InitResponse,
+  PublishHomeworkResponse,
+  SubmitResponse,
+} from './types';
+
+const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST';
+  body?: unknown;
+  secret?: string;
+  signal?: AbortSignal;
+}
+
+function errorMessage(data: unknown, status: number): string {
+  if (data && typeof data === 'object' && 'error' in data) {
+    const value = data.error;
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  if (status === 401) return 'Нет доступа. Проверьте ключ.';
+  if (status === 404) return 'Страница не найдена.';
+  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
+  return GENERIC_ERROR;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.secret) headers.Authorization = `Bearer ${options.secret}`;
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    });
+  } catch {
+    throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
+  }
+
+  const raw = await response.text();
+  let data: unknown = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiError(
+      data === null && response.status >= 500
+        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
+        : errorMessage(data, response.status),
+      response.status,
+    );
+  }
+  if (data === null) {
+    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
+  }
+  return data as T;
+}
+
+export function fetchHomeworks(signal?: AbortSignal): Promise<HomeworkListResponse> {
+  return request<HomeworkListResponse>('/api/homework', { signal });
+}
+
+export function submitHomework(
+  homeworkId: string,
+  answers: Answers,
+): Promise<SubmitResponse> {
+  return request<SubmitResponse>('/api/submit', {
+    method: 'POST',
+    body: { homeworkId, answers },
+  });
+}
+
+export function adminInit(secret: string): Promise<InitResponse> {
+  return request<InitResponse>('/api/admin/init', { method: 'POST', secret });
+}
+
+export function fetchAdminResults(
+  secret: string,
+  signal?: AbortSignal,
+): Promise<AdminResultsResponse> {
+  return request<AdminResultsResponse>('/api/admin/results', { secret, signal });
+}
+
+export function fetchAdminHomeworks(
+  secret: string,
+  signal?: AbortSignal,
+): Promise<AdminHomeworkListResponse> {
+  return request<AdminHomeworkListResponse>('/api/admin/homework', { secret, signal });
+}
+
+export function publishHomework<T extends object>(
+  secret: string,
+  homework: T,
+): Promise<PublishHomeworkResponse> {
+  return request<PublishHomeworkResponse>('/api/admin/homework', {
+    method: 'POST',
+    secret,
+    body: homework,
+  });
+}
