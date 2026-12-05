@@ -16,13 +16,17 @@
     "@base-ui/react": "^1.9.0",
     "@fontsource-variable/golos-text": "^5.3.0",
     "@fontsource-variable/literata": "^5.3.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@neondatabase/serverless": "^1.0.2",
+    "katex": "^0.19.1",
     "lucide-react": "^1.88.0",
     "react": "19",
-    "react-dom": "19"
+    "react-dom": "19",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
+    "@types/katex": "^0.16.8",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
