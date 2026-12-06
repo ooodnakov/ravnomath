@@ -1,0 +1,880 @@
+import { useEffect, useId, useMemo, useState } from 'react';
+import type { FormEvent, MouseEvent } from 'react';
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Eye,
+  EyeOff,
+  GraduationCap,
+  LogIn,
+  LogOut,
+  NotebookPen,
+  RefreshCw,
+  Shield,
+  TrendingUp,
+  UserPlus,
+} from 'lucide-react';
+import { ApiError } from '../api';
+import { formatDateTime, lessonNoteCountLabel, selfCheckLabels } from '../format';
+import { MathText } from '../math/MathText';
+import { isPlainLeftClick } from '../navigation';
+import {
+  GUEST_LESSON_NOTES_EVENT,
+  listAllGuestLessonNotes,
+} from '../notes/lessonNotesStorage';
+import type { GrammaticalGender, Note } from '../types';
+import { setGuestGender } from './genderPref';
+import {
+  changePassword,
+  fetchMyLessonNotes,
+  fetchMyProfile,
+  updateMyProfile,
+} from './studentApi';
+import type { LessonNote, PlatformUser } from './studentTypes';
+import './platform.css';
+import './profile.css';
+
+export interface ProfileViewProps {
+  user: PlatformUser | null;
+  guestGender: GrammaticalGender;
+  notes: Note[];
+  onUserUpdated: (user: PlatformUser) => void;
+  onGuestGenderChange: (gender: GrammaticalGender) => void;
+  onLogout: () => Promise<void> | void;
+  onOpenNote: (noteId: string) => void;
+  onNavigate: (to: string) => void;
+}
+
+const ROLE_LABELS: Record<PlatformUser['role'], string> = {
+  student: 'Ученик',
+  teacher: 'Преподаватель',
+  admin: 'Администратор',
+};
+
+const GENDER_OPTIONS: ReadonlyArray<{ value: GrammaticalGender; label: string }> = [
+  { value: 'female', label: 'Женский' },
+  { value: 'male', label: 'Мужской' },
+  { value: 'neutral', label: 'Нейтральный' },
+];
+
+const GRADE_SUGGESTIONS = [
+  '5 класс',
+  '6 класс',
+  '7 класс',
+  '8 класс',
+  '9 класс',
+  '10 класс',
+  '11 класс',
+  'ОГЭ',
+  'ЕГЭ',
+];
+
+const TIMEZONE_SUGGESTIONS = [
+  'Europe/Kaliningrad',
+  'Europe/Moscow',
+  'Europe/Samara',
+  'Asia/Yekaterinburg',
+  'Asia/Omsk',
+  'Asia/Krasnoyarsk',
+  'Asia/Novosibirsk',
+  'Asia/Irkutsk',
+  'Asia/Vladivostok',
+  'UTC',
+];
+
+function GenderPreview({ gender }: { gender: GrammaticalGender }) {
+  const labels = selfCheckLabels(gender);
+  return (
+    <div className="profile-preview" aria-label="Пример кнопок самооценки">
+      <span className="profile-preview__caption">
+        Так будут выглядеть кнопки самооценки в карточках заданий
+      </span>
+      <div className="profile-preview__sheet">
+        <div className="profile-preview__controls">
+          <span className="profile-preview__hint-stub" aria-hidden="true">
+            <span>Подсказка</span>
+            <ChevronDown size={14} />
+          </span>
+          <div className="profile-preview__checks" aria-hidden="true">
+            <span className="profile-preview__pill profile-preview__pill--active">
+              {labels.alone}
+            </span>
+            <span className="profile-preview__pill">{labels.hint}</span>
+            <span className="profile-preview__pill">{labels.stuck}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProfileView({
+  user,
+  guestGender,
+  notes,
+  onUserUpdated,
+  onGuestGenderChange,
+  onLogout,
+  onOpenNote,
+  onNavigate,
+}: ProfileViewProps) {
+  const uid = useId();
+
+  // Profile form state (authenticated)
+  const [fullName, setFullName] = useState(user?.fullName ?? '');
+  const [grade, setGrade] = useState(user?.grade ?? '');
+  const [gender, setGender] = useState<GrammaticalGender>(
+    user?.grammaticalGender ?? guestGender,
+  );
+  const [telegramId, setTelegramId] = useState(user?.telegramId ?? '');
+  const [timezone, setTimezone] = useState(user?.timezone ?? 'Europe/Moscow');
+
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileNotice, setProfileNotice] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Password form state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordNotice, setPasswordNotice] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  // Personal lesson notes state
+  const [lessonNotes, setLessonNotes] = useState<LessonNote[]>([]);
+  const [lessonNotesStatus, setLessonNotesStatus] = useState<'loading' | 'ready' | 'error'>(
+    'loading',
+  );
+  const [lessonNotesError, setLessonNotesError] = useState('');
+  const [notesReloadToken, setNotesReloadToken] = useState(0);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const lessonMetaById = useMemo(() => {
+    const map = new Map<string, { title: string; topic: string }>();
+    for (const note of notes) {
+      map.set(note.id, { title: note.title, topic: note.topic });
+    }
+    return map;
+  }, [notes]);
+
+  // Sync form state with prop changes
+  useEffect(() => {
+    if (user) {
+      setFullName(user.fullName);
+      setGrade(user.grade ?? '');
+      setGender(user.grammaticalGender ?? 'neutral');
+      setTelegramId(user.telegramId ?? '');
+      setTimezone(user.timezone || 'Europe/Moscow');
+    } else {
+      setGender(guestGender);
+    }
+  }, [user, guestGender]);
+
+  // Refresh profile from server when signed in
+  useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    fetchMyProfile(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setFullName(res.user.fullName);
+        setGrade(res.user.grade ?? '');
+        setGender(res.user.grammaticalGender ?? 'neutral');
+        setTelegramId(res.user.telegramId ?? '');
+        setTimezone(res.user.timezone || 'Europe/Moscow');
+        onUserUpdated(res.user);
+      })
+      .catch(() => {
+        // Keep existing user prop if /api/me/profile is temporarily unavailable.
+      });
+    return () => controller.abort();
+  }, [user?.id]);
+
+  // Load personal lesson notes (API for signed-in users, localStorage for guests)
+  useEffect(() => {
+    if (!user) {
+      const refreshLocal = () => {
+        setLessonNotes(listAllGuestLessonNotes(lessonMetaById));
+        setLessonNotesStatus('ready');
+        setLessonNotesError('');
+      };
+      refreshLocal();
+      const onLocalChange = () => refreshLocal();
+      const onStorage = (event: StorageEvent) => {
+        if (!event.key || event.key.startsWith('anymath-lesson-notes:')) {
+          refreshLocal();
+        }
+      };
+      window.addEventListener(GUEST_LESSON_NOTES_EVENT, onLocalChange);
+      window.addEventListener('storage', onStorage);
+      return () => {
+        window.removeEventListener(GUEST_LESSON_NOTES_EVENT, onLocalChange);
+        window.removeEventListener('storage', onStorage);
+      };
+    }
+
+    const controller = new AbortController();
+    setLessonNotesStatus('loading');
+    setLessonNotesError('');
+
+    fetchMyLessonNotes(controller.signal)
+      .then((res) => {
+        setLessonNotes(res.notes);
+        setLessonNotesStatus('ready');
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setLessonNotesError(
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось загрузить личные заметки по урокам.',
+        );
+        setLessonNotesStatus('error');
+      });
+
+    return () => controller.abort();
+  }, [user?.id, lessonMetaById, notesReloadToken]);
+
+  const handleGuestGenderSelect = (next: GrammaticalGender) => {
+    setGender(next);
+    setGuestGender(next);
+    onGuestGenderChange(next);
+    setProfileNotice({ tone: 'ok', text: 'Настройка форм слов сохранена в этом браузере.' });
+  };
+
+  const handleSaveProfile = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!user || savingProfile) return;
+
+    const cleanName = fullName.trim();
+    if (!cleanName) {
+      setProfileNotice({ tone: 'error', text: 'Укажите имя и фамилию.' });
+      return;
+    }
+
+    setSavingProfile(true);
+    setProfileNotice(null);
+    try {
+      const cleanTg = telegramId.trim();
+      const cleanTz = timezone.trim() || 'Europe/Moscow';
+      const response = await updateMyProfile({
+        fullName: cleanName,
+        grammaticalGender: gender,
+        grade: grade.trim(),
+        telegramId: cleanTg ? cleanTg : null,
+        timezone: cleanTz,
+      });
+      onUserUpdated(response.user);
+      setProfileNotice({ tone: 'ok', text: 'Профиль сохранён.' });
+    } catch (err: unknown) {
+      setProfileNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось сохранить профиль. Попробуйте ещё раз.',
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleChangePassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!user || savingPassword) return;
+
+    if (!currentPassword) {
+      setPasswordNotice({ tone: 'error', text: 'Введите текущий пароль.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordNotice({
+        tone: 'error',
+        text: 'Новый пароль должен содержать не меньше 6 символов.',
+      });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordNotice({ tone: 'error', text: 'Новый пароль и подтверждение не совпадают.' });
+      return;
+    }
+
+    setSavingPassword(true);
+    setPasswordNotice(null);
+    try {
+      await changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordNotice({
+        tone: 'ok',
+        text: 'Пароль обновлён. Остальные активные сессии завершены.',
+      });
+    } catch (err: unknown) {
+      setPasswordNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось сменить пароль. Проверьте текущий пароль и попробуйте снова.',
+      });
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const handleNavClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    onNavigate(to);
+  };
+
+  const handleOpenNoteClick =
+    (noteId: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+      if (!isPlainLeftClick(event)) return;
+      event.preventDefault();
+      onOpenNote(noteId);
+    };
+
+  const handleLogoutClick = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await onLogout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const activeGender = user ? gender : guestGender;
+
+  return (
+    <div className="page page-enter student-catalog--embedded">
+      <div className="wrap">
+        <header className="student-intro">
+          <h1>Профиль и настройки</h1>
+          <p className="student-lead">
+            {user
+              ? 'Личные данные, формы слов в заданиях, безопасность и ваши заметки по урокам.'
+              : 'Выберите удобные формы слов для самооценки и просматривайте заметки по урокам.'}
+          </p>
+        </header>
+
+        <div className="profile-sections">
+          {/* Section 1: Personal info & grammatical gender */}
+          <section className="sheet profile-card" aria-labelledby={`${uid}-personal-heading`}>
+            <div className="profile-card__head">
+              <div>
+                <h2 id={`${uid}-personal-heading`} className="profile-card__title">
+                  Личные данные и формы слов
+                </h2>
+                <p className="profile-card__lead">
+                  {user
+                    ? 'Изменения применяются сразу во всех открытых вкладках с заданиями.'
+                    : 'Без входа настройка сохраняется в этом браузере.'}
+                </p>
+              </div>
+              {user ? (
+                <span className="status-pill status-pill--accent">
+                  {ROLE_LABELS[user.role]}
+                </span>
+              ) : (
+                <span className="status-pill status-pill--neutral">Гостевой режим</span>
+              )}
+            </div>
+
+            {user ? (
+              <>
+                <div className="profile-identity">
+                  <div className="profile-identity__info">
+                    <span className="profile-identity__name">{user.fullName}</span>
+                    <div className="profile-identity__meta meta">
+                      <span translate="no">{user.email}</span>
+                      {user.grade ? <span>· {user.grade}</span> : null}
+                    </div>
+                  </div>
+                </div>
+
+                {profileNotice ? (
+                  <p
+                    className={`notice${profileNotice.tone === 'error' ? ' notice--error' : ''}`}
+                    role={profileNotice.tone === 'error' ? 'alert' : 'status'}
+                    aria-live="polite"
+                  >
+                    {profileNotice.text}
+                  </p>
+                ) : null}
+
+                <form className="profile-form" onSubmit={handleSaveProfile} noValidate>
+                  <div className="profile-grid">
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-fullname`}>
+                        Имя и фамилия
+                      </label>
+                      <input
+                        id={`${uid}-fullname`}
+                        type="text"
+                        autoComplete="name"
+                        className="input"
+                        maxLength={120}
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-grade`}>
+                        Класс или экзамен
+                      </label>
+                      <input
+                        id={`${uid}-grade`}
+                        type="text"
+                        list={`${uid}-grades`}
+                        className="input"
+                        maxLength={60}
+                        placeholder="Например, 7 класс или ОГЭ"
+                        value={grade}
+                        onChange={(e) => setGrade(e.target.value)}
+                      />
+                      <datalist id={`${uid}-grades`}>
+                        {GRADE_SUGGESTIONS.map((item) => (
+                          <option key={item} value={item} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <span className="field__label" id={`${uid}-gender-label`}>
+                      Формы слов в самооценке
+                    </span>
+                    <div
+                      className="gender-picker"
+                      role="radiogroup"
+                      aria-labelledby={`${uid}-gender-label`}
+                    >
+                      {GENDER_OPTIONS.map((opt) => {
+                        const active = gender === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`gender-picker__btn${active ? ' gender-picker__btn--active' : ''}`}
+                            onClick={() => setGender(opt.value)}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <GenderPreview gender={gender} />
+
+                  <div className="profile-grid">
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-telegram`}>
+                        Telegram ID
+                      </label>
+                      <input
+                        id={`${uid}-telegram`}
+                        type="text"
+                        className="input"
+                        maxLength={64}
+                        placeholder="Необязательно, для уведомлений"
+                        value={telegramId}
+                        onChange={(e) => setTelegramId(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-timezone`}>
+                        Часовой пояс
+                      </label>
+                      <input
+                        id={`${uid}-timezone`}
+                        type="text"
+                        list={`${uid}-timezones`}
+                        className="input"
+                        maxLength={64}
+                        placeholder="Europe/Moscow"
+                        value={timezone}
+                        onChange={(e) => setTimezone(e.target.value)}
+                      />
+                      <datalist id={`${uid}-timezones`}>
+                        {TIMEZONE_SUGGESTIONS.map((tz) => (
+                          <option key={tz} value={tz} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+
+                  <div className="profile-actions">
+                    <button type="submit" className="btn" disabled={savingProfile}>
+                      {savingProfile ? 'Сохраняем…' : 'Сохранить'}
+                    </button>
+                  </div>
+                </form>
+              </>
+            ) : (
+              <>
+                {profileNotice ? (
+                  <p className="notice" role="status" aria-live="polite">
+                    {profileNotice.text}
+                  </p>
+                ) : null}
+
+                <div className="field">
+                  <span className="field__label" id={`${uid}-guest-gender-label`}>
+                    Формы слов в самооценке
+                  </span>
+                  <div
+                    className="gender-picker"
+                    role="radiogroup"
+                    aria-labelledby={`${uid}-guest-gender-label`}
+                  >
+                    {GENDER_OPTIONS.map((opt) => {
+                      const active = activeGender === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`gender-picker__btn${active ? ' gender-picker__btn--active' : ''}`}
+                          onClick={() => handleGuestGenderSelect(opt.value)}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <GenderPreview gender={activeGender} />
+
+                <div className="profile-guest-cta">
+                  <p className="profile-identity__name">Войдите, чтобы синхронизировать профиль</p>
+                  <p className="meta">
+                    С аккаунтом заметки по урокам, учебный план, прогресс по темам и настройки
+                    сохраняются на сервере и доступны с любого устройства.
+                  </p>
+                  <div className="profile-guest-cta__actions">
+                    <a
+                      href="/login"
+                      className="btn profile-quick-link"
+                      onClick={handleNavClick('/login')}
+                    >
+                      <LogIn size={16} aria-hidden="true" />
+                      <span>Войти</span>
+                    </a>
+                    <a
+                      href="/register"
+                      className="btn btn--secondary profile-quick-link"
+                      onClick={handleNavClick('/register')}
+                    >
+                      <UserPlus size={16} aria-hidden="true" />
+                      <span>Зарегистрироваться</span>
+                    </a>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Section 2: Security (signed-in users only) */}
+          {user ? (
+            <section className="sheet profile-card" aria-labelledby={`${uid}-security-heading`}>
+              <div className="profile-card__head">
+                <div>
+                  <h2 id={`${uid}-security-heading`} className="profile-card__title">
+                    Безопасность
+                  </h2>
+                  <p className="profile-card__lead">
+                    Смена пароля завершит вход на остальных устройствах, сохранив текущую сессию.
+                  </p>
+                </div>
+                <Shield size={18} className="muted" aria-hidden="true" />
+              </div>
+
+              {passwordNotice ? (
+                <p
+                  className={`notice${passwordNotice.tone === 'error' ? ' notice--error' : ''}`}
+                  role={passwordNotice.tone === 'error' ? 'alert' : 'status'}
+                  aria-live="polite"
+                >
+                  {passwordNotice.text}
+                </p>
+              ) : null}
+
+              <form className="profile-form" onSubmit={handleChangePassword} noValidate>
+                <div className="field">
+                  <label className="field__label" htmlFor={`${uid}-cur-pass`}>
+                    Текущий пароль
+                  </label>
+                  <div className="auth-password-wrap">
+                    <input
+                      id={`${uid}-cur-pass`}
+                      type={showCurrentPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      className="input auth-password-input"
+                      value={currentPassword}
+                      onChange={(e) => setCurrentPassword(e.target.value)}
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-password-toggle"
+                      aria-label={showCurrentPassword ? 'Скрыть текущий пароль' : 'Показать текущий пароль'}
+                      onClick={() => setShowCurrentPassword((v) => !v)}
+                    >
+                      {showCurrentPassword ? (
+                        <EyeOff size={18} aria-hidden="true" />
+                      ) : (
+                        <Eye size={18} aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="profile-grid">
+                  <div className="field">
+                    <label className="field__label" htmlFor={`${uid}-new-pass`}>
+                      Новый пароль
+                    </label>
+                    <div className="auth-password-wrap">
+                      <input
+                        id={`${uid}-new-pass`}
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        className="input auth-password-input"
+                        placeholder="Не меньше 6 символов"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        required
+                      />
+                      <button
+                        type="button"
+                        className="auth-password-toggle"
+                        aria-label={showNewPassword ? 'Скрыть новый пароль' : 'Показать новый пароль'}
+                        onClick={() => setShowNewPassword((v) => !v)}
+                      >
+                        {showNewPassword ? (
+                          <EyeOff size={18} aria-hidden="true" />
+                        ) : (
+                          <Eye size={18} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label className="field__label" htmlFor={`${uid}-confirm-pass`}>
+                      Повторите новый пароль
+                    </label>
+                    <input
+                      id={`${uid}-confirm-pass`}
+                      type={showNewPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      className="input"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="profile-actions">
+                  <button
+                    type="submit"
+                    className="btn btn--secondary"
+                    disabled={savingPassword}
+                  >
+                    {savingPassword ? 'Обновляем пароль…' : 'Сменить пароль'}
+                  </button>
+                </div>
+              </form>
+            </section>
+          ) : null}
+
+          {/* Section 3: Personal lesson notes */}
+          <section className="sheet profile-card" aria-labelledby={`${uid}-notes-heading`}>
+            <div className="profile-card__head">
+              <div>
+                <h2 id={`${uid}-notes-heading`} className="profile-card__title">
+                  Мои заметки по урокам
+                </h2>
+                <p className="profile-card__lead">
+                  {user
+                    ? 'Все личные заметки, которые вы оставили во время чтения уроков.'
+                    : 'Локальные заметки по урокам, сохранённые в этом браузере.'}
+                </p>
+              </div>
+              {lessonNotesStatus === 'ready' ? (
+                <span className="status-pill status-pill--neutral num">
+                  {lessonNoteCountLabel(lessonNotes.length)}
+                </span>
+              ) : null}
+            </div>
+
+            {lessonNotesStatus === 'loading' ? (
+              <p className="meta" role="status" aria-live="polite">
+                Загружаем заметки…
+              </p>
+            ) : lessonNotesStatus === 'error' ? (
+              <div className="notice notice--error student-error" role="alert">
+                <span>{lessonNotesError}</span>
+                <button
+                  type="button"
+                  className="btn btn--quiet student-error__action"
+                  onClick={() => setNotesReloadToken((t) => t + 1)}
+                >
+                  <RefreshCw size={15} aria-hidden="true" />
+                  <span>Повторить</span>
+                </button>
+              </div>
+            ) : lessonNotes.length === 0 ? (
+              <div className="profile-guest-cta">
+                <p className="profile-identity__name">Заметок пока нет</p>
+                <p className="meta">
+                  Откройте любой урок и запишите формулы, вопросы или короткие пометки внизу
+                  страницы.
+                </p>
+                <div className="profile-guest-cta__actions">
+                  <a
+                    href="/notes"
+                    className="btn btn--secondary profile-quick-link"
+                    onClick={handleNavClick('/notes')}
+                  >
+                    <BookOpen size={16} aria-hidden="true" />
+                    <span>Открыть уроки</span>
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <div className="profile-notes-list">
+                {lessonNotes.map((entry) => {
+                  const fallbackMeta = lessonMetaById.get(entry.noteId);
+                  const lessonTitle = entry.lessonTitle || fallbackMeta?.title || 'Урок';
+                  const lessonTopic = entry.lessonTopic || fallbackMeta?.topic || '';
+                  const stamp = formatDateTime(entry.updatedAt || entry.createdAt);
+
+                  return (
+                    <a
+                      key={entry.id}
+                      href={`/notes/${encodeURIComponent(entry.noteId)}`}
+                      className="profile-note-item"
+                      onClick={handleOpenNoteClick(entry.noteId)}
+                    >
+                      <div className="profile-note-item__head">
+                        <span className="profile-note-item__lesson">
+                          <NotebookPen size={15} aria-hidden="true" />
+                          <span>{lessonTitle}</span>
+                        </span>
+                        {lessonTopic ? (
+                          <span className="status-pill status-pill--neutral">{lessonTopic}</span>
+                        ) : null}
+                      </div>
+                      <div className="profile-note-item__content">
+                        <MathText text={entry.content} />
+                      </div>
+                      <div className="profile-note-item__foot">
+                        <span className="num">{stamp}</span>
+                        <span className="profile-note-item__jump">
+                          <span>К уроку</span>
+                          <ChevronRight size={15} aria-hidden="true" />
+                        </span>
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Section 4: Quick links & logout */}
+          <section className="sheet profile-card" aria-labelledby={`${uid}-nav-heading`}>
+            <h2 id={`${uid}-nav-heading`} className="profile-card__title">
+              Быстрые переходы
+            </h2>
+            <div className="profile-quick-links">
+              {user ? (
+                <>
+                  <a
+                    href="/plan"
+                    className="btn btn--secondary profile-quick-link"
+                    onClick={handleNavClick('/plan')}
+                  >
+                    <ClipboardList size={16} aria-hidden="true" />
+                    <span>Мой план</span>
+                  </a>
+                  <a
+                    href="/mastery"
+                    className="btn btn--secondary profile-quick-link"
+                    onClick={handleNavClick('/mastery')}
+                  >
+                    <TrendingUp size={16} aria-hidden="true" />
+                    <span>Прогресс</span>
+                  </a>
+                </>
+              ) : null}
+              <a
+                href="/"
+                className="btn btn--secondary profile-quick-link"
+                onClick={handleNavClick('/')}
+              >
+                <ClipboardList size={16} aria-hidden="true" />
+                <span>Задания</span>
+              </a>
+              <a
+                href="/notes"
+                className="btn btn--secondary profile-quick-link"
+                onClick={handleNavClick('/notes')}
+              >
+                <BookOpen size={16} aria-hidden="true" />
+                <span>Уроки</span>
+              </a>
+              {user && (user.role === 'teacher' || user.role === 'admin') ? (
+                <a
+                  href="/teacher"
+                  className="btn btn--secondary profile-quick-link"
+                  onClick={handleNavClick('/teacher')}
+                >
+                  <GraduationCap size={16} aria-hidden="true" />
+                  <span>Кабинет преподавателя</span>
+                </a>
+              ) : null}
+            </div>
+
+            {user ? (
+              <div className="profile-logout-row">
+                <span className="meta">Вы вошли как {user.email}</span>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogoutClick()}
+                >
+                  <LogOut size={16} aria-hidden="true" />
+                  <span>{loggingOut ? 'Выходим…' : 'Выйти'}</span>
+                </button>
+              </div>
+            ) : null}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

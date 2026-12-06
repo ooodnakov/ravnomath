@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Toast } from '@base-ui/react/toast';
-import { Check, ChevronDown, Minus, Trash2, X } from 'lucide-react';
+import { Check, ChevronDown, Clock, Minus, Trash2, X } from 'lucide-react';
 import { ApiError, deleteSubmission, saveComment } from '../api';
 import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, topicOf } from '../format';
 import { MathText } from '../math/MathText';
@@ -50,21 +50,33 @@ function scoreOf(submission: AdminSubmission): { correct: number; answered: numb
   return { correct, answered };
 }
 
+function isQuestionSkipped(
+  submission: AdminSubmission,
+  question: SubmissionQuestion,
+): boolean {
+  if (Array.isArray(submission.skipped)) {
+    return submission.skipped.includes(question.id);
+  }
+  const qType = (question as { type?: string }).type;
+  if (qType === 'open') return false;
+  return submission.answers?.[question.id] === undefined;
+}
+
 function topicStatsOf(
   questions: SubmissionQuestion[],
-  results: AdminSubmission['results'],
+  submission: AdminSubmission,
 ): TopicStat[] {
   const stats = new Map<string, TopicStat>();
 
   for (const question of questions) {
     const topic = topicOf(question);
     const stat = stats.get(topic) ?? { topic, correct: 0, answered: 0, skipped: 0 };
-    const result = results?.[question.id];
+    const result = submission.results?.[question.id];
 
     if (typeof result === 'boolean') {
       stat.answered += 1;
       if (result) stat.correct += 1;
-    } else {
+    } else if (isQuestionSkipped(submission, question)) {
       stat.skipped += 1;
     }
 
@@ -164,7 +176,7 @@ export function ResultsView({
         const questions = submission.data.questions ?? [];
         const { correct, answered } = scoreOf(submission);
         const skipped = submission.skipped?.length ?? 0;
-        const topics = topicStatsOf(questions, submission.results);
+        const topics = topicStatsOf(questions, submission);
 
         return (
           <li className="sheet results-card" key={submission.id}>
@@ -223,6 +235,7 @@ export function ResultsView({
                     const result = submission.results?.[question.id];
                     const isCorrect = result === true;
                     const isWrong = result === false;
+                    const isSkipped = !isCorrect && !isWrong && isQuestionSkipped(submission, question);
                     const key = commentKey(submission.id, question.id);
                     const selfCheck = submission.self_checks?.[question.id];
                     const hintOpened = submission.hints_opened?.includes(question.id) ?? false;
@@ -256,10 +269,15 @@ export function ResultsView({
                                 <MathText text={formatAnswer(question.answer)} />
                               </span>
                             </p>
-                          ) : (
+                          ) : isSkipped ? (
                             <p className="results-question__verdict results-question__verdict--skip muted">
                               <Minus size={16} aria-hidden="true" />
                               <span>Пропущено</span>
+                            </p>
+                          ) : (
+                            <p className="results-question__verdict results-question__verdict--skip muted">
+                              <Clock size={16} aria-hidden="true" />
+                              <span>Открытый ответ · на проверке</span>
                             </p>
                           )}
 

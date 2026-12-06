@@ -1,321 +1,58 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { FormEvent, MouseEvent } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, Paperclip } from 'lucide-react';
-import { Collapsible } from '@base-ui/react/collapsible';
-import { Field } from '@base-ui/react/field';
+import type { FormEvent } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import { Progress } from '@base-ui/react/progress';
-import { Radio } from '@base-ui/react/radio';
-import { RadioGroup } from '@base-ui/react/radio-group';
 import { ApiError, fetchHomeworks, submitHomework } from '../api';
-import {
-  SELF_CHECK_LABELS,
-  formatDate,
-  plural,
-  questionCountLabel,
-} from '../format';
-import { isPlainLeftClick } from '../navigation';
-import type { Answers, Homework, SelfCheck } from '../types';
 import { AppHeader } from '../components/AppHeader';
+import { formatDate, plural } from '../format';
 import { MathText } from '../math/MathText';
-import { SolutionUploader } from '../platform/SolutionUploader';
 import { saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
 import type {
   AssignmentSubmissionSummary,
   DraftPayload,
   PlatformHomework,
-  PlatformQuestion,
   RevisionDraftContext,
   StudentAssignment,
   SubmissionAttachment,
   SubmissionStatus,
 } from '../platform/studentTypes';
+import type { GrammaticalGender, Homework, SelfCheck } from '../types';
+import { HomeworkCatalog } from './HomeworkCatalog';
+import { QuestionCard } from './QuestionCard';
+import {
+  DRAFT_CHANGE_EVENT,
+  buildInitialDraft,
+  clearDraft,
+  draftKey,
+  emptyDraft,
+  hasAnswer,
+  isDraftEmpty,
+  joinFraction,
+  readDraft,
+  saveDraft,
+  serializeDraftContent,
+  splitFraction,
+  validateAnswers,
+} from './draftStorage';
+import type { Draft } from './draftStorage';
 import './student.css';
+
+export { DRAFT_CHANGE_EVENT, hasHomeworkDraft } from './draftStorage';
+export { HomeworkCatalog } from './HomeworkCatalog';
+export type { HomeworkCatalogProps } from './HomeworkCatalog';
+export { QuestionCard } from './QuestionCard';
+export type { QuestionCardProps } from './QuestionCard';
 
 const BASE_TITLE = 'Математика';
 const LIST_ERROR = 'Не получилось загрузить домашние работы. Попробуйте ещё раз.';
 const SUBMIT_ERROR = 'Не получилось отправить ответы. Попробуйте ещё раз.';
-const NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
-const INTEGER_PATTERN = /^[+-]?\d+$/;
-const NUMBER_ERROR = 'Введите число, например 2,5';
-const CHOICE_ERROR = 'Выберите один из вариантов';
-const FRACTION_ERROR = 'Введите целые числа, знаменатель не 0';
-const OPEN_ERROR = 'Запишите решение или прикрепите фото';
 const NO_ANSWER_ERROR = 'Ответьте хотя бы на одно задание или верните пропущенные';
-const SELF_CHECK_OPTIONS: SelfCheck[] = ['alone', 'hint', 'stuck'];
 const SERVER_DRAFT_DEBOUNCE_MS = 1500;
-
-export const DRAFT_CHANGE_EVENT = 'anymath:draft-change';
-
-interface Draft {
-  answers: Record<string, string>;
-  selfChecks: Record<string, SelfCheck>;
-  hintsOpened: string[];
-  skipped: string[];
-}
 
 interface ListState {
   status: 'loading' | 'error' | 'ready';
   homeworks: Homework[];
   message: string;
-}
-
-function draftKey(storageId: string): string {
-  return `hw-${storageId}`;
-}
-
-function emptyDraft(): Draft {
-  return { answers: {}, selfChecks: {}, hintsOpened: [], skipped: [] };
-}
-
-function isSelfCheck(value: unknown): value is SelfCheck {
-  return value === 'alone' || value === 'hint' || value === 'stuck';
-}
-
-function stringRecord(value: unknown): Record<string, string> {
-  const result: Record<string, string> = {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
-  for (const [key, item] of Object.entries(value)) {
-    if (typeof item === 'string') result[key] = item;
-  }
-  return result;
-}
-
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const result: string[] = [];
-  for (const item of value) {
-    if (typeof item === 'string' && !result.includes(item)) result.push(item);
-  }
-  return result;
-}
-
-function isDraftEmpty(draft: Draft): boolean {
-  const hasAnyAnswer = Object.values(draft.answers).some(
-    (value) => value.replace(/\//g, '').trim() !== '',
-  );
-  if (hasAnyAnswer) return false;
-  if (Object.keys(draft.selfChecks).length > 0) return false;
-  if (draft.hintsOpened.length > 0) return false;
-  if (draft.skipped.length > 0) return false;
-  return true;
-}
-
-function readDraft(storageId: string): Draft {
-  try {
-    const raw = localStorage.getItem(draftKey(storageId));
-    if (!raw) return emptyDraft();
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return emptyDraft();
-    }
-    const record = parsed as Record<string, unknown>;
-    const nested = record.answers;
-    const legacy =
-      !('answers' in record) ||
-      !nested ||
-      typeof nested !== 'object' ||
-      Array.isArray(nested);
-    const draft = emptyDraft();
-    draft.answers = stringRecord(legacy ? record : nested);
-    if (!legacy) {
-      const checks = record.selfChecks;
-      if (checks && typeof checks === 'object' && !Array.isArray(checks)) {
-        for (const [key, value] of Object.entries(checks)) {
-          if (isSelfCheck(value)) draft.selfChecks[key] = value;
-        }
-      }
-      draft.hintsOpened = stringList(record.hintsOpened);
-      draft.skipped = stringList(record.skipped);
-    }
-    return draft;
-  } catch {
-    return emptyDraft();
-  }
-}
-
-function answersToDraftStrings(answers: Answers): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const [id, value] of Object.entries(answers)) {
-    if (value === undefined || value === null) continue;
-    if (typeof value === 'object' && 'numerator' in value && 'denominator' in value) {
-      result[id] = `${value.numerator}/${value.denominator}`;
-    } else if (typeof value === 'number') {
-      result[id] = String(value).replace('.', ',');
-    } else if (typeof value === 'string') {
-      result[id] = value;
-    }
-  }
-  return result;
-}
-
-function normalizeServerDraftPayload(payload: DraftPayload | null | undefined): Draft {
-  if (!payload) return emptyDraft();
-  const selfChecks: Record<string, SelfCheck> = {};
-  if (payload.selfChecks) {
-    for (const [key, value] of Object.entries(payload.selfChecks)) {
-      if (isSelfCheck(value)) selfChecks[key] = value;
-    }
-  }
-  return {
-    answers: stringRecord(payload.answers),
-    selfChecks,
-    hintsOpened: stringList(payload.hintsOpened),
-    skipped: stringList(payload.skipped),
-  };
-}
-
-function buildInitialDraft(
-  storageId: string,
-  initialDraft?: DraftPayload | null,
-  revisionContext?: RevisionDraftContext | null,
-): Draft {
-  const local = readDraft(storageId);
-  const server = normalizeServerDraftPayload(initialDraft);
-
-  if (revisionContext) {
-    const prevAnswers = answersToDraftStrings(revisionContext.previousAnswers);
-    const base = !isDraftEmpty(local) ? local : !isDraftEmpty(server) ? server : emptyDraft();
-    return {
-      ...base,
-      answers: { ...prevAnswers, ...base.answers },
-    };
-  }
-
-  if (!isDraftEmpty(local)) return local;
-  if (!isDraftEmpty(server)) return server;
-  return emptyDraft();
-}
-
-export function hasHomeworkDraft(homeworkId: string): boolean {
-  return !isDraftEmpty(readDraft(homeworkId));
-}
-
-function notifyDraftChange(storageId: string): void {
-  try {
-    window.dispatchEvent(new CustomEvent(DRAFT_CHANGE_EVENT, { detail: storageId }));
-  } catch {
-    // Ignore event dispatch failures in non-browser environments.
-  }
-}
-
-function saveDraft(storageId: string, draft: Draft): string | null {
-  try {
-    const key = draftKey(storageId);
-    const serialized = JSON.stringify(draft);
-    if (localStorage.getItem(key) === serialized) return serialized;
-    localStorage.setItem(key, serialized);
-    notifyDraftChange(storageId);
-    return serialized;
-  } catch {
-    return null;
-  }
-}
-
-function clearDraft(storageId: string): void {
-  try {
-    const key = draftKey(storageId);
-    if (localStorage.getItem(key) === null) return;
-    localStorage.removeItem(key);
-    notifyDraftChange(storageId);
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
-function splitFraction(value: string): [string, string] {
-  const slash = value.indexOf('/');
-  if (slash === -1) return [value, ''];
-  return [value.slice(0, slash), value.slice(slash + 1)];
-}
-
-function joinFraction(numerator: string, denominator: string): string {
-  return `${numerator}/${denominator}`;
-}
-
-function hasAnswer(
-  question: PlatformQuestion,
-  answers: Record<string, string>,
-  attachmentsCountByQuestion: ReadonlyMap<string, number>,
-): boolean {
-  const raw = answers[question.id] ?? '';
-  if (question.type === 'fraction') {
-    const [numerator, denominator] = splitFraction(raw);
-    return numerator.trim() !== '' && denominator.trim() !== '';
-  }
-  if (question.type === 'open') {
-    return raw.trim() !== '' || (attachmentsCountByQuestion.get(question.id) ?? 0) > 0;
-  }
-  return raw.trim() !== '';
-}
-
-function validateAnswers(
-  questions: PlatformQuestion[],
-  values: Record<string, string>,
-  skipped: Set<string>,
-  attachmentsCountByQuestion: ReadonlyMap<string, number>,
-): { answers: Answers; errors: Record<string, string> } {
-  const answers: Answers = {};
-  const errors: Record<string, string> = {};
-
-  for (const question of questions) {
-    if (skipped.has(question.id)) continue;
-    const raw = values[question.id] ?? '';
-
-    if (question.type === 'open') {
-      const trimmed = raw.trim();
-      const attCount = attachmentsCountByQuestion.get(question.id) ?? 0;
-      if (!trimmed && attCount === 0) {
-        errors[question.id] = OPEN_ERROR;
-      } else {
-        answers[question.id] = trimmed;
-      }
-      continue;
-    }
-
-    if (question.type === 'choice') {
-      const choice = raw.trim();
-      if (!choice || !question.options.includes(choice)) {
-        errors[question.id] = CHOICE_ERROR;
-      } else {
-        answers[question.id] = choice;
-      }
-      continue;
-    }
-
-    if (question.type === 'fraction') {
-      const [numeratorText, denominatorText] = splitFraction(raw);
-      const numeratorDigits = numeratorText.trim();
-      const denominatorDigits = denominatorText.trim();
-      if (
-        !INTEGER_PATTERN.test(numeratorDigits) ||
-        !INTEGER_PATTERN.test(denominatorDigits)
-      ) {
-        errors[question.id] = FRACTION_ERROR;
-        continue;
-      }
-      const numerator = Number(numeratorDigits);
-      const denominator = Number(denominatorDigits);
-      if (
-        !Number.isSafeInteger(numerator) ||
-        !Number.isSafeInteger(denominator) ||
-        denominator === 0
-      ) {
-        errors[question.id] = FRACTION_ERROR;
-        continue;
-      }
-      answers[question.id] = { numerator, denominator };
-      continue;
-    }
-
-    const normalized = raw.trim().replace(',', '.');
-    if (!NUMBER_PATTERN.test(normalized) || !Number.isFinite(Number(normalized))) {
-      errors[question.id] = NUMBER_ERROR;
-    } else {
-      answers[question.id] = Number(normalized);
-    }
-  }
-
-  return { answers, errors };
 }
 
 function submissionStatusLabel(status: SubmissionStatus): string {
@@ -331,123 +68,17 @@ function submissionStatusLabel(status: SubmissionStatus): string {
   }
 }
 
-export interface HomeworkCatalogProps {
-  status: 'loading' | 'error' | 'ready';
-  homeworks: Homework[];
-  error: string;
-  onRetry: () => void;
-  onOpen: (homework: Homework) => void;
-  draftIds?: ReadonlySet<string>;
-  embedded?: boolean;
-}
-
-export function HomeworkCatalog({
-  status,
-  homeworks,
-  error,
-  onRetry,
-  onOpen,
-  draftIds,
-  embedded = false,
-}: HomeworkCatalogProps) {
-  const handleRowClick = (homework: Homework) => (event: MouseEvent<HTMLAnchorElement>) => {
-    if (!isPlainLeftClick(event)) return;
-    event.preventDefault();
-    onOpen(homework);
-  };
-
-  const content = (
-    <div className="wrap">
-      <header className="student-intro">
-        <h1>Домашние работы</h1>
-        <p className="student-lead">
-          Решай в своём темпе. Черновик сохраняется на этом устройстве.
-        </p>
-      </header>
-
-      {status === 'loading' ? (
-        <p className="notice" role="status" aria-live="polite">
-          Загружаем задания…
-        </p>
-      ) : null}
-
-      {status === 'error' ? (
-        <div className="notice notice--error student-error" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className="btn btn--quiet student-error__action"
-            onClick={onRetry}
-          >
-            Повторить
-          </button>
-        </div>
-      ) : null}
-
-      {status === 'ready' && homeworks.length === 0 ? (
-        <div className="sheet student-empty">
-          <p className="student-empty__title">Пока нет домашних работ</p>
-          <p className="meta">Преподаватель опубликует их здесь.</p>
-        </div>
-      ) : null}
-
-      {status === 'ready' && homeworks.length > 0 ? (
-        <div className="hw-list">
-          {homeworks.map((homework) => {
-            const date = formatDate(homework.createdAt);
-            const hasDraft = draftIds ? draftIds.has(homework.id) : false;
-            return (
-              <a
-                key={homework.id}
-                href={`/homework/${encodeURIComponent(homework.id)}`}
-                className="hw-row"
-                onClick={handleRowClick(homework)}
-              >
-                <span className="hw-row__body">
-                  <span className="hw-row__title">{homework.title}</span>
-                  <span className="hw-row__meta meta num">
-                    <span>
-                      {questionCountLabel(homework.questions.length)}
-                      {date ? `, ${date}` : ''}
-                    </span>
-                    {hasDraft ? (
-                      <span className="hw-row__draft">
-                        <span className="hw-row__draft-dot" aria-hidden="true" />
-                        <span>Черновик</span>
-                      </span>
-                    ) : null}
-                  </span>
-                </span>
-                <ChevronRight className="hw-row__chevron" size={20} aria-hidden="true" />
-              </a>
-            );
-          })}
-        </div>
-      ) : null}
-    </div>
-  );
-
-  if (embedded) {
-    return <div className="page page-enter student-catalog--embedded">{content}</div>;
-  }
-
-  return (
-    <div className="student-app">
-      <AppHeader activeSection="homeworks" />
-      <main className="page page-enter">{content}</main>
-    </div>
-  );
-}
-
 export interface ExerciseSheetProps {
   homework: PlatformHomework;
   onBack: () => void;
   embedded?: boolean;
   isSecondaryPane?: boolean;
+  grammaticalGender?: GrammaticalGender;
   onSubmitted?: (homeworkId: string) => void;
   assignmentId?: string;
   assignment?: StudentAssignment;
   initialDraft?: DraftPayload | null;
+  initialDraftUpdatedAt?: string | null;
   initialAttachments?: SubmissionAttachment[];
   submissions?: AssignmentSubmissionSummary[];
   revisionContext?: RevisionDraftContext | null;
@@ -460,10 +91,12 @@ export function ExerciseSheet({
   onBack,
   embedded = false,
   isSecondaryPane = false,
+  grammaticalGender = 'neutral',
   onSubmitted,
   assignmentId,
   assignment,
   initialDraft,
+  initialDraftUpdatedAt,
   initialAttachments,
   submissions,
   revisionContext,
@@ -475,7 +108,7 @@ export function ExerciseSheet({
   const allowAttachments = Boolean(assignmentId) && assignment?.allowAttachments !== false;
 
   const [draft, setDraft] = useState<Draft>(() =>
-    buildInitialDraft(storageId, initialDraft, revisionContext),
+    buildInitialDraft(storageId, initialDraft, revisionContext, initialDraftUpdatedAt),
   );
   const [attachments, setAttachments] = useState<SubmissionAttachment[]>(
     () => initialAttachments ?? [],
@@ -489,8 +122,13 @@ export function ExerciseSheet({
   const [submittedId, setSubmittedId] = useState<string | null>(null);
 
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
-  const lastSerializedRef = useRef<string | null>(null);
-  const didMountRef = useRef(false);
+  const lastSerializedRef = useRef<string | null>(
+    isDraftEmpty(draft) ? null : serializeDraftContent(draft),
+  );
+  const userEditedRef = useRef(false);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const draftSaveAbortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
 
   const revisionQuestionSet = useMemo(
     () => new Set(revisionContext?.revisionQuestionIds ?? []),
@@ -528,31 +166,63 @@ export function ExerciseSheet({
     };
   }, [embedded, homework.title]);
 
-  // Save draft to localStorage + debounced server sync (1500ms) for assignments
+  const cancelPendingDraftSync = () => {
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    if (draftSaveAbortRef.current) {
+      draftSaveAbortRef.current.abort();
+      draftSaveAbortRef.current = null;
+    }
+  };
+
+  // Save draft to localStorage + debounced server sync (1500ms) for assignments.
+  // Gated by userEditedRef + content equality so React StrictMode remounts never fire PUT /draft.
   useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      lastSerializedRef.current = isDraftEmpty(draft) ? null : JSON.stringify(draft);
-      return;
+    const contentSig = isDraftEmpty(draft) ? null : serializeDraftContent(draft);
+    if (!userEditedRef.current || contentSig === lastSerializedRef.current) {
+      return () => cancelPendingDraftSync();
     }
 
-    if (isDraftEmpty(draft)) {
+    if (contentSig === null) {
       lastSerializedRef.current = null;
       clearDraft(storageId);
     } else {
       lastSerializedRef.current = saveDraft(storageId, draft);
     }
 
-    if (!assignmentId || submitted || attemptsExhausted) return;
+    if (!assignmentId || submitted || attemptsExhausted || submittingRef.current) {
+      return () => cancelPendingDraftSync();
+    }
 
+    cancelPendingDraftSync();
     setSyncState('saving');
-    const timer = window.setTimeout(() => {
-      saveAssignmentDraft(assignmentId, draft)
-        .then(() => setSyncState('saved'))
-        .catch(() => setSyncState('error'));
+    const controller = new AbortController();
+    draftSaveAbortRef.current = controller;
+
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      if (controller.signal.aborted || submittingRef.current) return;
+      saveAssignmentDraft(assignmentId, draft, controller.signal)
+        .then(() => {
+          if (!controller.signal.aborted && !submittingRef.current) {
+            setSyncState('saved');
+          }
+        })
+        .catch((err: unknown) => {
+          if (
+            controller.signal.aborted ||
+            submittingRef.current ||
+            (err instanceof DOMException && err.name === 'AbortError')
+          ) {
+            return;
+          }
+          setSyncState('error');
+        });
     }, SERVER_DRAFT_DEBOUNCE_MS);
 
-    return () => window.clearTimeout(timer);
+    return () => cancelPendingDraftSync();
   }, [storageId, assignmentId, draft, submitted, attemptsExhausted]);
 
   useEffect(() => {
@@ -560,10 +230,12 @@ export function ExerciseSheet({
       if (event instanceof CustomEvent && event.detail !== storageId) return;
       if (event instanceof StorageEvent && event.key !== draftKey(storageId)) return;
       try {
-        const raw = localStorage.getItem(draftKey(storageId));
-        if (raw === lastSerializedRef.current) return;
-        lastSerializedRef.current = raw;
-        setDraft(readDraft(storageId));
+        const nextDraft = readDraft(storageId);
+        const nextSig = isDraftEmpty(nextDraft) ? null : serializeDraftContent(nextDraft);
+        if (nextSig === lastSerializedRef.current) return;
+        lastSerializedRef.current = nextSig;
+        userEditedRef.current = false;
+        setDraft(nextDraft);
       } catch {
         // Ignore storage read failures.
       }
@@ -586,6 +258,7 @@ export function ExerciseSheet({
   };
 
   const handleAnswerChange = (questionId: string, value: string) => {
+    userEditedRef.current = true;
     setDraft((current) => {
       const answers = { ...current.answers };
       if (value === '') {
@@ -604,6 +277,7 @@ export function ExerciseSheet({
     part: 'numerator' | 'denominator',
     raw: string,
   ) => {
+    userEditedRef.current = true;
     const value = raw.replace(/\//g, '');
     setDraft((current) => {
       const [numerator, denominator] = splitFraction(current.answers[questionId] ?? '');
@@ -626,6 +300,7 @@ export function ExerciseSheet({
   };
 
   const handleSelfCheckChange = (questionId: string, check: SelfCheck) => {
+    userEditedRef.current = true;
     setDraft((current) => ({
       ...current,
       selfChecks: { ...current.selfChecks, [questionId]: check },
@@ -633,6 +308,7 @@ export function ExerciseSheet({
   };
 
   const handleHintOpen = (questionId: string) => {
+    userEditedRef.current = true;
     setDraft((current) => {
       const hintsOpened = current.hintsOpened.includes(questionId)
         ? current.hintsOpened
@@ -646,6 +322,7 @@ export function ExerciseSheet({
   };
 
   const handleToggleSkip = (questionId: string) => {
+    userEditedRef.current = true;
     setDraft((current) => {
       const skipped = current.skipped.includes(questionId)
         ? current.skipped.filter((id) => id !== questionId)
@@ -697,6 +374,8 @@ export function ExerciseSheet({
     }
     const hintsOpened = draft.hintsOpened.filter((id) => knownIds.has(id));
 
+    cancelPendingDraftSync();
+    submittingRef.current = true;
     setErrors({});
     setFormMessage(null);
     setSubmitError(null);
@@ -710,6 +389,7 @@ export function ExerciseSheet({
           hintsOpened,
           attachmentIds: attachments.map((att) => att.id),
         });
+        userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId);
         setDraft(emptyDraft());
@@ -725,6 +405,7 @@ export function ExerciseSheet({
           selfChecks,
           hintsOpened,
         });
+        userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId);
         setDraft(emptyDraft());
@@ -732,6 +413,7 @@ export function ExerciseSheet({
         onSubmitted?.(homework.id);
       }
     } catch (error: unknown) {
+      submittingRef.current = false;
       setSubmitError(error instanceof ApiError ? error.message : SUBMIT_ERROR);
     } finally {
       setSending(false);
@@ -892,13 +574,14 @@ export function ExerciseSheet({
 
         <div className="sheet question-sheet">
           {homework.questions.map((question, index) => (
-            <QuestionRow
+            <QuestionCard
               key={question.id}
               idPrefix={paneUid}
               question={question}
               number={index + 1}
               value={draft.answers[question.id] ?? ''}
               selfCheck={draft.selfChecks[question.id]}
+              grammaticalGender={grammaticalGender}
               hintOpened={draft.hintsOpened.includes(question.id)}
               skipped={skippedSet.has(question.id)}
               needsRevision={revisionQuestionSet.has(question.id)}
@@ -982,332 +665,6 @@ export function ExerciseSheet({
     <div className="student-app">
       <AppHeader activeSection="homeworks" onBrandClick={onBack} />
       <main className="page student-exercise">{formContent}</main>
-    </div>
-  );
-}
-
-interface QuestionRowProps {
-  idPrefix: string;
-  question: PlatformQuestion;
-  number: number;
-  value: string;
-  selfCheck: SelfCheck | undefined;
-  hintOpened: boolean;
-  skipped: boolean;
-  needsRevision: boolean;
-  error: string | undefined;
-  assignmentId?: string;
-  allowAttachments: boolean;
-  attachments: SubmissionAttachment[];
-  onAttachmentsChange: (
-    updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[],
-  ) => void;
-  onAnswerChange: (questionId: string, value: string) => void;
-  onFractionChange: (
-    questionId: string,
-    part: 'numerator' | 'denominator',
-    value: string,
-  ) => void;
-  onSelfCheckChange: (questionId: string, check: SelfCheck) => void;
-  onHintOpen: (questionId: string) => void;
-  onToggleSkip: (questionId: string) => void;
-  registerControl: (element: HTMLElement | null) => void;
-}
-
-function QuestionRow({
-  idPrefix,
-  question,
-  number,
-  value,
-  selfCheck,
-  hintOpened,
-  skipped,
-  needsRevision,
-  error,
-  assignmentId,
-  allowAttachments,
-  attachments,
-  onAttachmentsChange,
-  onAnswerChange,
-  onFractionChange,
-  onSelfCheckChange,
-  onHintOpen,
-  onToggleSkip,
-  registerControl,
-}: QuestionRowProps) {
-  const invalid = Boolean(error) && !skipped;
-  const errorId = `${idPrefix}-q-${question.id}-error`;
-  const promptId = `${idPrefix}-q-${question.id}-prompt`;
-  const numId = `${idPrefix}-q-${question.id}-numerator`;
-  const denId = `${idPrefix}-q-${question.id}-denominator`;
-  const openId = `${idPrefix}-q-${question.id}-open`;
-  const [numerator, denominator] = splitFraction(value);
-
-  const ownAttachmentCount = attachments.filter((a) => a.questionId === question.id).length;
-  const [uploaderOpen, setUploaderOpen] = useState(
-    () => question.type === 'open' || ownAttachmentCount > 0,
-  );
-  const showUploader =
-    allowAttachments &&
-    Boolean(assignmentId) &&
-    (question.type === 'open' || uploaderOpen || ownAttachmentCount > 0);
-  const hasMathPreview = question.type === 'open' && value.includes('$');
-
-  return (
-    <div
-      className="question"
-      data-question-id={question.id}
-      data-skipped={skipped || undefined}
-      data-revision={needsRevision || undefined}
-    >
-      <div className="question__gutter num" aria-hidden="true">
-        {number}
-      </div>
-      <div className="question__content">
-        <div className="question__top">
-          <div className="question__prompt-block">
-            {needsRevision ? (
-              <span className="status-pill status-pill--warn">На доработку</span>
-            ) : null}
-            <p className="question__prompt" id={promptId}>
-              <MathText text={question.prompt} />
-            </p>
-            {question.maxPoints && question.maxPoints > 1 ? (
-              <span className="question__points-hint meta num">
-                До {question.maxPoints}{' '}
-                {plural(question.maxPoints, ['балла', 'баллов', 'баллов'])}
-              </span>
-            ) : null}
-          </div>
-          <div className="question__actions">
-            {skipped ? <span className="question__skipped">Пропущено</span> : null}
-            <button
-              type="button"
-              className="question__skip"
-              aria-pressed={skipped}
-              aria-label={
-                skipped ? `Вернуть задание ${number}` : `Пропустить задание ${number}`
-              }
-              onClick={() => onToggleSkip(question.id)}
-            >
-              {skipped ? 'Вернуть' : 'Пропустить'}
-            </button>
-          </div>
-        </div>
-
-        <div className="question__body">
-          {question.type === 'open' ? (
-            <div className="question__open-field">
-              <label className="field__label question__label" htmlFor={openId}>
-                Развёрнутое решение
-              </label>
-              <textarea
-                id={openId}
-                className="input question__open-input"
-                rows={4}
-                autoComplete="off"
-                placeholder="Запишите ход решения (можно использовать формулы $...$) или прикрепите фото…"
-                value={value}
-                onChange={(event) => onAnswerChange(question.id, event.target.value)}
-                aria-invalid={invalid || undefined}
-                aria-describedby={invalid ? errorId : undefined}
-                disabled={skipped}
-                ref={registerControl}
-              />
-              {hasMathPreview ? (
-                <div className="question__math-preview" aria-live="polite">
-                  <span className="meta">Предпросмотр формул</span>
-                  <div className="question__math-preview-body">
-                    <MathText text={value} />
-                  </div>
-                </div>
-              ) : null}
-              {invalid ? (
-                <p className="field__error question__error" id={errorId}>
-                  {error}
-                </p>
-              ) : null}
-            </div>
-          ) : question.type === 'choice' ? (
-            <>
-              <RadioGroup
-                className="choice-group"
-                value={value}
-                onValueChange={(next: string) => onAnswerChange(question.id, next)}
-                aria-labelledby={promptId}
-                aria-invalid={invalid || undefined}
-                aria-describedby={invalid ? errorId : undefined}
-                disabled={skipped}
-                tabIndex={-1}
-                ref={registerControl}
-              >
-                {question.options.map((option) => (
-                  <label key={option} className="choice">
-                    <Radio.Root value={option} className="choice__control">
-                      <Radio.Indicator className="choice__indicator" />
-                    </Radio.Root>
-                    <MathText className="choice__text" text={option} />
-                  </label>
-                ))}
-              </RadioGroup>
-              {invalid ? (
-                <p className="field__error question__error" id={errorId}>
-                  {error}
-                </p>
-              ) : null}
-            </>
-          ) : question.type === 'fraction' ? (
-            <div
-              className="question__field fraction-field"
-              role="group"
-              aria-labelledby={promptId}
-            >
-              <div className="fraction-field__row">
-                <div className="fraction-field__part">
-                  <label
-                    className="field__label question__label"
-                    htmlFor={numId}
-                  >
-                    Числитель
-                  </label>
-                  <input
-                    id={numId}
-                    className="input num"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    value={numerator}
-                    onChange={(event) =>
-                      onFractionChange(question.id, 'numerator', event.target.value)
-                    }
-                    aria-label="Числитель"
-                    aria-invalid={invalid || undefined}
-                    aria-describedby={invalid ? errorId : undefined}
-                    disabled={skipped}
-                    ref={registerControl}
-                  />
-                </div>
-                <span className="fraction-field__slash" aria-hidden="true">
-                  /
-                </span>
-                <div className="fraction-field__part">
-                  <label
-                    className="field__label question__label"
-                    htmlFor={denId}
-                  >
-                    Знаменатель
-                  </label>
-                  <input
-                    id={denId}
-                    className="input num"
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete="off"
-                    value={denominator}
-                    onChange={(event) =>
-                      onFractionChange(question.id, 'denominator', event.target.value)
-                    }
-                    aria-label="Знаменатель"
-                    aria-invalid={invalid || undefined}
-                    aria-describedby={invalid ? errorId : undefined}
-                    disabled={skipped}
-                  />
-                </div>
-              </div>
-              {invalid ? (
-                <p className="field__error question__error" id={errorId}>
-                  {error}
-                </p>
-              ) : null}
-            </div>
-          ) : (
-            <Field.Root className="field question__field">
-              <Field.Label className="field__label question__label">Ответ</Field.Label>
-              <Field.Control
-                className="input"
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="Введите число"
-                value={value}
-                onChange={(event) => onAnswerChange(question.id, event.target.value)}
-                aria-invalid={invalid || undefined}
-                aria-describedby={invalid ? errorId : undefined}
-                disabled={skipped}
-                ref={registerControl}
-              />
-              {invalid ? (
-                <p className="field__error question__error" id={errorId}>
-                  {error}
-                </p>
-              ) : null}
-            </Field.Root>
-          )}
-
-          {allowAttachments && assignmentId ? (
-            showUploader ? (
-              <div className="question__attach-wrap">
-                <SolutionUploader
-                  assignmentId={assignmentId}
-                  questionId={question.id}
-                  attachments={attachments}
-                  onAttachmentsChange={onAttachmentsChange}
-                  disabled={skipped}
-                />
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="question__attach-toggle"
-                disabled={skipped}
-                onClick={() => setUploaderOpen(true)}
-              >
-                <Paperclip size={15} aria-hidden="true" />
-                <span>Прикрепить фото решения</span>
-              </button>
-            )
-          ) : null}
-
-          {question.hint ? (
-            <Collapsible.Root
-              className="question__hint"
-              defaultOpen={hintOpened}
-              disabled={skipped}
-              onOpenChange={(open) => {
-                if (open) onHintOpen(question.id);
-              }}
-            >
-              <Collapsible.Trigger type="button" className="question__hint-trigger">
-                Подсказка
-                <ChevronDown className="question__hint-icon" size={16} aria-hidden="true" />
-              </Collapsible.Trigger>
-              <Collapsible.Panel className="question__hint-panel">
-                <p className="question__hint-text">
-                  <MathText text={question.hint} />
-                </p>
-              </Collapsible.Panel>
-            </Collapsible.Root>
-          ) : null}
-
-          <RadioGroup
-            className="self-check"
-            value={selfCheck ?? ''}
-            onValueChange={(next) => {
-              if (isSelfCheck(next)) onSelfCheckChange(question.id, next);
-            }}
-            aria-label="Как решилось задание"
-            disabled={skipped}
-          >
-            {SELF_CHECK_OPTIONS.map((option) => (
-              <label key={option} className="self-check__option">
-                <Radio.Root value={option} className="self-check__control">
-                  <Radio.Indicator className="self-check__indicator" />
-                </Radio.Root>
-                <span className="self-check__text">{SELF_CHECK_LABELS[option]}</span>
-              </label>
-            ))}
-          </RadioGroup>
-        </div>
-      </div>
     </div>
   );
 }

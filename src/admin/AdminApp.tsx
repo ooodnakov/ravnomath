@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
@@ -296,14 +297,15 @@ function AdminWorkspace({
 
   const resultsCount = results?.length ?? 0;
   const notesCount = notes?.length ?? 0;
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
 
-  const handleClearAll = async () => {
+  const handleConfirmClearAll = async () => {
     if (clearing) return;
-    if (!window.confirm('Удалить все ответы? Отменить это будет нельзя.')) return;
     setClearing(true);
     try {
       await deleteAllSubmissions(secret);
+      setConfirmClearOpen(false);
       toast.add({ title: 'Все ответы удалены', type: 'success', timeout: 4000 });
       const refreshed = await onRefresh();
       if (!refreshed.ok && refreshed.message !== INVALID_KEY_MESSAGE) {
@@ -405,7 +407,7 @@ function AdminWorkspace({
                 Задания
               </Tabs.Tab>
               <Tabs.Tab className="admin-tab" value="notes">
-                Конспекты ({notesCount})
+                Уроки ({notesCount})
               </Tabs.Tab>
               <Tabs.Indicator className="admin-tabindicator" />
             </Tabs.List>
@@ -436,7 +438,7 @@ function AdminWorkspace({
                     <button
                       className="btn btn--quiet admin-clear__button"
                       type="button"
-                      onClick={() => void handleClearAll()}
+                      onClick={() => setConfirmClearOpen(true)}
                       disabled={clearing}
                     >
                       {clearing ? 'Удаляем…' : 'Удалить все ответы'}
@@ -495,7 +497,7 @@ function AdminWorkspace({
           <Tabs.Panel className="admin-panel" value="notes">
             {loading && notes === null ? (
               <p className="muted admin-status" role="status">
-                Загружаем конспекты…
+                Загружаем уроки…
               </p>
             ) : loadError && notes === null ? (
               <LoadError message={loadError} onRetry={onReload} />
@@ -511,6 +513,38 @@ function AdminWorkspace({
           </Tabs.Panel>
         </Tabs.Root>
       </main>
+
+      <AlertDialog.Root
+        open={confirmClearOpen}
+        onOpenChange={(open) => {
+          if (!clearing) setConfirmClearOpen(open);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="results-dialog-backdrop" />
+          <AlertDialog.Popup className="results-dialog-popup">
+            <AlertDialog.Title className="results-dialog-title">
+              Удалить все ответы?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="results-dialog-text">
+              Все отправленные ответы будут удалены без возможности восстановления.
+            </AlertDialog.Description>
+            <div className="results-dialog-actions">
+              <AlertDialog.Close className="btn btn--secondary" disabled={clearing}>
+                Отмена
+              </AlertDialog.Close>
+              <button
+                type="button"
+                className="btn results-dialog-confirm"
+                disabled={clearing}
+                onClick={() => void handleConfirmClearAll()}
+              >
+                {clearing ? 'Удаляем…' : 'Удалить все'}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
 
       <Toast.Portal>
         <Toast.Viewport className="admin-toast-viewport" aria-label="Уведомления">

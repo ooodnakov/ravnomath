@@ -1,0 +1,352 @@
+import { useState } from 'react';
+import { ChevronDown, Paperclip } from 'lucide-react';
+import { Collapsible } from '@base-ui/react/collapsible';
+import { Field } from '@base-ui/react/field';
+import { Radio } from '@base-ui/react/radio';
+import { RadioGroup } from '@base-ui/react/radio-group';
+import { plural, selfCheckLabels } from '../format';
+import { MathText } from '../math/MathText';
+import { SolutionUploader } from '../platform/SolutionUploader';
+import type { PlatformQuestion, SubmissionAttachment } from '../platform/studentTypes';
+import type { GrammaticalGender, SelfCheck } from '../types';
+import { isSelfCheck, splitFraction } from './draftStorage';
+
+const SELF_CHECK_OPTIONS: SelfCheck[] = ['alone', 'hint', 'stuck'];
+
+export interface QuestionCardProps {
+  idPrefix: string;
+  question: PlatformQuestion;
+  number: number;
+  value: string;
+  selfCheck: SelfCheck | undefined;
+  grammaticalGender?: GrammaticalGender;
+  hintOpened: boolean;
+  skipped: boolean;
+  needsRevision: boolean;
+  error: string | undefined;
+  assignmentId?: string;
+  allowAttachments: boolean;
+  attachments: SubmissionAttachment[];
+  onAttachmentsChange: (
+    updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[],
+  ) => void;
+  onAnswerChange: (questionId: string, value: string) => void;
+  onFractionChange: (
+    questionId: string,
+    part: 'numerator' | 'denominator',
+    value: string,
+  ) => void;
+  onSelfCheckChange: (questionId: string, check: SelfCheck) => void;
+  onHintOpen: (questionId: string) => void;
+  onToggleSkip: (questionId: string) => void;
+  registerControl: (element: HTMLElement | null) => void;
+}
+
+export function QuestionCard({
+  idPrefix,
+  question,
+  number,
+  value,
+  selfCheck,
+  grammaticalGender = 'neutral',
+  hintOpened,
+  skipped,
+  needsRevision,
+  error,
+  assignmentId,
+  allowAttachments,
+  attachments,
+  onAttachmentsChange,
+  onAnswerChange,
+  onFractionChange,
+  onSelfCheckChange,
+  onHintOpen,
+  onToggleSkip,
+  registerControl,
+}: QuestionCardProps) {
+  const invalid = Boolean(error) && !skipped;
+  const errorId = `${idPrefix}-q-${question.id}-error`;
+  const promptId = `${idPrefix}-q-${question.id}-prompt`;
+  const numId = `${idPrefix}-q-${question.id}-numerator`;
+  const denId = `${idPrefix}-q-${question.id}-denominator`;
+  const openId = `${idPrefix}-q-${question.id}-open`;
+  const [numerator, denominator] = splitFraction(value);
+
+  const ownAttachmentCount = attachments.filter((a) => a.questionId === question.id).length;
+  const [uploaderOpen, setUploaderOpen] = useState(
+    () => question.type === 'open' || ownAttachmentCount > 0,
+  );
+  const showUploader =
+    allowAttachments &&
+    Boolean(assignmentId) &&
+    (question.type === 'open' || uploaderOpen || ownAttachmentCount > 0);
+  const hasMathPreview = question.type === 'open' && value.includes('$');
+  const checkLabels = selfCheckLabels(grammaticalGender);
+
+  const selfCheckGroup = (
+    <RadioGroup
+      className="self-check"
+      value={selfCheck ?? ''}
+      onValueChange={(next) => {
+        if (isSelfCheck(next)) onSelfCheckChange(question.id, next);
+      }}
+      aria-label="Как решилось задание"
+      disabled={skipped}
+    >
+      {SELF_CHECK_OPTIONS.map((option) => (
+        <label key={option} className="self-check__option">
+          <Radio.Root value={option} className="self-check__control">
+            <Radio.Indicator className="self-check__indicator" />
+          </Radio.Root>
+          <span className="self-check__text">{checkLabels[option]}</span>
+        </label>
+      ))}
+    </RadioGroup>
+  );
+
+  return (
+    <div
+      className="question"
+      data-question-id={question.id}
+      data-skipped={skipped || undefined}
+      data-revision={needsRevision || undefined}
+    >
+      <div className="question__gutter num" aria-hidden="true">
+        {number}
+      </div>
+      <div className="question__content">
+        <div className="question__top">
+          <div className="question__prompt-block">
+            {needsRevision ? (
+              <span className="status-pill status-pill--warn">На доработку</span>
+            ) : null}
+            <p className="question__prompt" id={promptId}>
+              <MathText text={question.prompt} />
+            </p>
+            {question.maxPoints && question.maxPoints > 1 ? (
+              <span className="question__points-hint meta num">
+                До {question.maxPoints}{' '}
+                {plural(question.maxPoints, ['балла', 'баллов', 'баллов'])}
+              </span>
+            ) : null}
+          </div>
+          <div className="question__actions">
+            {skipped ? <span className="question__skipped">Пропущено</span> : null}
+            <button
+              type="button"
+              className="question__skip"
+              aria-pressed={skipped}
+              aria-label={
+                skipped ? `Вернуть задание ${number}` : `Пропустить задание ${number}`
+              }
+              onClick={() => onToggleSkip(question.id)}
+            >
+              {skipped ? 'Вернуть' : 'Пропустить'}
+            </button>
+          </div>
+        </div>
+
+        <div className="question__body">
+          {question.type === 'open' ? (
+            <div className="question__open-field">
+              <label className="field__label question__label" htmlFor={openId}>
+                Развёрнутое решение
+              </label>
+              <textarea
+                id={openId}
+                className="input question__open-input"
+                rows={4}
+                autoComplete="off"
+                placeholder="Запишите ход решения (можно использовать формулы $...$) или прикрепите фото…"
+                value={value}
+                onChange={(event) => onAnswerChange(question.id, event.target.value)}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid ? errorId : undefined}
+                disabled={skipped}
+                ref={registerControl}
+              />
+              {hasMathPreview ? (
+                <div className="question__math-preview" aria-live="polite">
+                  <span className="meta">Предпросмотр формул</span>
+                  <div className="question__math-preview-body">
+                    <MathText text={value} />
+                  </div>
+                </div>
+              ) : null}
+              {invalid ? (
+                <p className="field__error question__error" id={errorId}>
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          ) : question.type === 'choice' ? (
+            <>
+              <RadioGroup
+                className="choice-group"
+                value={value}
+                onValueChange={(next: string) => onAnswerChange(question.id, next)}
+                aria-labelledby={promptId}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid ? errorId : undefined}
+                disabled={skipped}
+                tabIndex={-1}
+                ref={registerControl}
+              >
+                {question.options.map((option) => (
+                  <label key={option} className="choice">
+                    <Radio.Root value={option} className="choice__control">
+                      <Radio.Indicator className="choice__indicator" />
+                    </Radio.Root>
+                    <MathText className="choice__text" text={option} />
+                  </label>
+                ))}
+              </RadioGroup>
+              {invalid ? (
+                <p className="field__error question__error" id={errorId}>
+                  {error}
+                </p>
+              ) : null}
+            </>
+          ) : question.type === 'fraction' ? (
+            <div
+              className="question__field fraction-field"
+              role="group"
+              aria-labelledby={promptId}
+            >
+              <div className="fraction-field__row">
+                <div className="fraction-field__part">
+                  <label
+                    className="field__label question__label"
+                    htmlFor={numId}
+                  >
+                    Числитель
+                  </label>
+                  <input
+                    id={numId}
+                    className="input num"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={numerator}
+                    onChange={(event) =>
+                      onFractionChange(question.id, 'numerator', event.target.value)
+                    }
+                    aria-label="Числитель"
+                    aria-invalid={invalid || undefined}
+                    aria-describedby={invalid ? errorId : undefined}
+                    disabled={skipped}
+                    ref={registerControl}
+                  />
+                </div>
+                <span className="fraction-field__slash" aria-hidden="true">
+                  /
+                </span>
+                <div className="fraction-field__part">
+                  <label
+                    className="field__label question__label"
+                    htmlFor={denId}
+                  >
+                    Знаменатель
+                  </label>
+                  <input
+                    id={denId}
+                    className="input num"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={denominator}
+                    onChange={(event) =>
+                      onFractionChange(question.id, 'denominator', event.target.value)
+                    }
+                    aria-label="Знаменатель"
+                    aria-invalid={invalid || undefined}
+                    aria-describedby={invalid ? errorId : undefined}
+                    disabled={skipped}
+                  />
+                </div>
+              </div>
+              {invalid ? (
+                <p className="field__error question__error" id={errorId}>
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <Field.Root className="field question__field">
+              <Field.Label className="field__label question__label">Ответ</Field.Label>
+              <Field.Control
+                className="input"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="Введите число"
+                value={value}
+                onChange={(event) => onAnswerChange(question.id, event.target.value)}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid ? errorId : undefined}
+                disabled={skipped}
+                ref={registerControl}
+              />
+              {invalid ? (
+                <p className="field__error question__error" id={errorId}>
+                  {error}
+                </p>
+              ) : null}
+            </Field.Root>
+          )}
+
+          {allowAttachments && assignmentId ? (
+            showUploader ? (
+              <div className="question__attach-wrap">
+                <SolutionUploader
+                  assignmentId={assignmentId}
+                  questionId={question.id}
+                  attachments={attachments}
+                  onAttachmentsChange={onAttachmentsChange}
+                  disabled={skipped}
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="question__attach-toggle"
+                disabled={skipped}
+                onClick={() => setUploaderOpen(true)}
+              >
+                <Paperclip size={15} aria-hidden="true" />
+                <span>Прикрепить фото решения</span>
+              </button>
+            )
+          ) : null}
+
+          {question.hint ? (
+            <Collapsible.Root
+              className="question__footer"
+              defaultOpen={hintOpened}
+              disabled={skipped}
+              onOpenChange={(open) => {
+                if (open) onHintOpen(question.id);
+              }}
+            >
+              <div className="question__controls">
+                <Collapsible.Trigger type="button" className="question__hint-trigger">
+                  Подсказка
+                  <ChevronDown className="question__hint-icon" size={16} aria-hidden="true" />
+                </Collapsible.Trigger>
+                {selfCheckGroup}
+              </div>
+              <Collapsible.Panel className="question__hint-panel">
+                <p className="question__hint-text">
+                  <MathText text={question.hint} />
+                </p>
+              </Collapsible.Panel>
+            </Collapsible.Root>
+          ) : (
+            <div className="question__footer">
+              <div className="question__controls">{selfCheckGroup}</div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

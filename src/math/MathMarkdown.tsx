@@ -46,27 +46,32 @@ export function renderInlineNodes(nodes: InlineNode[]): React.ReactNode {
   });
 }
 
-function renderBlocks(blocks: BlockNode[]): React.ReactNode {
+function scopedHeadingId(id: string, prefix?: string): string {
+  return prefix ? `${prefix}-${id}` : id;
+}
+
+function renderBlocks(blocks: BlockNode[], headingIdPrefix?: string): React.ReactNode {
   return blocks.map((block, index) => {
     switch (block.type) {
       case 'heading': {
         const content = renderInlineNodes(block.children);
+        const headingId = scopedHeadingId(block.id, headingIdPrefix);
         if (block.level <= 2) {
           return (
-            <h2 key={index} id={block.id} className="md-h2">
+            <h2 key={index} id={headingId} className="md-h2">
               {content}
             </h2>
           );
         }
         if (block.level === 3) {
           return (
-            <h3 key={index} id={block.id} className="md-h3">
+            <h3 key={index} id={headingId} className="md-h3">
               {content}
             </h3>
           );
         }
         return (
-          <h4 key={index} id={block.id} className="md-h4">
+          <h4 key={index} id={headingId} className="md-h4">
             {content}
           </h4>
         );
@@ -89,7 +94,7 @@ function renderBlocks(blocks: BlockNode[]): React.ReactNode {
             key={index}
             className={`md-quote md-quote--${block.variant}`}
           >
-            {renderBlocks(block.blocks)}
+            {renderBlocks(block.blocks, headingIdPrefix)}
           </blockquote>
         );
       case 'list': {
@@ -104,7 +109,9 @@ function renderBlocks(blocks: BlockNode[]): React.ReactNode {
               <li key={itemIndex} className="md-list__item">
                 <div className="md-list__text">{renderInlineNodes(item.children)}</div>
                 {item.blocks.length ? (
-                  <div className="md-list__nested">{renderBlocks(item.blocks)}</div>
+                  <div className="md-list__nested">
+                    {renderBlocks(item.blocks, headingIdPrefix)}
+                  </div>
                 ) : null}
               </li>
             ))}
@@ -168,13 +175,19 @@ interface MathMarkdownProps {
   content: string;
   blocks?: BlockNode[];
   className?: string;
+  headingIdPrefix?: string;
 }
 
 /**
  * Renders structured Markdown with KaTeX math as pure React elements.
  * Only KaTeX formulas go through `MathFormula` (`trust: false`).
  */
-export function MathMarkdown({ content, blocks: externalBlocks, className }: MathMarkdownProps) {
+export function MathMarkdown({
+  content,
+  blocks: externalBlocks,
+  className,
+  headingIdPrefix,
+}: MathMarkdownProps) {
   const blocks = useMemo(
     () => externalBlocks ?? parseMarkdown(content),
     [externalBlocks, content],
@@ -182,7 +195,7 @@ export function MathMarkdown({ content, blocks: externalBlocks, className }: Mat
 
   return (
     <div className={className ? `md ${className}` : 'md'}>
-      {renderBlocks(blocks)}
+      {renderBlocks(blocks, headingIdPrefix)}
     </div>
   );
 }

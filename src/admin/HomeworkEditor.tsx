@@ -245,10 +245,14 @@ export function HomeworkEditor({
 
       if (draft.type === 'number') {
         const raw = draft.numberAnswer.trim();
-        const parsed = Number(raw);
+        const normalized = raw.replace(',', '.');
+        const parsed = Number(normalized);
         if (!raw) {
           nextErrors[`${draft.key}.number`] = 'Введите правильный ответ числом.';
-        } else if (!Number.isFinite(parsed)) {
+        } else if (
+          !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized) ||
+          !Number.isFinite(parsed)
+        ) {
           nextErrors[`${draft.key}.number`] = 'Ответ должен быть конечным числом.';
         }
         return { ...base, answer: parsed };

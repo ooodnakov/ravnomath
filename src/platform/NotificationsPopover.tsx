@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { Popover } from '@base-ui/react/popover';
 import { formatDateTime } from '../format';
@@ -32,24 +32,46 @@ export function NotificationsPopover({
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [markingAll, setMarkingAll] = useState(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const loadNotifications = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchNotifications(false);
+      const res = await fetchNotifications(false, controller.signal);
+      if (controller.signal.aborted) return;
       setItems(res.notifications);
       onUnreadChange(res.unreadCount);
-    } catch {
+    } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setError('Не получилось загрузить уведомления.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [onUnreadChange]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+      return;
+    }
     void loadNotifications();
+    return () => {
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
+    };
   }, [open, loadNotifications]);
 
   const handleMarkAllRead = async () => {

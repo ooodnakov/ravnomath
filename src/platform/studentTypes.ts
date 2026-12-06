@@ -3,6 +3,7 @@ import type {
   Answers,
   ChoiceQuestion,
   FractionQuestion,
+  GrammaticalGender,
   NumberQuestion,
   QuestionBase,
   QuestionResult,
@@ -16,10 +17,30 @@ export interface PlatformUser {
   email: string;
   fullName: string;
   role: UserRole;
+  grammaticalGender: GrammaticalGender;
+  grade: string;
   telegramId?: string | null;
   timezone: string;
   active?: boolean;
   createdAt?: string;
+}
+
+export interface ProfileUpdateInput {
+  fullName?: string;
+  grammaticalGender?: GrammaticalGender;
+  grade?: string;
+  telegramId?: string | null;
+  timezone?: string;
+}
+
+export interface LessonNote {
+  id: string;
+  noteId: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+  lessonTitle?: string;
+  lessonTopic?: string;
 }
 
 export interface AuthMeResponse {
