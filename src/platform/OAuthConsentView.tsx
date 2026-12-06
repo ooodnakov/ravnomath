@@ -419,40 +419,42 @@ export function OAuthConsentView({ search }: OAuthConsentViewProps) {
                 </p>
               </div>
 
-              <dl className="oauth-meta-card">
+              <div className="oauth-meta-card">
                 <div className="oauth-meta-row">
-                  <dt className="oauth-meta-term">Приложение</dt>
-                  <dd className="oauth-meta-val">{info.client.clientName}</dd>
+                  <span className="oauth-meta-term">Приложение</span>
+                  <span className="oauth-meta-val">{info.client.clientName}</span>
                 </div>
                 <div className="oauth-meta-row">
-                  <dt className="oauth-meta-term">Адрес возврата</dt>
-                  <dd className="oauth-meta-val">
+                  <span className="oauth-meta-term">Адрес возврата</span>
+                  <span className="oauth-meta-val">
                     <code className="oauth-code" translate="no">
                       {info.client.redirectHost}
                     </code>
-                  </dd>
+                  </span>
                 </div>
-                <div className="oauth-meta-row">
-                  <dt className="oauth-meta-term">Аккаунт</dt>
-                  <dd className="oauth-meta-val oauth-meta-account">
-                    <span>
-                      {info.user.fullName}
-                      {info.user.email && !isSyntheticTelegramEmail(info.user.email)
-                        ? ` (${info.user.email})`
-                        : ''}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn--quiet oauth-switch-btn"
-                      disabled={loggingOut || submittingDecision !== null}
-                      onClick={() => void handleSwitchAccount()}
-                    >
-                      <LogOut size={15} aria-hidden="true" />
-                      <span>{loggingOut ? 'Выходим…' : 'Сменить'}</span>
-                    </button>
-                  </dd>
+                <div className="oauth-meta-row oauth-meta-row--account">
+                  <div className="oauth-meta-account__who">
+                    <span className="oauth-meta-term">Аккаунт</span>
+                    <div className="oauth-meta-account__identity">
+                      <span className="oauth-meta-account__name">{info.user.fullName}</span>
+                      {info.user.email && !isSyntheticTelegramEmail(info.user.email) ? (
+                        <span className="oauth-meta-account__email" translate="no">
+                          {info.user.email}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn--quiet oauth-switch-btn"
+                    disabled={loggingOut || submittingDecision !== null}
+                    onClick={() => void handleSwitchAccount()}
+                  >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span>{loggingOut ? 'Выходим…' : 'Сменить'}</span>
+                  </button>
                 </div>
-              </dl>
+              </div>
 
               <div className="oauth-perms">
                 <h2 className="oauth-perms__title">Какие права получит приложение</h2>
