@@ -89,6 +89,23 @@ export function App() {
     );
   }
 
+  if (pathname === '/forgot-password' || pathname === '/forgot-password/') {
+    return (
+      <Suspense fallback={<RouteLoading label="Загружаем восстановление пароля…" />}>
+        <LazyAuthView initialMode="forgot" />
+      </Suspense>
+    );
+  }
+
+  if (pathname === '/reset-password' || pathname === '/reset-password/') {
+    const params = new URLSearchParams(search);
+    return (
+      <Suspense fallback={<RouteLoading label="Загружаем сброс пароля…" />}>
+        <LazyAuthView initialMode="reset" initialResetToken={params.get('token') ?? ''} />
+      </Suspense>
+    );
+  }
+
   const inviteMatch = /^\/invite\/([^/]+)\/?$/.exec(pathname);
   if (inviteMatch) {
     return (

@@ -30,6 +30,7 @@ export function publicUser(row) {
     telegramUsername: typeof row.telegram_username === 'string' ? row.telegram_username : '',
     emailVerified: Boolean(row.email_verified_at),
     emailVerifiedAt: row.email_verified_at || null,
+    emailNotifications: row.email_notifications !== false,
     timezone: row.timezone || 'Europe/Moscow',
     active: row.active !== false,
     createdAt: row.created_at,
@@ -128,7 +129,14 @@ function validateProfilePatch(body, cur) {
     if (!t || t.length > 64) return { error: 'Часовой пояс должен содержать от 1 до 64 символов' };
     timezone = t;
   }
-  return { fullName, grammaticalGender, grade, telegramId, timezone };
+  let emailNotifications = cur.email_notifications !== false;
+  if (body.emailNotifications !== undefined) {
+    if (typeof body.emailNotifications !== 'boolean') {
+      return { error: 'Параметр emailNotifications должен быть логическим значением' };
+    }
+    emailNotifications = body.emailNotifications;
+  }
+  return { fullName, grammaticalGender, grade, telegramId, timezone, emailNotifications };
 }
 
 export function createAuthHelpers({ sql, adminSecret, tutorSecret }) {
@@ -196,6 +204,7 @@ export function registerAuthRoutes(app, deps) {
   const loginLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
   const registerLimiter = rateLimit({ windowMs: 15 * 60_000, max: 20 });
   const passwordLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
+  const emailChangeLimiter = rateLimit({ windowMs: 15 * 60_000, max: 10 });
   const bootstrapLimiter = rateLimit({ windowMs: 15 * 60_000, max: 15 });
 
   // GET /api/auth/me
@@ -443,16 +452,112 @@ export function registerAuthRoutes(app, deps) {
       UPDATE users
       SET full_name = ${parsed.fullName}, grammatical_gender = ${parsed.grammaticalGender},
           grade = ${parsed.grade}, telegram_id = ${parsed.telegramId},
-          telegram_username = ${nextUsername}, timezone = ${parsed.timezone}
+          telegram_username = ${nextUsername}, timezone = ${parsed.timezone},
+          email_notifications = ${parsed.emailNotifications}
       WHERE id = ${user.id}
       RETURNING *
     `;
 
     await writeAuditLog(sql, {
       actorId: user.id, action: 'profile.update', entityType: 'user',
-      entityId: user.id, meta: { grammaticalGender: parsed.grammaticalGender, grade: parsed.grade },
+      entityId: user.id,
+      meta: {
+        grammaticalGender: parsed.grammaticalGender,
+        grade: parsed.grade,
+        emailNotifications: parsed.emailNotifications,
+      },
     });
     return c.json({ user: publicUser(rows[0]) });
+  });
+
+  // POST /api/me/email
+  app.post('/api/me/email', requireUser, emailChangeLimiter, async (c) => {
+    const user = c.get('user');
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const cleanEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!cleanEmail || !EMAIL_RE.test(cleanEmail) || cleanEmail.length > 160) {
+      return c.json({ error: 'Укажите корректный адрес электронной почты' }, 400);
+    }
+    if (cleanEmail.endsWith('@telegram.local')) {
+      return c.json({ error: 'Укажите настоящий адрес электронной почты' }, 400);
+    }
+
+    const existingRows = await sql`SELECT * FROM users WHERE id = ${user.id} LIMIT 1`;
+    if (!existingRows.length) return c.json({ error: 'Пользователь не найден' }, 404);
+    const cur = existingRows[0];
+
+    if (typeof cur.email === 'string' && cur.email.trim().toLowerCase() === cleanEmail) {
+      return c.json({ error: 'Этот адрес уже указан в вашем профиле' }, 400);
+    }
+
+    const dup = await sql`
+      SELECT id FROM users
+      WHERE LOWER(email) = ${cleanEmail} AND id <> ${user.id}
+      LIMIT 1
+    `;
+    if (dup.length) {
+      return c.json({ error: 'Этот адрес электронной почты уже занят' }, 409);
+    }
+
+    let updatedRow = null;
+    try {
+      const updated = await sql`
+        UPDATE users
+        SET email = ${cleanEmail}, email_verified_at = NULL
+        WHERE id = ${user.id}
+        RETURNING *
+      `;
+      updatedRow = updated[0] || null;
+    } catch (err) {
+      if (err?.code === '23505') {
+        return c.json({ error: 'Этот адрес электронной почты уже занят' }, 409);
+      }
+      throw err;
+    }
+
+    if (!updatedRow) return c.json({ error: 'Пользователь не найден' }, 404);
+
+    await sql`
+      DELETE FROM email_verification_tokens
+      WHERE user_id = ${user.id} AND consumed_at IS NULL
+    `;
+
+    let verificationEmailSent = false;
+    if (mailer?.enabled) {
+      try {
+        const issued = await issueEmailVerification({
+          sql,
+          mailer,
+          jobs,
+          logger,
+          userId: user.id,
+          email: cleanEmail,
+          fullName: updatedRow.full_name || '',
+          appOrigin: resolveAppOrigin(c, { isDev, appUrl }),
+          deliverImmediately: true,
+        });
+        verificationEmailSent = Boolean(issued.sent);
+      } catch (err) {
+        logger?.warn?.('email_change_verification_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    await writeAuditLog(sql, {
+      actorId: user.id,
+      action: 'profile.email_change',
+      entityType: 'user',
+      entityId: user.id,
+      meta: { previousEmail: cur.email, newEmail: cleanEmail, verificationEmailSent },
+    });
+
+    return c.json({
+      user: publicUser(updatedRow),
+      verificationEmailSent,
+    });
   });
 
   // POST /api/auth/change-password

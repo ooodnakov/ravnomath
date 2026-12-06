@@ -86,21 +86,41 @@ export function buildMimeMessage({ from, to, subject, text, html, messageDomain 
   return raw.replace(/(^|\r\n)\./g, '$1..');
 }
 
-export function buildVerificationEmail({ fullName = '', verifyUrl }) {
-  const safeName = sanitizeHeaderValue(fullName);
-  const greeting = safeName ? `Здравствуйте, ${safeName}.` : 'Здравствуйте.';
-  const subject = 'Подтвердите почту — Математика';
+function renderEditorialEmailHtml({
+  greeting,
+  lead = '',
+  heading = '',
+  bodyParagraphs = [],
+  ctaLabel = '',
+  ctaUrl = '',
+  footerNote = '',
+}) {
+  const cleanCtaUrl = String(ctaUrl || '').trim();
+  const cleanCtaLabel = sanitizeHeaderValue(ctaLabel);
+  const headingHtml = heading
+    ? `<p style="margin:0 0 10px;font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:1.35;font-weight:600;color:#151b20;">${escapeHtml(heading)}</p>`
+    : '';
+  const leadHtml = lead
+    ? `<p style="margin:0 0 22px;color:#46515c;">${escapeHtml(lead)}</p>`
+    : '';
+  const paragraphsHtml = bodyParagraphs
+    .filter((line) => typeof line === 'string' && line.trim())
+    .map((line) => `<p style="margin:0 0 14px;color:#46515c;">${escapeHtml(line.trim())}</p>`)
+    .join('\n        ');
+  const ctaHtml =
+    cleanCtaUrl && cleanCtaLabel
+      ? `<p style="margin:8px 0 22px;">
+          <a href="${escapeHtml(cleanCtaUrl)}" style="display:inline-block;padding:12px 22px;border-radius:10px;background:#1f4fd8;color:#ffffff;text-decoration:none;font-weight:500;font-size:15px;">${escapeHtml(cleanCtaLabel)}</a>
+        </p>
+        <p style="margin:0 0 8px;font-size:13px;color:#6c7782;">Если кнопка не открывается, скопируйте ссылку в браузер:</p>
+        <p style="margin:0 0 18px;font-size:13px;word-break:break-all;color:#1a44be;">${escapeHtml(cleanCtaUrl)}</p>`
+      : '';
+  const footerHtml = footerNote
+    ? `<hr style="border:0;border-top:1px solid #e4e8ec;margin:18px 0 14px;" />
+        <p style="margin:0;font-size:12px;color:#6c7782;">${escapeHtml(footerNote)}</p>`
+    : '';
 
-  const text = [
-    greeting,
-    '',
-    'Чтобы подтвердить электронную почту для вашего аккаунта на платформе «Математика», перейдите по ссылке:',
-    verifyUrl,
-    '',
-    'Ссылка действует 24 часа. Если вы не регистрировались на платформе, просто проигнорируйте это письмо.',
-  ].join('\n');
-
-  const html = `<!doctype html>
+  return `<!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8" /></head>
 <body style="margin:0;padding:24px 16px;background:#eef1f3;color:#151b20;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
@@ -122,19 +142,100 @@ export function buildVerificationEmail({ fullName = '', verifyUrl }) {
     <tr>
       <td style="padding:14px 30px 28px;font-size:15px;line-height:1.6;color:#151b20;">
         <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
-        <p style="margin:0 0 22px;color:#46515c;">Подтвердите электронную почту, чтобы завершить настройку аккаунта на платформе «Математика».</p>
-        <p style="margin:0 0 22px;">
-          <a href="${escapeHtml(verifyUrl)}" style="display:inline-block;padding:12px 22px;border-radius:10px;background:#1f4fd8;color:#ffffff;text-decoration:none;font-weight:500;font-size:15px;">Подтвердить почту</a>
-        </p>
-        <p style="margin:0 0 8px;font-size:13px;color:#6c7782;">Если кнопка не открывается, скопируйте ссылку в браузер:</p>
-        <p style="margin:0 0 18px;font-size:13px;word-break:break-all;color:#1a44be;">${escapeHtml(verifyUrl)}</p>
-        <hr style="border:0;border-top:1px solid #e4e8ec;margin:18px 0 14px;" />
-        <p style="margin:0;font-size:12px;color:#6c7782;">Ссылка действует 24 часа. Если вы не запрашивали это письмо, просто проигнорируйте его.</p>
+        ${headingHtml}
+        ${leadHtml}
+        ${paragraphsHtml}
+        ${ctaHtml}
+        ${footerHtml}
       </td>
     </tr>
   </table>
 </body>
 </html>`;
+}
+
+export function buildVerificationEmail({ fullName = '', verifyUrl }) {
+  const safeName = sanitizeHeaderValue(fullName);
+  const greeting = safeName ? `Здравствуйте, ${safeName}.` : 'Здравствуйте.';
+  const subject = 'Подтвердите почту — Математика';
+
+  const text = [
+    greeting,
+    '',
+    'Чтобы подтвердить электронную почту для вашего аккаунта на платформе «Математика», перейдите по ссылке:',
+    verifyUrl,
+    '',
+    'Ссылка действует 24 часа. Если вы не регистрировались на платформе, просто проигнорируйте это письмо.',
+  ].join('\n');
+
+  const html = renderEditorialEmailHtml({
+    greeting,
+    lead: 'Подтвердите электронную почту, чтобы завершить настройку аккаунта на платформе «Математика».',
+    ctaLabel: 'Подтвердить почту',
+    ctaUrl: verifyUrl,
+    footerNote: 'Ссылка действует 24 часа. Если вы не запрашивали это письмо, просто проигнорируйте его.',
+  });
+
+  return { subject, text, html };
+}
+
+export function buildPasswordResetEmail({ fullName = '', resetUrl }) {
+  const safeName = sanitizeHeaderValue(fullName);
+  const greeting = safeName ? `Здравствуйте, ${safeName}.` : 'Здравствуйте.';
+  const subject = 'Сброс пароля — Математика';
+
+  const text = [
+    greeting,
+    '',
+    'Мы получили запрос на сброс пароля для вашего аккаунта на платформе «Математика». Перейдите по ссылке, чтобы задать новый пароль:',
+    resetUrl,
+    '',
+    'Ссылка действует 1 час. Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо — текущий пароль останется прежним.',
+  ].join('\n');
+
+  const html = renderEditorialEmailHtml({
+    greeting,
+    lead: 'Мы получили запрос на сброс пароля для вашего аккаунта на платформе «Математика». Перейдите по кнопке ниже, чтобы задать новый пароль.',
+    ctaLabel: 'Задать новый пароль',
+    ctaUrl: resetUrl,
+    footerNote: 'Ссылка действует 1 час. Если вы не запрашивали сброс пароля, просто проигнорируйте это письмо.',
+  });
+
+  return { subject, text, html };
+}
+
+export function buildNotificationEmail({
+  fullName = '',
+  title,
+  body = '',
+  ctaLabel = 'Открыть в кабинете',
+  ctaUrl = '',
+}) {
+  const safeName = sanitizeHeaderValue(fullName);
+  const greeting = safeName ? `Здравствуйте, ${safeName}.` : 'Здравствуйте.';
+  const cleanTitle = sanitizeHeaderValue(title) || 'Уведомление';
+  const cleanBody = String(body || '').replace(/\r\n?/g, '\n').trim();
+  const cleanCtaLabel = sanitizeHeaderValue(ctaLabel) || 'Открыть в кабинете';
+  const cleanCtaUrl = String(ctaUrl || '').trim();
+  const subject = `${cleanTitle} — Математика`;
+
+  const textLines = [greeting, '', cleanTitle];
+  if (cleanBody) textLines.push(cleanBody);
+  if (cleanCtaUrl) {
+    textLines.push('', `${cleanCtaLabel}: ${cleanCtaUrl}`);
+  }
+  textLines.push('', 'Отключить уведомления на почту можно в разделе «Профиль».');
+  const text = textLines.join('\n');
+
+  const bodyParagraphs = cleanBody ? cleanBody.split(/\n+/) : [];
+  const html = renderEditorialEmailHtml({
+    greeting,
+    heading: cleanTitle,
+    bodyParagraphs,
+    ctaLabel: cleanCtaUrl ? cleanCtaLabel : '',
+    ctaUrl: cleanCtaUrl,
+    footerNote: 'Вы получили это письмо, потому что в профиле включены уведомления на почту. Отключить их можно в разделе «Профиль».',
+  });
 
   return { subject, text, html };
 }
@@ -323,5 +424,7 @@ export function createMailer({
     sendMail,
     verifyConnection,
     buildVerificationEmail,
+    buildPasswordResetEmail,
+    buildNotificationEmail,
   };
 }

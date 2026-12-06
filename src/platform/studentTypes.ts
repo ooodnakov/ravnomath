@@ -23,6 +23,7 @@ export interface PlatformUser {
   telegramUsername?: string;
   emailVerified?: boolean;
   emailVerifiedAt?: string | null;
+  emailNotifications?: boolean;
   timezone: string;
   active?: boolean;
   createdAt?: string;
@@ -39,6 +40,27 @@ export interface ProfileUpdateInput {
   grade?: string;
   telegramId?: string | null;
   timezone?: string;
+  emailNotifications?: boolean;
+}
+
+export interface PersonalMcpToken {
+  id: string;
+  label: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export interface MyMcpTokensResponse {
+  tokens: PersonalMcpToken[];
+  role: UserRole;
+  endpoint: string;
+}
+
+export interface CreateMyMcpTokenResponse {
+  token: string;
+  item: PersonalMcpToken;
+  role: UserRole;
+  endpoint: string;
 }
 
 export interface LessonNoteAnchor {

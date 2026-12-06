@@ -1872,3 +1872,644 @@ test('SMTP email confirmation: register dispatches verification email, cooldown,
     await env.cleanup();
   }
 });
+
+test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule, session revocation, replay & expiry block', async () => {
+  const sentEmails = [];
+  const mockMailer = createMailer({
+    user: 'noreply@example.com',
+    from: 'Математика <noreply@example.com>',
+    sendRaw: async (msg) => {
+      sentEmails.push(msg);
+    },
+  });
+
+  const env = await makeEnv({
+    mailer: mockMailer,
+    appUrl: 'https://app.example.com',
+  });
+
+  try {
+    const { studentA } = await env.bootstrapUsers();
+    while (await env.app.deps.jobs.processNext()) {
+      // drain registration emails
+    }
+    sentEmails.length = 0;
+
+    // Create a second active session for studentA to verify ALL sessions are revoked
+    const secondLogin = await env.req('POST', '/api/auth/login', {
+      body: { email: 'studentA@test.local', password: 'password123' },
+    });
+    assert.equal(secondLogin.status, 200);
+    const session1 = studentA.cookie;
+    const session2 = secondLogin.cookie;
+    assert.notEqual(session1, session2);
+
+    // Non-existent account returns 200 { ok: true } with zero email sent (no enumeration)
+    const missingRes = await env.req('POST', '/api/auth/forgot-password', {
+      body: { email: 'nobody@example.ru' },
+    });
+    assert.equal(missingRes.status, 200);
+    assert.deepEqual(missingRes.json, { ok: true });
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 0);
+
+    // Synthetic @telegram.local user returns 200 { ok: true } with zero email sent
+    await env.sql`
+      INSERT INTO users (id, email, password_hash, full_name, role)
+      VALUES ('tg-only-user', 'tg_777001@telegram.local', 'unused', 'ТГ Ученик', 'student')
+    `;
+    const tgForgot = await env.req('POST', '/api/auth/forgot-password', {
+      body: { email: 'tg_777001@telegram.local' },
+    });
+    assert.equal(tgForgot.status, 200);
+    assert.deepEqual(tgForgot.json, { ok: true });
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 0);
+
+    // Real user forgot-password dispatches email via send_email job with exact two-bar = brand header
+    const forgot1 = await env.req('POST', '/api/auth/forgot-password', {
+      body: { email: 'studentA@test.local' },
+    });
+    assert.equal(forgot1.status, 200);
+    assert.deepEqual(forgot1.json, { ok: true });
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].to, 'studenta@test.local');
+    assert.ok(sentEmails[0].html.includes('background:#1f4fd8;border-radius:7px'));
+    assert.ok(!sentEmails[0].text.includes('!'));
+    assert.ok(!sentEmails[0].html.replace(/<[^>]+>/g, '').includes('!'));
+
+    const tok1Match = /https:\/\/app\.anymath\.ru\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
+      sentEmails[0].text,
+    );
+    assert.ok(tok1Match, 'Reset email must contain reset-password link');
+    const token1 = decodeURIComponent(tok1Match[1]);
+
+    // Second request replaces prior unconsumed token
+    const forgot2 = await env.req('POST', '/api/auth/forgot-password', {
+      body: { email: 'studentA@test.local' },
+    });
+    assert.equal(forgot2.status, 200);
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 2);
+
+    const tok2Match = /https:\/\/app\.anymath\.ru\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
+      sentEmails[1].text,
+    );
+    assert.ok(tok2Match);
+    const token2 = decodeURIComponent(tok2Match[1]);
+    assert.notEqual(token2, token1);
+
+    // Replaced first token is rejected
+    const oldTokReset = await env.req('POST', '/api/auth/reset-password', {
+      body: { token: token1, password: 'NewPassword2026' },
+    });
+    assert.equal(oldTokReset.status, 400);
+
+    // Password shorter than 8 characters is rejected (token stays unconsumed)
+    const shortPassReset = await env.req('POST', '/api/auth/reset-password', {
+      body: { token: token2, password: 'short77' },
+    });
+    assert.equal(shortPassReset.status, 400);
+
+    // Valid reset succeeds and revokes ALL existing sessions
+    const okReset = await env.req('POST', '/api/auth/reset-password', {
+      body: { token: token2, password: 'NewPassword2026' },
+    });
+    assert.equal(okReset.status, 200);
+    assert.deepEqual(okReset.json, { ok: true });
+
+    // Both prior sessions are now revoked
+    const prof1 = await env.req('GET', '/api/me/profile', { cookie: session1 });
+    assert.equal(prof1.status, 401);
+    const prof2 = await env.req('GET', '/api/me/profile', { cookie: session2 });
+    assert.equal(prof2.status, 401);
+
+    // Token replay is blocked
+    const replayReset = await env.req('POST', '/api/auth/reset-password', {
+      body: { token: token2, password: 'AnotherPassword99' },
+    });
+    assert.equal(replayReset.status, 400);
+
+    // Old password fails, new password works
+    const oldLogin = await env.req('POST', '/api/auth/login', {
+      body: { email: 'studentA@test.local', password: 'password123' },
+    });
+    assert.equal(oldLogin.status, 401);
+    const newLogin = await env.req('POST', '/api/auth/login', {
+      body: { email: 'studentA@test.local', password: 'NewPassword2026' },
+    });
+    assert.equal(newLogin.status, 200);
+
+    // Expired token fails
+    const forgot3 = await env.req('POST', '/api/auth/forgot-password', {
+      body: { email: 'studentA@test.local' },
+    });
+    assert.equal(forgot3.status, 200);
+    while (await env.app.deps.jobs.processNext()) {}
+    const tok3Match = /token=([A-Za-z0-9_-]+)/.exec(sentEmails[2].text);
+    const token3 = decodeURIComponent(tok3Match[1]);
+    await env.sql`UPDATE password_reset_tokens SET expires_at = now() - interval '5 minutes'`;
+    const expiredReset = await env.req('POST', '/api/auth/reset-password', {
+      body: { token: token3, password: 'ExpiredTry2026' },
+    });
+    assert.equal(expiredReset.status, 400);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Email binding/change (/api/me/email) resets verification and notification dispatch respects emailVerified & emailNotifications', async () => {
+  const sentEmails = [];
+  const mockMailer = createMailer({
+    user: 'noreply@example.com',
+    from: 'Математика <noreply@example.com>',
+    sendRaw: async (msg) => {
+      sentEmails.push(msg);
+    },
+  });
+
+  const env = await makeEnv({
+    mailer: mockMailer,
+    appUrl: 'https://app.example.com',
+  });
+
+  try {
+    const { teacher1, studentA } = await env.bootstrapUsers();
+    while (await env.app.deps.jobs.processNext()) {}
+    sentEmails.length = 0;
+
+    // Reject @telegram.local and duplicate emails
+    const badTgEmail = await env.req('POST', '/api/me/email', {
+      cookie: studentA.cookie,
+      body: { email: 'fake@telegram.local' },
+    });
+    assert.equal(badTgEmail.status, 400);
+
+    const dupEmail = await env.req('POST', '/api/me/email', {
+      cookie: studentA.cookie,
+      body: { email: 'teacher1@test.local' },
+    });
+    assert.equal(dupEmail.status, 409);
+
+    // Mark studentA verified first, then change email -> resets email_verified_at & sends verification email immediately
+    await env.sql`UPDATE users SET email_verified_at = now() WHERE id = ${studentA.user.id}`;
+    const changeRes = await env.req('POST', '/api/me/email', {
+      cookie: studentA.cookie,
+      body: { email: 'updated-student@example.ru' },
+    });
+    assert.equal(changeRes.status, 200);
+    assert.equal(changeRes.json.user.email, 'updated-student@example.ru');
+    assert.equal(changeRes.json.user.emailVerified, false);
+    assert.equal(changeRes.json.user.emailNotifications, true);
+    assert.equal(changeRes.json.verificationEmailSent, true);
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].to, 'updated-student@example.ru');
+
+    const verifyMatch = /verify-email\?token=([A-Za-z0-9_-]+)/.exec(sentEmails[0].text);
+    assert.ok(verifyMatch);
+    const verifyToken = decodeURIComponent(verifyMatch[1]);
+    sentEmails.length = 0;
+
+    // Create a homework for assignment + review notification checks
+    const hwRes = await env.req('POST', '/api/teacher/homework', {
+      cookie: teacher1.cookie,
+      body: {
+        title: 'Проверка уведомлений',
+        gradingMode: 'hybrid',
+        questions: [
+          { id: 'q1', type: 'number', prompt: '$2+2$', answer: 4, topic: 'Сложение' },
+          { id: 'q2', type: 'open', prompt: 'Поясните решение', maxPoints: 2, rubric: 'Полный вывод' },
+        ],
+      },
+    });
+    assert.equal(hwRes.status, 201);
+    const homeworkId = hwRes.json.id;
+
+    // 1. While email is UNVERIFIED, assignment_assigned creates in-app notification but sends NO email
+    const assignUnverified = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, homeworkId, titleOverride: 'Первая работа' },
+    });
+    assert.equal(assignUnverified.status, 201);
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 0, 'Unverified email must not receive notification emails');
+
+    // 2. Verify studentA's new email
+    const verifyRes = await env.req('POST', '/api/auth/verify-email', {
+      body: { token: verifyToken },
+    });
+    assert.equal(verifyRes.status, 200);
+
+    // 3. Verified + emailNotifications=true -> assignment_assigned dispatches notification email
+    const assignVerified = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, homeworkId, titleOverride: 'Вторая работа' },
+    });
+    assert.equal(assignVerified.status, 201);
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].to, 'updated-student@example.ru');
+    assert.ok(sentEmails[0].text.includes('Вторая работа'));
+    assert.ok(sentEmails[0].text.includes(`https://app.example.com/assignment/${assignVerified.json.assignment.id}`));
+    assert.ok(sentEmails[0].html.includes('background:#1f4fd8;border-radius:7px'));
+    assert.ok(!sentEmails[0].text.includes('!'));
+    sentEmails.length = 0;
+
+    // 4. Student submits and teacher returns needs_revision -> sends email; then reviewed -> sends email
+    const submitRes = await env.req('POST', `/api/assignments/${assignVerified.json.assignment.id}/submit`, {
+      cookie: studentA.cookie,
+      body: { answers: { q1: 4, q2: 'Моё решение' }, skipped: [], selfChecks: {}, hintsOpened: [], attachmentIds: [] },
+    });
+    assert.equal(submitRes.status, 201);
+    const subId = submitRes.json.submission.id;
+    while (await env.app.deps.jobs.processNext()) {}
+    sentEmails.length = 0;
+
+    const revRes = await env.req('POST', `/api/teacher/submissions/${subId}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'needs_revision', summaryComment: 'Допишите шаг 2' },
+    });
+    assert.equal(revRes.status, 200);
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].to, 'updated-student@example.ru');
+    assert.ok(sentEmails[0].text.includes(`https://app.example.com/submission/${subId}`));
+    sentEmails.length = 0;
+
+    const doneRes = await env.req('POST', `/api/teacher/submissions/${subId}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Отлично' },
+    });
+    assert.equal(doneRes.status, 200);
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].to, 'updated-student@example.ru');
+    assert.ok(sentEmails[0].text.includes('Работа проверена'));
+    sentEmails.length = 0;
+
+    // 5. Disabling emailNotifications stops notification emails cleanly
+    const prefRes = await env.req('PATCH', '/api/me/profile', {
+      cookie: studentA.cookie,
+      body: { emailNotifications: false },
+    });
+    assert.equal(prefRes.status, 200);
+    assert.equal(prefRes.json.user.emailNotifications, false);
+
+    const assignMuted = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, homeworkId, titleOverride: 'Тихая работа' },
+    });
+    assert.equal(assignMuted.status, 201);
+    while (await env.app.deps.jobs.processNext()) {}
+    assert.equal(sentEmails.length, 0, 'Muted emailNotifications must suppress emails');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scoped MCP tools prevent answer leaks and cross-student access', async () => {
+  const env = await makeEnv({ appUrl: 'https://app.example.com' });
+
+  try {
+    const { admin, teacher1, teacher2, studentA, studentB } = await env.bootstrapUsers();
+
+    // Create homework with secret answers, rubric, and modelAnswer
+    const hwRes = await env.req('POST', '/api/teacher/homework', {
+      cookie: teacher1.cookie,
+      body: {
+        title: 'Секретная контрольная',
+        gradingMode: 'hybrid',
+        questions: [
+          {
+            id: 'q1',
+            type: 'number',
+            prompt: 'Решите $3x = 21$',
+            answer: 7,
+            topic: 'Уравнения',
+            hint: 'Разделите на 3',
+          },
+          {
+            id: 'q2',
+            type: 'open',
+            prompt: 'Докажите свойство',
+            answer: 'Эталонный секретный ответ',
+            rubric: 'Секретные критерии учителя',
+            maxPoints: 3,
+            topic: 'Доказательства',
+          },
+        ],
+      },
+    });
+    assert.equal(hwRes.status, 201);
+    const homeworkId = hwRes.json.id;
+
+    // Assign homework to both studentA (by teacher1) and studentB (by teacher2)
+    const assign1Res = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, homeworkId, titleOverride: 'Работа Софьи' },
+    });
+    assert.equal(assign1Res.status, 201);
+    const assign1Id = assign1Res.json.assignment.id;
+
+    const assign2Res = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher2.cookie,
+      body: { studentId: studentB.user.id, homeworkId, titleOverride: 'Работа Бориса' },
+    });
+    assert.equal(assign2Res.status, 201);
+    const assign2Id = assign2Res.json.assignment.id;
+
+    // Create study plan for studentA
+    const planRes = await env.req('POST', '/api/teacher/plans', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, title: 'План на неделю', active: true },
+    });
+    assert.equal(planRes.status, 201);
+    await env.req('POST', `/api/teacher/plans/${planRes.json.plan.id}/items`, {
+      cookie: teacher1.cookie,
+      body: { kind: 'assignment', assignmentId: assign1Id, title: 'Решить контрольную' },
+    });
+
+    // Both students submit; studentA gets returned needs_revision with teacher review comment
+    const sub1Res = await env.req('POST', `/api/assignments/${assign1Id}/submit`, {
+      cookie: studentA.cookie,
+      body: {
+        answers: { q1: 6, q2: 'Черновое доказательство' },
+        skipped: [],
+        selfChecks: { q1: 'alone' },
+        hintsOpened: [],
+        attachmentIds: [],
+      },
+    });
+    assert.equal(sub1Res.status, 201);
+    const sub1Id = sub1Res.json.submission.id;
+
+    const sub2Res = await env.req('POST', `/api/assignments/${assign2Id}/submit`, {
+      cookie: studentB.cookie,
+      body: {
+        answers: { q1: 7, q2: 'Ответ Бориса' },
+        skipped: [],
+        selfChecks: {},
+        hintsOpened: [],
+        attachmentIds: [],
+      },
+    });
+    assert.equal(sub2Res.status, 201);
+    const sub2Id = sub2Res.json.submission.id;
+
+    await env.req('POST', `/api/teacher/submissions/${sub1Id}/review`, {
+      cookie: teacher1.cookie,
+      body: { questionId: 'q2', verdict: 'revision', points: 1, maxPoints: 3, commentMd: 'Уточните переход' },
+    });
+    await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'needs_revision', summaryComment: 'Исправьте второе задание' },
+    });
+
+    // Create a lesson and a personal lesson note owned by studentB
+    const lessonRes = await env.req('POST', '/api/admin/notes', {
+      cookie: admin.cookie,
+      body: {
+        title: 'Линейные уравнения',
+        topic: 'Уравнения',
+        summary: 'Базовые приёмы',
+        content: 'Чтобы решить $ax = b$, разделите обе части на $a$.',
+      },
+    });
+    assert.equal(lessonRes.status, 201);
+    const lessonId = lessonRes.json.note.id;
+
+    const student2Note = await env.req('POST', `/api/lessons/${lessonId}/notes`, {
+      cookie: studentB.cookie,
+      body: { content: 'Личная заметка Бориса' },
+    });
+    assert.equal(student2Note.status, 201);
+    const student2NoteId = student2Note.json.note.id;
+
+    // StudentA creates a personal MCP token via /api/me/mcp-tokens
+    const createTok = await env.req('POST', '/api/me/mcp-tokens', {
+      cookie: studentA.cookie,
+      body: { label: 'Мой Claude' },
+    });
+    assert.equal(createTok.status, 201);
+    assert.equal(createTok.json.role, 'student');
+    assert.equal(createTok.json.endpoint, 'https://app.example.com/api/mcp');
+    const studentToken = createTok.json.token;
+    const studentTokenId = createTok.json.item.id;
+    assert.ok(studentToken && studentToken.length >= 32);
+
+    // Listing /api/me/mcp-tokens returns student's token + role + endpoint
+    const listTok = await env.req('GET', '/api/me/mcp-tokens', { cookie: studentA.cookie });
+    assert.equal(listTok.status, 200);
+    assert.equal(listTok.json.role, 'student');
+    assert.equal(listTok.json.endpoint, 'https://app.example.com/api/mcp');
+    assert.equal(listTok.json.tokens.length, 1);
+
+    // StudentB cannot delete studentA's token
+    const crossDelTok = await env.req('DELETE', `/api/me/mcp-tokens/${studentTokenId}`, {
+      cookie: studentB.cookie,
+    });
+    assert.equal(crossDelTok.status, 404);
+
+    // 1. tools/list for student exposes ONLY the 11 student tools (zero teacher/admin tools)
+    const toolsList = await env.mcpCall(studentToken, 'tools/list', {});
+    assert.equal(toolsList.status, 200);
+    const exposedNames = (toolsList.json?.result?.tools || []).map((t) => t.name).sort();
+    assert.deepEqual(exposedNames, [
+      'delete_my_lesson_note',
+      'get_lesson',
+      'get_my_assignment',
+      'get_my_mastery',
+      'get_my_profile_and_plan',
+      'get_my_submission',
+      'list_lessons',
+      'list_my_assignments',
+      'list_my_lesson_notes',
+      'list_my_submissions',
+      'save_my_lesson_note',
+    ]);
+
+    // 2. Teacher/admin tools are blocked when called with student token
+    for (const forbiddenTool of ['list_students', 'get_homework', 'list_submissions', 'list_question_bank']) {
+      const call = await env.mcpCall(studentToken, 'tools/call', {
+        name: forbiddenTool,
+        arguments: {},
+      });
+      assert.ok(
+        call.json?.error || call.json?.result?.isError,
+        `Student token must not invoke teacher tool ${forbiddenTool}`,
+      );
+    }
+
+    // 3. get_my_profile_and_plan returns own profile & plan without password_hash
+    const profPlan = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_profile_and_plan',
+      arguments: {},
+    });
+    assert.equal(profPlan.json?.result?.isError, undefined);
+    const profStructured = profPlan.json?.result?.structuredContent;
+    assert.equal(profStructured.profile.id, studentA.user.id);
+    assert.equal(profStructured.profile.password_hash, undefined);
+    assert.equal(profStructured.active_plan.title, 'План на неделю');
+    assert.equal(profStructured.active_plan.items.length, 1);
+
+    // 4. list_my_assignments returns ONLY studentA's assignments (never studentB's)
+    const myAssigns = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'list_my_assignments',
+      arguments: {},
+    });
+    const assignList = myAssigns.json?.result?.structuredContent?.assignments || [];
+    assert.ok(assignList.some((a) => a.id === assign1Id));
+    assert.ok(!assignList.some((a) => a.id === assign2Id));
+
+    // 5. get_my_assignment sanitizes homework (NO answer, NO rubric, NO modelAnswer)
+    const getAssign1 = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_assignment',
+      arguments: { assignment_id: assign1Id },
+    });
+    const assignPayload = getAssign1.json?.result?.structuredContent;
+    assert.equal(assignPayload.assignment.id, assign1Id);
+    const serializedAssign = JSON.stringify(assignPayload);
+    assert.ok(!serializedAssign.includes('Эталонный секретный ответ'));
+    assert.ok(!serializedAssign.includes('Секретные критерии учителя'));
+    for (const q of assignPayload.homework.questions) {
+      assert.equal(q.answer, undefined);
+      assert.equal(q.rubric, undefined);
+      assert.equal(q.modelAnswer, undefined);
+    }
+
+    // Cross-student get_my_assignment is blocked
+    const getAssign2 = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_assignment',
+      arguments: { assignment_id: assign2Id },
+    });
+    assert.equal(getAssign2.json?.result?.isError, true);
+
+    // 6. get_my_submission on needs_revision shows teacher feedback but HIDES answers & auto-grade results
+    const getSub1 = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_submission',
+      arguments: { submission_id: sub1Id },
+    });
+    const sub1Payload = getSub1.json?.result?.structuredContent;
+    assert.equal(sub1Payload.submission.status, 'needs_revision');
+    assert.equal(sub1Payload.submission.answers_visible, false);
+    assert.equal(sub1Payload.submission.results, null);
+    assert.equal(sub1Payload.submission.auto_score, null);
+    assert.equal(sub1Payload.submission.summary_comment, 'Исправьте второе задание');
+    assert.equal(sub1Payload.reviews.length, 1);
+    assert.equal(sub1Payload.reviews[0].comment_md, 'Уточните переход');
+    const serializedSub1 = JSON.stringify(sub1Payload);
+    assert.ok(!serializedSub1.includes('Эталонный секретный ответ'));
+    assert.ok(!serializedSub1.includes('Секретные критерии учителя'));
+
+    // Cross-student get_my_submission is blocked
+    const getSub2 = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_submission',
+      arguments: { submission_id: sub2Id },
+    });
+    assert.equal(getSub2.json?.result?.isError, true);
+
+    // 6b. After teacher finalizes submission as reviewed, answers & results become visible while rubric stays hidden
+    await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Проверено полностью' },
+    });
+    const getSub1Reviewed = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_submission',
+      arguments: { submission_id: sub1Id },
+    });
+    const reviewedPayload = getSub1Reviewed.json?.result?.structuredContent;
+    assert.equal(reviewedPayload.submission.status, 'reviewed');
+    assert.equal(reviewedPayload.submission.answers_visible, true);
+    assert.ok(reviewedPayload.submission.results && reviewedPayload.submission.results.q1 === false);
+    assert.ok(!JSON.stringify(reviewedPayload).includes('Секретные критерии учителя'));
+
+    // list_my_submissions returns only studentA's own submission
+    const mySubs = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'list_my_submissions',
+      arguments: { assignment_id: assign1Id },
+    });
+    const subList = mySubs.json?.result?.structuredContent?.submissions || [];
+    assert.equal(subList.length, 1);
+    assert.equal(subList[0].id, sub1Id);
+
+    // 7. get_my_mastery, list_lessons, get_lesson, and self-scoped lesson note CRUD
+    const masteryCall = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_my_mastery',
+      arguments: {},
+    });
+    assert.ok(Array.isArray(masteryCall.json?.result?.structuredContent?.topics));
+
+    const lessonsCall = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'list_lessons',
+      arguments: { topic: 'Уравнения' },
+    });
+    assert.ok(lessonsCall.json?.result?.structuredContent?.lessons.some((l) => l.id === lessonId));
+
+    const getLessonCall = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'get_lesson',
+      arguments: { id: lessonId },
+    });
+    assert.equal(getLessonCall.json?.result?.structuredContent?.lesson.id, lessonId);
+
+    const saveNote = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'save_my_lesson_note',
+      arguments: { lesson_id: lessonId, content: 'Заметка Софьи', quote: 'разделите обе части' },
+    });
+    const createdNoteId = saveNote.json?.result?.structuredContent?.note?.id;
+    assert.ok(createdNoteId);
+
+    // Update own note works; updating or deleting studentB's note is blocked
+    const updateOwn = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'save_my_lesson_note',
+      arguments: { note_id: createdNoteId, content: 'Обновлённая заметка Софьи' },
+    });
+    assert.equal(updateOwn.json?.result?.structuredContent?.note?.content, 'Обновлённая заметка Софьи');
+
+    const updateOther = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'save_my_lesson_note',
+      arguments: { note_id: student2NoteId, content: 'Взлом' },
+    });
+    assert.equal(updateOther.json?.result?.isError, true);
+
+    const deleteOther = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'delete_my_lesson_note',
+      arguments: { id: student2NoteId },
+    });
+    assert.equal(deleteOther.json?.result?.isError, true);
+
+    const listNotes = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'list_my_lesson_notes',
+      arguments: {},
+    });
+    const student1Notes = listNotes.json?.result?.structuredContent?.notes || [];
+    assert.equal(student1Notes.length, 1);
+    assert.equal(student1Notes[0].id, createdNoteId);
+
+    const deleteOwn = await env.mcpCall(studentToken, 'tools/call', {
+      name: 'delete_my_lesson_note',
+      arguments: { id: createdNoteId },
+    });
+    assert.equal(deleteOwn.json?.result?.structuredContent?.ok, true);
+
+    // 8. Deleting token immediately revokes MCP access; teacher also works via /api/me/mcp-tokens with all 17 tools
+    const delTok = await env.req('DELETE', `/api/me/mcp-tokens/${studentTokenId}`, {
+      cookie: studentA.cookie,
+    });
+    assert.equal(delTok.status, 200);
+    const afterRevoke = await env.mcpCall(studentToken, 'tools/list', {});
+    assert.equal(afterRevoke.status, 401);
+
+    const teacherTokRes = await env.req('POST', '/api/me/mcp-tokens', {
+      cookie: teacher1.cookie,
+      body: { label: 'Ключ преподавателя' },
+    });
+    assert.equal(teacherTokRes.status, 201);
+    assert.equal(teacherTokRes.json.role, 'teacher');
+    const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
+    assert.equal(teacherTools.status, 200);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 17);
+  } finally {
+    await env.cleanup();
+  }
+});

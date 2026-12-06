@@ -52,8 +52,24 @@ function validateAndNormalizeBankQuestion(rawQuestion, rawTopic) {
 }
 
 export function registerBankRoutes(app, deps) {
-  const { sql, auth } = deps;
-  const { requireRole } = auth;
+  const { sql, auth, isDev = false, appUrl = process.env.APP_URL || '' } = deps;
+  const { requireUser, requireRole } = auth;
+
+  function resolveMcpEndpoint(c) {
+    if (appUrl && typeof appUrl === 'string' && appUrl.trim()) {
+      return `${appUrl.trim().replace(/\/+$/, '')}/api/mcp`;
+    }
+    if (isDev) {
+      const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
+      const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
+      if (forwardedHost) {
+        const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
+        return `${proto}://${forwardedHost}/api/mcp`;
+      }
+      return `${new URL(c.req.url).origin}/api/mcp`;
+    }
+    return 'https://app.example.com/api/mcp';
+  }
 
   // ---------------------------------------------------------------------------
   // Reusable Question Bank
@@ -198,11 +214,10 @@ export function registerBankRoutes(app, deps) {
   });
 
   // ---------------------------------------------------------------------------
-  // Teacher Personal MCP Tokens
+  // Personal MCP Tokens (all signed-in roles via /api/me/mcp-tokens + compatible /api/teacher/mcp-tokens alias)
   // ---------------------------------------------------------------------------
 
-  // GET /api/teacher/mcp-tokens
-  app.get('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), async (c) => {
+  async function listMcpTokensHandler(c) {
     const user = c.get('user');
     if (!user) {
       return c.json({ error: 'Войдите под учётной записью для просмотра личных MCP-токенов' }, 400);
@@ -215,11 +230,14 @@ export function registerBankRoutes(app, deps) {
       ORDER BY created_at DESC
       LIMIT 50
     `;
-    return c.json({ tokens: rows.map(formatMcpToken) });
-  });
+    return c.json({
+      tokens: rows.map(formatMcpToken),
+      role: user.role,
+      endpoint: resolveMcpEndpoint(c),
+    });
+  }
 
-  // POST /api/teacher/mcp-tokens
-  app.post('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), async (c) => {
+  async function createMcpTokenHandler(c) {
     const user = c.get('user');
     if (!user) {
       return c.json({ error: 'Войдите под учётной записью для создания личного MCP-токена' }, 400);
@@ -248,13 +266,20 @@ export function registerBankRoutes(app, deps) {
       action: 'mcp_token.create',
       entityType: 'mcp_token',
       entityId: id,
-      meta: { label },
+      meta: { label, role: user.role },
     });
 
-    return c.json({ token: rawToken, item: formatMcpToken(rows[0]) }, 201);
-  });
+    return c.json(
+      {
+        token: rawToken,
+        item: formatMcpToken(rows[0]),
+        role: user.role,
+        endpoint: resolveMcpEndpoint(c),
+      },
+      201,
+    );
+  }
 
-  // DELETE /api/teacher/mcp-tokens/:id
   async function deleteMcpTokenHandler(c) {
     const user = c.get('user');
     if (!user) {
@@ -282,6 +307,15 @@ export function registerBankRoutes(app, deps) {
     return c.json({ ok: true });
   }
 
+  // Universal endpoints for all signed-in roles (student, teacher, admin)
+  app.get('/api/me/mcp-tokens', requireUser, listMcpTokensHandler);
+  app.post('/api/me/mcp-tokens', requireUser, createMcpTokenHandler);
+  app.delete('/api/me/mcp-tokens/:id', requireUser, deleteMcpTokenHandler);
+  app.delete('/api/me/mcp-tokens', requireUser, deleteMcpTokenHandler);
+
+  // Backward-compatible teacher/admin aliases
+  app.get('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), listMcpTokensHandler);
+  app.post('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), createMcpTokenHandler);
   app.delete('/api/teacher/mcp-tokens/:id', requireRole('teacher', 'admin'), deleteMcpTokenHandler);
   app.delete('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), deleteMcpTokenHandler);
 }

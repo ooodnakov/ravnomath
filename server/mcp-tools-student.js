@@ -1,0 +1,974 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { sanitizeHomework } from '../lib.js';
+import { formatMasteryRow } from './modules/mastery.js';
+import { checkAccess } from './shared/entitlements.js';
+
+const MAX_NOTE_LENGTH = 5000;
+const MAX_QUOTE_LENGTH = 500;
+const MAX_CONTEXT_LENGTH = 80;
+
+const planItemSchema = z.object({
+  id: z.string(),
+  plan_id: z.string(),
+  kind: z.string(),
+  lesson_id: z.string().nullable(),
+  assignment_id: z.string().nullable(),
+  title: z.string(),
+  due_at: z.string().nullable(),
+  sort_order: z.number().int(),
+  status: z.string(),
+  lesson_title: z.string().nullable(),
+  lesson_topic: z.string().nullable(),
+  assignment_status: z.string().nullable(),
+  homework_title: z.string().nullable(),
+});
+
+const studyPlanSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  active: z.boolean(),
+  created_at: z.string(),
+  items: z.array(planItemSchema),
+});
+
+const lessonSummarySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  topic: z.string(),
+  summary: z.string(),
+  order: z.number().int(),
+  source: z.enum(['repo', 'db']),
+  progress_status: z.enum(['unread', 'reading', 'completed']),
+  completed_at: z.string().nullable(),
+  updated_at: z.string(),
+});
+
+const personalLessonNoteSchema = z.object({
+  id: z.string(),
+  lesson_id: z.string(),
+  lesson_title: z.string(),
+  lesson_topic: z.string(),
+  content: z.string(),
+  quote: z.string(),
+  prefix: z.string(),
+  suffix: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+
+function formatLessonSummary(row, iso) {
+  const progressStatus =
+    row.progress_status === 'completed' || row.progress_status === 'reading'
+      ? row.progress_status
+      : 'unread';
+  return {
+    id: row.id,
+    title: row.title,
+    topic: typeof row.topic === 'string' ? row.topic : '',
+    summary: typeof row.summary === 'string' ? row.summary : '',
+    order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+    source: row.source === 'repo' ? 'repo' : 'db',
+    progress_status: progressStatus,
+    completed_at: row.completed_at ? iso(row.completed_at) : null,
+    updated_at: iso(row.updated_at),
+  };
+}
+
+function formatPersonalLessonNote(row, iso) {
+  return {
+    id: row.id,
+    lesson_id: row.note_id,
+    lesson_title: typeof row.lesson_title === 'string' ? row.lesson_title : '',
+    lesson_topic: typeof row.lesson_topic === 'string' ? row.lesson_topic : '',
+    content: row.content || '',
+    quote: row.quote || '',
+    prefix: row.prefix || '',
+    suffix: row.suffix || '',
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+  };
+}
+
+export function registerStudentMcpTools(server, ctx) {
+  const { sql, storage, actorUserId, iso, okResult, errResult, annotations } = ctx;
+  const studentActor = { id: actorUserId, role: 'student', active: true };
+
+  // 1. get_my_profile_and_plan
+  server.registerTool(
+    'get_my_profile_and_plan',
+    {
+      title: 'Мой профиль и учебный план',
+      description:
+        'Возвращает данные профиля ученика и его учебный план (активный и все планы со списком уроков, заданий и вех).',
+      outputSchema: {
+        profile: z.object({
+          id: z.string(),
+          email: z.string(),
+          full_name: z.string(),
+          role: z.string(),
+          grammatical_gender: z.string(),
+          grade: z.string(),
+          timezone: z.string(),
+          email_verified: z.boolean(),
+          email_notifications: z.boolean(),
+          created_at: z.string(),
+        }),
+        active_plan: studyPlanSchema.nullable(),
+        plans: z.array(studyPlanSchema),
+      },
+      annotations: annotations.read,
+    },
+    async () => {
+      const userRows = await sql`
+        SELECT id, email, full_name, role, grammatical_gender, grade, timezone,
+               email_verified_at, email_notifications, created_at
+        FROM users
+        WHERE id = ${actorUserId} AND active = true
+        LIMIT 1
+      `;
+      if (!userRows.length) return errResult('Профиль не найден');
+      const u = userRows[0];
+
+      const [planRows, itemRows] = await Promise.all([
+        sql`
+          SELECT * FROM study_plans
+          WHERE student_id = ${actorUserId}
+          ORDER BY active DESC, created_at DESC
+        `,
+        sql`
+          SELECT pi.*,
+            n.title AS lesson_title, n.topic AS lesson_topic,
+            a.status AS assignment_status, h.title AS homework_title
+          FROM plan_items pi
+          JOIN study_plans sp ON sp.id = pi.plan_id
+          LEFT JOIN notes n ON n.id = pi.lesson_id
+          LEFT JOIN assignments a ON a.id = pi.assignment_id AND a.student_id = ${actorUserId}
+          LEFT JOIN homework h ON h.id = a.homework_id
+          WHERE sp.student_id = ${actorUserId}
+          ORDER BY pi.sort_order ASC, pi.created_at ASC
+        `,
+      ]);
+
+      const itemsByPlan = new Map();
+      for (const it of itemRows) {
+        const list = itemsByPlan.get(it.plan_id) || [];
+        list.push({
+          id: it.id,
+          plan_id: it.plan_id,
+          kind: it.kind,
+          lesson_id: it.lesson_id || null,
+          assignment_id: it.assignment_id || null,
+          title: it.title,
+          due_at: it.due_at ? iso(it.due_at) : null,
+          sort_order: Number(it.sort_order || 0),
+          status: it.status,
+          lesson_title: it.lesson_title || null,
+          lesson_topic: it.lesson_topic || null,
+          assignment_status: it.assignment_status || null,
+          homework_title: it.homework_title || null,
+        });
+        itemsByPlan.set(it.plan_id, list);
+      }
+
+      const plans = planRows.map((p) => ({
+        id: p.id,
+        title: p.title,
+        active: Boolean(p.active),
+        created_at: iso(p.created_at),
+        items: itemsByPlan.get(p.id) || [],
+      }));
+      const activePlan = plans.find((p) => p.active) || plans[0] || null;
+
+      const profile = {
+        id: u.id,
+        email: u.email,
+        full_name: u.full_name,
+        role: u.role,
+        grammatical_gender: u.grammatical_gender || 'neutral',
+        grade: u.grade || '',
+        timezone: u.timezone || 'Europe/Moscow',
+        email_verified: Boolean(u.email_verified_at),
+        email_notifications: u.email_notifications !== false,
+        created_at: iso(u.created_at),
+      };
+
+      const lines = [`Ученик: ${profile.full_name}${profile.grade ? ` (${profile.grade})` : ''}`];
+      if (activePlan) {
+        lines.push(`Активный план: «${activePlan.title}» (пунктов: ${activePlan.items.length})`);
+        for (const item of activePlan.items) {
+          lines.push(`- [${item.status}] (${item.kind}) ${item.title}`);
+        }
+      } else {
+        lines.push('Учебный план пока не назначен.');
+      }
+
+      return okResult(lines.join('\n'), { profile, active_plan: activePlan, plans });
+    },
+  );
+
+  // 2. list_my_assignments
+  server.registerTool(
+    'list_my_assignments',
+    {
+      title: 'Мои задания',
+      description: 'Возвращает список ваших назначенных заданий, их статусы, сроки и число попыток.',
+      inputSchema: {
+        status: z
+          .string()
+          .optional()
+          .describe('Фильтр по статусу (todo, in_progress, submitted, reviewed, needs_revision)'),
+      },
+      outputSchema: {
+        assignments: z.array(
+          z.object({
+            id: z.string(),
+            homework_id: z.string(),
+            title: z.string(),
+            description: z.string(),
+            status: z.string(),
+            due_at: z.string().nullable(),
+            max_attempts: z.number().int(),
+            attempts_used: z.number().int(),
+            question_count: z.number().int(),
+            last_submission_id: z.string().nullable(),
+            last_submission_status: z.string().nullable(),
+            created_at: z.string(),
+          }),
+        ),
+      },
+      annotations: annotations.read,
+    },
+    async ({ status } = {}) => {
+      const rows = await sql`
+        SELECT a.*,
+          h.title AS homework_title,
+          h.data AS homework_data,
+          (SELECT COUNT(*)::int FROM submissions s WHERE s.assignment_id = a.id AND s.student_id = ${actorUserId}) AS attempts_used,
+          (SELECT s.id FROM submissions s WHERE s.assignment_id = a.id AND s.student_id = ${actorUserId} ORDER BY s.attempt_no DESC, s.created_at DESC LIMIT 1) AS last_submission_id,
+          (SELECT s.status FROM submissions s WHERE s.assignment_id = a.id AND s.student_id = ${actorUserId} ORDER BY s.attempt_no DESC, s.created_at DESC LIMIT 1) AS last_submission_status
+        FROM assignments a
+        JOIN homework h ON h.id = a.homework_id
+        WHERE a.student_id = ${actorUserId}
+        ORDER BY
+          CASE WHEN a.due_at IS NULL THEN 1 ELSE 0 END ASC,
+          a.due_at ASC,
+          a.created_at DESC
+        LIMIT 100
+      `;
+
+      const statusFilter = typeof status === 'string' && status.trim() ? status.trim() : null;
+      const assignments = rows
+        .filter((row) => !statusFilter || row.status === statusFilter)
+        .map((row) => ({
+          id: row.id,
+          homework_id: row.homework_id,
+          title: row.title_override || row.homework_title || 'Задание',
+          description: typeof row.homework_data?.description === 'string' ? row.homework_data.description : '',
+          status: row.status,
+          due_at: row.due_at ? iso(row.due_at) : null,
+          max_attempts: Number(row.max_attempts || 1),
+          attempts_used: Number(row.attempts_used || 0),
+          question_count: Array.isArray(row.homework_data?.questions) ? row.homework_data.questions.length : 0,
+          last_submission_id: row.last_submission_id || null,
+          last_submission_status: row.last_submission_status || null,
+          created_at: iso(row.created_at),
+        }));
+
+      const lines = assignments.map(
+        (a) => `- ${a.title} (${a.id}): статус ${a.status}, заданий ${a.question_count}, попыток ${a.attempts_used}/${a.max_attempts}`,
+      );
+      return okResult(
+        assignments.length ? `Назначений: ${assignments.length}\n${lines.join('\n')}` : 'Назначенных заданий пока нет.',
+        { assignments },
+      );
+    },
+  );
+
+  // 3. get_my_assignment (ALWAYS sanitized — never leaks answers, rubrics, or modelAnswer)
+  server.registerTool(
+    'get_my_assignment',
+    {
+      title: 'Открыть моё задание',
+      description:
+        'Возвращает условия, темы и подсказки вашего задания без правильных ответов и критериев проверки, а также ваш черновик и список попыток.',
+      inputSchema: {
+        assignment_id: z.string().min(1).describe('id назначения из list_my_assignments'),
+      },
+      outputSchema: {
+        assignment: z.object({
+          id: z.string(),
+          homework_id: z.string(),
+          title: z.string(),
+          status: z.string(),
+          due_at: z.string().nullable(),
+          max_attempts: z.number().int(),
+          attempts_used: z.number().int(),
+          allow_attachments: z.boolean(),
+          created_at: z.string(),
+        }),
+        homework: z.record(z.string(), z.unknown()),
+        draft: z.object({
+          payload: z.record(z.string(), z.unknown()),
+          updated_at: z.string().nullable(),
+        }),
+        submissions: z.array(
+          z.object({
+            id: z.string(),
+            attempt_no: z.number().int(),
+            status: z.string(),
+            manual_score: z.number().nullable(),
+            max_score: z.number().nullable(),
+            created_at: z.string(),
+            reviewed_at: z.string().nullable(),
+          }),
+        ),
+      },
+      annotations: annotations.read,
+    },
+    async ({ assignment_id }) => {
+      const rows = await sql`
+        SELECT a.*, h.title AS homework_title, h.data AS homework_data, h.allow_attachments
+        FROM assignments a
+        JOIN homework h ON h.id = a.homework_id
+        WHERE a.id = ${assignment_id}
+          AND a.student_id = ${actorUserId}
+        LIMIT 1
+      `;
+      if (!rows.length) return errResult('Назначение не найдено или нет доступа');
+      const row = rows[0];
+
+      const [draftRows, subRows] = await Promise.all([
+        sql`
+          SELECT payload, updated_at
+          FROM drafts
+          WHERE assignment_id = ${assignment_id} AND student_id = ${actorUserId}
+          LIMIT 1
+        `,
+        sql`
+          SELECT id, attempt_no, status, manual_score, max_score, created_at, reviewed_at
+          FROM submissions
+          WHERE assignment_id = ${assignment_id} AND student_id = ${actorUserId}
+          ORDER BY attempt_no DESC, created_at DESC
+        `,
+      ]);
+
+      const hwData = row.homework_data || { title: row.homework_title, questions: [] };
+      const sanitized = sanitizeHomework(hwData);
+      const homework = { ...sanitized, id: row.homework_id };
+
+      const assignment = {
+        id: row.id,
+        homework_id: row.homework_id,
+        title: row.title_override || row.homework_title || 'Задание',
+        status: row.status,
+        due_at: row.due_at ? iso(row.due_at) : null,
+        max_attempts: Number(row.max_attempts || 1),
+        attempts_used: subRows.length,
+        allow_attachments: row.allow_attachments !== false,
+        created_at: iso(row.created_at),
+      };
+
+      const draft = draftRows.length
+        ? {
+            payload: draftRows[0].payload && typeof draftRows[0].payload === 'object' ? draftRows[0].payload : {},
+            updated_at: draftRows[0].updated_at ? iso(draftRows[0].updated_at) : null,
+          }
+        : { payload: {}, updated_at: null };
+
+      const submissions = subRows.map((s) => {
+        const hasFeedback = s.status === 'reviewed' || s.status === 'needs_revision';
+        return {
+          id: s.id,
+          attempt_no: Number(s.attempt_no || 1),
+          status: s.status,
+          manual_score: hasFeedback && s.manual_score !== null ? Number(s.manual_score) : null,
+          max_score: s.max_score !== null ? Number(s.max_score) : null,
+          created_at: iso(s.created_at),
+          reviewed_at: s.reviewed_at ? iso(s.reviewed_at) : null,
+        };
+      });
+
+      const qLines = homework.questions.map(
+        (q, idx) => `${idx + 1}. [${q.type}${q.topic ? `, ${q.topic}` : ''}] (${q.id}) ${q.prompt}`,
+      );
+      return okResult(`Задание «${assignment.title}» (${assignment.status}):\n${qLines.join('\n')}`, {
+        assignment,
+        homework,
+        draft,
+        submissions,
+      });
+    },
+  );
+
+  // 4. list_my_submissions
+  server.registerTool(
+    'list_my_submissions',
+    {
+      title: 'Мои отправленные работы',
+      description: 'Возвращает историю ваших отправленных попыток и статусы их проверки.',
+      inputSchema: {
+        assignment_id: z.string().optional().describe('Фильтр по id назначения'),
+        limit: z.number().int().min(1).max(100).optional().describe('Максимум записей (по умолчанию 50)'),
+      },
+      outputSchema: {
+        submissions: z.array(
+          z.object({
+            id: z.string(),
+            homework_id: z.string(),
+            assignment_id: z.string().nullable(),
+            title: z.string(),
+            attempt_no: z.number().int(),
+            status: z.string(),
+            auto_score: z.number().nullable(),
+            manual_score: z.number().nullable(),
+            max_score: z.number().nullable(),
+            summary_comment: z.string(),
+            created_at: z.string(),
+            reviewed_at: z.string().nullable(),
+          }),
+        ),
+      },
+      annotations: annotations.read,
+    },
+    async ({ assignment_id, limit } = {}) => {
+      const cap = Math.min(100, Math.max(1, Number(limit) || 50));
+      const rows = assignment_id
+        ? await sql`
+            SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no, s.status,
+                   s.auto_score, s.manual_score, s.max_score, s.summary_comment,
+                   s.created_at, s.reviewed_at,
+                   h.title AS homework_title,
+                   a.title_override, a.show_answers_after_review
+            FROM submissions s
+            JOIN homework h ON h.id = s.homework_id
+            LEFT JOIN assignments a ON a.id = s.assignment_id
+            WHERE s.student_id = ${actorUserId} AND s.assignment_id = ${assignment_id}
+            ORDER BY s.created_at DESC
+            LIMIT ${cap}
+          `
+        : await sql`
+            SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no, s.status,
+                   s.auto_score, s.manual_score, s.max_score, s.summary_comment,
+                   s.created_at, s.reviewed_at,
+                   h.title AS homework_title,
+                   a.title_override, a.show_answers_after_review
+            FROM submissions s
+            JOIN homework h ON h.id = s.homework_id
+            LEFT JOIN assignments a ON a.id = s.assignment_id
+            WHERE s.student_id = ${actorUserId}
+            ORDER BY s.created_at DESC
+            LIMIT ${cap}
+          `;
+
+      const submissions = rows.map((row) => {
+        const isReviewed = row.status === 'reviewed';
+        const hasFeedback = isReviewed || row.status === 'needs_revision';
+        const canSeeAnswers = isReviewed && row.show_answers_after_review !== false;
+        return {
+          id: row.id,
+          homework_id: row.homework_id,
+          assignment_id: row.assignment_id || null,
+          title: row.title_override || row.homework_title || 'Работа',
+          attempt_no: Number(row.attempt_no || 1),
+          status: row.status,
+          auto_score: canSeeAnswers && row.auto_score !== null ? Number(row.auto_score) : null,
+          manual_score: hasFeedback && row.manual_score !== null ? Number(row.manual_score) : null,
+          max_score: row.max_score !== null ? Number(row.max_score) : null,
+          summary_comment: hasFeedback ? row.summary_comment || '' : '',
+          created_at: iso(row.created_at),
+          reviewed_at: row.reviewed_at ? iso(row.reviewed_at) : null,
+        };
+      });
+
+      const lines = submissions.map(
+        (s) => `- ${s.title} (${s.id}): попытка ${s.attempt_no}, статус ${s.status}${s.manual_score !== null ? `, балл ${s.manual_score}/${s.max_score ?? ''}` : ''}`,
+      );
+      return okResult(
+        submissions.length ? `Отправленных работ: ${submissions.length}\n${lines.join('\n')}` : 'Отправленных работ пока нет.',
+        { submissions },
+      );
+    },
+  );
+
+  // 5. get_my_submission (hides answer keys & auto results on needs_revision and unreviewed submissions)
+  server.registerTool(
+    'get_my_submission',
+    {
+      title: 'Просмотр моей работы',
+      description:
+        'Возвращает ваши ответы, комментарии преподавателя и оценки по работе. На статусах submitted, in_review и needs_revision правильные ответы и автовердикты скрыты.',
+      inputSchema: {
+        submission_id: z.string().min(1).describe('id отправленной работы из list_my_submissions'),
+      },
+      outputSchema: {
+        submission: z.object({
+          id: z.string(),
+          homework_id: z.string(),
+          assignment_id: z.string().nullable(),
+          title: z.string(),
+          attempt_no: z.number().int(),
+          status: z.string(),
+          answers: z.record(z.string(), z.unknown()),
+          results: z.record(z.string(), z.unknown()).nullable(),
+          skipped: z.array(z.string()),
+          self_checks: z.record(z.string(), z.unknown()),
+          hints_opened: z.array(z.string()),
+          comments: z.record(z.string(), z.string()),
+          auto_score: z.number().nullable(),
+          manual_score: z.number().nullable(),
+          max_score: z.number().nullable(),
+          summary_comment: z.string(),
+          answers_visible: z.boolean(),
+          created_at: z.string(),
+          reviewed_at: z.string().nullable(),
+        }),
+        homework: z.record(z.string(), z.unknown()),
+        reviews: z.array(
+          z.object({
+            id: z.string(),
+            question_id: z.string(),
+            verdict: z.string(),
+            points: z.number(),
+            max_points: z.number(),
+            comment_md: z.string(),
+          }),
+        ),
+        attachments: z.array(
+          z.object({
+            id: z.string(),
+            question_id: z.string().nullable(),
+            original_name: z.string(),
+            mime_type: z.string(),
+            url: z.string().nullable(),
+            annotations: z.array(
+              z.object({
+                id: z.string(),
+                kind: z.string(),
+                comment_md: z.string(),
+              }),
+            ),
+          }),
+        ),
+      },
+      annotations: annotations.read,
+    },
+    async ({ submission_id }) => {
+      const rows = await sql`
+        SELECT s.*,
+               h.title AS homework_title, h.data AS homework_data,
+               a.title_override, a.show_answers_after_review
+        FROM submissions s
+        JOIN homework h ON h.id = s.homework_id
+        LEFT JOIN assignments a ON a.id = s.assignment_id
+        WHERE s.id = ${submission_id}
+          AND s.student_id = ${actorUserId}
+        LIMIT 1
+      `;
+      if (!rows.length) return errResult('Работа не найдена или нет доступа');
+      const sub = rows[0];
+
+      const [reviewRows, attRows] = await Promise.all([
+        sql`SELECT * FROM submission_reviews WHERE submission_id = ${submission_id} ORDER BY created_at ASC`,
+        sql`
+          SELECT * FROM submission_attachments
+          WHERE submission_id = ${submission_id}
+          ORDER BY question_id ASC, page_order ASC, created_at ASC
+        `,
+      ]);
+
+      const annotationsByAttachment = new Map();
+      if (attRows.length) {
+        const annRows = await sql`
+          SELECT aa.id, aa.attachment_id, aa.kind, aa.comment_md
+          FROM attachment_annotations aa
+          JOIN submission_attachments sa ON sa.id = aa.attachment_id
+          WHERE sa.submission_id = ${submission_id}
+          ORDER BY aa.created_at ASC
+        `;
+        for (const ann of annRows) {
+          const list = annotationsByAttachment.get(ann.attachment_id) || [];
+          list.push({
+            id: ann.id,
+            kind: ann.kind,
+            comment_md: ann.comment_md || '',
+          });
+          annotationsByAttachment.set(ann.attachment_id, list);
+        }
+      }
+
+      const isReviewed = sub.status === 'reviewed';
+      const canSeeFeedback = isReviewed || sub.status === 'needs_revision';
+      const canSeeAnswers = isReviewed && sub.show_answers_after_review !== false;
+
+      const hwData = sub.homework_data || { title: sub.homework_title, questions: [] };
+      const sanitizedHw = sanitizeHomework(hwData);
+      const homework = canSeeAnswers
+        ? {
+            ...sanitizedHw,
+            id: sub.homework_id,
+            questions: (hwData.questions || []).map((q, idx) => ({
+              ...(sanitizedHw.questions[idx] || {}),
+              ...(q.answer !== undefined ? { answer: q.answer } : {}),
+            })),
+          }
+        : { ...sanitizedHw, id: sub.homework_id };
+
+      const submission = {
+        id: sub.id,
+        homework_id: sub.homework_id,
+        assignment_id: sub.assignment_id || null,
+        title: sub.title_override || sub.homework_title || 'Работа',
+        attempt_no: Number(sub.attempt_no || 1),
+        status: sub.status,
+        answers: sub.answers && typeof sub.answers === 'object' ? sub.answers : {},
+        results: canSeeAnswers && sub.results && typeof sub.results === 'object' ? sub.results : null,
+        skipped: Array.isArray(sub.skipped) ? sub.skipped : [],
+        self_checks: sub.self_checks && typeof sub.self_checks === 'object' ? sub.self_checks : {},
+        hints_opened: Array.isArray(sub.hints_opened) ? sub.hints_opened : [],
+        comments: canSeeFeedback && sub.comments && typeof sub.comments === 'object' ? sub.comments : {},
+        auto_score: canSeeAnswers && sub.auto_score !== null ? Number(sub.auto_score) : null,
+        manual_score: canSeeFeedback && sub.manual_score !== null ? Number(sub.manual_score) : null,
+        max_score: sub.max_score !== null ? Number(sub.max_score) : null,
+        summary_comment: canSeeFeedback ? sub.summary_comment || '' : '',
+        answers_visible: canSeeAnswers,
+        created_at: iso(sub.created_at),
+        reviewed_at: sub.reviewed_at ? iso(sub.reviewed_at) : null,
+      };
+
+      const reviews = (canSeeFeedback ? reviewRows : []).map((r) => ({
+        id: r.id,
+        question_id: r.question_id,
+        verdict: r.verdict,
+        points: Number(r.points || 0),
+        max_points: Number(r.max_points || 1),
+        comment_md: r.comment_md || '',
+      }));
+
+      const attachments = attRows.map((att) => ({
+        id: att.id,
+        question_id: att.question_id ?? null,
+        original_name: att.original_name || 'Файл',
+        mime_type: att.mime_type || 'application/octet-stream',
+        url: storage && typeof storage.signDownloadUrl === 'function' ? storage.signDownloadUrl(att.id) : null,
+        annotations: canSeeFeedback ? annotationsByAttachment.get(att.id) || [] : [],
+      }));
+
+      return okResult(
+        `Работа «${submission.title}» (попытка ${submission.attempt_no}, статус: ${submission.status})${submission.summary_comment ? `\nКомментарий: ${submission.summary_comment}` : ''}`,
+        { submission, homework, reviews, attachments },
+      );
+    },
+  );
+
+  // 6. get_my_mastery
+  server.registerTool(
+    'get_my_mastery',
+    {
+      title: 'Моё освоение тем',
+      description: 'Возвращает ваши показатели освоения тем по алгоритму FSRS: точность, стабильность и темы к повторению.',
+      outputSchema: {
+        topics: z.array(
+          z.object({
+            topic: z.string(),
+            attempts: z.number().int(),
+            correct: z.number().int(),
+            accuracy: z.number(),
+            stability: z.number(),
+            difficulty: z.number(),
+            masteryScore: z.number(),
+            retrievability: z.number(),
+            dueForReview: z.boolean(),
+            lastPracticedAt: z.string(),
+            nextReviewAt: z.string().nullable(),
+          }),
+        ),
+      },
+      annotations: annotations.read,
+    },
+    async () => {
+      const rows = await sql`
+        SELECT * FROM topic_mastery
+        WHERE user_id = ${actorUserId}
+        ORDER BY mastery_score ASC, topic ASC
+      `;
+      const nowMs = Date.now();
+      const topics = rows.map((row) => {
+        const formatted = formatMasteryRow(row, nowMs);
+        return {
+          ...formatted,
+          lastPracticedAt: iso(formatted.lastPracticedAt),
+          nextReviewAt: formatted.nextReviewAt ? iso(formatted.nextReviewAt) : null,
+        };
+      });
+      const lines = topics.map(
+        (t) => `- ${t.topic}: освоение ${t.masteryScore}%, точность ${Math.round(t.accuracy * 100)}% (${t.correct}/${t.attempts})${t.dueForReview ? ', пора повторить' : ''}`,
+      );
+      return okResult(
+        topics.length ? `Освоение тем (${topics.length}):\n${lines.join('\n')}` : 'Данных по освоению тем пока нет.',
+        { topics },
+      );
+    },
+  );
+
+  // 7. list_lessons
+  server.registerTool(
+    'list_lessons',
+    {
+      title: 'Список уроков',
+      description: 'Возвращает доступные уроки учебника с темами, краткими описаниями и вашим статусом изучения.',
+      inputSchema: {
+        topic: z.string().optional().describe('Фильтр по теме'),
+        query: z.string().optional().describe('Поиск по названию, теме или описанию'),
+      },
+      outputSchema: {
+        lessons: z.array(lessonSummarySchema),
+      },
+      annotations: annotations.read,
+    },
+    async ({ topic, query } = {}) => {
+      const rows = await sql`
+        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.source, n.module_id, n.updated_at,
+               lp.status AS progress_status, lp.completed_at
+        FROM notes n
+        LEFT JOIN lesson_progress lp ON lp.lesson_id = n.id AND lp.user_id = ${actorUserId}
+        ORDER BY n.sort_order ASC, n.created_at ASC
+        LIMIT 200
+      `;
+
+      const topicFilter = typeof topic === 'string' && topic.trim() ? topic.trim().toLowerCase() : null;
+      const queryFilter = typeof query === 'string' && query.trim() ? query.trim().toLowerCase() : null;
+
+      const lessons = [];
+      for (const row of rows) {
+        const allowed = await checkAccess({
+          sql,
+          user: studentActor,
+          scopeType: 'lesson',
+          scopeId: row.id,
+        });
+        if (!allowed) continue;
+        const item = formatLessonSummary(row, iso);
+        if (topicFilter && item.topic.toLowerCase() !== topicFilter) continue;
+        if (queryFilter) {
+          const hay = `${item.title}\n${item.topic}\n${item.summary}`.toLowerCase();
+          if (!hay.includes(queryFilter)) continue;
+        }
+        lessons.push(item);
+      }
+
+      const lines = lessons.map(
+        (l) => `- ${l.title} (${l.id})${l.topic ? ` · ${l.topic}` : ''} [${l.progress_status}]`,
+      );
+      return okResult(lessons.length ? `Уроков: ${lessons.length}\n${lines.join('\n')}` : 'Уроков не найдено.', {
+        lessons,
+      });
+    },
+  );
+
+  // 8. get_lesson
+  server.registerTool(
+    'get_lesson',
+    {
+      title: 'Открыть урок',
+      description: 'Возвращает полный текст урока в Markdown + KaTeX, ваш прогресс изучения и личные заметки к этому уроку.',
+      inputSchema: {
+        id: z.string().min(1).describe('id урока из list_lessons'),
+      },
+      outputSchema: {
+        lesson: lessonSummarySchema.extend({ content: z.string() }),
+        personal_notes: z.array(personalLessonNoteSchema),
+      },
+      annotations: annotations.read,
+    },
+    async ({ id }) => {
+      const rows = await sql`
+        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.source, n.content, n.updated_at,
+               lp.status AS progress_status, lp.completed_at
+        FROM notes n
+        LEFT JOIN lesson_progress lp ON lp.lesson_id = n.id AND lp.user_id = ${actorUserId}
+        WHERE n.id = ${id}
+        LIMIT 1
+      `;
+      if (!rows.length) return errResult('Урок не найден');
+
+      const allowed = await checkAccess({
+        sql,
+        user: studentActor,
+        scopeType: 'lesson',
+        scopeId: id,
+      });
+      if (!allowed) return errResult('Нет доступа к уроку');
+
+      const noteRows = await sql`
+        SELECT ln.id, ln.note_id, ln.content, ln.quote, ln.prefix, ln.suffix, ln.created_at, ln.updated_at,
+               n.title AS lesson_title, n.topic AS lesson_topic
+        FROM lesson_notes ln
+        JOIN notes n ON n.id = ln.note_id
+        WHERE ln.user_id = ${actorUserId} AND ln.note_id = ${id}
+        ORDER BY ln.updated_at DESC, ln.created_at DESC
+        LIMIT 200
+      `;
+
+      const lesson = {
+        ...formatLessonSummary(rows[0], iso),
+        content: rows[0].content || '',
+      };
+      const personalNotes = noteRows.map((r) => formatPersonalLessonNote(r, iso));
+
+      return okResult(`Урок «${lesson.title}» (${lesson.id})\n\n${lesson.content}`, {
+        lesson,
+        personal_notes: personalNotes,
+      });
+    },
+  );
+
+  // 9. list_my_lesson_notes
+  server.registerTool(
+    'list_my_lesson_notes',
+    {
+      title: 'Мои заметки по урокам',
+      description: 'Возвращает ваши личные заметки к урокам (все или по конкретному уроку).',
+      inputSchema: {
+        lesson_id: z.string().optional().describe('id урока для фильтрации заметок'),
+      },
+      outputSchema: {
+        notes: z.array(personalLessonNoteSchema),
+      },
+      annotations: annotations.read,
+    },
+    async ({ lesson_id } = {}) => {
+      const cleanLessonId = typeof lesson_id === 'string' && lesson_id.trim() ? lesson_id.trim() : null;
+      const rows = cleanLessonId
+        ? await sql`
+            SELECT ln.id, ln.note_id, ln.content, ln.quote, ln.prefix, ln.suffix, ln.created_at, ln.updated_at,
+                   n.title AS lesson_title, n.topic AS lesson_topic
+            FROM lesson_notes ln
+            JOIN notes n ON n.id = ln.note_id
+            WHERE ln.user_id = ${actorUserId} AND ln.note_id = ${cleanLessonId}
+            ORDER BY ln.updated_at DESC, ln.created_at DESC
+            LIMIT 200
+          `
+        : await sql`
+            SELECT ln.id, ln.note_id, ln.content, ln.quote, ln.prefix, ln.suffix, ln.created_at, ln.updated_at,
+                   n.title AS lesson_title, n.topic AS lesson_topic
+            FROM lesson_notes ln
+            JOIN notes n ON n.id = ln.note_id
+            WHERE ln.user_id = ${actorUserId}
+            ORDER BY ln.updated_at DESC, ln.created_at DESC
+            LIMIT 200
+          `;
+
+      const notes = rows.map((r) => formatPersonalLessonNote(r, iso));
+      const lines = notes.map((n) => `- [${n.lesson_title}] (${n.id}): ${n.content.slice(0, 120)}`);
+      return okResult(notes.length ? `Личных заметок: ${notes.length}\n${lines.join('\n')}` : 'Личных заметок пока нет.', {
+        notes,
+      });
+    },
+  );
+
+  // 10. save_my_lesson_note
+  server.registerTool(
+    'save_my_lesson_note',
+    {
+      title: 'Сохранить заметку к уроку',
+      description:
+        'Создаёт новую личную заметку к уроку (укажите lesson_id) или обновляет существующую вашу заметку (укажите note_id).',
+      inputSchema: {
+        note_id: z.string().optional().describe('id существующей заметки для редактирования'),
+        lesson_id: z.string().optional().describe('id урока при создании новой заметки'),
+        content: z.string().min(1).max(MAX_NOTE_LENGTH).describe('Текст заметки'),
+        quote: z.string().max(MAX_QUOTE_LENGTH).optional().describe('Цитируемый фрагмент урока'),
+        prefix: z.string().max(MAX_CONTEXT_LENGTH).optional().describe('Контекст до цитаты'),
+        suffix: z.string().max(MAX_CONTEXT_LENGTH).optional().describe('Контекст после цитаты'),
+      },
+      outputSchema: {
+        note: personalLessonNoteSchema,
+      },
+      annotations: annotations.write,
+    },
+    async ({ note_id, lesson_id, content, quote, prefix, suffix }) => {
+      const cleanContent = typeof content === 'string' ? content.trim() : '';
+      if (!cleanContent || cleanContent.length > MAX_NOTE_LENGTH) {
+        return errResult('Текст заметки должен содержать от 1 до 5000 символов');
+      }
+
+      const cleanNoteId = typeof note_id === 'string' ? note_id.trim() : '';
+      if (cleanNoteId) {
+        const updated = await sql`
+          UPDATE lesson_notes ln
+          SET content = ${cleanContent}, updated_at = now()
+          FROM notes n
+          WHERE ln.id = ${cleanNoteId}
+            AND ln.user_id = ${actorUserId}
+            AND n.id = ln.note_id
+          RETURNING ln.id, ln.note_id, ln.content, ln.quote, ln.prefix, ln.suffix,
+                    ln.created_at, ln.updated_at, n.title AS lesson_title, n.topic AS lesson_topic
+        `;
+        if (!updated.length) return errResult('Заметка не найдена или нет доступа');
+        const note = formatPersonalLessonNote(updated[0], iso);
+        return okResult(`Заметка ${note.id} обновлена.`, { note });
+      }
+
+      const cleanLessonId = typeof lesson_id === 'string' ? lesson_id.trim() : '';
+      if (!cleanLessonId) return errResult('Укажите lesson_id для создания заметки или note_id для обновления');
+
+      const lessonRows = await sql`SELECT id, title, topic FROM notes WHERE id = ${cleanLessonId} LIMIT 1`;
+      if (!lessonRows.length) return errResult('Урок не найден');
+
+      const allowed = await checkAccess({
+        sql,
+        user: studentActor,
+        scopeType: 'lesson',
+        scopeId: cleanLessonId,
+      });
+      if (!allowed) return errResult('Нет доступа к уроку');
+
+      const cleanQuote = typeof quote === 'string' ? quote.trim().slice(0, MAX_QUOTE_LENGTH) : '';
+      const cleanPrefix = typeof prefix === 'string' ? prefix.slice(-MAX_CONTEXT_LENGTH) : '';
+      const cleanSuffix = typeof suffix === 'string' ? suffix.slice(0, MAX_CONTEXT_LENGTH) : '';
+      const id = randomUUID();
+
+      const inserted = await sql`
+        INSERT INTO lesson_notes (id, user_id, note_id, content, quote, prefix, suffix)
+        VALUES (${id}, ${actorUserId}, ${cleanLessonId}, ${cleanContent}, ${cleanQuote}, ${cleanPrefix}, ${cleanSuffix})
+        RETURNING id, note_id, content, quote, prefix, suffix, created_at, updated_at
+      `;
+      const note = formatPersonalLessonNote(
+        {
+          ...inserted[0],
+          lesson_title: lessonRows[0].title,
+          lesson_topic: lessonRows[0].topic || '',
+        },
+        iso,
+      );
+      return okResult(`Заметка к уроку «${lessonRows[0].title}» сохранена (${note.id}).`, { note });
+    },
+  );
+
+  // 11. delete_my_lesson_note
+  server.registerTool(
+    'delete_my_lesson_note',
+    {
+      title: 'Удалить личную заметку',
+      description: 'Удаляет вашу личную заметку к уроку по её id.',
+      inputSchema: {
+        id: z.string().min(1).describe('id заметки из list_my_lesson_notes'),
+      },
+      outputSchema: {
+        ok: z.boolean(),
+        id: z.string(),
+      },
+      annotations: annotations.del,
+    },
+    async ({ id }) => {
+      const deleted = await sql`
+        DELETE FROM lesson_notes
+        WHERE id = ${id} AND user_id = ${actorUserId}
+        RETURNING id
+      `;
+      if (!deleted.length) return errResult('Заметка не найдена или нет доступа');
+      return okResult(`Заметка ${id} удалена.`, { ok: true, id });
+    },
+  );
+}

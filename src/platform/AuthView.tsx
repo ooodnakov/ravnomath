@@ -8,11 +8,13 @@ import type { GrammaticalGender } from '../types';
 import { getGuestGender, setGuestGender } from './genderPref';
 import { isLocalHostname } from './hosts';
 import {
+  confirmPasswordReset,
   fetchAuthMe,
   fetchTelegramAuthConfig,
   loginUser,
   logoutUser,
   registerUser,
+  requestPasswordReset,
   startTelegramAuth,
 } from './studentApi';
 import type { PlatformUser } from './studentTypes';
@@ -29,9 +31,12 @@ const GENDER_OPTIONS: ReadonlyArray<{ value: GrammaticalGender; label: string }>
   { value: 'neutral', label: 'Нейтральный' },
 ];
 
+export type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
+
 export interface AuthViewProps {
-  initialMode: 'login' | 'register';
+  initialMode: AuthMode;
   initialInviteCode?: string;
+  initialResetToken?: string;
   onAuthChange?: (user: PlatformUser | null) => void;
 }
 
@@ -72,10 +77,11 @@ function defaultHomeForRole(role: PlatformUser['role']): string {
 export function AuthView({
   initialMode,
   initialInviteCode = '',
+  initialResetToken = '',
   onAuthChange,
 }: AuthViewProps) {
   const uid = useId();
-  const [mode, setMode] = useState<'login' | 'register'>(
+  const [mode, setMode] = useState<AuthMode>(
     initialInviteCode ? 'register' : initialMode,
   );
   const [currentUser, setCurrentUser] = useState<PlatformUser | null>(null);
@@ -84,14 +90,18 @@ export function AuthView({
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [grammaticalGender, setGrammaticalGender] = useState<GrammaticalGender>(() =>
     getGuestGender(),
   );
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
+  const [resetToken, setResetToken] = useState(initialResetToken);
   const [showPassword, setShowPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [forgotSent, setForgotSent] = useState(false);
+  const [resetDone, setResetDone] = useState(false);
   const [tgEnabled, setTgEnabled] = useState(false);
   const [tgStarting, setTgStarting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -102,12 +112,23 @@ export function AuthView({
   const showDevHint = isLocalhost();
 
   useEffect(() => {
-    setMode(initialInviteCode ? 'register' : initialMode);
+    const nextMode: AuthMode = initialInviteCode ? 'register' : initialMode;
+    setMode(nextMode);
     if (initialInviteCode) setInviteCode(initialInviteCode);
-  }, [initialMode, initialInviteCode]);
+    setResetToken(initialResetToken);
+    setError(null);
+    if (nextMode !== 'forgot') setForgotSent(false);
+    if (nextMode !== 'reset') setResetDone(false);
+  }, [initialMode, initialInviteCode, initialResetToken]);
 
   useEffect(() => {
-    document.title = mode === 'register' ? 'Регистрация — Математика' : 'Вход — Математика';
+    const titles: Record<AuthMode, string> = {
+      login: 'Вход — Математика',
+      register: 'Регистрация — Математика',
+      forgot: 'Восстановление пароля — Математика',
+      reset: 'Новый пароль — Математика',
+    };
+    document.title = titles[mode];
     return () => {
       document.title = 'Математика';
     };
@@ -119,7 +140,7 @@ export function AuthView({
       .then((res) => {
         setCurrentUser(res.user);
         setHasUsers(res.hasUsers);
-        if (!res.hasUsers && !initialInviteCode) {
+        if (!res.hasUsers && !initialInviteCode && initialMode === 'login') {
           setMode('register');
         }
       })
@@ -130,7 +151,7 @@ export function AuthView({
         if (!controller.signal.aborted) setChecking(false);
       });
     return () => controller.abort();
-  }, [initialInviteCode]);
+  }, [initialInviteCode, initialMode]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -176,14 +197,94 @@ export function AuthView({
     }
   }, []);
 
-  const handleModeSwitch = (nextMode: 'login' | 'register') => {
+  const handleModeSwitch = (nextMode: AuthMode) => {
     setMode(nextMode);
     setError(null);
+    setNotice(null);
+    setForgotSent(false);
+    setResetDone(false);
     const search = typeof window !== 'undefined' ? window.location.search : '';
     if (nextMode === 'login') {
-      navigate(`/login${search}`, { replace: true });
-    } else if (!initialInviteCode) {
-      navigate(`/register${search}`, { replace: true });
+      navigate(search && (mode === 'login' || mode === 'register') ? `/login${search}` : '/login', {
+        replace: true,
+      });
+    } else if (nextMode === 'register' && !initialInviteCode) {
+      navigate(search && (mode === 'login' || mode === 'register') ? `/register${search}` : '/register', {
+        replace: true,
+      });
+    } else if (nextMode === 'forgot') {
+      navigate('/forgot-password', { replace: true });
+    }
+  };
+
+  const handleForgotSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting) return;
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setError('Укажите электронную почту.');
+      emailRef.current?.focus();
+      return;
+    }
+
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+    try {
+      await requestPasswordReset(cleanEmail);
+      setForgotSent(true);
+      setNotice(
+        'Если аккаунт с этой почтой существует, мы отправили письмо со ссылкой для сброса пароля. Проверьте входящие и папку «Спам».',
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось отправить запрос. Попробуйте ещё раз.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResetSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (submitting) return;
+
+    const cleanToken = resetToken.trim();
+    if (!cleanToken) {
+      setError('Ссылка для сброса пароля неполная или устарела. Запросите новую ссылку.');
+      return;
+    }
+    if (password.length < 8 || password.length > 128) {
+      setError('Пароль должен содержать от 8 до 128 символов.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Пароли не совпадают.');
+      return;
+    }
+
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+    try {
+      await confirmPasswordReset(cleanToken, password);
+      setPassword('');
+      setConfirmPassword('');
+      setResetDone(true);
+      setCurrentUser(null);
+      onAuthChange?.(null);
+      setNotice('Пароль обновлён. Все прежние сессии завершены. Войдите с новым паролем.');
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось обновить пароль. Попробуйте запросить новую ссылку.',
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -256,7 +357,7 @@ export function AuthView({
       }
       const next = safeNextTarget();
       const res = await startTelegramAuth({
-        purpose: mode,
+        purpose: mode === 'register' ? 'register' : 'login',
         inviteCode: mode === 'register' ? inviteCode.trim() : undefined,
         grammaticalGender: mode === 'register' ? grammaticalGender : undefined,
         next: next ?? undefined,
@@ -314,10 +415,204 @@ export function AuthView({
         </div>
 
         <main className="sheet auth-card">
-          {checking ? (
+          {checking && mode !== 'reset' ? (
             <p className="meta" role="status" aria-live="polite">
               Проверяем сессию…
             </p>
+          ) : mode === 'forgot' ? (
+            <>
+              <header className="auth-head">
+                <h1 className="auth-title">Восстановление пароля</h1>
+                <p className="auth-subtitle">
+                  Укажите почту аккаунта. Если к ней привязан профиль, мы отправим ссылку для
+                  смены пароля.
+                </p>
+              </header>
+
+              {notice ? (
+                <p className="notice" role="status" aria-live="polite">
+                  {notice}
+                </p>
+              ) : null}
+
+              {error ? (
+                <p className="notice notice--error" role="alert" aria-live="polite">
+                  {error}
+                </p>
+              ) : null}
+
+              {!forgotSent ? (
+                <form className="auth-form" onSubmit={handleForgotSubmit} noValidate>
+                  <div className="field">
+                    <label className="field__label" htmlFor={`${uid}-forgot-email`}>
+                      Электронная почта
+                    </label>
+                    <input
+                      ref={emailRef}
+                      id={`${uid}-forgot-email`}
+                      name="email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="email"
+                      spellCheck={false}
+                      className="input"
+                      placeholder="name@example.ru…"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      required
+                    />
+                  </div>
+
+                  <button type="submit" className="btn btn--block" disabled={submitting}>
+                    {submitting ? 'Отправляем ссылку…' : 'Отправить ссылку'}
+                  </button>
+                </form>
+              ) : null}
+
+              <a
+                href="/login"
+                className="btn btn--quiet btn--block"
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                  handleModeSwitch('login');
+                }}
+              >
+                Вернуться ко входу
+              </a>
+            </>
+          ) : mode === 'reset' ? (
+            <>
+              <header className="auth-head">
+                <h1 className="auth-title">Новый пароль</h1>
+                <p className="auth-subtitle">
+                  Придумайте пароль не короче 8 символов. После смены все прежние сессии будут
+                  завершены.
+                </p>
+              </header>
+
+              {notice ? (
+                <p className="notice" role="status" aria-live="polite">
+                  {notice}
+                </p>
+              ) : null}
+
+              {error ? (
+                <p className="notice notice--error" role="alert" aria-live="polite">
+                  {error}
+                </p>
+              ) : null}
+
+              {resetDone ? (
+                <a
+                  href="/login"
+                  className="btn btn--block"
+                  onClick={(event) => {
+                    if (!isPlainLeftClick(event)) return;
+                    event.preventDefault();
+                    handleModeSwitch('login');
+                  }}
+                >
+                  Войти с новым паролем
+                </a>
+              ) : !resetToken.trim() ? (
+                <div className="auth-form">
+                  <p className="notice notice--error" role="alert">
+                    Ссылка для сброса пароля неполная или устарела. Запросите новую ссылку.
+                  </p>
+                  <a
+                    href="/forgot-password"
+                    className="btn btn--block"
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      handleModeSwitch('forgot');
+                    }}
+                  >
+                    Запросить новую ссылку
+                  </a>
+                  <a
+                    href="/login"
+                    className="btn btn--quiet btn--block"
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      handleModeSwitch('login');
+                    }}
+                  >
+                    Вернуться ко входу
+                  </a>
+                </div>
+              ) : (
+                <>
+                  <form className="auth-form" onSubmit={handleResetSubmit} noValidate>
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-reset-password`}>
+                        Новый пароль
+                      </label>
+                      <div className="auth-password-wrap">
+                        <input
+                          id={`${uid}-reset-password`}
+                          name="password"
+                          type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          className="input auth-password-input"
+                          placeholder="Не меньше 8 символов…"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="auth-password-toggle"
+                          aria-label={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                          onClick={() => setShowPassword((v) => !v)}
+                        >
+                          {showPassword ? (
+                            <EyeOff size={18} aria-hidden="true" />
+                          ) : (
+                            <Eye size={18} aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-reset-confirm`}>
+                        Повторите новый пароль
+                      </label>
+                      <input
+                        id={`${uid}-reset-confirm`}
+                        name="confirmPassword"
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        className="input"
+                        placeholder="Введите пароль ещё раз…"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        required
+                      />
+                    </div>
+
+                    <button type="submit" className="btn btn--block" disabled={submitting}>
+                      {submitting ? 'Сохраняем пароль…' : 'Сохранить новый пароль'}
+                    </button>
+                  </form>
+
+                  <a
+                    href="/login"
+                    className="btn btn--quiet btn--block"
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      handleModeSwitch('login');
+                    }}
+                  >
+                    Вернуться ко входу
+                  </a>
+                </>
+              )}
+            </>
           ) : currentUser ? (
             <div className="auth-signed">
               <h1 className="auth-title">Вы уже вошли</h1>
@@ -530,6 +825,20 @@ export function AuthView({
                       ? 'Войти'
                       : 'Зарегистрироваться'}
                 </button>
+
+                {mode === 'login' ? (
+                  <a
+                    href="/forgot-password"
+                    className="btn btn--quiet btn--block"
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      handleModeSwitch('forgot');
+                    }}
+                  >
+                    Забыли пароль?
+                  </a>
+                ) : null}
               </form>
 
               {tgEnabled ? (

@@ -16,11 +16,14 @@ import type {
   AttachmentAnnotation,
   AuthMeResponse,
   AuthUserResponse,
+  CreateMyMcpTokenResponse,
   DraftPayload,
   LessonNote,
   LessonProgress,
+  MyMcpTokensResponse,
   NotificationItem,
   NotificationsResponse,
+  PersonalMcpToken,
   PlatformHomework,
   PlatformQuestion,
   PlatformUser,
@@ -37,6 +40,7 @@ import type {
   SubmissionDetail,
   SubmissionStatus,
   TopicMastery,
+  UserRole,
 } from './studentTypes';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
@@ -289,6 +293,7 @@ function normalizePlatformUser(raw: unknown): PlatformUser {
     telegramUsername: asString(r.telegramUsername ?? r.telegram_username, ''),
     emailVerified: Boolean(r.emailVerified ?? r.email_verified ?? r.emailVerifiedAt ?? r.email_verified_at),
     emailVerifiedAt: asNullableString(r.emailVerifiedAt ?? r.email_verified_at),
+    emailNotifications: (r.emailNotifications ?? r.email_notifications) !== false,
     timezone: asString(r.timezone, 'Europe/Moscow'),
     ...(typeof r.active === 'boolean' ? { active: r.active } : {}),
     ...(typeof r.createdAt === 'string' && r.createdAt ? { createdAt: r.createdAt } : {}),
@@ -442,6 +447,91 @@ export function changePassword(
   return platformRequest<{ ok: true }>('/api/auth/change-password', {
     method: 'POST',
     body: { currentPassword, newPassword },
+  });
+}
+
+export function requestPasswordReset(email: string): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>('/api/auth/forgot-password', {
+    method: 'POST',
+    body: { email },
+  });
+}
+
+export function confirmPasswordReset(token: string, password: string): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>('/api/auth/reset-password', {
+    method: 'POST',
+    body: { token, password },
+  });
+}
+
+export async function updateMyEmail(email: string): Promise<AuthUserResponse> {
+  const data = await platformRequest<{ user: unknown; verificationEmailSent?: boolean }>(
+    '/api/me/email',
+    {
+      method: 'POST',
+      body: { email },
+    },
+  );
+  return {
+    user: normalizePlatformUser(data.user),
+    verificationEmailSent: Boolean(data.verificationEmailSent),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Personal MCP Tokens (all roles)
+// ---------------------------------------------------------------------------
+
+function normalizeMcpToken(raw: unknown): PersonalMcpToken {
+  const r = asRecord(raw);
+  return {
+    id: asString(r.id),
+    label: asString(r.label),
+    lastUsedAt: asNullableString(r.lastUsedAt ?? r.last_used_at),
+    createdAt: asString(r.createdAt ?? r.created_at),
+  };
+}
+
+function normalizeUserRole(raw: unknown): UserRole {
+  if (raw === 'admin' || raw === 'teacher') return raw;
+  return 'student';
+}
+
+export async function fetchMyMcpTokens(signal?: AbortSignal): Promise<MyMcpTokensResponse> {
+  const data = await platformRequest<{
+    tokens?: unknown[];
+    role?: unknown;
+    endpoint?: unknown;
+  }>('/api/me/mcp-tokens', { signal });
+  const list = Array.isArray(data.tokens) ? data.tokens : [];
+  return {
+    tokens: list.map(normalizeMcpToken),
+    role: normalizeUserRole(data.role),
+    endpoint: asString(data.endpoint, 'https://app.example.com/api/mcp'),
+  };
+}
+
+export async function createMyMcpToken(label: string): Promise<CreateMyMcpTokenResponse> {
+  const data = await platformRequest<{
+    token?: unknown;
+    item?: unknown;
+    role?: unknown;
+    endpoint?: unknown;
+  }>('/api/me/mcp-tokens', {
+    method: 'POST',
+    body: { label },
+  });
+  return {
+    token: asString(data.token),
+    item: normalizeMcpToken(data.item),
+    role: normalizeUserRole(data.role),
+    endpoint: asString(data.endpoint, 'https://app.example.com/api/mcp'),
+  };
+}
+
+export function deleteMyMcpToken(id: string): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>(`/api/me/mcp-tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
   });
 }
 

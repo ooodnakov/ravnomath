@@ -4,6 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { registerCoreMcpTools } from './mcp-tools-core.js';
 import { registerPlatformMcpTools } from './mcp-tools-platform.js';
+import { registerStudentMcpTools } from './mcp-tools-student.js';
 
 const MAX_BODY = 200000;
 
@@ -55,11 +56,14 @@ async function readBody(req) {
 }
 
 export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutorSecret: true, role: 'admin', userId: null } }) {
-  const isAdminActor = Boolean(mcpActor?.isTutorSecret || mcpActor?.role === 'admin');
+  const actorRole = mcpActor?.isTutorSecret ? 'admin' : mcpActor?.role || 'student';
+  const isStudentActor = actorRole === 'student';
+  const isAdminActor = !isStudentActor && Boolean(mcpActor?.isTutorSecret || actorRole === 'admin');
   const actorUserId = mcpActor?.userId || null;
 
   async function canAccessStudentMcp(studentId) {
     if (isAdminActor) return true;
+    if (isStudentActor) return Boolean(actorUserId && studentId && actorUserId === studentId);
     if (!actorUserId || !studentId) return false;
     const rows = await sql`
       SELECT 1 FROM teacher_students
@@ -72,8 +76,9 @@ export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutor
   const server = new McpServer(
     { name: 'anymath', version: '1.0.0' },
     {
-      instructions:
-        'Домашние работы, ответы учеников и уроки учебника по математике. Начните со списка работ или уроков, чтобы увидеть существующие темы и материалы.',
+      instructions: isStudentActor
+        ? 'Личный кабинет ученика по математике: учебный план, назначенные задания без правильных ответов до проверки, история отправленных работ, освоение тем, уроки и личные заметки к урокам.'
+        : 'Домашние работы, ответы учеников и уроки учебника по математике. Начните со списка работ или уроков, чтобы увидеть существующие темы и материалы.',
     },
   );
 
@@ -81,6 +86,7 @@ export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutor
     sql,
     key,
     storage,
+    actorRole,
     isAdminActor,
     actorUserId,
     canAccessStudentMcp,
@@ -90,8 +96,14 @@ export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutor
     annotations: { read: annotationsRead, write: annotationsWrite, del: annotationsDelete },
   };
 
-  registerCoreMcpTools(server, ctx);
-  registerPlatformMcpTools(server, ctx);
+  if (isStudentActor) {
+    if (actorUserId) {
+      registerStudentMcpTools(server, ctx);
+    }
+  } else {
+    registerCoreMcpTools(server, ctx);
+    registerPlatformMcpTools(server, ctx);
+  }
 
   return server;
 }
@@ -111,7 +123,7 @@ async function authorizeMcpToken({ token, sql, key }) {
         WHERE mt.token_hash = ${tokenHash}
           AND u.id = mt.user_id
           AND u.active = true
-          AND u.role IN ('teacher', 'admin')
+          AND u.role IN ('student', 'teacher', 'admin')
         RETURNING mt.id, u.id AS user_id, u.role
       `;
       if (rows.length) {
