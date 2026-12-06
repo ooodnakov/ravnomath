@@ -201,7 +201,7 @@ export function LandingPage() {
               <div className="lp-hero__copy">
                 <span className="lp-kicker">
                   <span className="lp-kicker__dot" aria-hidden="true" />
-                  Учебная платформа по математике · 5–11 класс
+                  {landingHost} · учебная платформа по математике · 5–11 класс
                 </span>
 
                 <h1 id="lp-hero-title" className="lp-hero__title">
@@ -209,9 +209,9 @@ export function LandingPage() {
                 </h1>
 
                 <p className="lp-hero__lead">
-                  Ученик решает задания в браузере или фотографирует решение с телефона по QR-коду.
-                  Преподаватель ставит пометки прямо на снимке тетради, а повторение тем строится по
-                  алгоритму FSRS.
+                  Ученик решает задания в браузере или фотографирует решение с телефона по QR-коду,
+                  делает личные заметки в уроках и отслеживает повторение тем по FSRS. Преподаватель
+                  ставит пометки прямо на снимке тетради.
                 </p>
 
                 <div className="lp-hero__actions">
@@ -227,7 +227,11 @@ export function LandingPage() {
                 <div className="lp-hero__facts">
                   <span className="lp-hero__fact">
                     <Check size={15} aria-hidden="true" />
-                    Открытые работы и уроки без регистрации
+                    Открытые задания и уроки без регистрации
+                  </span>
+                  <span className="lp-hero__fact">
+                    <Check size={15} aria-hidden="true" />
+                    Вход через Telegram или по электронной почте
                   </span>
                   <span className="lp-hero__fact">
                     <Check size={15} aria-hidden="true" />
@@ -302,11 +306,22 @@ export function LandingPage() {
                     <h3 className="lp-wb-pane__title">Свойства квадратного корня</h3>
                     <div className="lp-callout">
                       <span className="lp-callout__label">Правило</span>
-                      <MathText text="Для $a \ge 0$ и $b \ge 0$ выполняется $\sqrt{a \cdot b} = \sqrt{a} \cdot \sqrt{b}$." />
+                      <span>
+                        Для{' '}
+                        <mark className="lp-note-hl">
+                          <MathText text="неотрицательных $a \ge 0$ и $b \ge 0$" />
+                        </mark>{' '}
+                        <MathText text="выполняется $\sqrt{a \cdot b} = \sqrt{a} \cdot \sqrt{b}$." />
+                      </span>
                     </div>
-                    <p className="meta">
-                      Теория открывается в соседней панели, чтобы не переключаться во время решения.
-                    </p>
+                    <div className="lp-note-pin">
+                      <span className="lp-note-pin__num" aria-hidden="true">
+                        1
+                      </span>
+                      <span className="lp-note-pin__text">
+                        Личная заметка: сначала проверять знак подкоренного выражения.
+                      </span>
+                    </div>
                   </div>
 
                   <div className="lp-wb-pane">
@@ -346,20 +361,21 @@ export function LandingPage() {
                 <li className="lp-step-row">
                   <span className="lp-step-row__num">02</span>
                   <div>
-                    <h3 className="lp-step-row__title">Режим двух панелей на широком экране</h3>
+                    <h3 className="lp-step-row__title">Две панели и личные заметки в уроках</h3>
                     <p className="lp-step-row__text">
-                      Держите урок с формулами KaTeX слева, а бланк домашнего задания справа. Открытые
-                      вкладки сохраняются между визитами.
+                      Держите урок с формулами KaTeX слева, а бланк домашнего задания справа.
+                      Выделяйте фрагменты текста и прикрепляйте к ним личные заметки — все они
+                      сохраняются в профиле.
                     </p>
                   </div>
                 </li>
                 <li className="lp-step-row">
                   <span className="lp-step-row__num">03</span>
                   <div>
-                    <h3 className="lp-step-row__title">Фото тетради с телефона по одноразовому QR</h3>
+                    <h3 className="lp-step-row__title">Фото тетради с компьютера или по QR-коду</h3>
                     <p className="lp-step-row__text">
-                      Для развёрнутых задач поддерживаются JPEG, PNG, WebP и PDF до 10 МБ. Телефон
-                      загружает снимок напрямую в черновик задания.
+                      Для развёрнутых задач поддерживаются JPEG, PNG, WebP и PDF до 10 МБ. Файлы
+                      можно прикрепить прямо в браузере или снять с телефона по одноразовому QR.
                     </p>
                   </div>
                 </li>
@@ -475,10 +491,11 @@ export function LandingPage() {
 
               <article className="lp-card">
                 <div className="lp-card__head">
-                  <h3 className="lp-card__title">Уроки в KaTeX и MCP</h3>
+                  <h3 className="lp-card__title">Уроки, заметки и MCP</h3>
                   <p className="lp-card__text">
-                    Уроки пишутся на Markdown с блоками «Правило», «Пример» и «Важно», таблицами и
-                    формулами. К платформе подключается MCP-ассистент с 17 инструментами.
+                    Уроки пишутся на Markdown с блоками «Правило», «Пример» и «Важно», таблицами,
+                    формулами KaTeX и личными заметками. В профиле выпускаются персональные
+                    MCP-ключи для AI-ассистентов.
                   </p>
                 </div>
 
@@ -489,8 +506,8 @@ export function LandingPage() {
                     <MathText text="Дискриминант квадратного уравнения: $$D = b^2 - 4ac$$" />
                   </div>
                   <div className="lp-mcp-meta">
-                    <span>Персональные MCP-токены</span>
-                    <span className="meta">17 инструментов</span>
+                    <span>Ключи в /profile</span>
+                    <code className="lp-mcp-host">{appHost}/api/mcp</code>
                   </div>
                 </div>
               </article>
@@ -511,7 +528,8 @@ export function LandingPage() {
               </h2>
               <p className="lp-section__lead">
                 Базовые задания и уроки открыты сразу. Персональный план, загрузка фотографий
-                тетради и проверка преподавателя доступны после входа по приглашению.
+                тетради, проверка преподавателя и уведомления в Telegram и на почту доступны после
+                входа по приглашению.
               </p>
             </div>
 
@@ -520,8 +538,9 @@ export function LandingPage() {
                 <div>
                   <h3 className="lp-path-card__title">Ученику</h3>
                   <p className="lp-path-card__text">
-                    Откройте тренажёр и уроки прямо сейчас или войдите в свой кабинет, чтобы видеть
-                    личный план, загружать фото тетради с телефона и разбирать пометки преподавателя.
+                    Откройте тренажёр и уроки прямо сейчас или войдите через Telegram или
+                    электронную почту, чтобы видеть личный план, сохранять заметки в уроках,
+                    загружать фото тетради и разбирать пометки преподавателя.
                   </p>
                 </div>
                 <div className="lp-path-card__actions">
@@ -538,8 +557,9 @@ export function LandingPage() {
                 <div>
                   <h3 className="lp-path-card__title">Преподавателю</h3>
                   <p className="lp-path-card__text">
-                    Управляйте курсами и банком задач, назначайте работы с ограничением попыток,
-                    проверяйте рукописные решения в сплит-режиме и отправляйте ученикам ссылки-инвайты.
+                    Управляйте курсами и банком задач, собирайте и назначайте работы с ограничением
+                    попыток, проверяйте рукописные решения в сплит-режиме и приглашайте учеников по
+                    ссылке.
                   </p>
                 </div>
                 <div className="lp-path-card__actions">
@@ -559,7 +579,8 @@ export function LandingPage() {
                   Рабочее пространство открыто на {appHost}
                 </h2>
                 <p className="lp-close-sheet__text">
-                  Переходите к задачам, урокам с формулами или в личный кабинет.
+                  Переходите к задачам, урокам с формулами или войдите через Telegram и электронную
+                  почту.
                 </p>
               </div>
               <div className="lp-close-sheet__actions">
@@ -597,11 +618,11 @@ export function LandingPage() {
               <AppLink path="/login" className="lp-footer__link">
                 Вход
               </AppLink>
+              <AppLink path="/profile" className="lp-footer__link">
+                Профиль
+              </AppLink>
               <AppLink path="/teacher" className="lp-footer__link">
                 Преподавателю
-              </AppLink>
-              <AppLink path="/admin" className="lp-footer__link">
-                Администрирование
               </AppLink>
             </nav>
           </div>

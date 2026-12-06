@@ -1,3 +1,8 @@
+export const CANONICAL_LANDING_HOST = 'example.com';
+export const CANONICAL_APP_HOST = 'app.example.com';
+export const CANONICAL_LANDING_ORIGIN = 'https://example.com';
+export const CANONICAL_APP_ORIGIN = 'https://app.example.com';
+
 function readMeta(name: string): string {
   if (typeof document === 'undefined') return '';
   const el = document.querySelector(`meta[name="${name}"]`);
@@ -16,13 +21,7 @@ export function isLocalHostname(hostname: string): boolean {
 export function getConfiguredLandingHost(): string {
   const meta = readMeta('anymath-landing-host').toLowerCase();
   if (meta) return meta;
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    if (host === 'legacy.example.com' || host === 'app.legacy.example.com') {
-      return 'legacy.example.com';
-    }
-  }
-  return 'example.com';
+  return CANONICAL_LANDING_HOST;
 }
 
 export function getConfiguredAppOrigin(): string {
@@ -30,8 +29,7 @@ export function getConfiguredAppOrigin(): string {
   if (meta) return meta;
   if (typeof window !== 'undefined') {
     const host = window.location.hostname.toLowerCase();
-    if (host === 'example.com') return 'https://app.example.com';
-    if (host === 'legacy.example.com') return 'https://app.legacy.example.com';
+    if (host === CANONICAL_LANDING_HOST) return CANONICAL_APP_ORIGIN;
   }
   return '';
 }
@@ -45,13 +43,7 @@ export function getConfiguredAppHost(): string {
       // fall through
     }
   }
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    if (host === 'legacy.example.com' || host === 'app.legacy.example.com') {
-      return 'app.legacy.example.com';
-    }
-  }
-  return 'app.example.com';
+  return CANONICAL_APP_HOST;
 }
 
 export function getConfiguredLandingOrigin(): string {
@@ -59,8 +51,7 @@ export function getConfiguredLandingOrigin(): string {
   if (meta) return meta;
   if (typeof window !== 'undefined') {
     const host = window.location.hostname.toLowerCase();
-    if (host === 'app.example.com') return 'https://example.com';
-    if (host === 'app.legacy.example.com') return 'https://legacy.example.com';
+    if (host === CANONICAL_APP_HOST) return CANONICAL_LANDING_ORIGIN;
   }
   return '';
 }

@@ -1,5 +1,11 @@
 import { extname } from 'node:path';
 
+export const DEFAULT_LANDING_HOST = 'example.com';
+export const DEFAULT_APP_URL = 'https://app.example.com';
+export const DEFAULT_LANDING_URL = 'https://example.com';
+export const DEFAULT_LEGACY_LANDING_HOSTS = 'legacy.example.com';
+export const DEFAULT_LEGACY_APP_HOSTS = 'app.legacy.example.com';
+
 const STATIC_ASSET_EXTS = new Set([
   '.js', '.mjs', '.css', '.map', '.json', '.svg', '.png', '.jpg', '.jpeg',
   '.webp', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.eot', '.txt', '.xml',
@@ -22,9 +28,23 @@ export function normalizeHost(rawHost) {
     .replace(/:\d+$/, '');
 }
 
+function parseHostList(raw) {
+  const entries = Array.isArray(raw) ? raw : String(raw || '').split(',');
+  return new Set(entries.map((entry) => normalizeHost(String(entry))).filter(Boolean));
+}
+
 function trimTrailingSlash(url) {
   if (typeof url !== 'string') return '';
   return url.trim().replace(/\/+$/, '');
+}
+
+function extractHostFromUrl(url) {
+  if (!url) return '';
+  try {
+    return normalizeHost(new URL(url).host);
+  } catch {
+    return '';
+  }
 }
 
 export function isLocalHost(host) {
@@ -42,49 +62,90 @@ function escapeHtmlAttr(value) {
 
 /**
  * Decides how the production server handles an incoming request across
- * `example.com` (landing) and `app.example.com` (main app).
- * `landingHost` may contain a comma-separated list of landing hostnames
- * (e.g. `example.com,legacy.example.com`) for smooth domain migrations.
+ * canonical `example.com` (landing) and `app.example.com` (main app),
+ * while issuing `301` permanent redirects for legacy hosts (`legacy.example.com`,
+ * `app.legacy.example.com`) on non-`/api/*` requests.
  */
 export function resolveHostAction({
   host = '',
   pathname = '/',
   search = '',
-  landingHost = '',
-  appUrl = '',
-  landingUrl = '',
+  landingHost = undefined,
+  appUrl = undefined,
+  landingUrl = undefined,
+  legacyLandingHosts = undefined,
+  legacyAppHosts = undefined,
 } = {}) {
   const cleanHost = normalizeHost(host);
-  const landingHosts = new Set(
-    String(landingHost || '')
-      .split(',')
-      .map((entry) => normalizeHost(entry))
-      .filter(Boolean),
-  );
-  const cleanLandingHost = landingHosts.values().next().value || '';
-  const cleanAppUrl = trimTrailingSlash(appUrl);
-  const cleanLandingUrl = trimTrailingSlash(landingUrl);
+  const cleanPath =
+    typeof pathname === 'string' && pathname
+      ? pathname.startsWith('/')
+        ? pathname
+        : `/${pathname}`
+      : '/';
+  const cleanSearch = typeof search === 'string' ? search : '';
 
-  if (pathname === '/api' || pathname.startsWith('/api/')) {
+  const effectiveLandingHost = landingHost || process.env.LANDING_HOST || DEFAULT_LANDING_HOST;
+  const effectiveAppUrl = appUrl || process.env.APP_URL || DEFAULT_APP_URL;
+  const effectiveLandingUrl = landingUrl || process.env.LANDING_URL || DEFAULT_LANDING_URL;
+  const effectiveLegacyLanding =
+    legacyLandingHosts !== undefined
+      ? legacyLandingHosts
+      : (process.env.LEGACY_LANDING_HOSTS ?? DEFAULT_LEGACY_LANDING_HOSTS);
+  const effectiveLegacyApp =
+    legacyAppHosts !== undefined
+      ? legacyAppHosts
+      : (process.env.LEGACY_APP_HOSTS ?? DEFAULT_LEGACY_APP_HOSTS);
+
+  const landingHosts = parseHostList(effectiveLandingHost);
+  const cleanLandingHost = landingHosts.values().next().value || '';
+  const cleanAppUrl = trimTrailingSlash(effectiveAppUrl);
+  const cleanLandingUrl = trimTrailingSlash(effectiveLandingUrl);
+  const legacyLandingSet = parseHostList(effectiveLegacyLanding);
+  const legacyAppSet = parseHostList(effectiveLegacyApp);
+
+  if (cleanPath === '/api' || cleanPath.startsWith('/api/')) {
     return { kind: 'api' };
   }
 
-  if (isStaticAssetPath(pathname)) {
+  // Permanent 301 redirects from legacy domains to canonical example.com / app.example.com
+  if (cleanHost && !isLocalHost(cleanHost)) {
+    if (legacyAppSet.has(cleanHost) && cleanAppUrl && extractHostFromUrl(cleanAppUrl) !== cleanHost) {
+      return {
+        kind: 'redirect',
+        status: 301,
+        location: `${cleanAppUrl}${cleanPath}${cleanSearch}`,
+      };
+    }
+    if (
+      legacyLandingSet.has(cleanHost) &&
+      cleanLandingUrl &&
+      extractHostFromUrl(cleanLandingUrl) !== cleanHost
+    ) {
+      return {
+        kind: 'redirect',
+        status: 301,
+        location: `${cleanLandingUrl}${cleanPath}${cleanSearch}`,
+      };
+    }
+  }
+
+  if (isStaticAssetPath(cleanPath)) {
     return { kind: 'asset' };
   }
 
-  const isLandingPath = pathname === '/landing' || pathname === '/landing/';
+  const isLandingPath = cleanPath === '/landing' || cleanPath === '/landing/';
   const onLandingHost = Boolean(cleanHost) && landingHosts.has(cleanHost);
 
   if (onLandingHost) {
-    if (pathname === '/' || isLandingPath) {
+    if (cleanPath === '/' || isLandingPath) {
       return { kind: 'html', mode: 'landing' };
     }
     if (cleanAppUrl) {
       return {
         kind: 'redirect',
         status: 302,
-        location: `${cleanAppUrl}${pathname}${search || ''}`,
+        location: `${cleanAppUrl}${cleanPath}${cleanSearch}`,
       };
     }
     return { kind: 'html', mode: 'app' };
@@ -104,6 +165,41 @@ export function resolveHostAction({
   return { kind: 'html', mode: 'app' };
 }
 
+/**
+ * Hono middleware enforcing canonical host redirects (`301` for legacy hosts,
+ * `302` for cross-subdomain app/landing routes) on browser GET/HEAD requests
+ * while keeping `/api/*` endpoints reachable across hosts during transition.
+ */
+export function createHostRoutingMiddleware({
+  landingHost = undefined,
+  appUrl = undefined,
+  landingUrl = undefined,
+  legacyLandingHosts = undefined,
+  legacyAppHosts = undefined,
+} = {}) {
+  return async (c, next) => {
+    if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+      return next();
+    }
+    const url = new URL(c.req.url);
+    const requestHost = c.req.header('x-forwarded-host') || c.req.header('host') || url.host;
+    const action = resolveHostAction({
+      host: requestHost,
+      pathname: url.pathname,
+      search: url.search,
+      landingHost,
+      appUrl,
+      landingUrl,
+      legacyLandingHosts,
+      legacyAppHosts,
+    });
+    if (action.kind === 'redirect') {
+      return c.redirect(action.location, action.status);
+    }
+    return next();
+  };
+}
+
 const LANDING_TITLE = 'Математика — учебный план, тетрадь с формулами и проверка решений';
 const LANDING_DESCRIPTION =
   'Платформа для занятий математикой с преподавателем: задания с автопроверкой, загрузка фото тетради по QR-коду, пометки на снимках, уроки в KaTeX и повторение тем по FSRS.';
@@ -112,21 +208,31 @@ export function renderHtmlForMode(
   indexHtml,
   { mode = 'app', appUrl = '', landingUrl = '', landingHost = '' } = {},
 ) {
-  const cleanAppUrl = trimTrailingSlash(appUrl);
-  const cleanLandingUrl = trimTrailingSlash(landingUrl);
-  const cleanLandingHost = normalizeHost(String(landingHost || '').split(',')[0] || '');
+  const cleanAppUrl = trimTrailingSlash(appUrl || process.env.APP_URL || DEFAULT_APP_URL);
+  const cleanLandingUrl = trimTrailingSlash(
+    landingUrl || process.env.LANDING_URL || DEFAULT_LANDING_URL,
+  );
+  const cleanLandingHost = normalizeHost(
+    String(landingHost || process.env.LANDING_HOST || DEFAULT_LANDING_HOST).split(',')[0] || '',
+  );
 
   let html = String(indexHtml);
 
-  const injected = [`<meta name="anymath-mode" content="${mode === 'landing' ? 'landing' : 'app'}" />`];
+  const injected = [
+    `<meta name="anymath-mode" content="${mode === 'landing' ? 'landing' : 'app'}" />`,
+  ];
   if (cleanAppUrl) {
     injected.push(`<meta name="anymath-app-url" content="${escapeHtmlAttr(cleanAppUrl)}" />`);
   }
   if (cleanLandingUrl) {
-    injected.push(`<meta name="anymath-landing-url" content="${escapeHtmlAttr(cleanLandingUrl)}" />`);
+    injected.push(
+      `<meta name="anymath-landing-url" content="${escapeHtmlAttr(cleanLandingUrl)}" />`,
+    );
   }
   if (cleanLandingHost) {
-    injected.push(`<meta name="anymath-landing-host" content="${escapeHtmlAttr(cleanLandingHost)}" />`);
+    injected.push(
+      `<meta name="anymath-landing-host" content="${escapeHtmlAttr(cleanLandingHost)}" />`,
+    );
   }
 
   if (mode === 'landing') {

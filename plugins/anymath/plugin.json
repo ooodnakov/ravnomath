@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "anymath",
-  "version": "1.2.0",
-  "description": "Manage students, FSRS topic mastery, study plans, assignments, review queues, question bank, homework, and textbook notes through the AnyMath MCP server."
+  "version": "1.3.0",
+  "description": "Connect AI assistants to example.com (AnyMath) via Streamable HTTP MCP with role-scoped personal keys from /profile for students, teachers, and admins: study plans, FSRS topic mastery, assignments, review queues, question bank, homework, and KaTeX lessons."
 }

@@ -46,18 +46,24 @@ function sanitizeNextPath(raw) {
   return trimmed;
 }
 
-function resolveRedirectUri(c, { isDev, appUrl }) {
+const DEFAULT_APP_URL = 'https://app.example.com';
+
+function isLocalHostHeader(hostHeader) {
+  return /^(localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i.test(String(hostHeader || '').trim());
+}
+
+export function resolveRedirectUri(c, { isDev, appUrl }) {
   const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
   const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
-  if (!isDev && appUrl) {
-    // Allow both primary appUrl host and legacy/transition subdomain when forwarded over HTTPS
-    if (forwardedHost && !/^localhost(?::\d+)?$/i.test(forwardedHost)) {
-      const cleanHost = forwardedHost.toLowerCase().replace(/:\d+$/, '');
-      if (cleanHost === 'app.example.com' || cleanHost === 'app.legacy.example.com') {
-        return `https://${cleanHost}/api/auth/telegram/callback`;
-      }
+  const cleanAppUrl = String(appUrl || '').trim().replace(/\/+$/, '');
+
+  if (!isDev) {
+    if (cleanAppUrl) {
+      return `${cleanAppUrl}/api/auth/telegram/callback`;
     }
-    return `${appUrl.replace(/\/+$/, '')}/api/auth/telegram/callback`;
+    if (!forwardedHost || !isLocalHostHeader(forwardedHost)) {
+      return `${DEFAULT_APP_URL}/api/auth/telegram/callback`;
+    }
   }
   if (forwardedHost) {
     const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');

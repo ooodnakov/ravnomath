@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Hono } from 'hono';
 import { PGlite } from '@electric-sql/pglite';
 
 import { validateHomework, sanitizeHomework, grade } from './lib.js';
@@ -11,7 +12,12 @@ import { createPgliteSql } from './server/db.js';
 import { runMigrations, getAppliedMigrations, splitSqlStatements } from './server/migrate.js';
 import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/shared/password.js';
 import { createStorage, normalizeStorageKey } from './server/shared/storage.js';
-import { renderHtmlForMode, resolveHostAction } from './server/shared/host-routing.js';
+import {
+  createHostRoutingMiddleware,
+  renderHtmlForMode,
+  resolveHostAction,
+} from './server/shared/host-routing.js';
+import { resolveRedirectUri } from './server/modules/telegram-auth.js';
 import { createJobQueue } from './server/shared/jobs.js';
 import { checkAccess } from './server/shared/entitlements.js';
 import { extractClientIp, rateLimit } from './server/shared/rate-limit.js';
@@ -110,27 +116,29 @@ test('lib.js supports open question type while preserving sanitization and gradi
   assert.ok(grade(openHw, { q1: 4, q2: 123 }).error);
 });
 
-test('SQL migrations 0001..0009 run idempotently twice on PGlite', async () => {
+test('all SQL migrations run idempotently twice on PGlite', async () => {
+  const migrationsDirUrl = new URL('./server/migrations/', import.meta.url);
+  const migrationFiles = readdirSync(migrationsDirUrl)
+    .filter((file) => /^\d+_.*\.sql$/i.test(file))
+    .sort((a, b) => a.localeCompare(b, 'en'));
+  const expectedVersions = migrationFiles.map((file) => file.replace(/\.sql$/i, ''));
+  assert.ok(migrationFiles.length >= 9, 'expected at least 9 SQL migrations');
+
   const db = new PGlite();
   await db.waitReady;
   try {
     const sql = createPgliteSql(db);
     const first = await runMigrations(sql);
-    assert.equal(first.total, 9);
-    assert.equal(first.applied.length, 9);
+    assert.equal(first.total, migrationFiles.length);
+    assert.equal(first.applied.length, migrationFiles.length);
 
     const second = await runMigrations(sql);
-    assert.equal(second.total, 9);
+    assert.equal(second.total, migrationFiles.length);
     assert.equal(second.applied.length, 0);
 
-    // Re-running raw 0006..0009 DDL statements directly must remain idempotent
-    for (const file of [
-      './server/migrations/0006_profile_and_lesson_notes.sql',
-      './server/migrations/0007_lesson_note_anchors.sql',
-      './server/migrations/0008_telegram_auth.sql',
-      './server/migrations/0009_email_verification.sql',
-    ]) {
-      const ddl = readFileSync(new URL(file, import.meta.url), 'utf8');
+    // Re-running raw DDL statements directly across all migrations must remain idempotent
+    for (const file of migrationFiles) {
+      const ddl = readFileSync(new URL(file, migrationsDirUrl), 'utf8');
       for (const stmt of splitSqlStatements(ddl)) {
         await sql.query(stmt, []);
       }
@@ -147,17 +155,7 @@ test('SQL migrations 0001..0009 run idempotently twice on PGlite', async () => {
     const applied = await getAppliedMigrations(sql);
     assert.deepEqual(
       applied.map((r) => r.version),
-      [
-        '0001_baseline',
-        '0002_users_auth',
-        '0003_courses_plans_assignments',
-        '0004_media_reviews_annotations',
-        '0005_mastery_notifications_jobs_bank',
-        '0006_profile_and_lesson_notes',
-        '0007_lesson_note_anchors',
-        '0008_telegram_auth',
-        '0009_email_verification',
-      ],
+      expectedVersions,
     );
   } finally {
     await db.close();
@@ -866,61 +864,123 @@ test('bootstrap-admin, admin user/teacher-student management, teacher isolation,
   }
 });
 
-test('host routing separates example.com landing (and comma-separated aliases) from app.example.com while preserving API and assets', () => {
-  const cfg = {
-    landingHost: 'example.com,legacy.example.com',
-    appUrl: 'https://app.example.com',
-    landingUrl: 'https://example.com',
-  };
-
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'example.com', pathname: '/' }), {
-    kind: 'html',
-    mode: 'landing',
-  });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/' }), {
+test('host routing uses canonical example.com/app.example.com and 301 redirects legacy domains while preserving /api/*', async () => {
+  // Canonical defaults (without passing explicit host config)
+  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/' }), {
     kind: 'html',
     mode: 'landing',
   });
   assert.deepEqual(
-    resolveHostAction({ ...cfg, host: 'example.com:443', pathname: '/login', search: '?next=/plan' }),
+    resolveHostAction({ host: 'example.com:443', pathname: '/login', search: '?next=/plan' }),
     {
       kind: 'redirect',
       status: 302,
       location: 'https://app.example.com/login?next=/plan',
     },
   );
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/notes/drobi' }), {
-    kind: 'redirect',
-    status: 302,
-    location: 'https://app.example.com/notes/drobi',
-  });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'example.com', pathname: '/api/mcp' }), {
+  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/api/mcp' }), {
     kind: 'api',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'example.com', pathname: '/assets/index.js' }), {
+  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/assets/index.js' }), {
     kind: 'asset',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.example.com', pathname: '/' }), {
+  assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: '/' }), {
     kind: 'html',
     mode: 'app',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.example.com', pathname: '/teacher' }), {
+  assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: '/teacher' }), {
     kind: 'html',
     mode: 'app',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.example.com', pathname: '/landing' }), {
+  assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: '/landing' }), {
     kind: 'redirect',
     status: 302,
     location: 'https://example.com/',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'localhost:5173', pathname: '/landing' }), {
+  assert.deepEqual(resolveHostAction({ host: 'localhost:5173', pathname: '/landing' }), {
     kind: 'html',
     mode: 'landing',
   });
 
+  // 301 permanent redirects for legacy domains on non-/api/* routes
+  assert.deepEqual(resolveHostAction({ host: 'legacy.example.com', pathname: '/' }), {
+    kind: 'redirect',
+    status: 301,
+    location: 'https://example.com/',
+  });
+  assert.deepEqual(
+    resolveHostAction({
+      host: 'legacy.example.com',
+      pathname: '/notes/drobi',
+      search: '?from=old',
+      landingHost: 'example.com,legacy.example.com',
+    }),
+    {
+      kind: 'redirect',
+      status: 301,
+      location: 'https://example.com/notes/drobi?from=old',
+    },
+  );
+  assert.deepEqual(
+    resolveHostAction({
+      host: 'app.legacy.example.com',
+      pathname: '/plan',
+      search: '?tab=active',
+    }),
+    {
+      kind: 'redirect',
+      status: 301,
+      location: 'https://app.example.com/plan?tab=active',
+    },
+  );
+  assert.deepEqual(resolveHostAction({ host: 'app.legacy.example.com:443', pathname: '/' }), {
+    kind: 'redirect',
+    status: 301,
+    location: 'https://app.example.com/',
+  });
+
+  // /api/* stays reachable on legacy hosts during transition
+  assert.deepEqual(resolveHostAction({ host: 'legacy.example.com', pathname: '/api/health' }), {
+    kind: 'api',
+  });
+  assert.deepEqual(resolveHostAction({ host: 'app.legacy.example.com', pathname: '/api/health' }), {
+    kind: 'api',
+  });
+
+  // Hono middleware integration check
+  const mwApp = new Hono();
+  mwApp.use('*', createHostRoutingMiddleware());
+  mwApp.get('/api/health', (c) => c.json({ ok: true }));
+  mwApp.get('*', (c) => c.text('ok'));
+
+  const legacyLandingRes = await mwApp.fetch(
+    new Request('http://legacy.example.com/intro?ref=mail', {
+      headers: { Host: 'legacy.example.com' },
+    }),
+  );
+  assert.equal(legacyLandingRes.status, 301);
+  assert.equal(legacyLandingRes.headers.get('location'), 'https://example.com/intro?ref=mail');
+
+  const legacyAppRes = await mwApp.fetch(
+    new Request('http://app.legacy.example.com/teacher?tab=queue', {
+      headers: { Host: 'app.legacy.example.com' },
+    }),
+  );
+  assert.equal(legacyAppRes.status, 301);
+  assert.equal(legacyAppRes.headers.get('location'), 'https://app.example.com/teacher?tab=queue');
+
+  const legacyHealthRes = await mwApp.fetch(
+    new Request('http://app.legacy.example.com/api/health', {
+      headers: { Host: 'app.legacy.example.com' },
+    }),
+  );
+  assert.equal(legacyHealthRes.status, 200);
+  assert.deepEqual(await legacyHealthRes.json(), { ok: true });
+
+  // HTML rendering uses canonical example.com/app.example.com defaults
   const baseHtml =
     '<!doctype html><html><head><title>Математика</title><meta name="description" content="old" /></head><body></body></html>';
-  const landingHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'landing' });
+  const landingHtml = renderHtmlForMode(baseHtml, { mode: 'landing' });
   assert.ok(landingHtml.includes('<meta name="anymath-mode" content="landing" />'));
   assert.ok(landingHtml.includes('<meta name="anymath-landing-host" content="example.com" />'));
   assert.ok(landingHtml.includes('https://app.example.com'));
@@ -929,9 +989,45 @@ test('host routing separates example.com landing (and comma-separated aliases) f
   assert.ok(!landingHtml.includes('конспекты в KaTeX'));
   assert.ok(landingHtml.includes('rel="canonical" href="https://example.com/"'));
 
-  const appHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'app' });
+  const appHtml = renderHtmlForMode(baseHtml, { mode: 'app' });
   assert.ok(appHtml.includes('<meta name="anymath-mode" content="app" />'));
   assert.ok(!appHtml.includes('property="og:title"'));
+
+  // Telegram OIDC redirect_uri canonicalizes to app.example.com in production and localhost in dev
+  const makeFakeCtx = (url, headers = {}) => ({
+    req: {
+      url,
+      header: (name) => headers[name.toLowerCase()] || '',
+    },
+  });
+  assert.equal(
+    resolveRedirectUri(
+      makeFakeCtx('https://app.legacy.example.com/api/auth/telegram/start', {
+        'x-forwarded-host': 'app.legacy.example.com',
+        'x-forwarded-proto': 'https',
+      }),
+      { isDev: false, appUrl: 'https://app.example.com' },
+    ),
+    'https://app.example.com/api/auth/telegram/callback',
+  );
+  assert.equal(
+    resolveRedirectUri(
+      makeFakeCtx('https://app.legacy.example.com/api/auth/telegram/start', {
+        host: 'app.legacy.example.com',
+      }),
+      { isDev: false, appUrl: '' },
+    ),
+    'https://app.example.com/api/auth/telegram/callback',
+  );
+  assert.equal(
+    resolveRedirectUri(
+      makeFakeCtx('http://localhost:5173/api/auth/telegram/start', {
+        host: 'localhost:5173',
+      }),
+      { isDev: true, appUrl: 'https://app.example.com' },
+    ),
+    'http://localhost:5173/api/auth/telegram/callback',
+  );
 });
 
 test('profile GET/PATCH with grammaticalGender & grade and password change session revocation', async () => {
@@ -1149,12 +1245,16 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
   }
 
   // 5. Dotted SPA routes are not misclassified as static assets
-  const hostCfg = { landingHost: 'legacy.example.com', appUrl: 'https://app.legacy.example.com', landingUrl: 'https://legacy.example.com' };
-  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.legacy.example.com', pathname: '/notes/v1.2' }), { kind: 'html', mode: 'app' });
-  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'legacy.example.com', pathname: '/notes/v1.2' }), {
-    kind: 'redirect', status: 302, location: 'https://app.legacy.example.com/notes/v1.2',
+  const hostCfg = {
+    landingHost: 'example.com',
+    appUrl: 'https://app.example.com',
+    landingUrl: 'https://example.com',
+  };
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname: '/notes/v1.2' }), { kind: 'html', mode: 'app' });
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname: '/notes/v1.2' }), {
+    kind: 'redirect', status: 302, location: 'https://app.example.com/notes/v1.2',
   });
-  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.legacy.example.com', pathname: '/favicon.ico' }), { kind: 'asset' });
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname: '/favicon.ico' }), { kind: 'asset' });
 
   // 6. Live app tests: /api/health sanitization, stale job lock recovery, unknown entitlement scope, register race, last-admin protection, /api/submit all-skipped, /api/notes gating, PUT /api/admin/notes hash, 413 body limit
   const env = await makeTestEnv({ isDev: false });

@@ -577,6 +577,47 @@
   color: var(--accent-strong);
 }
 
+.lp-note-hl {
+  background: rgba(31, 79, 216, 0.13);
+  border-bottom: 2px solid rgba(31, 79, 216, 0.45);
+  border-radius: 3px;
+  padding: 0 2px;
+  color: inherit;
+}
+
+.lp-note-pin {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.lp-note-pin__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lp-note-pin__text {
+  min-width: 0;
+}
+
 /* Full-bleed section rhythm */
 
 .lp-section {
@@ -1188,13 +1229,21 @@
 
 .lp-mcp-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   font-size: 13px;
   color: var(--ink-2);
   padding-top: 8px;
   border-top: 1px solid var(--line);
+}
+
+.lp-mcp-host {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 12px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
 }
 
 /* Section 5 — Start paths + Close CTA */
