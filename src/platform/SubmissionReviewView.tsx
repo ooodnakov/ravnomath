@@ -375,15 +375,21 @@ export function SubmissionReviewView({
     return map;
   }, [submission]);
 
-  const attachmentsByQuestion = useMemo(() => {
+  const { attachmentsByQuestion, wholeWorkAttachments } = useMemo(() => {
     const map = new Map<string, SubmissionAttachment[]>();
-    if (!submission) return map;
+    const wholeWork: SubmissionAttachment[] = [];
+    if (!submission) return { attachmentsByQuestion: map, wholeWorkAttachments: wholeWork };
+    const questionIdSet = new Set(submission.questions.map((q) => q.id));
     for (const att of submission.attachments) {
+      if (!att.questionId || !questionIdSet.has(att.questionId)) {
+        wholeWork.push(att);
+        continue;
+      }
       const list = map.get(att.questionId) ?? [];
       list.push(att);
       map.set(att.questionId, list);
     }
-    return map;
+    return { attachmentsByQuestion: map, wholeWorkAttachments: wholeWork };
   }, [submission]);
 
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
@@ -493,6 +499,17 @@ export function SubmissionReviewView({
               <section className="sheet review-summary" aria-label="Комментарий преподавателя">
                 <p className="review-summary__label">Общий комментарий преподавателя</p>
                 <MathMarkdown content={submission.summaryComment} />
+              </section>
+            ) : null}
+
+            {wholeWorkAttachments.length > 0 ? (
+              <section className="sheet review-summary" aria-label="Общие файлы работы">
+                <p className="review-summary__label">Общие файлы работы</p>
+                <div className="review-attachments">
+                  {wholeWorkAttachments.map((att) => (
+                    <AnnotatedAttachmentBlock key={att.id} attachment={att} />
+                  ))}
+                </div>
               </section>
             ) : null}
 

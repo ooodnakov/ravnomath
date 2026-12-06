@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0006)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0011)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -385,3 +385,61 @@ CREATE TABLE IF NOT EXISTS email_verification_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_user_id
   ON email_verification_tokens (user_id, created_at DESC);
+
+-- 0010_password_reset_and_email_prefs
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_notifications boolean NOT NULL DEFAULT true;
+
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  token_hash text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user_id
+  ON password_reset_tokens (user_id, created_at DESC);
+
+-- 0011_homework_uploads
+ALTER TABLE submission_attachments
+  ADD COLUMN IF NOT EXISTS homework_id text REFERENCES homework(id) ON DELETE CASCADE;
+
+ALTER TABLE submission_attachments
+  ALTER COLUMN assignment_id DROP NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'submission_attachments_target_check'
+  ) THEN
+    ALTER TABLE submission_attachments
+      ADD CONSTRAINT submission_attachments_target_check
+      CHECK (assignment_id IS NOT NULL OR homework_id IS NOT NULL);
+  END IF;
+END $$;
+
+ALTER TABLE qr_upload_tokens
+  ADD COLUMN IF NOT EXISTS homework_id text REFERENCES homework(id) ON DELETE CASCADE;
+
+ALTER TABLE qr_upload_tokens
+  ALTER COLUMN assignment_id DROP NOT NULL;
+
+ALTER TABLE qr_upload_tokens
+  ALTER COLUMN question_id SET DEFAULT '';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'qr_upload_tokens_target_check'
+  ) THEN
+    ALTER TABLE qr_upload_tokens
+      ADD CONSTRAINT qr_upload_tokens_target_check
+      CHECK (assignment_id IS NOT NULL OR homework_id IS NOT NULL);
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_submission_attachments_uploader_homework_draft
+  ON submission_attachments(uploader_id, homework_id)
+  WHERE submission_id IS NULL;
