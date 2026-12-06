@@ -1,3 +1,5 @@
+import { expressionsEquivalent, parseExpression } from './src/math/expression.js';
+
 const text = (x, max = 1000) => typeof x === 'string' && x.trim().length > 0 && x.length <= max;
 const FRACTION_RE = /^(-?\d+)\s*\/\s*(-?\d+)$/;
 
@@ -16,7 +18,7 @@ export function validateHomework(h) {
   }
   const ids = new Set();
   for (const q of h.questions) {
-    if (!q || !text(q.id, 80) || ids.has(q.id) || !text(q.prompt) || !['choice', 'number', 'fraction', 'open'].includes(q.type)) {
+    if (!q || !text(q.id, 80) || ids.has(q.id) || !text(q.prompt) || !['choice', 'number', 'fraction', 'open', 'expression'].includes(q.type)) {
       return 'Проверьте id, условие и тип задания';
     }
     ids.add(q.id);
@@ -56,6 +58,31 @@ export function validateHomework(h) {
         return 'Критерии проверки должны быть текстом до 2000 символов';
       }
     }
+    if (q.type === 'expression') {
+      const expected = typeof q.answer === 'string' ? q.answer : q.correct;
+      if (
+        typeof expected !== 'string' ||
+        !expected.trim() ||
+        expected.length > 500 ||
+        !parseExpression(expected).ok
+      ) {
+        return 'Для алгебраического задания укажите корректное эталонное выражение';
+      }
+      if (
+        q.placeholder !== undefined &&
+        (typeof q.placeholder !== 'string' || q.placeholder.length > 160)
+      ) {
+        return 'Подсказка ввода должна быть текстом до 160 символов';
+      }
+      if (
+        q.variables !== undefined &&
+        (!Array.isArray(q.variables) ||
+          q.variables.length > 12 ||
+          q.variables.some((v) => typeof v !== 'string' || !v.trim() || v.trim().length > 16))
+      ) {
+        return 'Список переменных должен быть массивом коротких строк';
+      }
+    }
   }
   return null;
 }
@@ -64,15 +91,24 @@ export function sanitizeHomework(h) {
   return {
     title: h.title,
     description: typeof h.description === 'string' ? h.description : '',
-    questions: h.questions.map(({ id, type, prompt, options, topic, hint, maxPoints }) => ({
-      id,
-      type,
-      prompt,
-      ...(options ? { options } : {}),
-      ...(typeof topic === 'string' && topic.trim() ? { topic: topic.trim() } : {}),
-      ...(hint ? { hint } : {}),
-      ...(Number.isInteger(maxPoints) ? { maxPoints } : {}),
-    })),
+    questions: h.questions.map(({ id, type, prompt, options, topic, hint, maxPoints, placeholder, variables }) => {
+      const cleanVariables = Array.isArray(variables)
+        ? variables
+            .filter((v) => typeof v === 'string' && v.trim())
+            .map((v) => v.trim())
+        : [];
+      return {
+        id,
+        type,
+        prompt,
+        ...(options ? { options } : {}),
+        ...(typeof topic === 'string' && topic.trim() ? { topic: topic.trim() } : {}),
+        ...(hint ? { hint } : {}),
+        ...(Number.isInteger(maxPoints) ? { maxPoints } : {}),
+        ...(typeof placeholder === 'string' && placeholder.trim() ? { placeholder: placeholder.trim() } : {}),
+        ...(cleanVariables.length > 0 ? { variables: cleanVariables } : {}),
+      };
+    }),
   };
 }
 
@@ -116,6 +152,18 @@ export function grade(h, answers, skipped = []) {
       }
       clean[q.id] = value;
       results[q.id] = Math.abs(value - q.answer) <= 1e-8;
+    } else if (q.type === 'expression') {
+      if (typeof value !== 'string' || value.length > 500) {
+        return { error: 'Введите математическое выражение до 500 символов' };
+      }
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return { error: 'Ответьте на все задания перед отправкой' };
+      }
+      const expected = typeof q.answer === 'string' ? q.answer : q.correct;
+      clean[q.id] = trimmed;
+      results[q.id] =
+        typeof expected === 'string' ? expressionsEquivalent(trimmed, expected) : false;
     } else {
       const numerator = value && typeof value === 'object' ? value.numerator : undefined;
       const denominator = value && typeof value === 'object' ? value.denominator : undefined;

@@ -1,17 +1,21 @@
-import { useEffect, useState } from 'react';
-import { ChevronDown, Paperclip } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ChevronDown, Paperclip, Sigma } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
 import { plural, selfCheckLabels } from '../format';
-import { MathText } from '../math/MathText';
+import { expressionToLatex, parseExpression } from '../math/expression.js';
+import { MathMarkdown } from '../math/MathMarkdown';
+import { MathFormula, MathText } from '../math/MathText';
 import { SolutionUploader } from '../platform/SolutionUploader';
 import type { PlatformQuestion, SubmissionAttachment } from '../platform/studentTypes';
 import type { GrammaticalGender, SelfCheck } from '../types';
 import { isSelfCheck, splitFraction } from './draftStorage';
+import { MathKeypad } from './MathKeypad';
 
 const SELF_CHECK_OPTIONS: SelfCheck[] = ['alone', 'hint', 'stuck'];
+const DIAGRAM_FENCE_RE = /```(?:plot|geometry)\b/i;
 
 export interface QuestionCardProps {
   idPrefix: string;
@@ -72,12 +76,18 @@ export function QuestionCard({
   const numId = `${idPrefix}-q-${question.id}-numerator`;
   const denId = `${idPrefix}-q-${question.id}-denominator`;
   const openId = `${idPrefix}-q-${question.id}-open`;
+  const exprId = `${idPrefix}-q-${question.id}-expression`;
   const [numerator, denominator] = splitFraction(value);
+
+  const openTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const exprInputRef = useRef<HTMLInputElement | null>(null);
 
   const ownAttachmentCount = attachments.filter((a) => a.questionId === question.id).length;
   const [uploaderOpen, setUploaderOpen] = useState(
     () => question.type === 'open' || ownAttachmentCount > 0,
   );
+  const [openKeypadVisible, setOpenKeypadVisible] = useState(false);
+  const [exprKeypadVisible, setExprKeypadVisible] = useState(true);
   const [hintOpen, setHintOpen] = useState(hintOpened);
   useEffect(() => {
     if (hintOpened) setHintOpen(true);
@@ -87,6 +97,10 @@ export function QuestionCard({
     canAttach &&
     (question.type === 'open' || uploaderOpen || ownAttachmentCount > 0);
   const hasMathPreview = question.type === 'open' && value.includes('$');
+  const promptHasDiagram = DIAGRAM_FENCE_RE.test(question.prompt);
+  const exprTrimmed = question.type === 'expression' ? value.trim() : '';
+  const exprParsed = exprTrimmed ? parseExpression(exprTrimmed) : null;
+  const exprLatex = exprTrimmed ? expressionToLatex(exprTrimmed) : '';
   const checkLabels = selfCheckLabels(grammaticalGender);
 
   const selfCheckGroup = (
@@ -126,9 +140,15 @@ export function QuestionCard({
             {needsRevision ? (
               <span className="status-pill status-pill--warn">На доработку</span>
             ) : null}
-            <p className="question__prompt" id={promptId}>
-              <MathText text={question.prompt} />
-            </p>
+            {promptHasDiagram ? (
+              <div className="question__prompt" id={promptId}>
+                <MathMarkdown content={question.prompt} className="question__prompt-md" />
+              </div>
+            ) : (
+              <p className="question__prompt" id={promptId}>
+                <MathText text={question.prompt} />
+              </p>
+            )}
             {question.maxPoints && question.maxPoints > 1 ? (
               <span className="question__points-hint meta num">
                 До {question.maxPoints}{' '}
@@ -155,9 +175,30 @@ export function QuestionCard({
         <div className="question__body">
           {question.type === 'open' ? (
             <div className="question__open-field">
-              <label className="field__label question__label" htmlFor={openId}>
-                Развёрнутое решение
-              </label>
+              <div className="question__input-head">
+                <label className="field__label question__label" htmlFor={openId}>
+                  Развёрнутое решение
+                </label>
+                <button
+                  type="button"
+                  className="question__keypad-toggle"
+                  aria-expanded={openKeypadVisible}
+                  disabled={skipped}
+                  onClick={() => setOpenKeypadVisible((prev) => !prev)}
+                >
+                  <Sigma size={15} aria-hidden="true" />
+                  <span>Панель формул</span>
+                </button>
+              </div>
+              {openKeypadVisible ? (
+                <MathKeypad
+                  mode="open"
+                  targetRef={openTextareaRef}
+                  value={value}
+                  onChange={(next) => onAnswerChange(question.id, next)}
+                  disabled={skipped}
+                />
+              ) : null}
               <textarea
                 id={openId}
                 className="input question__open-input"
@@ -169,7 +210,10 @@ export function QuestionCard({
                 aria-invalid={invalid || undefined}
                 aria-describedby={invalid ? errorId : undefined}
                 disabled={skipped}
-                ref={registerControl}
+                ref={(el) => {
+                  openTextareaRef.current = el;
+                  registerControl(el);
+                }}
               />
               {hasMathPreview ? (
                 <div className="question__math-preview" aria-live="polite">
@@ -177,6 +221,75 @@ export function QuestionCard({
                   <div className="question__math-preview-body">
                     <MathText text={value} />
                   </div>
+                </div>
+              ) : null}
+              {invalid ? (
+                <p className="field__error question__error" id={errorId}>
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          ) : question.type === 'expression' ? (
+            <div className="question__expr-field">
+              <div className="question__input-head">
+                <label className="field__label question__label" htmlFor={exprId}>
+                  Выражение
+                  {question.variables && question.variables.length > 0 ? (
+                    <span className="question__expr-vars">
+                      {' '}
+                      · переменные: {question.variables.join(', ')}
+                    </span>
+                  ) : null}
+                </label>
+                <button
+                  type="button"
+                  className="question__keypad-toggle"
+                  aria-expanded={exprKeypadVisible}
+                  disabled={skipped}
+                  onClick={() => setExprKeypadVisible((prev) => !prev)}
+                >
+                  <Sigma size={15} aria-hidden="true" />
+                  <span>Символы</span>
+                </button>
+              </div>
+              <input
+                id={exprId}
+                className="input question__expr-input"
+                type="text"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder={question.placeholder || 'Например: 2(x + 2)'}
+                value={value}
+                onChange={(event) => onAnswerChange(question.id, event.target.value)}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid ? errorId : undefined}
+                disabled={skipped}
+                ref={(el) => {
+                  exprInputRef.current = el;
+                  registerControl(el);
+                }}
+              />
+              {exprKeypadVisible ? (
+                <MathKeypad
+                  mode="expression"
+                  targetRef={exprInputRef}
+                  value={value}
+                  onChange={(next) => onAnswerChange(question.id, next)}
+                  disabled={skipped}
+                  extraVariables={question.variables}
+                />
+              ) : null}
+              {exprTrimmed ? (
+                <div className="question__math-preview question__expr-preview" aria-live="polite">
+                  <span className="meta">Запись</span>
+                  <div className="question__expr-preview-body">
+                    <MathFormula value={exprLatex} />
+                  </div>
+                  {exprParsed && !exprParsed.ok ? (
+                    <span className="question__expr-hint">{exprParsed.error}</span>
+                  ) : null}
                 </div>
               ) : null}
               {invalid ? (

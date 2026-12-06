@@ -15,6 +15,7 @@ export interface ListItemNode {
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
 export type QuoteVariant = 'default' | 'rule' | 'example' | 'important';
+export type DiagramKind = 'plot' | 'geometry';
 
 export type BlockNode =
   | { type: 'heading'; level: 1 | 2 | 3 | 4; id: string; text: string; children: InlineNode[] }
@@ -24,6 +25,7 @@ export type BlockNode =
   | { type: 'list'; ordered: boolean; start: number; items: ListItemNode[] }
   | { type: 'table'; alignments: TableAlign[]; header: InlineNode[][]; rows: InlineNode[][][] }
   | { type: 'code_block'; lang: string; value: string }
+  | { type: 'diagram'; kind: DiagramKind; source: string }
   | { type: 'hr' };
 
 export interface HeadingSummary {

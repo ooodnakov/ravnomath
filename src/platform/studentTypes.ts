@@ -2,6 +2,7 @@ import type {
   AnswerValue,
   Answers,
   ChoiceQuestion,
+  ExpressionQuestion,
   FractionQuestion,
   GrammaticalGender,
   NumberQuestion,
@@ -104,6 +105,7 @@ export type PlatformQuestion =
   | (ChoiceQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (NumberQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (FractionQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (ExpressionQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (OpenQuestion & { answer?: AnswerValue });
 
 export interface PlatformHomework {

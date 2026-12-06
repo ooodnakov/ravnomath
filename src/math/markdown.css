@@ -263,7 +263,111 @@
   background: var(--line);
 }
 
+/* Declarative SVG math diagrams (plot & geometry) */
+
+.md-diagram {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 6px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.md-diagram--error {
+  background: var(--surface-2);
+}
+
+.md-diagram__canvas {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.md-diagram__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--font-ui);
+}
+
+.md-diagram__svg--plot {
+  max-width: 540px;
+}
+
+.md-diagram__svg--geometry {
+  max-width: 460px;
+}
+
+.md-diagram__tick {
+  font-variant-numeric: tabular-nums;
+}
+
+.md-diagram__label {
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+
+.md-diagram__caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.md-diagram__title {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.md-diagram__legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+
+.md-diagram__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.md-diagram__swatch {
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.md-diagram__fallback {
+  margin: 0;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
 @media (max-width: 560px) {
+  .md-diagram {
+    padding: 12px;
+  }
+
   .md-h2 {
     margin-top: 18px;
     padding-top: 18px;

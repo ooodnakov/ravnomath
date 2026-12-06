@@ -14,6 +14,7 @@ const QUESTION_TYPE_LABELS: Record<TeacherQuestion['type'], string> = {
   number: 'Число',
   fraction: 'Дробь',
   open: 'Развёрнутый ответ',
+  expression: 'Выражение',
 };
 
 export interface ReviewQuestionCardProps {

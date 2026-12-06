@@ -24,7 +24,7 @@ export interface AuthMeResponse {
   hasUsers: boolean;
 }
 
-export type ExtendedQuestionType = 'choice' | 'number' | 'fraction' | 'open';
+export type ExtendedQuestionType = 'choice' | 'number' | 'fraction' | 'open' | 'expression';
 
 export interface TeacherQuestion {
   id: string;
@@ -36,6 +36,8 @@ export interface TeacherQuestion {
   answer?: AnswerValue;
   rubric?: string;
   maxPoints?: number;
+  placeholder?: string;
+  variables?: string[];
 }
 
 export type SubmissionStatus = 'submitted' | 'in_review' | 'needs_revision' | 'reviewed';

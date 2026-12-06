@@ -1,3 +1,4 @@
+import { parseExpression } from '../math/expression.js';
 import type { Answers, SelfCheck } from '../types';
 import type {
   DraftPayload,
@@ -11,6 +12,8 @@ const NUMBER_ERROR = 'Введите число, например 2,5';
 const CHOICE_ERROR = 'Выберите один из вариантов';
 const FRACTION_ERROR = 'Введите целые числа, знаменатель не 0';
 const OPEN_ERROR = 'Запишите решение или прикрепите фото';
+const EXPRESSION_ERROR = 'Введите алгебраическое выражение, например 2(x + 2)';
+const EXPRESSION_LENGTH_ERROR = 'Выражение должно быть не длиннее 500 символов';
 
 export const DRAFT_CHANGE_EVENT = 'anymath:draft-change';
 
@@ -258,6 +261,9 @@ export function hasAnswer(
   if (question.type === 'open') {
     return raw.trim() !== '' || (attachmentsCountByQuestion.get(question.id) ?? 0) > 0;
   }
+  if (question.type === 'expression') {
+    return raw.trim() !== '';
+  }
   return raw.trim() !== '';
 }
 
@@ -317,6 +323,23 @@ export function validateAnswers(
         continue;
       }
       answers[question.id] = { numerator, denominator };
+      continue;
+    }
+
+    if (question.type === 'expression') {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        errors[question.id] = EXPRESSION_ERROR;
+      } else if (trimmed.length > 500) {
+        errors[question.id] = EXPRESSION_LENGTH_ERROR;
+      } else {
+        const parsed = parseExpression(trimmed);
+        if (!parsed.ok) {
+          errors[question.id] = parsed.error || EXPRESSION_ERROR;
+        } else {
+          answers[question.id] = trimmed;
+        }
+      }
       continue;
     }
 

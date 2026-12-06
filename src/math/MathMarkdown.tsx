@@ -1,4 +1,5 @@
 import { Fragment, useMemo } from 'react';
+import { MathDiagram } from './MathDiagram';
 import { MathFormula } from './MathText';
 import { parseMarkdown } from './markdown.js';
 import type { BlockNode, InlineNode } from './markdown.js';
@@ -165,6 +166,8 @@ function renderBlocks(blocks: BlockNode[], headingIdPrefix?: string): React.Reac
             <code>{block.value}</code>
           </pre>
         );
+      case 'diagram':
+        return <MathDiagram key={index} kind={block.kind} source={block.source} />;
       case 'hr':
         return <hr key={index} className="md-hr" />;
     }

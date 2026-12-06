@@ -20,7 +20,17 @@ export interface FractionQuestion extends QuestionBase {
   type: 'fraction';
 }
 
-export type Question = ChoiceQuestion | NumberQuestion | FractionQuestion;
+export interface ExpressionQuestion extends QuestionBase {
+  type: 'expression';
+  placeholder?: string;
+  variables?: string[];
+}
+
+export type Question =
+  | ChoiceQuestion
+  | NumberQuestion
+  | FractionQuestion
+  | ExpressionQuestion;
 
 export interface FractionAnswer {
   numerator: number;

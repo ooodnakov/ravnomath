@@ -445,10 +445,11 @@ function parseBlocks(lines, state) {
       continue;
     }
 
-    // Fenced code block
+    // Fenced code block (or declarative SVG math diagram)
     const fence = FENCE_RE.exec(trimmed);
     if (fence) {
       const lang = fence[1] || '';
+      const lowerLang = lang.toLowerCase();
       const body = [];
       index += 1;
       while (index < lines.length && !lines[index].trim().startsWith('```')) {
@@ -456,7 +457,12 @@ function parseBlocks(lines, state) {
         index += 1;
       }
       if (index < lines.length) index += 1;
-      blocks.push({ type: 'code_block', lang, value: body.join('\n') });
+      const source = body.join('\n');
+      if (lowerLang === 'plot' || lowerLang === 'geometry') {
+        blocks.push({ type: 'diagram', kind: lowerLang, source });
+      } else {
+        blocks.push({ type: 'code_block', lang, value: source });
+      }
       continue;
     }
 

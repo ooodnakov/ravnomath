@@ -770,6 +770,154 @@
   overflow-wrap: anywhere;
 }
 
+.question__prompt-md {
+  gap: 10px;
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+
+.question__prompt-md .md-p {
+  font-weight: 500;
+}
+
+.question__input-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.question__expr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 520px;
+}
+
+.question__expr-vars {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.question__expr-input {
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: var(--text-md);
+  letter-spacing: 0.01em;
+}
+
+.question__expr-preview {
+  gap: 6px;
+}
+
+.question__expr-preview-body {
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.question__expr-hint {
+  color: var(--ink-3);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.question__keypad-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 150ms var(--ease-out),
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out);
+}
+
+.question__keypad-toggle[aria-expanded='true'] {
+  border-color: rgba(31, 79, 216, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.question__keypad-toggle:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .question__keypad-toggle:not(:disabled):hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+  }
+
+  .question__keypad-toggle[aria-expanded='true']:not(:disabled):hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+  }
+}
+
+.math-keypad {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.math-keypad__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    border-color 140ms var(--ease-out),
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.math-keypad__btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.math-keypad__btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .math-keypad__btn:not(:disabled):hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
+  }
+}
+
 .question__attach-wrap {
   display: flex;
   flex-direction: column;

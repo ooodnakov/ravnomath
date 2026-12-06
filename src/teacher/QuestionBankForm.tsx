@@ -1,13 +1,17 @@
 import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
+import { expressionToLatex, parseExpression } from '../math/expression.js';
 import { MathMarkdown } from '../math/MathMarkdown';
-import { MathText } from '../math/MathText';
+import { MathFormula, MathText } from '../math/MathText';
 import type { ExtendedQuestionType, QuestionBankItem, TeacherQuestion } from './teacherTypes';
+
+const DIAGRAM_FENCE_RE = /```(?:plot|geometry)\b/i;
 
 export const QUESTION_TYPE_LABELS: Record<ExtendedQuestionType, string> = {
   choice: 'Выбор варианта',
   number: 'Число',
   fraction: 'Дробь',
+  expression: 'Выражение',
   open: 'Развёрнутый ответ',
 };
 
@@ -34,6 +38,8 @@ export interface BankFormState {
   numberAnswer: string;
   numerator: string;
   denominator: string;
+  expressionAnswer: string;
+  expressionPlaceholder: string;
   openAnswer: string;
   openRubric: string;
 }
@@ -52,6 +58,8 @@ export function emptyBankForm(): BankFormState {
     numberAnswer: '',
     numerator: '',
     denominator: '',
+    expressionAnswer: '',
+    expressionPlaceholder: '',
     openAnswer: '',
     openRubric: '',
   };
@@ -84,6 +92,9 @@ export function bankFormFromItem(item: QuestionBankItem): BankFormState {
       form.numerator = String(q.answer.numerator);
       form.denominator = String(q.answer.denominator);
     }
+  } else if (q.type === 'expression') {
+    form.expressionAnswer = typeof q.answer === 'string' ? q.answer : '';
+    form.expressionPlaceholder = typeof q.placeholder === 'string' ? q.placeholder : '';
   } else if (q.type === 'open') {
     form.openAnswer = typeof q.answer === 'string' ? q.answer : '';
     form.openRubric = q.rubric ?? '';
@@ -157,6 +168,37 @@ export function buildBankQuestionPayload(
         topic,
         difficulty: bankForm.difficulty,
         question: { ...base, answer: `${Number(numRaw)}/${Number(denRaw)}` },
+      },
+    };
+  }
+
+  if (bankForm.type === 'expression') {
+    const expr = bankForm.expressionAnswer.trim();
+    const parsed = parseExpression(expr);
+    if (!expr || !parsed.ok) {
+      return {
+        ok: false,
+        error: parsed.error || 'Введите корректное алгебраическое выражение.',
+      };
+    }
+    const placeholder = bankForm.expressionPlaceholder.trim();
+    if (placeholder.length > 160) {
+      return {
+        ok: false,
+        error: 'Подсказка в поле ввода должна быть не длиннее 160 символов.',
+      };
+    }
+    return {
+      ok: true,
+      payload: {
+        topic,
+        difficulty: bankForm.difficulty,
+        question: {
+          ...base,
+          answer: expr,
+          ...(placeholder ? { placeholder } : {}),
+          ...(parsed.variables.length > 0 ? { variables: parsed.variables } : {}),
+        },
       },
     };
   }
@@ -297,7 +339,11 @@ export function QuestionBankForm({
         {form.prompt.trim() ? (
           <div className="annotator-preview">
             <span className="meta">Предпросмотр</span>
-            <MathText text={form.prompt.trim()} />
+            {DIAGRAM_FENCE_RE.test(form.prompt) ? (
+              <MathMarkdown content={form.prompt.trim()} className="teacher-md-compact" />
+            ) : (
+              <MathText text={form.prompt.trim()} />
+            )}
           </div>
         ) : null}
       </div>
@@ -437,6 +483,61 @@ export function QuestionBankForm({
               placeholder="4…"
               onChange={(event) =>
                 onChange((prev) => ({ ...prev, denominator: event.target.value }))
+              }
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {form.type === 'expression' ? (
+        <div className="teacher-form">
+          <div className="field">
+            <label className="field__label" htmlFor={`${uid}-bank-expr-ans`}>
+              Правильное алгебраическое выражение
+            </label>
+            <input
+              id={`${uid}-bank-expr-ans`}
+              className="input"
+              type="text"
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              value={form.expressionAnswer}
+              placeholder="Например, 2(x + 2) или x^2 - 1…"
+              onChange={(event) =>
+                onChange((prev) => ({ ...prev, expressionAnswer: event.target.value }))
+              }
+            />
+            {form.expressionAnswer.trim() ? (() => {
+              const parsed = parseExpression(form.expressionAnswer.trim());
+              return (
+                <div className="annotator-preview">
+                  <span className="meta">
+                    {parsed.ok
+                      ? parsed.variables.length > 0
+                        ? `Предпросмотр · переменные: ${parsed.variables.join(', ')}`
+                        : 'Предпросмотр · числовое выражение'
+                      : parsed.error}
+                  </span>
+                  <MathFormula value={expressionToLatex(form.expressionAnswer.trim())} />
+                </div>
+              );
+            })() : null}
+          </div>
+
+          <div className="field field--medium">
+            <label className="field__label" htmlFor={`${uid}-bank-expr-placeholder`}>
+              Пример ввода для ученика
+            </label>
+            <input
+              id={`${uid}-bank-expr-placeholder`}
+              className="input"
+              type="text"
+              autoComplete="off"
+              value={form.expressionPlaceholder}
+              placeholder="Необязательно. Например: 2(x + 2)"
+              onChange={(event) =>
+                onChange((prev) => ({ ...prev, expressionPlaceholder: event.target.value }))
               }
             />
           </div>

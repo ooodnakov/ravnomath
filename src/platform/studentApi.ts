@@ -212,6 +212,23 @@ function normalizeQuestion(raw: unknown): PlatformQuestion | null {
   if (r.type === 'open') {
     return { ...base, type: 'open' };
   }
+  if (r.type === 'expression') {
+    const placeholder =
+      typeof r.placeholder === 'string' && r.placeholder.trim()
+        ? r.placeholder.trim()
+        : undefined;
+    const variables = Array.isArray(r.variables)
+      ? r.variables
+          .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+          .map((item) => item.trim())
+      : undefined;
+    return {
+      ...base,
+      type: 'expression',
+      ...(placeholder ? { placeholder } : {}),
+      ...(variables && variables.length > 0 ? { variables } : {}),
+    };
+  }
   return { ...base, type: 'number' };
 }
 
