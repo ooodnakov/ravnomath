@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { Pencil, Search, Trash2 } from 'lucide-react';
+import { ListPlus, Pencil, Search, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatAnswer } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -33,6 +33,10 @@ export interface QuestionBankPanelProps {
   onReload: () => Promise<void>;
   onItemsChange: (updater: (prev: QuestionBankItem[]) => QuestionBankItem[]) => void;
   onRequestDeleteItem: (item: QuestionBankItem) => void;
+  selectedIds: string[];
+  onToggleSelectItem: (id: string) => void;
+  onClearSelection: () => void;
+  onOpenHomeworkBuilder: () => void;
 }
 
 export function QuestionBankPanel({
@@ -50,6 +54,10 @@ export function QuestionBankPanel({
   onReload,
   onItemsChange,
   onRequestDeleteItem,
+  selectedIds,
+  onToggleSelectItem,
+  onClearSelection,
+  onOpenHomeworkBuilder,
 }: QuestionBankPanelProps) {
   const toast = Toast.useToastManager();
 
@@ -57,6 +65,14 @@ export function QuestionBankPanel({
   const [bankTopic, setBankTopic] = useState('');
   const [bankDifficulty, setBankDifficulty] = useState('');
   const [savingBankItem, setSavingBankItem] = useState(false);
+
+  const selectedOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    selectedIds.forEach((id, index) => {
+      map.set(id, index + 1);
+    });
+    return map;
+  }, [selectedIds]);
 
   const filteredBank = useMemo(() => {
     const q = bankQuery.trim().toLowerCase();
@@ -176,6 +192,27 @@ export function QuestionBankPanel({
         </div>
       </div>
 
+      {selectedIds.length > 0 ? (
+        <div className="sheet bank-selection-bar" role="region" aria-label="Выбранные задачи">
+          <span className="bank-selection-bar__count num">
+            Выбрано задач: <strong>{selectedIds.length}</strong>
+          </span>
+          <div className="bank-selection-bar__actions">
+            <button type="button" className="btn teacher-btn-sm" onClick={onOpenHomeworkBuilder}>
+              <ListPlus size={16} aria-hidden="true" />
+              <span>Собрать домашку</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn--quiet teacher-btn-sm"
+              onClick={onClearSelection}
+            >
+              Сбросить
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {loading && items.length === 0 ? (
         <p className="muted teacher-status-note" role="status">
           Загружаем банк заданий…
@@ -202,15 +239,35 @@ export function QuestionBankPanel({
         <ul className="bank-list">
           {filteredBank.map((item) => {
             const q = item.question;
+            const selectedOrder = selectedOrderMap.get(item.id);
+            const isSelected = selectedOrder !== undefined;
             return (
-              <li key={item.id} className="sheet bank-card">
+              <li
+                key={item.id}
+                className={`sheet bank-card${isSelected ? ' bank-card--selected' : ''}`}
+              >
                 <div className="bank-card__head">
-                  <div className="bank-card__tags">
-                    {item.topic ? <span className="topic-tag">{item.topic}</span> : null}
-                    <span className="teacher-pill">{QUESTION_TYPE_LABELS[q.type] ?? q.type}</span>
-                    <span className="meta num">
-                      Сложность {item.difficulty}/5 · до {q.maxPoints ?? 1} б.
-                    </span>
+                  <div className="bank-card__head-left">
+                    <label className="bank-card__select">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        aria-label={`Выбрать задачу для домашней работы: ${q.prompt.slice(0, 60)}`}
+                        onChange={() => onToggleSelectItem(item.id)}
+                      />
+                    </label>
+                    <div className="bank-card__tags">
+                      {isSelected ? (
+                        <span className="teacher-pill teacher-pill--accent num">
+                          № {selectedOrder}
+                        </span>
+                      ) : null}
+                      {item.topic ? <span className="topic-tag">{item.topic}</span> : null}
+                      <span className="teacher-pill">{QUESTION_TYPE_LABELS[q.type] ?? q.type}</span>
+                      <span className="meta num">
+                        Сложность {item.difficulty}/5 · до {q.maxPoints ?? 1} б.
+                      </span>
+                    </div>
                   </div>
 
                   <div className="bank-card__actions">

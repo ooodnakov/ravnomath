@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Paperclip } from 'lucide-react';
 import { ApiError } from '../api';
-import { formatDateTime } from '../format';
+import { formatDateTime, plural } from '../format';
 import { PhotoAnnotator } from './PhotoAnnotator';
 import { ReviewGradingPanel, buildInitialDrafts, questionMaxPoints } from './ReviewGradingPanel';
 import type { QuestionGradeDraft } from './ReviewGradingPanel';
@@ -17,9 +17,19 @@ import type {
   PhotoAnnotation,
   QuestionReview,
   ReviewVerdict,
+  SubmissionAttachment,
   TeacherQuestion,
   TeacherSubmissionDetail,
 } from './teacherTypes';
+
+function isWholeWorkAttachment(
+  att: SubmissionAttachment,
+  questionIdSet: ReadonlySet<string>,
+): boolean {
+  const qid: string | null | undefined = att.questionId;
+  if (qid == null || qid.trim() === '') return true;
+  return !questionIdSet.has(qid);
+}
 
 export { SUBMISSION_STATUS_LABELS };
 
@@ -47,6 +57,7 @@ export function SplitReviewWorkbench({
   const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
   const [lastSavedId, setLastSavedId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState<'reviewed' | 'needs_revision' | null>(null);
+  const [wholeWorkExpanded, setWholeWorkExpanded] = useState(true);
 
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
@@ -65,6 +76,7 @@ export function SplitReviewWorkbench({
         setSummaryComment(data.summaryComment ?? '');
         setSelectedIndex(0);
         setLastSavedId(null);
+        setWholeWorkExpanded(true);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setError(err instanceof ApiError ? err.message : 'Не получилось загрузить работу.');
@@ -343,6 +355,36 @@ export function SplitReviewWorkbench({
     });
   }, []);
 
+  const questionIdSet = useMemo(
+    () => new Set((detail?.questions ?? []).map((q) => q.id)),
+    [detail?.questions],
+  );
+
+  const wholeWorkAttachments = useMemo(
+    () => detail?.attachments.filter((att) => isWholeWorkAttachment(att, questionIdSet)) ?? [],
+    [detail?.attachments, questionIdSet],
+  );
+
+  const questionAttachments = useMemo(
+    () => detail?.attachments.filter((att) => !isWholeWorkAttachment(att, questionIdSet)) ?? [],
+    [detail?.attachments, questionIdSet],
+  );
+
+  const wholeWorkAnnotationCount = useMemo(
+    () => wholeWorkAttachments.reduce((sum, att) => sum + (att.annotations?.length ?? 0), 0),
+    [wholeWorkAttachments],
+  );
+
+  const handleJumpToWholeFiles = useCallback(() => {
+    setWholeWorkExpanded(true);
+    window.requestAnimationFrame(() => {
+      document.getElementById('split-whole-files')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    });
+  }, []);
+
   if (loading) {
     return (
       <div className="teacher-state-card sheet" role="status">
@@ -377,7 +419,7 @@ export function SplitReviewWorkbench({
   const currentAuto = currentQuestion ? detail.results?.[currentQuestion.id] : undefined;
   const currentSkipped = currentQuestion ? detail.skipped.includes(currentQuestion.id) : false;
   const currentAttachments = currentQuestion
-    ? detail.attachments.filter((att) => att.questionId === currentQuestion.id)
+    ? questionAttachments.filter((att) => att.questionId === currentQuestion.id)
     : [];
 
   const updateCurrentDraft = (patch: Partial<QuestionGradeDraft>) => {
@@ -426,6 +468,65 @@ export function SplitReviewWorkbench({
   ]
     .filter((att, idx, arr) => arr.findIndex((other) => other.id === att.id) === idx)
     .sort((a, b) => a.attemptNo - b.attemptNo);
+
+  const wholeWorkSection =
+    wholeWorkAttachments.length > 0 ? (
+      <section
+        id="split-whole-files"
+        className="sheet split-review__card split-whole-files"
+        aria-label="Общие файлы работы"
+      >
+        <div className="split-whole-files__head">
+          <div className="split-whole-files__title-wrap">
+            <div className="split-whole-files__title-row">
+              <Paperclip size={16} className="split-whole-files__icon" aria-hidden="true" />
+              <h3 className="split-whole-files__title">Общие файлы работы</h3>
+              <span className="teacher-pill num">
+                {wholeWorkAttachments.length}{' '}
+                {plural(wholeWorkAttachments.length, ['файл', 'файла', 'файлов'])}
+              </span>
+              {wholeWorkAnnotationCount > 0 ? (
+                <span className="teacher-pill teacher-pill--accent num">
+                  {wholeWorkAnnotationCount}{' '}
+                  {plural(wholeWorkAnnotationCount, ['пометка', 'пометки', 'пометок'])}
+                </span>
+              ) : null}
+            </div>
+            <p className="meta">
+              Страницы и файлы, прикреплённые ко всей работе без привязки к отдельному заданию.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn--quiet teacher-btn-sm"
+            aria-expanded={wholeWorkExpanded}
+            onClick={() => setWholeWorkExpanded((v) => !v)}
+          >
+            {wholeWorkExpanded ? (
+              <>
+                <ChevronUp size={16} aria-hidden="true" />
+                <span>Свернуть</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown size={16} aria-hidden="true" />
+                <span>Развернуть</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {wholeWorkExpanded ? (
+          <PhotoAnnotator
+            key={`whole-${detail.id}`}
+            attachments={wholeWorkAttachments}
+            onAnnotationCreated={handleAnnotationCreated}
+            onAnnotationDeleted={handleAnnotationDeleted}
+          />
+        ) : null}
+      </section>
+    ) : null;
 
   return (
     <div className="split-review">
@@ -504,8 +605,11 @@ export function SplitReviewWorkbench({
       </div>
 
       {questions.length === 0 ? (
-        <div className="sheet teacher-state-card">
-          <p className="muted">В этой работе нет заданий.</p>
+        <div className="split-review__pane">
+          <div className="sheet teacher-state-card">
+            <p className="muted">В этой работе нет заданий.</p>
+          </div>
+          {wholeWorkSection}
         </div>
       ) : (
         <div className="split-review__grid">
@@ -516,17 +620,47 @@ export function SplitReviewWorkbench({
               selectedIndex={selectedIndex}
               currentQuestion={currentQuestion}
               reviewByQuestion={reviewByQuestion}
+              wholeWorkCount={wholeWorkAttachments.length}
               onSelectQuestion={selectQuestion}
+              onJumpToWholeFiles={handleJumpToWholeFiles}
             />
 
-            <div className="sheet split-review__card">
-              <PhotoAnnotator
-                attachments={currentAttachments}
-                allAttachments={detail.attachments}
-                onAnnotationCreated={handleAnnotationCreated}
-                onAnnotationDeleted={handleAnnotationDeleted}
-              />
-            </div>
+            {wholeWorkAttachments.length > 0 ? (
+              <>
+                {currentAttachments.length > 0 ? (
+                  <div className="sheet split-review__card split-question-files">
+                    <div className="split-question-files__head">
+                      <h3 className="split-question-files__title num">
+                        Файлы к заданию {selectedIndex + 1}
+                      </h3>
+                      <span className="meta num">
+                        {currentAttachments.length}{' '}
+                        {plural(currentAttachments.length, ['файл', 'файла', 'файлов'])}
+                      </span>
+                    </div>
+                    <PhotoAnnotator
+                      key={`question-${detail.id}`}
+                      attachments={currentAttachments}
+                      allAttachments={questionAttachments}
+                      onAnnotationCreated={handleAnnotationCreated}
+                      onAnnotationDeleted={handleAnnotationDeleted}
+                    />
+                  </div>
+                ) : null}
+
+                {wholeWorkSection}
+              </>
+            ) : (
+              <div className="sheet split-review__card">
+                <PhotoAnnotator
+                  key={`all-${detail.id}`}
+                  attachments={currentAttachments}
+                  allAttachments={detail.attachments}
+                  onAnnotationCreated={handleAnnotationCreated}
+                  onAnnotationDeleted={handleAnnotationDeleted}
+                />
+              </div>
+            )}
           </div>
 
           <ReviewGradingPanel

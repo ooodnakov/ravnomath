@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Paperclip } from 'lucide-react';
 import { formatAnswer, topicOf } from '../format';
 import { MathText } from '../math/MathText';
 import { questionMaxPoints } from './ReviewGradingPanel';
@@ -22,7 +22,9 @@ export interface ReviewQuestionCardProps {
   selectedIndex: number;
   currentQuestion: TeacherQuestion | null;
   reviewByQuestion: Map<string, QuestionReview>;
+  wholeWorkCount?: number;
   onSelectQuestion: (index: number) => void;
+  onJumpToWholeFiles?: () => void;
 }
 
 export function ReviewQuestionCard({
@@ -31,13 +33,20 @@ export function ReviewQuestionCard({
   selectedIndex,
   currentQuestion,
   reviewByQuestion,
+  wholeWorkCount = 0,
   onSelectQuestion,
+  onJumpToWholeFiles,
 }: ReviewQuestionCardProps) {
   const currentMax = currentQuestion ? questionMaxPoints(currentQuestion) : 1;
   const currentSkipped = currentQuestion ? detail.skipped.includes(currentQuestion.id) : false;
   const currentSelfCheck = currentQuestion ? detail.selfChecks?.[currentQuestion.id] : undefined;
   const currentHintOpened = currentQuestion
     ? detail.hintsOpened.includes(currentQuestion.id)
+    : false;
+  const currentHasQuestionFiles = currentQuestion
+    ? detail.attachments.some(
+        (a) => Boolean(a.questionId && a.questionId.trim()) && a.questionId === currentQuestion.id,
+      )
     : false;
   const studentGender = detail.student?.grammaticalGender;
 
@@ -48,7 +57,9 @@ export function ReviewQuestionCard({
           {questions.map((q, idx) => {
             const rev = reviewByQuestion.get(q.id);
             const auto = detail.results?.[q.id];
-            const hasFiles = detail.attachments.some((a) => a.questionId === q.id);
+            const hasFiles = detail.attachments.some(
+              (a) => Boolean(a.questionId && a.questionId.trim()) && a.questionId === q.id,
+            );
             let dotTone = 'neutral';
             if (rev) {
               dotTone =
@@ -77,13 +88,28 @@ export function ReviewQuestionCard({
                   className={`question-rail__dot question-rail__dot--${dotTone}`}
                   aria-hidden="true"
                 />
-                {hasFiles ? <span className="sr-only">есть вложения</span> : null}
+                {hasFiles ? (
+                  <>
+                    <Paperclip size={12} className="question-rail__clip" aria-hidden="true" />
+                    <span className="sr-only">есть вложения</span>
+                  </>
+                ) : null}
               </button>
             );
           })}
         </div>
 
         <div className="question-rail-nav">
+          {wholeWorkCount > 0 && onJumpToWholeFiles ? (
+            <button
+              type="button"
+              className="btn btn--quiet teacher-btn-sm split-whole-jump"
+              onClick={onJumpToWholeFiles}
+            >
+              <Paperclip size={14} aria-hidden="true" />
+              <span className="num">Общие файлы ({wholeWorkCount})</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="annotator-icon-btn"
@@ -131,7 +157,9 @@ export function ReviewQuestionCard({
                 </div>
               ) : (
                 <p className="split-answer-box__empty muted">
-                  Текстовый ответ не заполнен (проверьте прикреплённые фото)
+                  {!currentHasQuestionFiles && wholeWorkCount > 0
+                    ? 'Текстовый ответ не заполнен — проверьте общие файлы работы ниже'
+                    : 'Текстовый ответ не заполнен (проверьте прикреплённые фото)'}
                 </p>
               )
             ) : (

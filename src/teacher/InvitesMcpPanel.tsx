@@ -5,6 +5,7 @@ import { Toast } from '@base-ui/react/toast';
 import { Check, Copy, KeyRound, Link2, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, formatDateTime } from '../format';
+import { isPlainLeftClick, navigate } from '../navigation';
 import {
   createInvite,
   createMcpToken,
@@ -20,6 +21,19 @@ const ROLE_LABELS: Record<UserRole, string> = {
   teacher: 'Преподаватель',
   admin: 'Администратор',
 };
+
+const DEFAULT_APP_ORIGIN = 'https://app.example.com';
+
+function resolveAppOrigin(): string {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.location?.origin === 'string' &&
+    /^https?:\/\//i.test(window.location.origin)
+  ) {
+    return window.location.origin;
+  }
+  return DEFAULT_APP_ORIGIN;
+}
 
 function useCopyFlag() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -92,6 +106,9 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
     | null
   >(null);
 
+  const appOrigin = resolveAppOrigin();
+  const mcpEndpoint = `${appOrigin}/api/mcp`;
+
   const courseNameMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of courses) map.set(c.id, c.title);
@@ -145,7 +162,7 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
         maxUses,
         expiresInDays,
       });
-      const url = `${window.location.origin}/invite/${encodeURIComponent(res.code)}`;
+      const url = `${appOrigin}/invite/${encodeURIComponent(res.code)}`;
       setFreshInvite({ code: res.code, url });
       setInvites((prev) => [res.invite, ...prev]);
       toast.add({ title: 'Приглашение создано', type: 'success', timeout: 3000 });
@@ -187,7 +204,7 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
     setCreatingToken(true);
     try {
       const res = await createMcpToken(label);
-      const url = `${window.location.origin}/api/mcp?key=${encodeURIComponent(res.token)}`;
+      const url = `${mcpEndpoint}?key=${encodeURIComponent(res.token)}`;
       setFreshToken({ token: res.token, url, label: res.item.label });
       setTokens((prev) => [res.item, ...prev]);
       setTokenLabel('');
@@ -395,6 +412,57 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
           <span className="meta">
             Доступ ИИ-помощника только к вашим ученикам, работам и банку заданий.
           </span>
+        </div>
+
+        <div className="mcp-endpoint-box">
+          <div className="mcp-endpoint-box__row">
+            <span className="mcp-endpoint-box__label">Адрес MCP-сервера</span>
+            <CopySecretBtn
+              copied={copiedKey === 'mcp-endpoint'}
+              label="Скопировать адрес"
+              onClick={() => void copy('mcp-endpoint', mcpEndpoint)}
+            />
+          </div>
+          <code className="mcp-endpoint-box__code" translate="no">
+            {mcpEndpoint}
+          </code>
+          <p className="meta">
+            Передавайте токен в заголовке{' '}
+            <code className="teacher-code" translate="no">
+              Authorization: Bearer &lt;токен&gt;
+            </code>{' '}
+            или параметром{' '}
+            <code className="teacher-code" translate="no">
+              ?key=&lt;токен&gt;
+            </code>
+            .
+            {appOrigin !== DEFAULT_APP_ORIGIN ? (
+              <>
+                {' '}
+                Основной адрес платформы:{' '}
+                <code className="teacher-code" translate="no">
+                  {DEFAULT_APP_ORIGIN}/api/mcp
+                </code>
+                .
+              </>
+            ) : null}
+          </p>
+          <p className="meta mcp-profile-note">
+            Персональные MCP-ключи для преподавателей, администраторов и учеников также можно
+            выпускать и отзывать в{' '}
+            <a
+              href="/profile"
+              className="teacher-inline-link"
+              onClick={(event) => {
+                if (!isPlainLeftClick(event)) return;
+                event.preventDefault();
+                navigate('/profile');
+              }}
+            >
+              профиле
+            </a>
+            .
+          </p>
         </div>
 
         <form className="token-create-row" onSubmit={handleCreateToken}>

@@ -4,6 +4,7 @@ import { Toast } from '@base-ui/react/toast';
 import { Plus } from 'lucide-react';
 import { ApiError } from '../api';
 import { CoursesPanel } from './CoursesPanel';
+import { HomeworkFromBankDialog } from './HomeworkFromBankDialog';
 import { emptyBankForm } from './QuestionBankForm';
 import type { BankFormState } from './QuestionBankForm';
 import { QuestionBankPanel } from './QuestionBankPanel';
@@ -34,6 +35,8 @@ export function CoursesBankView({
   const [showBankForm, setShowBankForm] = useState(false);
   const [bankForm, setBankForm] = useState<BankFormState>(emptyBankForm);
   const [bankFormError, setBankFormError] = useState<string | null>(null);
+  const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
+  const [builderOpen, setBuilderOpen] = useState(false);
 
   const [pendingDelete, setPendingDelete] = useState<
     | { kind: 'course'; id: string; label: string }
@@ -76,6 +79,20 @@ export function CoursesBankView({
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
   }, [courses, bankItems]);
 
+  const selectedBankItems = useMemo(() => {
+    if (selectedBankIds.length === 0) return [];
+    const byId = new Map(bankItems.map((item) => [item.id, item]));
+    return selectedBankIds
+      .map((id) => byId.get(id))
+      .filter((item): item is QuestionBankItem => Boolean(item));
+  }, [bankItems, selectedBankIds]);
+
+  const toggleSelectBankItem = useCallback((id: string) => {
+    setSelectedBankIds((prev) =>
+      prev.includes(id) ? prev.filter((existing) => existing !== id) : [...prev, id],
+    );
+  }, []);
+
   const handleConfirmDelete = async () => {
     if (!pendingDelete || deleting) return;
     setDeleting(true);
@@ -87,6 +104,7 @@ export function CoursesBankView({
       } else {
         await deleteBankQuestion(pendingDelete.id);
         setBankItems((prev) => prev.filter((it) => it.id !== pendingDelete.id));
+        setSelectedBankIds((prev) => prev.filter((id) => id !== pendingDelete.id));
         toast.add({ title: 'Задание удалено из банка', type: 'success', timeout: 3000 });
       }
       setPendingDelete(null);
@@ -186,8 +204,22 @@ export function CoursesBankView({
               label: item.question.prompt.slice(0, 80),
             })
           }
+          selectedIds={selectedBankItems.map((it) => it.id)}
+          onToggleSelectItem={toggleSelectBankItem}
+          onClearSelection={() => setSelectedBankIds([])}
+          onOpenHomeworkBuilder={() => setBuilderOpen(true)}
         />
       )}
+
+      <HomeworkFromBankDialog
+        open={builderOpen}
+        onOpenChange={setBuilderOpen}
+        initialItems={selectedBankItems}
+        bankItems={bankItems}
+        onCreated={() => {
+          setSelectedBankIds([]);
+        }}
+      />
 
       <AlertDialog.Root
         open={pendingDelete !== null}

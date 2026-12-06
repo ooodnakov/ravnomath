@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { Plus, Trash2 } from 'lucide-react';
+import { ListPlus, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, questionCountLabel } from '../format';
 import type { Homework } from '../types';
+import { HomeworkFromBankDialog } from './HomeworkFromBankDialog';
 import { createPlanItem, createTeacherAssignment } from './teacherApi';
 import type { AssignmentStatus, StudyPlan, TeacherAssignment } from './teacherTypes';
 
@@ -53,6 +54,7 @@ export function StudentAssignPanel({
   const [assignShowAnswers, setAssignShowAnswers] = useState(true);
   const [assignAddToPlan, setAssignAddToPlan] = useState(true);
   const [assigning, setAssigning] = useState(false);
+  const [builderOpen, setBuilderOpen] = useState(false);
 
   useEffect(() => {
     setAssignHwId((current) => current || homeworks[0]?.id || '');
@@ -113,12 +115,20 @@ export function StudentAssignPanel({
     <section className="sheet teacher-panel-card" aria-label="Назначить домашнюю работу">
       <div className="teacher-panel-card__head">
         <h3>Назначить работу</h3>
+        <button
+          type="button"
+          className="btn btn--secondary teacher-btn-sm"
+          onClick={() => setBuilderOpen(true)}
+        >
+          <ListPlus size={16} aria-hidden="true" />
+          <span>Собрать из банка задач</span>
+        </button>
       </div>
 
       {homeworks.length === 0 ? (
         <p className="meta">
-          Опубликованных шаблонов работ пока нет. Создайте работу во вкладке публикации или в
-          админке.
+          Опубликованных шаблонов работ пока нет. Вы можете собрать работу из банка задач кнопкой
+          выше.
         </p>
       ) : (
         <form className="teacher-form" onSubmit={handleAssignHomework}>
@@ -243,6 +253,23 @@ export function StudentAssignPanel({
           </ul>
         </div>
       ) : null}
+
+      <HomeworkFromBankDialog
+        open={builderOpen}
+        onOpenChange={setBuilderOpen}
+        targetStudentId={studentId}
+        activePlan={activePlan}
+        onCreated={(result) => {
+          const forStudent = result.assignments.find((item) => item.studentId === studentId);
+          if (forStudent) {
+            onAssignmentCreated(forStudent);
+          }
+          if (result.addedToPlan) {
+            void onRefreshPlans();
+          }
+          onDataMutated?.();
+        }}
+      />
     </section>
   );
 }
