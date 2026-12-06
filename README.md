@@ -60,8 +60,9 @@ cd ~/Projects/anymath
 ./deploy/backup.sh  # дамп Postgres + архив /data/uploads + ротация (опц. rclone)
 ```
 
-- Контейнер: `anymath` (образ `anymath:local`), порт `8095`, сеть `proxy`, том загрузок `anymath_uploads:/data/uploads`.
+- Контейнер: `anymath` (образ `anymath:local`), порт `8095`, сеть `proxy`, том загрузок `anymath_uploads:/data/uploads` (fallback).
 - База: `postgres:5432`, база и роль `anymath`.
+- Объектное хранилище: `s3:9000` (RustFS в `~/Documents/shared-infra`, сеть `proxy`, консоль `:9001`, бакет `anymath`; без ключей `S3_*` используется локальный том).
 - Nginx Proxy Manager: forward hostname `anymath`, port `8095`, схема `http`.
 
 Переменные окружения (`~/Projects/anymath/.env`, не коммитится):
@@ -69,7 +70,7 @@ cd ~/Projects/anymath
 - `ANYMATH_DB_PASSWORD` — пароль роли `anymath`;
 - `ADMIN_SECRET` — ключ администратора и первичного bootstrap (не менее 32 символов);
 - `TUTOR_SECRET` — глобальный ключ ассистента и MCP (не менее 32 символов);
-- Необязательно: `PORT` (`8095`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`), `UPLOAD_DIR` (`/data/uploads`), `MEDIA_SIGNING_SECRET`, `TELEGRAM_BOT_TOKEN`, а также S3/RustFS-хранилище (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`).
+- Необязательно: `PORT` (`8095`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`), `UPLOAD_DIR` (`/data/uploads`), `MEDIA_SIGNING_SECRET`, `TELEGRAM_BOT_TOKEN`, а также S3/RustFS-хранилище (`S3_ENDPOINT` — по умолчанию `http://s3:9000` в `docker-compose.yml`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`, `S3_PREFIX`).
 
 ## Формат домашней работы
 

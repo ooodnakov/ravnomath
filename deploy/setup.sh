@@ -18,8 +18,8 @@ ADMIN_SECRET=$ADMIN_SECRET
 TUTOR_SECRET=$TUTOR_SECRET
 MEDIA_SIGNING_SECRET=$MEDIA_SIGNING_SECRET
 
-# Shared RustFS S3 on production-host (uncomment after creating bucket "anymath")
-# S3_ENDPOINT=http://rustfs:9000
+# Shared RustFS S3 on production-host (container s3, network proxy; uncomment after creating bucket "anymath")
+# S3_ENDPOINT=http://s3:9000
 # S3_BUCKET=anymath
 # S3_ACCESS_KEY_ID=
 # S3_SECRET_ACCESS_KEY=
@@ -55,4 +55,4 @@ echo
 docker compose ps anymath
 echo
 echo "Дальше: в Nginx Proxy Manager проксируйте домен на anymath:8095 (сеть proxy)."
-echo "Для хранения фото решений в RustFS создайте бакет 'anymath' в RustFS, раскомментируйте S3_* в .env и проверьте: docker exec anymath bun scripts/s3-smoke.mjs"
+echo "Для хранения фото решений в RustFS (s3) создайте бакет 'anymath', задайте S3_BUCKET / S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY в .env и проверьте: docker exec anymath bun scripts/s3-smoke.mjs"

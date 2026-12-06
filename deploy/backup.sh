@@ -36,8 +36,8 @@ echo "[backup] Dumping database $PG_DB from $PG_CONTAINER..."
 docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" --format=custom --no-owner > "$DB_FILE"
 echo "[backup] Database dump written: $DB_FILE ($(du -h "$DB_FILE" | cut -f1))"
 
-if [ -n "${S3_ENDPOINT:-}" ] && [ -n "${S3_BUCKET:-}" ]; then
-  echo "[backup] Media storage is RustFS S3 ($S3_ENDPOINT/$S3_BUCKET); skipping local /data/uploads tar."
+if [ -n "${S3_BUCKET:-}" ] && [ -n "${S3_ACCESS_KEY_ID:-}" ] && [ -n "${S3_SECRET_ACCESS_KEY:-}" ]; then
+  echo "[backup] Media storage is RustFS S3 (${S3_ENDPOINT:-http://s3:9000}/$S3_BUCKET); skipping local /data/uploads tar."
 else
   echo "[backup] Archiving local /data/uploads..."
   if docker inspect -f '{{.State.Running}}' "$APP_CONTAINER" 2>/dev/null | grep -q true; then
