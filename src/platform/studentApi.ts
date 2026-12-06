@@ -1,5 +1,12 @@
 import { ApiError } from '../api';
-import type { AnswerValue, Answers, QuestionResult, SelfCheck } from '../types';
+import type {
+  AnswerValue,
+  Answers,
+  GrammaticalGender,
+  QuestionResult,
+  SelfCheck,
+} from '../types';
+import { normalizeGrammaticalGender } from './genderPref';
 import type {
   AssignmentDetail,
   AssignmentStatus,
@@ -10,11 +17,14 @@ import type {
   AuthMeResponse,
   AuthUserResponse,
   DraftPayload,
+  LessonNote,
   LessonProgress,
   NotificationItem,
   NotificationsResponse,
   PlatformHomework,
   PlatformQuestion,
+  PlatformUser,
+  ProfileUpdateInput,
   QrSessionInfo,
   QrTokenResponse,
   QuestionReview,
@@ -262,40 +272,168 @@ function normalizeDraft(raw: unknown): ServerDraft {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Auth
-// ---------------------------------------------------------------------------
-
-export function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
-  return platformRequest<AuthMeResponse>('/api/auth/me', { signal });
+function normalizePlatformUser(raw: unknown): PlatformUser {
+  const r = asRecord(raw);
+  const roleRaw = asString(r.role, 'student');
+  const role: PlatformUser['role'] =
+    roleRaw === 'admin' || roleRaw === 'teacher' ? roleRaw : 'student';
+  return {
+    id: asString(r.id),
+    email: asString(r.email),
+    fullName: asString(r.fullName ?? r.full_name),
+    role,
+    grammaticalGender: normalizeGrammaticalGender(r.grammaticalGender ?? r.grammatical_gender),
+    grade: asString(r.grade, ''),
+    telegramId: asNullableString(r.telegramId ?? r.telegram_id),
+    timezone: asString(r.timezone, 'Europe/Moscow'),
+    ...(typeof r.active === 'boolean' ? { active: r.active } : {}),
+    ...(typeof r.createdAt === 'string' && r.createdAt ? { createdAt: r.createdAt } : {}),
+  };
 }
 
-export function loginUser(email: string, password: string): Promise<AuthUserResponse> {
-  return platformRequest<AuthUserResponse>('/api/auth/login', {
+function normalizeLessonNote(raw: unknown): LessonNote {
+  const r = asRecord(raw);
+  const lessonTitle = asString(r.lessonTitle ?? r.lesson_title);
+  const lessonTopic = asString(r.lessonTopic ?? r.lesson_topic);
+  return {
+    id: asString(r.id),
+    noteId: asString(r.noteId ?? r.note_id),
+    content: asString(r.content),
+    createdAt: asString(r.createdAt ?? r.created_at),
+    updatedAt: asString(r.updatedAt ?? r.updated_at),
+    ...(lessonTitle ? { lessonTitle } : {}),
+    ...(lessonTopic ? { lessonTopic } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Auth & Profile
+// ---------------------------------------------------------------------------
+
+export async function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+  const data = await platformRequest<{
+    user: unknown;
+    unreadNotifications?: number;
+    hasUsers?: boolean;
+  }>('/api/auth/me', { signal });
+  return {
+    user: data.user ? normalizePlatformUser(data.user) : null,
+    unreadNotifications: asNumber(data.unreadNotifications, 0),
+    hasUsers: Boolean(data.hasUsers),
+  };
+}
+
+export async function loginUser(email: string, password: string): Promise<AuthUserResponse> {
+  const data = await platformRequest<{ user: unknown }>('/api/auth/login', {
     method: 'POST',
     body: { email, password },
   });
+  return { user: normalizePlatformUser(data.user) };
 }
 
-export function registerUser(input: {
+export async function registerUser(input: {
   email: string;
   password: string;
   fullName: string;
   inviteCode?: string;
+  grammaticalGender?: GrammaticalGender;
+  grade?: string;
 }): Promise<AuthUserResponse> {
-  return platformRequest<AuthUserResponse>('/api/auth/register', {
+  const data = await platformRequest<{ user: unknown }>('/api/auth/register', {
     method: 'POST',
     body: {
       email: input.email,
       password: input.password,
       fullName: input.fullName,
       ...(input.inviteCode?.trim() ? { inviteCode: input.inviteCode.trim() } : {}),
+      ...(input.grammaticalGender ? { grammaticalGender: input.grammaticalGender } : {}),
+      ...(input.grade !== undefined ? { grade: input.grade.trim() } : {}),
     },
   });
+  return { user: normalizePlatformUser(data.user) };
 }
 
 export function logoutUser(): Promise<{ ok: true }> {
   return platformRequest<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+}
+
+export async function fetchMyProfile(signal?: AbortSignal): Promise<AuthUserResponse> {
+  const data = await platformRequest<{ user: unknown }>('/api/me/profile', { signal });
+  return { user: normalizePlatformUser(data.user) };
+}
+
+export async function updateMyProfile(input: ProfileUpdateInput): Promise<AuthUserResponse> {
+  const data = await platformRequest<{ user: unknown }>('/api/me/profile', {
+    method: 'PATCH',
+    body: input,
+  });
+  return { user: normalizePlatformUser(data.user) };
+}
+
+export function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>('/api/auth/change-password', {
+    method: 'POST',
+    body: { currentPassword, newPassword },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Personal Lesson Notes
+// ---------------------------------------------------------------------------
+
+export async function fetchLessonNotes(
+  lessonId: string,
+  signal?: AbortSignal,
+): Promise<{ notes: LessonNote[] }> {
+  const data = await platformRequest<{ notes?: unknown[] }>(
+    `/api/lessons/${encodeURIComponent(lessonId)}/notes`,
+    { signal },
+  );
+  const list = Array.isArray(data.notes) ? data.notes : [];
+  return { notes: list.map(normalizeLessonNote) };
+}
+
+export async function createLessonNote(
+  lessonId: string,
+  content: string,
+): Promise<{ note: LessonNote }> {
+  const data = await platformRequest<{ note: unknown }>(
+    `/api/lessons/${encodeURIComponent(lessonId)}/notes`,
+    {
+      method: 'POST',
+      body: { content },
+    },
+  );
+  return { note: normalizeLessonNote(data.note) };
+}
+
+export async function updateLessonNote(
+  noteEntryId: string,
+  content: string,
+): Promise<{ note: LessonNote }> {
+  const data = await platformRequest<{ note: unknown }>(
+    `/api/lesson-notes/${encodeURIComponent(noteEntryId)}`,
+    {
+      method: 'PATCH',
+      body: { content },
+    },
+  );
+  return { note: normalizeLessonNote(data.note) };
+}
+
+export function deleteLessonNote(noteEntryId: string): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>(`/api/lesson-notes/${encodeURIComponent(noteEntryId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchMyLessonNotes(signal?: AbortSignal): Promise<{ notes: LessonNote[] }> {
+  const data = await platformRequest<{ notes?: unknown[] }>('/api/me/lesson-notes', { signal });
+  const list = Array.isArray(data.notes) ? data.notes : [];
+  return { notes: list.map(normalizeLessonNote) };
 }
 
 // ---------------------------------------------------------------------------

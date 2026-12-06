@@ -157,8 +157,33 @@
 .wb-user-strip__meta {
   display: flex;
   flex-direction: column;
+  justify-content: center;
   min-width: 0;
   padding-left: 6px;
+}
+
+.wb-user-strip__profile-link {
+  flex: 1 1 auto;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: inherit;
+  transition: background-color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-user-strip__profile-link:hover {
+    background: rgba(21, 27, 32, 0.05);
+  }
+}
+
+.wb-user-strip__profile-link[data-active] {
+  background: var(--accent-soft);
+}
+
+.wb-user-strip__profile-link[data-active] .wb-user-strip__name {
+  color: var(--accent-strong);
 }
 
 .wb-user-strip__name {

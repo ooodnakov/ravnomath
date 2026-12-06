@@ -96,6 +96,22 @@
   background: var(--surface-2);
 }
 
+.auth-gender-picker {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+@media (max-width: 420px) {
+  .auth-gender-picker {
+    grid-template-columns: 1fr;
+  }
+}
+
 .auth-tab {
   min-height: 44px;
   padding: 8px 12px;

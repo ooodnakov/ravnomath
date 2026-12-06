@@ -405,7 +405,7 @@ function AdminWorkspace({
                 Задания
               </Tabs.Tab>
               <Tabs.Tab className="admin-tab" value="notes">
-                Конспекты ({notesCount})
+                Уроки ({notesCount})
               </Tabs.Tab>
               <Tabs.Indicator className="admin-tabindicator" />
             </Tabs.List>
@@ -495,7 +495,7 @@ function AdminWorkspace({
           <Tabs.Panel className="admin-panel" value="notes">
             {loading && notes === null ? (
               <p className="muted admin-status" role="status">
-                Загружаем конспекты…
+                Загружаем уроки…
               </p>
             ) : loadError && notes === null ? (
               <LoadError message={loadError} onRetry={onReload} />

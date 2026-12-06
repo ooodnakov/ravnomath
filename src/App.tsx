@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
-import { AdminApp } from './admin/AdminApp';
 import { decodeRouteSegment, navigate, parseStudentRoute } from './navigation';
 import { AuthView } from './platform/AuthView';
 import { isLandingRoute } from './platform/hosts';
@@ -12,6 +11,10 @@ const LazyLandingPage = lazy(() =>
 
 const LazyTeacherApp = lazy(() =>
   import('./teacher/TeacherApp').then((module) => ({ default: module.TeacherApp })),
+);
+
+const LazyAdminApp = lazy(() =>
+  import('./admin/AdminApp').then((module) => ({ default: module.AdminApp })),
 );
 
 function currentLocation(): { pathname: string; search: string } {
@@ -92,7 +95,21 @@ export function App() {
   }
 
   if (pathname === '/admin' || pathname.startsWith('/admin/')) {
-    return <AdminApp />;
+    return (
+      <Suspense
+        fallback={
+          <div className="page">
+            <div className="wrap">
+              <p className="notice" role="status" aria-live="polite">
+                Загружаем панель администратора…
+              </p>
+            </div>
+          </div>
+        }
+      >
+        <LazyAdminApp />
+      </Suspense>
+    );
   }
 
   return <StudyWorkbench route={parseStudentRoute(pathname)} search={loc.search} />;

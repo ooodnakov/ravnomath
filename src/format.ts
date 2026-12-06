@@ -1,4 +1,4 @@
-import type { AnswerValue, SelfCheck } from './types';
+import type { AnswerValue, GrammaticalGender, SelfCheck } from './types';
 
 const MONTHS = [
   'января',
@@ -17,11 +17,29 @@ const MONTHS = [
 
 export const TOPIC_FALLBACK = 'Без темы';
 
-export const SELF_CHECK_LABELS: Record<SelfCheck, string> = {
-  alone: 'Сама',
-  hint: 'С подсказкой',
-  stuck: 'Не поняла',
+const SELF_CHECK_BY_GENDER: Record<GrammaticalGender, Record<SelfCheck, string>> = {
+  female: {
+    alone: 'Сама',
+    hint: 'С подсказкой',
+    stuck: 'Не поняла',
+  },
+  male: {
+    alone: 'Сам',
+    hint: 'С подсказкой',
+    stuck: 'Не понял',
+  },
+  neutral: {
+    alone: 'Самостоятельно',
+    hint: 'С подсказкой',
+    stuck: 'Не получилось',
+  },
 };
+
+export function selfCheckLabels(gender: GrammaticalGender = 'neutral'): Record<SelfCheck, string> {
+  return SELF_CHECK_BY_GENDER[gender] ?? SELF_CHECK_BY_GENDER.neutral;
+}
+
+export const SELF_CHECK_LABELS: Record<SelfCheck, string> = selfCheckLabels('neutral');
 
 export function plural(count: number, forms: [string, string, string]): string {
   const abs = Math.abs(count) % 100;
@@ -37,7 +55,11 @@ export function questionCountLabel(count: number): string {
 }
 
 export function noteCountLabel(count: number): string {
-  return `${count} ${plural(count, ['конспект', 'конспекта', 'конспектов'])}`;
+  return `${count} ${plural(count, ['урок', 'урока', 'уроков'])}`;
+}
+
+export function lessonNoteCountLabel(count: number): string {
+  return `${count} ${plural(count, ['заметка', 'заметки', 'заметок'])}`;
 }
 
 export function sectionCountLabel(count: number): string {

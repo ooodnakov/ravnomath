@@ -452,13 +452,33 @@
   line-height: 1.5;
 }
 
+/* Question footer: hint trigger left, self-check flush right, hint panel full-width below */
+
+.question__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.question__controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 12px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
 /* Self-check */
 
 .self-check {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 4px;
-  align-self: flex-start;
+  margin-left: auto;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
@@ -528,22 +548,19 @@
 
 /* Hint */
 
-.question__hint {
-  align-self: flex-start;
-}
-
 .question__hint-trigger {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 44px;
-  margin: -8px 0 -6px -2px;
-  padding: 10px 2px;
+  padding: 8px 4px;
   border: 0;
+  border-radius: var(--radius-control);
   background: transparent;
   color: var(--accent-strong);
   font-size: var(--text-sm);
   cursor: pointer;
+  flex: none;
 }
 
 .question__hint-trigger:hover {
@@ -560,6 +577,7 @@
 }
 
 .question__hint-panel {
+  width: 100%;
   height: var(--collapsible-panel-height);
   overflow: hidden;
   transition: height 180ms var(--ease-out);
@@ -571,7 +589,7 @@
 }
 
 .question__hint-text {
-  padding: 4px 0 2px;
+  padding: 6px 0 2px;
   color: var(--ink-3);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -811,10 +829,15 @@
     gap: 6px;
   }
 
+  .question__controls {
+    gap: 8px;
+  }
+
   .self-check {
     flex-direction: column;
     align-items: stretch;
-    align-self: stretch;
+    width: 100%;
+    margin-left: 0;
     gap: 2px;
     padding: 3px;
   }
@@ -892,10 +915,15 @@
     gap: 6px;
   }
 
+  .question__controls {
+    gap: 8px;
+  }
+
   .self-check {
     flex-direction: column;
     align-items: stretch;
-    align-self: stretch;
+    width: 100%;
+    margin-left: 0;
     gap: 2px;
     padding: 3px;
   }

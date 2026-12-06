@@ -264,7 +264,7 @@ export function StudyPlanView({
       return { label: 'На проверке', tone: 'accent' as const };
     }
     if (entry.item.kind === 'lesson') {
-      return { label: 'Конспект', tone: 'neutral' as const };
+      return { label: 'Урок', tone: 'neutral' as const };
     }
     if (entry.item.kind === 'milestone') {
       return { label: 'Этап', tone: 'neutral' as const };
@@ -286,7 +286,7 @@ export function StudyPlanView({
           <div className="sheet plan-guest">
             <p className="student-empty__title">Личный кабинет ученика</p>
             <p className="meta">
-              Без входа доступны общие задания и все конспекты.
+              Без входа доступны общие задания и все уроки.
             </p>
             <div className="plan-guest__actions">
               <a href="/login" className="btn" onClick={handleLinkClick('/login')}>
@@ -297,7 +297,7 @@ export function StudyPlanView({
                 className="btn btn--secondary"
                 onClick={handleLinkClick('/notes')}
               >
-                Открыть конспекты
+                Открыть уроки
               </a>
             </div>
           </div>
@@ -407,7 +407,7 @@ export function StudyPlanView({
             </p>
           ) : (
             <p className="student-lead">
-              Ближайшие конспекты и задания от преподавателя.
+              Ближайшие уроки и задания от преподавателя.
             </p>
           )}
           {plan && totalSteps > 0 ? (

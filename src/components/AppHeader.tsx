@@ -55,7 +55,7 @@ export function AppHeader({
               aria-current={activeSection === 'notes' ? 'page' : undefined}
               onClick={handleLink('/notes')}
             >
-              Конспекты
+              Уроки
             </a>
           </nav>
         ) : null}

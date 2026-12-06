@@ -31,6 +31,7 @@ export type AnswerValue = string | number | FractionAnswer;
 export type Answers = Record<string, AnswerValue>;
 
 export type SelfCheck = 'alone' | 'hint' | 'stuck';
+export type GrammaticalGender = 'female' | 'male' | 'neutral';
 export type QuestionResult = boolean | null;
 
 export interface Homework {

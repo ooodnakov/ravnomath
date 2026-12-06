@@ -2,10 +2,19 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import { ArrowLeft, Eye, EyeOff, LogOut } from 'lucide-react';
 import { ApiError } from '../api';
+import { selfCheckLabels } from '../format';
 import { isPlainLeftClick, navigate } from '../navigation';
+import type { GrammaticalGender } from '../types';
+import { getGuestGender, setGuestGender } from './genderPref';
 import { fetchAuthMe, loginUser, logoutUser, registerUser } from './studentApi';
 import type { PlatformUser } from './studentTypes';
 import './platform.css';
+
+const GENDER_OPTIONS: ReadonlyArray<{ value: GrammaticalGender; label: string }> = [
+  { value: 'female', label: 'Женский' },
+  { value: 'male', label: 'Мужской' },
+  { value: 'neutral', label: 'Нейтральный' },
+];
 
 export interface AuthViewProps {
   initialMode: 'login' | 'register';
@@ -64,6 +73,9 @@ export function AuthView({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
+  const [grammaticalGender, setGrammaticalGender] = useState<GrammaticalGender>(() =>
+    getGuestGender(),
+  );
   const [inviteCode, setInviteCode] = useState(initialInviteCode);
   const [showPassword, setShowPassword] = useState(false);
 
@@ -151,7 +163,11 @@ export function AuthView({
               password,
               fullName: fullName.trim(),
               inviteCode: inviteCode.trim() || undefined,
+              grammaticalGender,
             });
+      if (mode === 'register') {
+        setGuestGender(grammaticalGender);
+      }
       onAuthChange?.(response.user);
       const next = safeNextTarget();
       navigate(next ?? defaultHomeForRole(response.user.role));
@@ -349,6 +365,39 @@ export function AuthView({
                     </button>
                   </div>
                 </div>
+
+                {mode === 'register' ? (
+                  <div className="field">
+                    <span className="field__label" id={`${uid}-gender`}>
+                      Формы слов
+                    </span>
+                    <div
+                      className="auth-gender-picker"
+                      role="radiogroup"
+                      aria-labelledby={`${uid}-gender`}
+                    >
+                      {GENDER_OPTIONS.map((opt) => {
+                        const active = grammaticalGender === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`auth-tab${active ? ' auth-tab--active' : ''}`}
+                            onClick={() => setGrammaticalGender(opt.value)}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="meta">
+                      В заданиях: «{selfCheckLabels(grammaticalGender).alone}» · «
+                      {selfCheckLabels(grammaticalGender).stuck}»
+                    </p>
+                  </div>
+                ) : null}
 
                 {mode === 'register' && hasUsers ? (
                   <div className="field">

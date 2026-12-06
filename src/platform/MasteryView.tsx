@@ -190,7 +190,7 @@ export function MasteryView({
                           onClick={() => handleOpenTopicNotes(item.topic)}
                         >
                           <BookOpen size={16} aria-hidden="true" />
-                          <span>{matchedNote ? 'Открыть конспект' : 'К конспектам'}</span>
+                          <span>{matchedNote ? 'Открыть урок' : 'К урокам'}</span>
                         </button>
                       </div>
                     );

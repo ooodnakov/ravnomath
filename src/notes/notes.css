@@ -500,6 +500,211 @@
   min-width: 0;
 }
 
+/* Lesson header actions & personal lesson notes panel */
+
+.note-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-jump-notes-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    border-color 150ms var(--ease-out),
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-jump-notes-btn:hover {
+    border-color: var(--line-strong);
+    background: var(--surface);
+    color: var(--ink);
+  }
+}
+
+.note-jump-notes-btn:active {
+  transform: scale(0.98);
+}
+
+.lesson-notes-panel {
+  padding: 26px 32px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lesson-notes-panel__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lesson-notes-panel__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lesson-notes-panel__icon {
+  color: var(--accent-strong);
+}
+
+.lesson-notes-panel__title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.lesson-notes-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lesson-notes-textarea {
+  min-height: 88px;
+  resize: vertical;
+  line-height: 1.55;
+  font-size: var(--text-sm);
+}
+
+.lesson-notes-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.lesson-notes-preview__body {
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lesson-notes-form__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.lesson-notes-empty {
+  padding: 12px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.lesson-notes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lesson-note-card {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lesson-note-card__body {
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lesson-note-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.lesson-note-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lesson-note-card__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .lesson-note-card__btn:hover:not(:disabled) {
+    background: rgba(21, 27, 32, 0.06);
+    color: var(--ink);
+  }
+
+  .lesson-note-card__btn--danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+}
+
+.lesson-note-card__btn--danger {
+  color: var(--danger);
+}
+
+.lesson-note-card__edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lesson-note-card__edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Next note suggestion */
 
 .note-next {
@@ -600,6 +805,10 @@
     padding: 24px 18px 28px;
   }
 
+  .lesson-notes-panel {
+    padding: 20px 18px 22px;
+  }
+
   .note-head__rule {
     margin: 20px 0;
   }
@@ -644,6 +853,10 @@
 
   .note-sheet {
     padding: 24px 20px 28px;
+  }
+
+  .lesson-notes-panel {
+    padding: 20px 18px 22px;
   }
 
   .note-head__title {
