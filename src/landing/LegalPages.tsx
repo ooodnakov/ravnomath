@@ -92,7 +92,7 @@ function LegalShell({
             </LocalLink>
 
             <div className="lp-header__actions">
-              <LocalLink to="/try" className="btn btn--quiet lp-btn-step">
+              <LocalLink to="/try" className="btn btn--quiet lp-header__secondary lp-btn-step">
                 Попробовать урок
               </LocalLink>
               <AppLink path="/login" className="btn btn--secondary lp-btn-step">

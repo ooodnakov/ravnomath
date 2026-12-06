@@ -80,6 +80,7 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-2);
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
@@ -108,6 +109,8 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
   margin: 4px 0;
   padding: 16px 18px;
   border: 1px solid var(--line);

@@ -379,6 +379,7 @@ export function registerTelegramBotRoutes(app, ctx) {
       SELECT id, title
       FROM homework
       WHERE allow_attachments IS DISTINCT FROM false
+        AND id NOT LIKE 'prac-%'
       ORDER BY created_at DESC, id DESC
       LIMIT 1
     `;

@@ -311,6 +311,26 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
     assert.equal(diagAssignRow.source_kind, 'fsrs_practice');
     assert.equal(diagAssignRow.max_attempts, 3);
 
+    // Private FSRS practice workouts must NOT leak into public or teacher homework listings
+    const pubHw = await req('GET', '/api/homework');
+    assert.equal(pubHw.status, 200);
+    assert.equal(
+      pubHw.json.homeworks.some((h) => h.id === diagRes.json.homeworkId || h.id.startsWith('prac-')),
+      false,
+      'prac-* workout must not appear in GET /api/homework',
+    );
+    const teacherHw = await req('GET', '/api/teacher/homework', { cookie: adminReg.cookie });
+    assert.equal(teacherHw.status, 200);
+    assert.equal(
+      teacherHw.json.homeworks.some((h) => h.id === diagRes.json.homeworkId || h.id.startsWith('prac-')),
+      false,
+      'prac-* workout must not appear in GET /api/teacher/homework',
+    );
+    const legacySubmitPrac = await req('POST', '/api/submit', {
+      body: { homeworkId: diagRes.json.homeworkId, answers: { q1: 1 } },
+    });
+    assert.equal(legacySubmitPrac.status, 404);
+
     // Student A can open assignment and answers are sanitized
     const openA = await req('GET', `/api/assignments/${diagRes.json.assignmentId}`, {
       cookie: studentA.cookie,

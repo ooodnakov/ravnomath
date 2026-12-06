@@ -127,6 +127,7 @@ export function registerLegacyRoutes(app, deps) {
       homeworks: await sql`
         SELECT id, title, data, module_id, grading_mode, allow_attachments, created_by, created_at
         FROM homework
+        WHERE id NOT LIKE 'prac-%'
         ORDER BY created_at DESC
         LIMIT ${limit}
       `,
@@ -168,7 +169,13 @@ export function registerLegacyRoutes(app, deps) {
 
   // Public legacy routes
   app.get('/api/homework', async (c) => {
-    const rows = await sql`SELECT id, title, data, grading_mode, allow_attachments, created_at FROM homework ORDER BY created_at DESC LIMIT 50`;
+    const rows = await sql`
+      SELECT id, title, data, grading_mode, allow_attachments, created_at
+      FROM homework
+      WHERE id NOT LIKE 'prac-%'
+      ORDER BY created_at DESC
+      LIMIT 50
+    `;
     return c.json({
       homeworks: rows.map((r) => ({
         ...sanitizeHomework(r.data),
@@ -221,7 +228,12 @@ export function registerLegacyRoutes(app, deps) {
       : [];
 
     const txResult = await runInTx(sql, async (txSql) => {
-      const rows = await txSql`SELECT data FROM homework WHERE id = ${homeworkId} LIMIT 1`;
+      const rows = await txSql`
+        SELECT data FROM homework
+        WHERE id = ${homeworkId}
+          AND id NOT LIKE 'prac-%'
+        LIMIT 1
+      `;
       if (!rows.length) return { error: 'Задание не найдено', status: 404 };
       const hw = rows[0].data;
       const questions = Array.isArray(hw?.questions) ? hw.questions : [];

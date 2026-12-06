@@ -98,7 +98,13 @@ export function registerCoreMcpTools(server, ctx) {
       annotations: annotations.read,
     },
     async () => {
-      const rows = await sql`SELECT id,title,data,created_at FROM homework ORDER BY created_at DESC LIMIT 50`;
+      const rows = await sql`
+        SELECT id,title,data,created_at
+        FROM homework
+        WHERE id NOT LIKE 'prac-%'
+        ORDER BY created_at DESC
+        LIMIT 50
+      `;
       const homeworks = rows.map((row) => ({
         id: row.id,
         title: row.title,

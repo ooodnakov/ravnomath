@@ -30,7 +30,7 @@ const SANDBOX_LESSON_MD = `> **Правило.** Чтобы сложить др�
 4. Если итоговую дробь можно сократить, разделите числитель и знаменатель на их наибольший общий делитель.
 
 > **Пример.** Сложим $\\frac{1}{6}$ и $\\frac{1}{4}$. Наименьший общий знаменатель для $6$ и $4$ равен $12$:
-> $$\\frac{1}{6} + \\frac{1}{4} = \\frac{1 \\cdot 2}{12} + \\frac{1 \\cdot 3}{12} = \\frac{2 + 3}{12} = \\frac{5}{12}$$
+> $$\\begin{aligned}\\frac{1}{6} + \\frac{1}{4} &= \\frac{1 \\cdot 2}{12} + \\frac{1 \\cdot 3}{12} \\\\ &= \\frac{2 + 3}{12} = \\frac{5}{12}\\end{aligned}$$
 
 > **Важно.** Знаменатели никогда не складываются напрямую: $\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6}$, а не $\\frac{2}{5}$.`;
 
@@ -230,7 +230,7 @@ export function TrySandboxPage() {
             </LocalLink>
 
             <div className="lp-header__actions">
-              <AppLink path="/login" className="btn btn--quiet lp-btn-step">
+              <AppLink path="/login" className="btn btn--quiet lp-header__secondary lp-btn-step">
                 Войти
               </AppLink>
               <AppLink path="/register" className="btn lp-btn-step">
