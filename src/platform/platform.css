@@ -1804,9 +1804,255 @@
   color: var(--success);
 }
 
+/* OAuth 2.1 Consent View & Connections Panel */
+
+.oauth-shell {
+  max-width: 520px;
+}
+
+.oauth-card {
+  gap: 20px;
+}
+
+.oauth-badge-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.oauth-badge-row .status-pill {
+  gap: 5px;
+}
+
+.oauth-meta-card {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oauth-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+
+.oauth-meta-term {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  flex: none;
+}
+
+.oauth-meta-val {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-align: right;
+  word-break: break-word;
+}
+
+.oauth-meta-account {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.oauth-switch-btn {
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.oauth-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+}
+
+.oauth-perms {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.oauth-perms__title {
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.oauth-perms__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oauth-perms__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.oauth-perms__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.oauth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.oauth-actions__btn {
+  flex: 1 1 180px;
+  min-height: 44px;
+}
+
+.oauth-error-state {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.oauth-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.oauth-panel__head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.oauth-panel__title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.oauth-panel__hint {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.oauth-conn-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.oauth-conn-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.oauth-conn-item:first-child {
+  border-top: 0;
+}
+
+.oauth-conn-item__info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.oauth-conn-item__name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.oauth-conn-item__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oauth-conn-btn {
+  min-height: 44px;
+}
+
+.oauth-danger-link {
+  color: var(--danger);
+}
+
+.oauth-danger-btn {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
 @media (max-width: 560px) {
   .auth-card {
     padding: 22px 18px;
+  }
+
+  .oauth-meta-val {
+    text-align: left;
+  }
+
+  .oauth-meta-account {
+    justify-content: flex-start;
+  }
+
+  .oauth-actions {
+    flex-direction: column;
+  }
+
+  .oauth-actions__btn {
+    width: 100%;
+    flex: none;
   }
 
   .mastery-cta {

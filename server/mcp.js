@@ -8,6 +8,42 @@ import { registerStudentMcpTools } from './mcp-tools-student.js';
 
 const MAX_BODY = 200000;
 
+const MCP_CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
+  'Access-Control-Expose-Headers': 'WWW-Authenticate, Mcp-Session-Id',
+};
+
+function resolveMcpOrigin(request, appUrl) {
+  const raw = appUrl !== undefined ? appUrl : process.env.APP_URL;
+  const clean = String(raw || '').trim().replace(/\/+$/, '');
+  if (clean) return clean;
+  const forwardedProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim();
+  const forwardedHost = (
+    request.headers.get('x-forwarded-host') ||
+    request.headers.get('host') ||
+    ''
+  ).split(',')[0].trim();
+  if (forwardedHost) {
+    const proto = forwardedProto || (request.url.startsWith('https://') ? 'https' : 'http');
+    return `${proto}://${forwardedHost}`.replace(/\/+$/, '');
+  }
+  return new URL(request.url, 'http://localhost').origin;
+}
+
+function withMcpCors(response) {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of Object.entries(MCP_CORS_HEADERS)) {
+    headers.set(name, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 const annotationsRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const annotationsWrite = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 const annotationsDelete = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
@@ -114,8 +150,8 @@ async function authorizeMcpToken({ token, sql, key }) {
     return { isTutorSecret: true, role: 'admin', userId: null };
   }
   if (token.length >= 16) {
+    const tokenHash = createHash('sha256').update(token).digest('hex');
     try {
-      const tokenHash = createHash('sha256').update(token).digest('hex');
       const rows = await sql`
         UPDATE mcp_tokens mt
         SET last_used_at = now()
@@ -135,6 +171,30 @@ async function authorizeMcpToken({ token, sql, key }) {
       }
     } catch {
       // mcp_tokens table may not exist on unmigrated DB
+    }
+
+    try {
+      const oauthRows = await sql`
+        UPDATE oauth_tokens ot
+        SET last_used_at = now()
+        FROM users u
+        WHERE ot.access_token_hash = ${tokenHash}
+          AND ot.revoked_at IS NULL
+          AND ot.expires_at > now()
+          AND u.id = ot.user_id
+          AND u.active = true
+          AND u.role IN ('student', 'teacher', 'admin')
+        RETURNING ot.id, u.id AS user_id, u.role
+      `;
+      if (oauthRows.length) {
+        return {
+          isTutorSecret: false,
+          userId: oauthRows[0].user_id,
+          role: oauthRows[0].role,
+        };
+      }
+    } catch {
+      // oauth_tokens table may not exist on unmigrated DB
     }
   }
   return null;
@@ -192,7 +252,17 @@ async function readBoundedWebRequest(request) {
   return { request: rebuilt };
 }
 
-export async function handleMcpWebRequest({ request, sql, key, storage = null }) {
+export async function handleMcpWebRequest({ request, sql, key, storage = null, appUrl = undefined }) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...MCP_CORS_HEADERS,
+        'Access-Control-Max-Age': '600',
+      },
+    });
+  }
+
   const url = new URL(request.url, 'http://local');
   const fromQuery = url.searchParams.get('key');
   const authHeader = request.headers.get('authorization') || '';
@@ -201,11 +271,14 @@ export async function handleMcpWebRequest({ request, sql, key, storage = null })
 
   const mcpActor = await authorizeMcpToken({ token, sql, key });
   if (!mcpActor) {
+    const origin = resolveMcpOrigin(request, appUrl);
     return new Response(JSON.stringify({ error: 'Нет доступа' }), {
       status: 401,
       headers: {
+        ...MCP_CORS_HEADERS,
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
+        'WWW-Authenticate': `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp", scope="mcp"`,
       },
     });
   }
@@ -215,6 +288,7 @@ export async function handleMcpWebRequest({ request, sql, key, storage = null })
     return new Response(JSON.stringify({ error: 'Слишком большое тело запроса' }), {
       status: 413,
       headers: {
+        ...MCP_CORS_HEADERS,
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
       },
@@ -230,12 +304,14 @@ export async function handleMcpWebRequest({ request, sql, key, storage = null })
       enableJsonResponse: true,
     });
     await server.connect(transport);
-    return await transport.handleRequest(bounded.request);
+    const response = await transport.handleRequest(bounded.request);
+    return withMcpCors(response);
   } catch (error) {
     console.error('[mcp]', error);
     return new Response(JSON.stringify({ error: 'Ошибка сервера' }), {
       status: 500,
       headers: {
+        ...MCP_CORS_HEADERS,
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
       },

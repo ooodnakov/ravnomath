@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { decodeRouteSegment, navigate, parseStudentRoute } from './navigation';
 import { isLandingRoute } from './platform/hosts';
+import { consumeOAuthReturnUrl, peekOAuthReturnUrl } from './platform/oauthApi';
 
 const LazyLandingPage = lazy(() =>
   import('./landing/LandingPage').then((module) => ({ default: module.LandingPage })),
@@ -24,6 +25,10 @@ const LazyStudyWorkbench = lazy(() =>
 
 const LazyAuthView = lazy(() =>
   import('./platform/AuthView').then((module) => ({ default: module.AuthView })),
+);
+
+const LazyOAuthConsentView = lazy(() =>
+  import('./platform/OAuthConsentView').then((module) => ({ default: module.OAuthConsentView })),
 );
 
 const LazyQrUploadPage = lazy(() =>
@@ -65,6 +70,34 @@ export function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (loc.pathname === '/oauth/authorize' || loc.pathname === '/oauth/authorize/') return;
+    const pendingReturn = peekOAuthReturnUrl();
+    if (!pendingReturn) return;
+
+    const controller = new AbortController();
+    fetch('/api/auth/me', {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return (await response.json()) as { user?: unknown };
+      })
+      .then((data) => {
+        if (controller.signal.aborted || !data?.user) return;
+        const target = consumeOAuthReturnUrl();
+        if (target) {
+          navigate(target, { replace: true });
+        }
+      })
+      .catch(() => {
+        // Keep stored return URL if auth check failed transiently.
+      });
+    return () => controller.abort();
+  }, [loc.pathname]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -125,6 +158,14 @@ export function App() {
     return (
       <Suspense fallback={<RouteLoading label="Загружаем страницу загрузки…" />}>
         <LazyQrUploadPage token={decodeRouteSegment(uploadMatch[1])} />
+      </Suspense>
+    );
+  }
+
+  if (pathname === '/oauth/authorize' || pathname === '/oauth/authorize/') {
+    return (
+      <Suspense fallback={<RouteLoading label="Загружаем подтверждение доступа…" />}>
+        <LazyOAuthConsentView search={search} />
       </Suspense>
     );
   }

@@ -70,7 +70,9 @@ export function devApiPlugin(env) {
 
       server.middlewares.use(async (req, res, next) => {
         const pathname = new URL(req.url, 'http://local').pathname;
-        if (pathname !== '/api' && !pathname.startsWith('/api/')) return next();
+        if (pathname !== '/api' && !pathname.startsWith('/api/') && !pathname.startsWith('/.well-known/')) {
+          return next();
+        }
         try {
           const { listener } = await ensure();
           await listener(req, res);

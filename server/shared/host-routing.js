@@ -104,7 +104,12 @@ export function resolveHostAction({
   const legacyLandingSet = parseHostList(effectiveLegacyLanding);
   const legacyAppSet = parseHostList(effectiveLegacyApp);
 
-  if (cleanPath === '/api' || cleanPath.startsWith('/api/')) {
+  if (
+    cleanPath === '/api' ||
+    cleanPath.startsWith('/api/') ||
+    cleanPath.startsWith('/.well-known/oauth-') ||
+    cleanPath === '/.well-known/openid-configuration'
+  ) {
     return { kind: 'api' };
   }
 
