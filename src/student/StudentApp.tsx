@@ -1,11 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Camera, LogIn } from 'lucide-react';
 import { Progress } from '@base-ui/react/progress';
 import { ApiError, fetchHomeworks, submitHomework } from '../api';
 import { AppHeader } from '../components/AppHeader';
 import { formatDate, plural } from '../format';
 import { MathText } from '../math/MathText';
+import { isPlainLeftClick, navigate } from '../navigation';
+import { SolutionUploader } from '../platform/SolutionUploader';
+import { fetchDraftAttachments } from '../platform/mediaApi';
 import { saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
 import type {
   AssignmentSubmissionSummary,
@@ -73,7 +76,9 @@ export interface ExerciseSheetProps {
   onBack: () => void;
   embedded?: boolean;
   isSecondaryPane?: boolean;
+  isAuthenticated?: boolean;
   grammaticalGender?: GrammaticalGender;
+  onNavigate?: (path: string) => void;
   onSubmitted?: (homeworkId: string) => void;
   assignmentId?: string;
   assignment?: StudentAssignment;
@@ -91,7 +96,9 @@ export function ExerciseSheet({
   onBack,
   embedded = false,
   isSecondaryPane = false,
+  isAuthenticated = false,
   grammaticalGender = 'neutral',
+  onNavigate,
   onSubmitted,
   assignmentId,
   assignment,
@@ -105,7 +112,12 @@ export function ExerciseSheet({
 }: ExerciseSheetProps) {
   const paneUid = useId();
   const storageId = assignmentId ? `asgn-${assignmentId}` : homework.id;
-  const allowAttachments = Boolean(assignmentId) && assignment?.allowAttachments !== false;
+  const signedIn = Boolean(isAuthenticated || assignmentId);
+  const hwAllowsAttachments = assignment
+    ? assignment.allowAttachments !== false
+    : (homework as Homework).allowAttachments !== false;
+  const allowAttachments = signedIn && hwAllowsAttachments;
+  const showGuestUploadNotice = !signedIn && !assignmentId && hwAllowsAttachments;
 
   const [draft, setDraft] = useState<Draft>(() =>
     buildInitialDraft(storageId, initialDraft, revisionContext, initialDraftUpdatedAt),
@@ -120,6 +132,7 @@ export function ExerciseSheet({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
+  const [submittedAttachedCount, setSubmittedAttachedCount] = useState(0);
 
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
   const lastSerializedRef = useRef<string | null>(
@@ -135,13 +148,47 @@ export function ExerciseSheet({
     [revisionContext],
   );
 
+  const wholeWorkAttachmentCount = useMemo(
+    () => attachments.filter((att) => !att.questionId).length,
+    [attachments],
+  );
+
   const attachmentsCountByQuestion = useMemo(() => {
     const map = new Map<string, number>();
     for (const att of attachments) {
-      map.set(att.questionId, (map.get(att.questionId) ?? 0) + 1);
+      if (att.questionId) {
+        map.set(att.questionId, (map.get(att.questionId) ?? 0) + 1);
+      }
+    }
+    if (wholeWorkAttachmentCount > 0) {
+      for (const q of homework.questions) {
+        if (q.type === 'open') {
+          map.set(q.id, (map.get(q.id) ?? 0) + wholeWorkAttachmentCount);
+        }
+      }
     }
     return map;
-  }, [attachments]);
+  }, [attachments, wholeWorkAttachmentCount, homework.questions]);
+
+  // Hydrate homework-scoped draft attachments when signed in on /homework/:id
+  useEffect(() => {
+    if (assignmentId || submitted) return;
+    if (!allowAttachments) {
+      setAttachments([]);
+      return;
+    }
+    const controller = new AbortController();
+    fetchDraftAttachments({ homeworkId: homework.id }, controller.signal)
+      .then((fetched) => {
+        if (!controller.signal.aborted) {
+          setAttachments(fetched);
+        }
+      })
+      .catch(() => {
+        // Ignore transient draft fetch failures; uploading still works.
+      });
+    return () => controller.abort();
+  }, [assignmentId, allowAttachments, homework.id, submitted]);
 
   const total = homework.questions.length;
   const skippedSet = new Set(draft.skipped);
@@ -349,7 +396,11 @@ export function ExerciseSheet({
     const skipped = draft.skipped.filter((id) => knownIds.has(id));
     const skippedIds = new Set(skipped);
 
-    if (homework.questions.length === 0 || skipped.length === homework.questions.length) {
+    const allSkipped =
+      homework.questions.length === 0 || skipped.length === homework.questions.length;
+    const canSubmitAttachmentsOnly =
+      !assignmentId && attachments.length > 0 && homework.questions.length > 0;
+    if (allSkipped && !canSubmitAttachmentsOnly) {
       setErrors({});
       setFormMessage(NO_ANSWER_ERROR);
       return;
@@ -389,26 +440,33 @@ export function ExerciseSheet({
           hintsOpened,
           attachmentIds: attachments.map((att) => att.id),
         });
+        const attachedNow = attachments.length;
         userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId);
         setDraft(emptyDraft());
         setAttachments([]);
+        setSubmittedAttachedCount(attachedNow);
         setSubmitted(true);
         setSubmittedId(res.submission.id);
         onSubmittedSubmission?.(res.submission.id);
       } else {
-        await submitHomework({
+        const res = await submitHomework({
           homeworkId: homework.id,
           answers: result.answers,
           skipped,
           selfChecks,
           hintsOpened,
+          ...(attachments.length > 0
+            ? { attachmentIds: attachments.map((att) => att.id) }
+            : {}),
         });
         userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId);
         setDraft(emptyDraft());
+        setAttachments([]);
+        setSubmittedAttachedCount(res.attachedCount ?? 0);
         setSubmitted(true);
         onSubmitted?.(homework.id);
       }
@@ -431,6 +489,9 @@ export function ExerciseSheet({
             {assignmentId
               ? 'Спасибо. Решение передано преподавателю на проверку.'
               : 'Спасибо. Работа у преподавателя.'}
+            {submittedAttachedCount > 0
+              ? ` Прикреплено файлов: ${submittedAttachedCount}.`
+              : ''}
           </p>
           <div className="student-success__actions">
             {submittedId && onOpenSubmission ? (
@@ -587,6 +648,7 @@ export function ExerciseSheet({
               needsRevision={revisionQuestionSet.has(question.id)}
               error={errors[question.id]}
               assignmentId={assignmentId}
+              homeworkId={assignmentId ? undefined : homework.id}
               allowAttachments={allowAttachments}
               attachments={attachments}
               onAttachmentsChange={(updater) => {
@@ -604,6 +666,94 @@ export function ExerciseSheet({
             />
           ))}
         </div>
+
+        {allowAttachments ? (
+          <section
+            className="sheet solution-upload-card"
+            aria-labelledby={`${paneUid}-upload-heading`}
+          >
+            <div className="solution-upload-card__head">
+              <div className="solution-upload-card__title-group">
+                <span className="solution-upload-card__icon" aria-hidden="true">
+                  <Camera size={18} />
+                </span>
+                <div className="solution-upload-card__titles">
+                  <h2 className="solution-upload-card__title" id={`${paneUid}-upload-heading`}>
+                    Фото или PDF решения
+                  </h2>
+                  <p className="meta solution-upload-card__desc">
+                    Прикрепите фото тетради, скриншот или PDF ко всей работе — или добавляйте
+                    файлы к отдельным заданиям выше.
+                  </p>
+                </div>
+              </div>
+              {attachments.length > 0 ? (
+                <span className="solution-upload-card__badge num">
+                  Файлов: {attachments.length}
+                </span>
+              ) : null}
+            </div>
+
+            <SolutionUploader
+              assignmentId={assignmentId}
+              homeworkId={assignmentId ? undefined : homework.id}
+              questionId=""
+              attachments={attachments}
+              onAttachmentsChange={(updater) => {
+                setAttachments(updater);
+                setFormMessage(null);
+                setErrors((current) => {
+                  const next = { ...current };
+                  let changed = false;
+                  for (const q of homework.questions) {
+                    if (q.type === 'open' && next[q.id]) {
+                      delete next[q.id];
+                      changed = true;
+                    }
+                  }
+                  return changed ? next : current;
+                });
+              }}
+              disabled={sending || attemptsExhausted}
+              listenWindowPaste={!isSecondaryPane}
+            />
+          </section>
+        ) : showGuestUploadNotice ? (
+          <section
+            className="sheet solution-upload-card solution-upload-card--guest"
+            aria-labelledby={`${paneUid}-upload-heading`}
+          >
+            <div className="solution-upload-card__head">
+              <div className="solution-upload-card__title-group">
+                <span className="solution-upload-card__icon" aria-hidden="true">
+                  <Camera size={18} />
+                </span>
+                <div className="solution-upload-card__titles">
+                  <h2 className="solution-upload-card__title" id={`${paneUid}-upload-heading`}>
+                    Фото или PDF решения
+                  </h2>
+                  <p className="meta solution-upload-card__desc">
+                    Прикреплять фото тетради, PDF и снимать с телефона по QR можно после входа в
+                    аккаунт.
+                  </p>
+                </div>
+              </div>
+              <a
+                href="/login"
+                className="btn btn--secondary solution-upload-card__login"
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                  if (onNavigate) onNavigate('/login');
+                  else navigate('/login');
+                }}
+              >
+                <LogIn size={16} aria-hidden="true" />
+                <span>Войти</span>
+              </a>
+            </div>
+          </section>
+        ) : null}
       </div>
 
       {submitError ? (
@@ -630,6 +780,9 @@ export function ExerciseSheet({
             <span className="meta num">
               Отвечено {answered} из {total}
               {skippedCount > 0 ? `, пропущено ${skippedCount}` : ''}
+              {attachments.length > 0
+                ? ` · ${attachments.length} ${plural(attachments.length, ['файл', 'файла', 'файлов'])}`
+                : ''}
             </span>
             {assignmentId && syncState !== 'idle' ? (
               <span className="student-draft-sync meta" aria-live="polite">

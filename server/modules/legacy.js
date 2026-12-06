@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { grade, normalizeNote, sanitizeHomework, validateHomework, validateNote } from '../../lib.js';
 import initialHomework from '../../homework-01.json' with { type: 'json' };
 import { noteContentHash, syncRepoNotes } from '../notes-sync.js';
-import { deleteStorageKeys, readJsonBody, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
+import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
 import { rateLimit } from '../shared/rate-limit.js';
+import { formatAttachment } from './media.js';
 
 function knownIds(hw) {
   return new Set(Array.isArray(hw?.questions) ? hw.questions.map((q) => q.id) : []);
@@ -97,7 +98,28 @@ export function registerLegacyRoutes(app, deps) {
       ORDER BY s.created_at DESC
       LIMIT 200
     `;
-    return { submissions: rows };
+    if (!rows.length) return { submissions: [] };
+
+    const subIds = rows.map((r) => r.id);
+    const attRows = await sql`
+      SELECT *
+      FROM submission_attachments
+      WHERE submission_id = ANY(${subIds}::text[])
+      ORDER BY question_id ASC, page_order ASC, created_at ASC
+    `;
+    const attBySub = new Map();
+    for (const att of attRows) {
+      const list = attBySub.get(att.submission_id) || [];
+      list.push(formatAttachment(att, storage, []));
+      attBySub.set(att.submission_id, list);
+    }
+
+    return {
+      submissions: rows.map((row) => ({
+        ...row,
+        attachments: attBySub.get(row.id) || [],
+      })),
+    };
   }
 
   async function homeworkPayload(limit) {
@@ -188,36 +210,112 @@ export function registerLegacyRoutes(app, deps) {
     if (!body || typeof body.homeworkId !== 'string' || !body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
-    const rows = await sql`SELECT data FROM homework WHERE id = ${body.homeworkId}`;
-    if (!rows.length) return c.json({ error: 'Задание не найдено' }, 404);
-    const hw = rows[0].data;
-    const questions = Array.isArray(hw?.questions) ? hw.questions : [];
-    const ids = knownIds(hw);
-    const skipped = sanitizeIds(body.skipped, ids);
-    const hintsOpened = sanitizeIds(body.hintsOpened, ids);
-    const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
-    const result = grade(hw, body.answers, skipped);
-    if (result.error) return c.json({ error: result.error }, 400);
-    if (questions.length > 0 && result.skipped.length >= questions.length) {
-      return c.json({ error: 'Ответьте хотя бы на одно задание перед отправкой' }, 400);
+    const homeworkId = body.homeworkId.trim();
+    if (!homeworkId) {
+      return c.json({ error: 'Некорректные данные' }, 400);
     }
 
-    const id = randomUUID();
-    const studentId = c.get('user')?.role === 'student' ? c.get('user').id : null;
-    await sql`
-      INSERT INTO submissions (id, homework_id, student_id, answers, results, skipped, self_checks, hints_opened)
-      VALUES (
-        ${id},
-        ${body.homeworkId},
-        ${studentId},
-        ${JSON.stringify(result.answers)}::jsonb,
-        ${JSON.stringify(result.results)}::jsonb,
-        ${JSON.stringify(result.skipped)}::jsonb,
-        ${JSON.stringify(selfChecks)}::jsonb,
-        ${JSON.stringify(hintsOpened)}::jsonb
-      )
-    `;
-    return c.json({ ok: true }, 201);
+    const user = c.get('user') || null;
+    const rawAttachmentIds = user && Array.isArray(body.attachmentIds)
+      ? [...new Set(body.attachmentIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()))]
+      : [];
+
+    const txResult = await runInTx(sql, async (txSql) => {
+      const rows = await txSql`SELECT data FROM homework WHERE id = ${homeworkId} LIMIT 1`;
+      if (!rows.length) return { error: 'Задание не найдено', status: 404 };
+      const hw = rows[0].data;
+      const questions = Array.isArray(hw?.questions) ? hw.questions : [];
+      const ids = knownIds(hw);
+      const skipped = sanitizeIds(body.skipped, ids);
+      const hintsOpened = sanitizeIds(body.hintsOpened, ids);
+      const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
+
+      let verifiedAttachments = [];
+      if (user && rawAttachmentIds.length) {
+        const existingAtts = await txSql`
+          SELECT id, question_id
+          FROM submission_attachments
+          WHERE homework_id = ${homeworkId}
+            AND assignment_id IS NULL
+            AND uploader_id = ${user.id}
+            AND submission_id IS NULL
+        `;
+        const allowedAttMap = new Map(existingAtts.map((a) => [a.id, a]));
+        verifiedAttachments = rawAttachmentIds
+          .map((attId) => allowedAttMap.get(attId))
+          .filter(Boolean);
+      }
+
+      const answersForGrading = { ...body.answers };
+      const skipSet = new Set(skipped);
+      const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
+      const hasWholeWorkAttachment = attQuestionIds.has('');
+      for (const q of questions) {
+        if (
+          q.type === 'open' &&
+          !skipSet.has(q.id) &&
+          answersForGrading[q.id] === undefined &&
+          (attQuestionIds.has(q.id) || hasWholeWorkAttachment)
+        ) {
+          answersForGrading[q.id] = '';
+        }
+      }
+
+      const result = grade(hw, answersForGrading, skipped);
+      if (result.error) return { error: result.error, status: 400 };
+      if (questions.length > 0 && result.skipped.length >= questions.length && verifiedAttachments.length === 0) {
+        return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
+      }
+
+      let autoScore = 0;
+      let maxScore = 0;
+      for (const q of questions) {
+        const qMax = Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
+        maxScore += qMax;
+        if (result.results[q.id] === true) autoScore += qMax;
+      }
+
+      const id = randomUUID();
+      const studentId = user ? user.id : null;
+      await txSql`
+        INSERT INTO submissions (
+          id, homework_id, student_id, answers, results, skipped, self_checks, hints_opened,
+          auto_score, max_score
+        )
+        VALUES (
+          ${id},
+          ${homeworkId},
+          ${studentId},
+          ${JSON.stringify(result.answers)}::jsonb,
+          ${JSON.stringify(result.results)}::jsonb,
+          ${JSON.stringify(result.skipped)}::jsonb,
+          ${JSON.stringify(selfChecks)}::jsonb,
+          ${JSON.stringify(hintsOpened)}::jsonb,
+          ${autoScore},
+          ${maxScore}
+        )
+      `;
+
+      let attachedCount = 0;
+      for (const att of verifiedAttachments) {
+        const updated = await txSql`
+          UPDATE submission_attachments
+          SET submission_id = ${id}
+          WHERE id = ${att.id}
+            AND homework_id = ${homeworkId}
+            AND assignment_id IS NULL
+            AND uploader_id = ${user.id}
+            AND submission_id IS NULL
+          RETURNING id
+        `;
+        if (updated.length) attachedCount += 1;
+      }
+
+      return { ok: true, submissionId: id, attachedCount };
+    });
+
+    if (txResult.error) return c.json({ error: txResult.error }, txResult.status);
+    return c.json(txResult, 201);
   });
 
   // Teacher homework convenience routes

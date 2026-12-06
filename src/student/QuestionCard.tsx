@@ -25,6 +25,7 @@ export interface QuestionCardProps {
   needsRevision: boolean;
   error: string | undefined;
   assignmentId?: string;
+  homeworkId?: string;
   allowAttachments: boolean;
   attachments: SubmissionAttachment[];
   onAttachmentsChange: (
@@ -54,6 +55,7 @@ export function QuestionCard({
   needsRevision,
   error,
   assignmentId,
+  homeworkId,
   allowAttachments,
   attachments,
   onAttachmentsChange,
@@ -80,9 +82,9 @@ export function QuestionCard({
   useEffect(() => {
     if (hintOpened) setHintOpen(true);
   }, [hintOpened]);
+  const canAttach = allowAttachments && Boolean(assignmentId || homeworkId);
   const showUploader =
-    allowAttachments &&
-    Boolean(assignmentId) &&
+    canAttach &&
     (question.type === 'open' || uploaderOpen || ownAttachmentCount > 0);
   const hasMathPreview = question.type === 'open' && value.includes('$');
   const checkLabels = selfCheckLabels(grammaticalGender);
@@ -298,11 +300,32 @@ export function QuestionCard({
             </Field.Root>
           )}
 
-          {allowAttachments && assignmentId ? (
+          {canAttach ? (
             showUploader ? (
               <div className="question__attach-wrap">
+                {question.type !== 'open' ? (
+                  <div className="question__attach-head">
+                    <span className="question__attach-title">
+                      <Paperclip size={14} aria-hidden="true" />
+                      <span>Фото или PDF к заданию {number}</span>
+                      {ownAttachmentCount > 0 ? (
+                        <span className="question__attach-badge num">{ownAttachmentCount}</span>
+                      ) : null}
+                    </span>
+                    {ownAttachmentCount === 0 ? (
+                      <button
+                        type="button"
+                        className="question__attach-collapse"
+                        onClick={() => setUploaderOpen(false)}
+                      >
+                        Свернуть
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <SolutionUploader
                   assignmentId={assignmentId}
+                  homeworkId={assignmentId ? undefined : homeworkId}
                   questionId={question.id}
                   attachments={attachments}
                   onAttachmentsChange={onAttachmentsChange}
@@ -318,6 +341,9 @@ export function QuestionCard({
               >
                 <Paperclip size={15} aria-hidden="true" />
                 <span>Прикрепить фото решения</span>
+                {ownAttachmentCount > 0 ? (
+                  <span className="question__attach-badge num">{ownAttachmentCount}</span>
+                ) : null}
               </button>
             )
           ) : null}

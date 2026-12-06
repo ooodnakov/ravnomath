@@ -13,13 +13,15 @@ import {
 } from 'lucide-react';
 import { Dialog } from '@base-ui/react/dialog';
 import { ApiError } from '../api';
-import { encodeQrSvg } from './qr';
+import { optimizeUploadFile } from './imageOptimize';
 import {
   createQrUploadToken,
   deleteAttachment,
   fetchDraftAttachments,
   uploadSolutionFile,
-} from './studentApi';
+} from './mediaApi';
+import type { MediaTarget } from './mediaApi';
+import { encodeQrSvg } from './qr';
 import type { QrTokenResponse, SubmissionAttachment } from './studentTypes';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -44,7 +46,14 @@ export function isImageMime(mime: string): boolean {
   return mime.startsWith('image/');
 }
 
-function validateFile(file: File): string | null {
+function isSupportedPreOptimize(file: File): boolean {
+  const mime = file.type.toLowerCase();
+  if (mime === 'application/pdf' || /\.pdf$/i.test(file.name)) return true;
+  if (mime.startsWith('image/')) return true;
+  return /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name);
+}
+
+function validateFinalFile(file: File): string | null {
   const mime = file.type.toLowerCase();
   const extOk = /\.(jpe?g|png|webp|pdf)$/i.test(file.name);
   if (mime && !ALLOWED_MIME.has(mime) && !extOk) {
@@ -62,6 +71,41 @@ function validateFile(file: File): string | null {
   return null;
 }
 
+function normalizeClipboardFile(file: File): File {
+  const rawName = file.name.trim();
+  if (rawName && rawName.toLowerCase() !== 'image.png' && rawName.toLowerCase() !== 'image.jpg') {
+    return file;
+  }
+  const now = new Date();
+  const stamp = `${String(now.getHours()).padStart(2, '0')}-${String(now.getMinutes()).padStart(2, '0')}-${String(now.getSeconds()).padStart(2, '0')}`;
+  const ext = file.type === 'image/jpeg' ? 'jpg' : file.type === 'image/webp' ? 'webp' : 'png';
+  return new File([file], `screenshot-${stamp}.${ext}`, {
+    type: file.type || 'image/png',
+    lastModified: file.lastModified || Date.now(),
+  });
+}
+
+function extractClipboardFiles(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  const files: File[] = [];
+  const items = Array.from(data.items ?? []);
+  for (const item of items) {
+    if (item.kind !== 'file') continue;
+    const f = item.getAsFile();
+    if (f && (ALLOWED_MIME.has(f.type) || f.type.startsWith('image/'))) {
+      files.push(normalizeClipboardFile(f));
+    }
+  }
+  if (files.length === 0 && data.files?.length) {
+    for (const f of Array.from(data.files)) {
+      if (ALLOWED_MIME.has(f.type) || f.type.startsWith('image/')) {
+        files.push(normalizeClipboardFile(f));
+      }
+    }
+  }
+  return files;
+}
+
 function remainingMinutesLabel(expiresAt: string, nowMs: number): string {
   const diffMs = new Date(expiresAt).getTime() - nowMs;
   if (Number.isNaN(diffMs) || diffMs <= 0) return 'Срок действия истёк';
@@ -75,28 +119,34 @@ function remainingMinutesLabel(expiresAt: string, nowMs: number): string {
 }
 
 export interface SolutionUploaderProps {
-  assignmentId: string;
+  assignmentId?: string;
+  homeworkId?: string;
   questionId: string;
   attachments: SubmissionAttachment[];
   onAttachmentsChange: (
     updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[],
   ) => void;
   disabled?: boolean;
+  listenWindowPaste?: boolean;
 }
 
 export function SolutionUploader({
   assignmentId,
+  homeworkId,
   questionId,
   attachments,
   onAttachmentsChange,
   disabled = false,
+  listenWindowPaste = false,
 }: SolutionUploaderProps) {
   const uid = useId();
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
   const [zoomAttachment, setZoomAttachment] = useState<SubmissionAttachment | null>(null);
 
   // QR modal state
@@ -110,6 +160,14 @@ export function SolutionUploader({
   const pollAbortRef = useRef<AbortController | null>(null);
   const deletedIdsRef = useRef<Set<string>>(new Set());
 
+  const target = useMemo<MediaTarget | null>(() => {
+    if (assignmentId) return { assignmentId };
+    if (homeworkId) return { homeworkId };
+    return null;
+  }, [assignmentId, homeworkId]);
+
+  const isWholeWork = questionId === '';
+
   const questionAttachments = useMemo(
     () => attachments.filter((att) => att.questionId === questionId),
     [attachments, questionId],
@@ -117,37 +175,66 @@ export function SolutionUploader({
 
   const uploadFiles = useCallback(
     async (files: File[]) => {
-      if (disabled || files.length === 0) return;
+      if (disabled || !target || files.length === 0) return;
       setError(null);
+      setStatusNote(null);
 
       const remaining = MAX_ATTACHMENTS_PER_QUESTION - questionAttachments.length;
       if (remaining <= 0) {
-        setError(`Можно прикрепить не больше ${MAX_ATTACHMENTS_PER_QUESTION} файлов к одному заданию.`);
+        setError(
+          isWholeWork
+            ? `Можно прикрепить не больше ${MAX_ATTACHMENTS_PER_QUESTION} общих файлов к работе.`
+            : `Можно прикрепить не больше ${MAX_ATTACHMENTS_PER_QUESTION} файлов к одному заданию.`,
+        );
         return;
       }
 
       const toUpload = files.slice(0, remaining);
       if (files.length > remaining) {
         setError(
-          `Загрузим первые ${remaining} из ${files.length}: максимум ${MAX_ATTACHMENTS_PER_QUESTION} файлов на задание.`,
+          `Загрузим первые ${remaining} из ${files.length}: максимум ${MAX_ATTACHMENTS_PER_QUESTION} файлов.`,
         );
       }
 
-      const validFiles: File[] = [];
+      const candidateFiles: File[] = [];
       for (const file of toUpload) {
-        const errMsg = validateFile(file);
-        if (errMsg) {
-          setError(errMsg);
-        } else {
-          validFiles.push(file);
+        if (file.size === 0) {
+          setError(`Файл «${file.name}» пустой.`);
+          continue;
         }
+        if (!isSupportedPreOptimize(file)) {
+          setError(`Файл «${file.name}» не поддерживается. Нужен JPG, PNG, WebP или PDF.`);
+          continue;
+        }
+        // Reject oversized PDFs immediately; images get a chance to compress first.
+        const isPdf = file.type.toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name);
+        if (isPdf && file.size > MAX_FILE_BYTES) {
+          setError(`Файл «${file.name}» больше 15 МБ. Разделите PDF на части.`);
+          continue;
+        }
+        candidateFiles.push(file);
       }
-      if (validFiles.length === 0) return;
+      if (candidateFiles.length === 0) return;
 
-      setUploadingCount((c) => c + validFiles.length);
-      for (const file of validFiles) {
+      setUploadingCount((c) => c + candidateFiles.length);
+      let optimizedCount = 0;
+      let savedBytes = 0;
+
+      for (const rawFile of candidateFiles) {
         try {
-          const uploaded = await uploadSolutionFile(file, assignmentId, questionId);
+          const optimized = await optimizeUploadFile(rawFile);
+          const readyFile = optimized.file;
+          const finalErr = validateFinalFile(readyFile);
+          if (finalErr) {
+            setError(finalErr);
+            continue;
+          }
+
+          const uploaded = await uploadSolutionFile(readyFile, target, questionId);
+          if (optimized.optimized) {
+            optimizedCount += 1;
+            savedBytes += Math.max(0, optimized.originalBytes - optimized.finalBytes);
+          }
           onAttachmentsChange((prev) =>
             prev.some((a) => a.id === uploaded.id) ? prev : [...prev, uploaded],
           );
@@ -155,15 +242,44 @@ export function SolutionUploader({
           setError(
             err instanceof ApiError
               ? err.message
-              : `Не получилось загрузить «${file.name}». Попробуйте ещё раз.`,
+              : `Не получилось загрузить «${rawFile.name}». Попробуйте ещё раз.`,
           );
         } finally {
           setUploadingCount((c) => Math.max(0, c - 1));
         }
       }
+
+      if (optimizedCount > 0) {
+        setStatusNote(
+          savedBytes >= 8 * 1024
+            ? `Фото оптимизировано перед отправкой (сэкономлено ${formatFileSize(savedBytes)}, метаданные удалены).`
+            : 'Фото подготовлено перед отправкой, метаданные EXIF удалены.',
+        );
+      }
     },
-    [disabled, questionAttachments.length, assignmentId, questionId, onAttachmentsChange],
+    [disabled, target, questionAttachments.length, isWholeWork, questionId, onAttachmentsChange],
   );
+
+  // Sheet-level Ctrl+V clipboard screenshot paste (e.g. for the whole-work solution card)
+  useEffect(() => {
+    if (!listenWindowPaste || disabled || !target) return;
+
+    const onWindowPaste = (event: globalThis.ClipboardEvent) => {
+      if (event.defaultPrevented || qrOpen || zoomAttachment !== null) return;
+      const evtTarget = event.target as HTMLElement | null;
+      // If paste happened inside another uploader (e.g. per-question uploader), let that uploader handle it.
+      if (evtTarget?.closest('.uploader') && !rootRef.current?.contains(evtTarget)) {
+        return;
+      }
+      const pastedFiles = extractClipboardFiles(event.clipboardData);
+      if (pastedFiles.length === 0) return;
+      event.preventDefault();
+      void uploadFiles(pastedFiles);
+    };
+
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [listenWindowPaste, disabled, target, qrOpen, zoomAttachment, uploadFiles]);
 
   const handleDelete = async (attachmentId: string) => {
     if (disabled || deletingId) return;
@@ -196,22 +312,16 @@ export function SolutionUploader({
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
     if (disabled) return;
-    const items = Array.from(event.clipboardData?.items ?? []);
-    const pastedFiles: File[] = [];
-    for (const item of items) {
-      if (item.kind === 'file') {
-        const f = item.getAsFile();
-        if (f && (ALLOWED_MIME.has(f.type) || f.type.startsWith('image/'))) {
-          pastedFiles.push(f);
-        }
-      }
-    }
+    const pastedFiles = extractClipboardFiles(event.clipboardData);
     if (pastedFiles.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
       void uploadFiles(pastedFiles);
     }
   };
 
   const requestQrToken = useCallback(async () => {
+    if (!target) return;
     qrAbortRef.current?.abort();
     const controller = new AbortController();
     qrAbortRef.current = controller;
@@ -220,7 +330,7 @@ export function SolutionUploader({
     setQrError(null);
     setCopied(false);
     try {
-      const res = await createQrUploadToken(assignmentId, questionId, controller.signal);
+      const res = await createQrUploadToken(target, questionId, controller.signal);
       if (controller.signal.aborted) return;
       setQrData(res);
       setNowMs(Date.now());
@@ -241,7 +351,7 @@ export function SolutionUploader({
         setQrLoading(false);
       }
     }
-  }, [assignmentId, questionId]);
+  }, [target, questionId]);
 
   // Fetch QR token on open and abort on close/unmount
   useEffect(() => {
@@ -259,7 +369,7 @@ export function SolutionUploader({
 
   // Live 3s polling for phone uploads + 1s timer tick while modal is open
   useEffect(() => {
-    if (!qrOpen) return;
+    if (!qrOpen || !target) return;
 
     const tick = window.setInterval(() => {
       setNowMs(Date.now());
@@ -270,7 +380,7 @@ export function SolutionUploader({
       const controller = new AbortController();
       pollAbortRef.current = controller;
 
-      fetchDraftAttachments(assignmentId, controller.signal)
+      fetchDraftAttachments(target, controller.signal)
         .then((latest) => {
           if (controller.signal.aborted) return;
           onAttachmentsChange((prev) => {
@@ -298,7 +408,7 @@ export function SolutionUploader({
       pollAbortRef.current?.abort();
       pollAbortRef.current = null;
     };
-  }, [qrOpen, assignmentId, questionId, onAttachmentsChange]);
+  }, [qrOpen, target, questionId, onAttachmentsChange]);
 
   const qrUrl = useMemo(() => {
     if (!qrData) return '';
@@ -331,14 +441,18 @@ export function SolutionUploader({
     }
   };
 
+  if (!target) return null;
+
   return (
     <div
+      ref={rootRef}
       className="uploader"
       data-disabled={disabled || undefined}
       onPaste={handlePaste}
     >
       <div
         className={`uploader__drop${dragActive ? ' uploader__drop--active' : ''}`}
+        tabIndex={disabled ? -1 : 0}
         onDragOver={(e) => {
           e.preventDefault();
           if (!disabled) setDragActive(true);
@@ -384,9 +498,16 @@ export function SolutionUploader({
         </div>
 
         <p className="uploader__hint meta">
-          JPG, PNG, WebP или PDF до 15 МБ · перетащите сюда или вставьте из буфера (Ctrl+V)
+          Перетащите фото, вставьте Ctrl+V, выберите файл или снимите с телефона по QR · JPG, PNG,
+          WebP, PDF до 15 МБ
         </p>
       </div>
+
+      {statusNote && !error ? (
+        <p className="uploader__status meta" role="status" aria-live="polite">
+          {statusNote}
+        </p>
+      ) : null}
 
       {error ? (
         <p className="field__error uploader__error" role="alert" aria-live="polite">
@@ -513,8 +634,9 @@ export function SolutionUploader({
             </div>
 
             <Dialog.Description className="pf-dialog-desc">
-              Откройте камеру телефона и наведите на код. Сделанные фотографии появятся в этом
-              задании автоматически.
+              {isWholeWork
+                ? 'Откройте камеру телефона и наведите на код. Сделанные фотографии появятся в разделе решений автоматически.'
+                : 'Откройте камеру телефона и наведите на код. Сделанные фотографии появятся в этом задании автоматически.'}
             </Dialog.Description>
 
             {qrLoading ? (
@@ -602,7 +724,9 @@ export function SolutionUploader({
                   {questionAttachments.length > 0 ? (
                     <>
                       <p className="qr-live-status__title num">
-                        Прикреплено файлов к этому заданию: {questionAttachments.length}
+                        {isWholeWork
+                          ? `Прикреплено общих файлов к работе: ${questionAttachments.length}`
+                          : `Прикреплено файлов к этому заданию: ${questionAttachments.length}`}
                       </p>
                       <div className="qr-live-thumbs">
                         {questionAttachments.map((att) =>

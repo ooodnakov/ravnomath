@@ -39,6 +39,8 @@ export interface Homework {
   title: string;
   description: string;
   questions: Question[];
+  gradingMode?: string;
+  allowAttachments?: boolean;
   createdAt: string;
 }
 
@@ -52,10 +54,13 @@ export interface SubmitPayload {
   skipped: string[];
   selfChecks: Record<string, SelfCheck>;
   hintsOpened: string[];
+  attachmentIds?: string[];
 }
 
 export interface SubmitResponse {
   ok: true;
+  submissionId?: string;
+  attachedCount?: number;
 }
 
 export interface AdminHomeworkRow {
@@ -69,6 +74,20 @@ export interface AdminHomeworkRow {
   created_at: string;
 }
 
+export interface AdminSubmissionAttachment {
+  id: string;
+  assignmentId?: string | null;
+  homeworkId?: string | null;
+  submissionId?: string | null;
+  questionId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  pageOrder: number;
+  url: string;
+  createdAt?: string;
+}
+
 export interface AdminSubmission {
   id: string;
   answers: Answers;
@@ -77,6 +96,7 @@ export interface AdminSubmission {
   self_checks?: Record<string, SelfCheck>;
   hints_opened?: string[];
   comments?: Record<string, string>;
+  attachments?: AdminSubmissionAttachment[];
   created_at: string;
   title: string;
   data: {

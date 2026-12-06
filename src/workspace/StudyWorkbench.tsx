@@ -145,6 +145,7 @@ function AssignmentPane({
       key={`asgn-${assignmentId}-${revisionContext?.submissionId ?? 'base'}`}
       homework={detail.homework}
       grammaticalGender={grammaticalGender}
+      isAuthenticated
       assignmentId={detail.assignment.id}
       assignment={detail.assignment}
       initialDraft={detail.draft.payload}
@@ -980,6 +981,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         key={`primary-${homework.id}`}
         homework={homework}
         grammaticalGender={effectiveGender}
+        isAuthenticated={Boolean(user)}
+        onNavigate={navigateWorkbench}
         onBack={() => navigateWorkbench('/')}
         embedded
       />
@@ -1086,6 +1089,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         key={`secondary-${homework.id}`}
         homework={homework}
         grammaticalGender={effectiveGender}
+        isAuthenticated={Boolean(user)}
+        onNavigate={navigateWorkbench}
         onBack={() => setSplitKey(null)}
         embedded
         isSecondaryPane

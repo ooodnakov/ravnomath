@@ -2,9 +2,11 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { Camera, Check, FileText, Upload } from 'lucide-react';
 import { ApiError } from '../api';
 import { MathText } from '../math/MathText';
+import { optimizeUploadFile } from './imageOptimize';
+import { fetchQrUploadSession, uploadViaQrToken } from './mediaApi';
+import type { QrUploadSessionInfo } from './mediaApi';
 import { formatFileSize, isImageMime } from './SolutionUploader';
-import { fetchQrUploadSession, uploadViaQrToken } from './studentApi';
-import type { QrSessionInfo, SubmissionAttachment } from './studentTypes';
+import type { SubmissionAttachment } from './studentTypes';
 import './platform.css';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -27,7 +29,7 @@ export function QrUploadPage({ token }: QrUploadPageProps) {
   const pickerRef = useRef<HTMLInputElement | null>(null);
 
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
-  const [session, setSession] = useState<QrSessionInfo | null>(null);
+  const [session, setSession] = useState<QrUploadSessionInfo | null>(null);
   const [attachments, setAttachments] = useState<SubmissionAttachment[]>([]);
   const [loadError, setLoadError] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -78,18 +80,22 @@ export function QrUploadPage({ token }: QrUploadPageProps) {
     setUploadError(null);
     setJustUploaded(false);
 
-    for (const file of files) {
-      if (file.size > MAX_FILE_BYTES) {
-        setUploadError(`Файл «${file.name}» больше 15 МБ.`);
-        return;
-      }
-    }
-
     setUploading(true);
     let uploadedAny = false;
     try {
-      for (const file of files) {
-        const att = await uploadViaQrToken(token, file);
+      for (const rawFile of files) {
+        const isPdf = rawFile.type.toLowerCase() === 'application/pdf' || /\.pdf$/i.test(rawFile.name);
+        if (isPdf && rawFile.size > MAX_FILE_BYTES) {
+          setUploadError(`Файл «${rawFile.name}» больше 15 МБ.`);
+          continue;
+        }
+        const optimized = await optimizeUploadFile(rawFile);
+        const readyFile = optimized.file;
+        if (readyFile.size > MAX_FILE_BYTES) {
+          setUploadError(`Файл «${readyFile.name}» больше 15 МБ.`);
+          continue;
+        }
+        const att = await uploadViaQrToken(token, readyFile);
         setAttachments((prev) =>
           prev.some((item) => item.id === att.id) ? prev : [...prev, att],
         );
@@ -141,12 +147,19 @@ export function QrUploadPage({ token }: QrUploadPageProps) {
           <div className="sheet qr-page__card">
             <header className="qr-page__head">
               <p className="meta">{session.assignmentTitle}</p>
-              <h1 className="qr-page__title">Фото решения</h1>
+              <h1 className="qr-page__title">
+                {session.questionId ? 'Фото решения задания' : 'Фото решения всей работы'}
+              </h1>
               {session.questionPrompt ? (
                 <div className="qr-page__prompt">
                   <MathText text={session.questionPrompt} />
                 </div>
-              ) : null}
+              ) : (
+                <p className="meta">
+                  Сфотографируйте страницы тетради — фото автоматически сожмутся и появятся в
+                  работе на компьютере.
+                </p>
+              )}
             </header>
 
             {expired ? (
@@ -191,7 +204,7 @@ export function QrUploadPage({ token }: QrUploadPageProps) {
                   onClick={() => cameraRef.current?.click()}
                 >
                   <Camera size={20} aria-hidden="true" />
-                  <span>{uploading ? 'Отправляем фото…' : 'Сфотографировать решение'}</span>
+                  <span>{uploading ? 'Сжимаем и отправляем…' : 'Сфотографировать решение'}</span>
                 </button>
 
                 <button

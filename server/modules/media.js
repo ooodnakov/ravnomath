@@ -7,7 +7,8 @@ import { canAccessStudent, writeAuditLog } from './auth.js';
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_QUESTION = 10;
-const QR_TOKEN_TTL_MS = 10 * 60 * 1000;
+export const MAX_ATTACHMENTS_PER_SUBMISSION = 20;
+const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
 
 /**
  * Detect allowed media format strictly from file magic bytes.
@@ -78,6 +79,7 @@ export function formatAttachment(row, storage, annotations = []) {
   return {
     id: row.id,
     assignmentId: row.assignment_id || null,
+    homeworkId: row.homework_id || null,
     submissionId: row.submission_id || null,
     questionId: row.question_id || '',
     originalName: row.original_name || '',
@@ -112,7 +114,19 @@ async function readFileBounded(file, maxBytes) {
   return { buffer };
 }
 
-async function saveUploadedAttachment({ sql, storage, file, assignmentId, questionId, uploaderId }) {
+async function saveUploadedAttachment({
+  sql,
+  storage,
+  file,
+  assignmentId = null,
+  homeworkId = null,
+  questionId = '',
+  uploaderId,
+}) {
+  if (!assignmentId && !homeworkId) {
+    return { error: 'Укажите assignmentId или homeworkId', status: 400 };
+  }
+
   if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function') {
     return { error: 'Файл не передан', status: 400 };
   }
@@ -138,22 +152,67 @@ async function saveUploadedAttachment({ sql, storage, file, assignmentId, questi
     return { error: 'Допускаются только файлы JPEG, PNG, WebP или PDF', status: 400 };
   }
 
-  const countRows = await sql`
-    SELECT COUNT(*)::int AS cnt, COALESCE(MAX(page_order), -1)::int AS max_order
-    FROM submission_attachments
-    WHERE assignment_id = ${assignmentId}
-      AND question_id = ${questionId}
-      AND submission_id IS NULL
-  `;
+  const normalizedQuestionId = typeof questionId === 'string' ? questionId.trim() : '';
+
+  const [countRows, totalRows] = assignmentId
+    ? await Promise.all([
+        sql`
+          SELECT COUNT(*)::int AS cnt, COALESCE(MAX(page_order), -1)::int AS max_order
+          FROM submission_attachments
+          WHERE assignment_id = ${assignmentId}
+            AND question_id = ${normalizedQuestionId}
+            AND submission_id IS NULL
+        `,
+        sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM submission_attachments
+          WHERE assignment_id = ${assignmentId}
+            AND submission_id IS NULL
+        `,
+      ])
+    : await Promise.all([
+        sql`
+          SELECT COUNT(*)::int AS cnt, COALESCE(MAX(page_order), -1)::int AS max_order
+          FROM submission_attachments
+          WHERE homework_id = ${homeworkId}
+            AND assignment_id IS NULL
+            AND uploader_id = ${uploaderId}
+            AND question_id = ${normalizedQuestionId}
+            AND submission_id IS NULL
+        `,
+        sql`
+          SELECT COUNT(*)::int AS cnt
+          FROM submission_attachments
+          WHERE homework_id = ${homeworkId}
+            AND assignment_id IS NULL
+            AND uploader_id = ${uploaderId}
+            AND submission_id IS NULL
+        `,
+      ]);
+
   const count = Number(countRows[0]?.cnt || 0);
   if (count >= MAX_ATTACHMENTS_PER_QUESTION) {
-    return { error: 'Можно прикрепить не более 10 файлов к одному заданию', status: 400 };
+    return {
+      error: normalizedQuestionId
+        ? `Можно прикрепить не более ${MAX_ATTACHMENTS_PER_QUESTION} файлов к одному заданию`
+        : `Можно прикрепить не более ${MAX_ATTACHMENTS_PER_QUESTION} общих файлов к работе`,
+      status: 400,
+    };
+  }
+
+  const totalCount = Number(totalRows[0]?.cnt || 0);
+  if (totalCount >= MAX_ATTACHMENTS_PER_SUBMISSION) {
+    return {
+      error: `Можно прикрепить не более ${MAX_ATTACHMENTS_PER_SUBMISSION} файлов к одной работе`,
+      status: 400,
+    };
   }
 
   const pageOrder = Number(countRows[0]?.max_order ?? -1) + 1;
   const id = randomUUID();
-  const safeAssignmentSeg = String(assignmentId).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const storageKey = `assignments/${safeAssignmentSeg}/${id}.${detected.ext}`;
+  const scopePrefix = assignmentId ? 'assignments' : 'homeworks';
+  const safeScopeSeg = String(assignmentId || homeworkId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const storageKey = `${scopePrefix}/${safeScopeSeg}/${id}.${detected.ext}`;
   const originalName = sanitizeOriginalName(file.name, detected.ext);
 
   await storage.put(storageKey, buffer, { contentType: detected.mimeType });
@@ -162,14 +221,15 @@ async function saveUploadedAttachment({ sql, storage, file, assignmentId, questi
   try {
     inserted = await sql`
       INSERT INTO submission_attachments (
-        id, submission_id, assignment_id, question_id, uploader_id,
+        id, submission_id, assignment_id, homework_id, question_id, uploader_id,
         storage_key, original_name, mime_type, size_bytes, page_order
       )
       VALUES (
         ${id},
         NULL,
-        ${assignmentId},
-        ${questionId},
+        ${assignmentId || null},
+        ${assignmentId ? null : homeworkId || null},
+        ${normalizedQuestionId},
         ${uploaderId},
         ${storageKey},
         ${originalName},
@@ -207,41 +267,69 @@ export function registerMediaRoutes(app, deps) {
 
     const file = formData.get('file');
     const assignmentId = typeof formData.get('assignmentId') === 'string' ? formData.get('assignmentId').trim() : '';
+    const homeworkId = typeof formData.get('homeworkId') === 'string' ? formData.get('homeworkId').trim() : '';
     const questionId = typeof formData.get('questionId') === 'string' ? formData.get('questionId').trim() : '';
 
-    if (!assignmentId || !questionId || questionId.length > 80) {
-      return c.json({ error: 'Укажите assignmentId и questionId' }, 400);
+    if ((!assignmentId && !homeworkId) || (assignmentId && homeworkId)) {
+      return c.json({ error: 'Укажите assignmentId или homeworkId' }, 400);
+    }
+    if (questionId.length > 80) {
+      return c.json({ error: 'Некорректный идентификатор задания' }, 400);
     }
 
-    const assignmentRows = await sql`
-      SELECT a.*, h.data AS homework_data
-      FROM assignments a
-      JOIN homework h ON h.id = a.homework_id
-      WHERE a.id = ${assignmentId}
-      LIMIT 1
-    `;
-    if (!assignmentRows.length) {
-      return c.json({ error: 'Назначение не найдено' }, 404);
-    }
-    const assignment = assignmentRows[0];
+    let homeworkData = null;
+    if (assignmentId) {
+      const assignmentRows = await sql`
+        SELECT a.*, h.data AS homework_data, h.allow_attachments
+        FROM assignments a
+        JOIN homework h ON h.id = a.homework_id
+        WHERE a.id = ${assignmentId}
+        LIMIT 1
+      `;
+      if (!assignmentRows.length) {
+        return c.json({ error: 'Назначение не найдено' }, 404);
+      }
+      const assignment = assignmentRows[0];
 
-    const allowed = await canAccessStudent(sql, user, assignment.student_id, {
-      isAdminSecret: Boolean(c.get('isAdminSecret')),
-    });
-    if (!allowed) {
-      return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+      const allowed = await canAccessStudent(sql, user, assignment.student_id, {
+        isAdminSecret: Boolean(c.get('isAdminSecret')),
+      });
+      if (!allowed) {
+        return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+      }
+      if (assignment.allow_attachments === false) {
+        return c.json({ error: 'Вложения отключены для этой работы' }, 403);
+      }
+      homeworkData = assignment.homework_data;
+    } else {
+      const hwRows = await sql`
+        SELECT id, data, allow_attachments
+        FROM homework
+        WHERE id = ${homeworkId}
+        LIMIT 1
+      `;
+      if (!hwRows.length) {
+        return c.json({ error: 'Работа не найдена' }, 404);
+      }
+      if (hwRows[0].allow_attachments === false) {
+        return c.json({ error: 'Вложения отключены для этой работы' }, 403);
+      }
+      homeworkData = hwRows[0].data;
     }
 
-    const questions = Array.isArray(assignment.homework_data?.questions) ? assignment.homework_data.questions : [];
-    if (questions.length && !questions.some((q) => q.id === questionId)) {
-      return c.json({ error: 'Задание не найдено в работе' }, 400);
+    if (questionId) {
+      const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+      if (questions.length && !questions.some((q) => q.id === questionId)) {
+        return c.json({ error: 'Задание не найдено в работе' }, 400);
+      }
     }
 
     const result = await saveUploadedAttachment({
       sql,
       storage,
       file,
-      assignmentId,
+      assignmentId: assignmentId || null,
+      homeworkId: assignmentId ? null : homeworkId,
       questionId,
       uploaderId: user.id,
     });
@@ -254,50 +342,86 @@ export function registerMediaRoutes(app, deps) {
       action: 'media.upload',
       entityType: 'submission_attachment',
       entityId: result.attachment.id,
-      meta: { assignmentId, questionId, mimeType: result.attachment.mimeType, sizeBytes: result.attachment.sizeBytes },
+      meta: {
+        assignmentId: assignmentId || null,
+        homeworkId: assignmentId ? null : homeworkId,
+        questionId,
+        mimeType: result.attachment.mimeType,
+        sizeBytes: result.attachment.sizeBytes,
+      },
     });
 
     return c.json({ attachment: result.attachment }, 201);
   });
 
-  // GET /api/media/draft?assignmentId=...
+  // GET /api/media/draft?assignmentId=... | ?homeworkId=...
   app.get('/api/media/draft', requireUser, async (c) => {
     const user = c.get('user');
     const assignmentId = (c.req.query('assignmentId') || '').trim();
+    const homeworkId = (c.req.query('homeworkId') || '').trim();
     const questionId = (c.req.query('questionId') || '').trim();
 
-    if (!assignmentId) {
-      return c.json({ error: 'Укажите assignmentId' }, 400);
+    if ((!assignmentId && !homeworkId) || (assignmentId && homeworkId)) {
+      return c.json({ error: 'Укажите assignmentId или homeworkId' }, 400);
     }
 
-    const assignmentRows = await sql`
-      SELECT id, student_id FROM assignments WHERE id = ${assignmentId} LIMIT 1
-    `;
-    if (!assignmentRows.length) {
-      return c.json({ error: 'Назначение не найдено' }, 404);
-    }
+    let rows;
+    if (assignmentId) {
+      const assignmentRows = await sql`
+        SELECT id, student_id FROM assignments WHERE id = ${assignmentId} LIMIT 1
+      `;
+      if (!assignmentRows.length) {
+        return c.json({ error: 'Назначение не найдено' }, 404);
+      }
 
-    const allowed = await canAccessStudent(sql, user, assignmentRows[0].student_id, {
-      isAdminSecret: Boolean(c.get('isAdminSecret')),
-    });
-    if (!allowed) {
-      return c.json({ error: 'Нет доступа к этому заданию' }, 403);
-    }
+      const allowed = await canAccessStudent(sql, user, assignmentRows[0].student_id, {
+        isAdminSecret: Boolean(c.get('isAdminSecret')),
+      });
+      if (!allowed) {
+        return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+      }
 
-    const rows = questionId
-      ? await sql`
-          SELECT * FROM submission_attachments
-          WHERE assignment_id = ${assignmentId}
-            AND question_id = ${questionId}
-            AND submission_id IS NULL
-          ORDER BY page_order ASC, created_at ASC
-        `
-      : await sql`
-          SELECT * FROM submission_attachments
-          WHERE assignment_id = ${assignmentId}
-            AND submission_id IS NULL
-          ORDER BY question_id ASC, page_order ASC, created_at ASC
-        `;
+      rows = questionId
+        ? await sql`
+            SELECT * FROM submission_attachments
+            WHERE assignment_id = ${assignmentId}
+              AND question_id = ${questionId}
+              AND submission_id IS NULL
+            ORDER BY page_order ASC, created_at ASC
+          `
+        : await sql`
+            SELECT * FROM submission_attachments
+            WHERE assignment_id = ${assignmentId}
+              AND submission_id IS NULL
+            ORDER BY question_id ASC, page_order ASC, created_at ASC
+          `;
+    } else {
+      const hwRows = await sql`
+        SELECT id FROM homework WHERE id = ${homeworkId} LIMIT 1
+      `;
+      if (!hwRows.length) {
+        return c.json({ error: 'Работа не найдена' }, 404);
+      }
+
+      rows = questionId
+        ? await sql`
+            SELECT * FROM submission_attachments
+            WHERE homework_id = ${homeworkId}
+              AND assignment_id IS NULL
+              AND uploader_id = ${user.id}
+              AND question_id = ${questionId}
+              AND submission_id IS NULL
+            ORDER BY page_order ASC, created_at ASC
+          `
+        : await sql`
+            SELECT * FROM submission_attachments
+            WHERE homework_id = ${homeworkId}
+              AND assignment_id IS NULL
+              AND uploader_id = ${user.id}
+              AND submission_id IS NULL
+            ORDER BY question_id ASC, page_order ASC, created_at ASC
+          `;
+    }
 
     return c.json({
       attachments: rows.map((row) => formatAttachment(row, storage, [])),
@@ -402,31 +526,61 @@ export function registerMediaRoutes(app, deps) {
     }
 
     const assignmentId = typeof body.assignmentId === 'string' ? body.assignmentId.trim() : '';
+    const homeworkId = typeof body.homeworkId === 'string' ? body.homeworkId.trim() : '';
     const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
-    if (!assignmentId || !questionId || questionId.length > 80) {
-      return c.json({ error: 'Укажите assignmentId и questionId' }, 400);
+    if ((!assignmentId && !homeworkId) || (assignmentId && homeworkId)) {
+      return c.json({ error: 'Укажите assignmentId или homeworkId' }, 400);
+    }
+    if (questionId.length > 80) {
+      return c.json({ error: 'Некорректный идентификатор задания' }, 400);
     }
 
-    const assignmentRows = await sql`
-      SELECT a.*, h.data AS homework_data
-      FROM assignments a
-      JOIN homework h ON h.id = a.homework_id
-      WHERE a.id = ${assignmentId}
-      LIMIT 1
-    `;
-    if (!assignmentRows.length) {
-      return c.json({ error: 'Назначение не найдено' }, 404);
-    }
-    const assignment = assignmentRows[0];
+    let targetStudentId = user.id;
+    let homeworkData = null;
 
-    const isAdmin = Boolean(c.get('isAdminSecret')) || user.role === 'admin';
-    if (!isAdmin && assignment.student_id !== user.id) {
-      return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+    if (assignmentId) {
+      const assignmentRows = await sql`
+        SELECT a.*, h.data AS homework_data, h.allow_attachments
+        FROM assignments a
+        JOIN homework h ON h.id = a.homework_id
+        WHERE a.id = ${assignmentId}
+        LIMIT 1
+      `;
+      if (!assignmentRows.length) {
+        return c.json({ error: 'Назначение не найдено' }, 404);
+      }
+      const assignment = assignmentRows[0];
+
+      const isAdmin = Boolean(c.get('isAdminSecret')) || user.role === 'admin';
+      if (!isAdmin && assignment.student_id !== user.id) {
+        return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+      }
+      if (assignment.allow_attachments === false) {
+        return c.json({ error: 'Вложения отключены для этой работы' }, 403);
+      }
+      targetStudentId = assignment.student_id;
+      homeworkData = assignment.homework_data;
+    } else {
+      const hwRows = await sql`
+        SELECT id, data, allow_attachments
+        FROM homework
+        WHERE id = ${homeworkId}
+        LIMIT 1
+      `;
+      if (!hwRows.length) {
+        return c.json({ error: 'Работа не найдена' }, 404);
+      }
+      if (hwRows[0].allow_attachments === false) {
+        return c.json({ error: 'Вложения отключены для этой работы' }, 403);
+      }
+      homeworkData = hwRows[0].data;
     }
 
-    const questions = Array.isArray(assignment.homework_data?.questions) ? assignment.homework_data.questions : [];
-    if (questions.length && !questions.some((q) => q.id === questionId)) {
-      return c.json({ error: 'Задание не найдено в работе' }, 400);
+    if (questionId) {
+      const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+      if (questions.length && !questions.some((q) => q.id === questionId)) {
+        return c.json({ error: 'Задание не найдено в работе' }, 400);
+      }
     }
 
     const token = randomBytes(24).toString('hex');
@@ -434,8 +588,15 @@ export function registerMediaRoutes(app, deps) {
     const expiresAt = new Date(Date.now() + QR_TOKEN_TTL_MS).toISOString();
 
     await sql`
-      INSERT INTO qr_upload_tokens (token_hash, assignment_id, question_id, student_id, expires_at)
-      VALUES (${tokenHash}, ${assignmentId}, ${questionId}, ${assignment.student_id}, ${expiresAt}::timestamptz)
+      INSERT INTO qr_upload_tokens (token_hash, assignment_id, homework_id, question_id, student_id, expires_at)
+      VALUES (
+        ${tokenHash},
+        ${assignmentId || null},
+        ${assignmentId ? null : homeworkId},
+        ${questionId},
+        ${targetStudentId},
+        ${expiresAt}::timestamptz
+      )
     `;
 
     return c.json(
@@ -457,10 +618,10 @@ export function registerMediaRoutes(app, deps) {
 
     const tokenHash = sha256Hex(token);
     const rows = await sql`
-      SELECT t.*, a.title_override, h.title AS homework_title, h.data AS homework_data
+      SELECT t.*, a.title_override, h.id AS resolved_homework_id, h.title AS homework_title, h.data AS homework_data
       FROM qr_upload_tokens t
-      JOIN assignments a ON a.id = t.assignment_id
-      JOIN homework h ON h.id = a.homework_id
+      LEFT JOIN assignments a ON a.id = t.assignment_id
+      JOIN homework h ON h.id = COALESCE(t.homework_id, a.homework_id)
       WHERE t.token_hash = ${tokenHash}
         AND t.expires_at > now()
       LIMIT 1
@@ -471,20 +632,31 @@ export function registerMediaRoutes(app, deps) {
 
     const tokenRow = rows[0];
     const questions = Array.isArray(tokenRow.homework_data?.questions) ? tokenRow.homework_data.questions : [];
-    const matchedQuestion = questions.find((q) => q.id === tokenRow.question_id);
+    const matchedQuestion = tokenRow.question_id ? questions.find((q) => q.id === tokenRow.question_id) : null;
 
-    const attRows = await sql`
-      SELECT * FROM submission_attachments
-      WHERE assignment_id = ${tokenRow.assignment_id}
-        AND question_id = ${tokenRow.question_id}
-        AND submission_id IS NULL
-      ORDER BY page_order ASC, created_at ASC
-    `;
+    const attRows = tokenRow.assignment_id
+      ? await sql`
+          SELECT * FROM submission_attachments
+          WHERE assignment_id = ${tokenRow.assignment_id}
+            AND question_id = ${tokenRow.question_id}
+            AND submission_id IS NULL
+          ORDER BY page_order ASC, created_at ASC
+        `
+      : await sql`
+          SELECT * FROM submission_attachments
+          WHERE homework_id = ${tokenRow.homework_id}
+            AND assignment_id IS NULL
+            AND uploader_id = ${tokenRow.student_id}
+            AND question_id = ${tokenRow.question_id}
+            AND submission_id IS NULL
+          ORDER BY page_order ASC, created_at ASC
+        `;
 
     return c.json({
-      assignmentId: tokenRow.assignment_id,
+      assignmentId: tokenRow.assignment_id || null,
+      homeworkId: tokenRow.homework_id || tokenRow.resolved_homework_id || null,
       assignmentTitle: tokenRow.title_override || tokenRow.homework_title || '',
-      questionId: tokenRow.question_id,
+      questionId: tokenRow.question_id || '',
       questionPrompt: matchedQuestion?.prompt || '',
       expiresAt: tokenRow.expires_at,
       attachments: attRows.map((row) => formatAttachment(row, storage, [])),
@@ -522,8 +694,9 @@ export function registerMediaRoutes(app, deps) {
       sql,
       storage,
       file,
-      assignmentId: tokenRow.assignment_id,
-      questionId: tokenRow.question_id,
+      assignmentId: tokenRow.assignment_id || null,
+      homeworkId: tokenRow.assignment_id ? null : tokenRow.homework_id || null,
+      questionId: tokenRow.question_id || '',
       uploaderId: tokenRow.student_id,
     });
     if (result.error) {
