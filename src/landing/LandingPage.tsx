@@ -13,7 +13,13 @@ import {
 } from 'lucide-react';
 import { MathText } from '../math/MathText';
 import { isPlainLeftClick, navigate } from '../navigation';
-import { buildAppHref, isExternalAppNavigation } from '../platform/hosts';
+import {
+  buildAppHref,
+  getConfiguredAppHost,
+  getConfiguredAppOrigin,
+  getConfiguredLandingHost,
+  isExternalAppNavigation,
+} from '../platform/hosts';
 import { encodeQrSvg } from '../platform/qr';
 import { HeroNotebookPreview } from './HeroNotebookPreview';
 import { PhotoReviewPreview } from './PhotoReviewPreview';
@@ -58,7 +64,10 @@ function AppLink({
 export function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const qrData = useMemo(() => encodeQrSvg('https://app.legacy.example.com/upload/demo', 3), []);
+  const appHost = getConfiguredAppHost();
+  const landingHost = getConfiguredLandingHost();
+  const appOrigin = getConfiguredAppOrigin() || `https://${appHost}`;
+  const qrData = useMemo(() => encodeQrSvg(`${appOrigin}/upload/demo`, 3), [appOrigin]);
 
   useEffect(() => {
     document.title = 'Математика — учебный план, тетрадь с формулами и проверка решений';
@@ -547,7 +556,7 @@ export function LandingPage() {
             <div className="lp-close-sheet">
               <div className="lp-close-sheet__copy">
                 <h2 className="lp-close-sheet__title">
-                  Рабочее пространство открыто на app.legacy.example.com
+                  Рабочее пространство открыто на {appHost}
                 </h2>
                 <p className="lp-close-sheet__text">
                   Переходите к задачам, урокам с формулами или в личный кабинет.
@@ -575,7 +584,7 @@ export function LandingPage() {
                 <span className="wordmark__mark" aria-hidden="true" />
                 <span>Математика</span>
               </a>
-              <span className="lp-footer__note">legacy.example.com · учебная платформа</span>
+              <span className="lp-footer__note">{landingHost} · учебная платформа</span>
             </div>
 
             <nav className="lp-footer__links" aria-label="Ссылки платформы">

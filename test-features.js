@@ -1618,7 +1618,7 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     telegramBotToken: botToken,
     telegramLoginClientId: clientId,
     telegramLoginClientSecret: clientSecret,
-    appUrl: 'https://app.legacy.example.com',
+    appUrl: 'https://app.example.com',
     fetchImpl: mockFetch,
   });
 
@@ -1644,7 +1644,7 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     assert.equal(startLink.status, 200);
     const linkAuthUrl = new URL(startLink.json.authorizeUrl);
     assert.equal(linkAuthUrl.origin, 'https://oauth.telegram.org');
-    assert.equal(linkAuthUrl.searchParams.get('redirect_uri'), 'https://app.legacy.example.com/api/auth/telegram/callback');
+    assert.equal(linkAuthUrl.searchParams.get('redirect_uri'), 'https://app.example.com/api/auth/telegram/callback');
     assert.equal(linkAuthUrl.searchParams.get('code_challenge_method'), 'S256');
     assert.ok(linkAuthUrl.searchParams.get('scope').includes('telegram:bot_access'));
     const linkState = linkAuthUrl.searchParams.get('state');

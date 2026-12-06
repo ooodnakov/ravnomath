@@ -42,7 +42,9 @@ function escapeHtmlAttr(value) {
 
 /**
  * Decides how the production server handles an incoming request across
- * `legacy.example.com` (landing) and `app.legacy.example.com` (main app).
+ * `example.com` (landing) and `app.example.com` (main app).
+ * `landingHost` may contain a comma-separated list of landing hostnames
+ * (e.g. `example.com,legacy.example.com`) for smooth domain migrations.
  */
 export function resolveHostAction({
   host = '',
@@ -53,7 +55,13 @@ export function resolveHostAction({
   landingUrl = '',
 } = {}) {
   const cleanHost = normalizeHost(host);
-  const cleanLandingHost = normalizeHost(landingHost);
+  const landingHosts = new Set(
+    String(landingHost || '')
+      .split(',')
+      .map((entry) => normalizeHost(entry))
+      .filter(Boolean),
+  );
+  const cleanLandingHost = landingHosts.values().next().value || '';
   const cleanAppUrl = trimTrailingSlash(appUrl);
   const cleanLandingUrl = trimTrailingSlash(landingUrl);
 
@@ -66,7 +74,7 @@ export function resolveHostAction({
   }
 
   const isLandingPath = pathname === '/landing' || pathname === '/landing/';
-  const onLandingHost = Boolean(cleanLandingHost) && cleanHost === cleanLandingHost;
+  const onLandingHost = Boolean(cleanHost) && landingHosts.has(cleanHost);
 
   if (onLandingHost) {
     if (pathname === '/' || isLandingPath) {
@@ -106,7 +114,7 @@ export function renderHtmlForMode(
 ) {
   const cleanAppUrl = trimTrailingSlash(appUrl);
   const cleanLandingUrl = trimTrailingSlash(landingUrl);
-  const cleanLandingHost = normalizeHost(landingHost);
+  const cleanLandingHost = normalizeHost(String(landingHost || '').split(',')[0] || '');
 
   let html = String(indexHtml);
 

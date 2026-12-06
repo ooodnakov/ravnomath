@@ -5,7 +5,7 @@ import { validateNote, normalizeNote } from '../lib.js';
 import { loadMarkdownNotes } from '../server/notes-sync.js';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.js';
 
-const DEFAULT_SITE = 'https://legacy.example.com';
+const DEFAULT_SITE = 'https://app.example.com';
 
 function loadEnv() {
   const env = { ...process.env };

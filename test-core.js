@@ -864,48 +864,52 @@ test('bootstrap-admin, admin user/teacher-student management, teacher isolation,
   }
 });
 
-test('host routing separates legacy.example.com landing from app.legacy.example.com while preserving API and assets', () => {
+test('host routing separates example.com landing (and comma-separated aliases) from app.example.com while preserving API and assets', () => {
   const cfg = {
-    landingHost: 'legacy.example.com',
-    appUrl: 'https://app.legacy.example.com',
-    landingUrl: 'https://legacy.example.com',
+    landingHost: 'example.com,legacy.example.com',
+    appUrl: 'https://app.example.com',
+    landingUrl: 'https://example.com',
   };
 
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'example.com', pathname: '/' }), {
+    kind: 'html',
+    mode: 'landing',
+  });
   assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/' }), {
     kind: 'html',
     mode: 'landing',
   });
   assert.deepEqual(
-    resolveHostAction({ ...cfg, host: 'legacy.example.com:443', pathname: '/login', search: '?next=/plan' }),
+    resolveHostAction({ ...cfg, host: 'example.com:443', pathname: '/login', search: '?next=/plan' }),
     {
       kind: 'redirect',
       status: 302,
-      location: 'https://app.legacy.example.com/login?next=/plan',
+      location: 'https://app.example.com/login?next=/plan',
     },
   );
   assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/notes/drobi' }), {
     kind: 'redirect',
     status: 302,
-    location: 'https://app.legacy.example.com/notes/drobi',
+    location: 'https://app.example.com/notes/drobi',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/api/mcp' }), {
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'example.com', pathname: '/api/mcp' }), {
     kind: 'api',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/assets/index.js' }), {
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'example.com', pathname: '/assets/index.js' }), {
     kind: 'asset',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.legacy.example.com', pathname: '/' }), {
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.example.com', pathname: '/' }), {
     kind: 'html',
     mode: 'app',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.legacy.example.com', pathname: '/teacher' }), {
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.example.com', pathname: '/teacher' }), {
     kind: 'html',
     mode: 'app',
   });
-  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.legacy.example.com', pathname: '/landing' }), {
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.example.com', pathname: '/landing' }), {
     kind: 'redirect',
     status: 302,
-    location: 'https://legacy.example.com/',
+    location: 'https://example.com/',
   });
   assert.deepEqual(resolveHostAction({ ...cfg, host: 'localhost:5173', pathname: '/landing' }), {
     kind: 'html',
@@ -916,11 +920,12 @@ test('host routing separates legacy.example.com landing from app.legacy.example.
     '<!doctype html><html><head><title>Математика</title><meta name="description" content="old" /></head><body></body></html>';
   const landingHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'landing' });
   assert.ok(landingHtml.includes('<meta name="anymath-mode" content="landing" />'));
-  assert.ok(landingHtml.includes('https://app.legacy.example.com'));
+  assert.ok(landingHtml.includes('<meta name="anymath-landing-host" content="example.com" />'));
+  assert.ok(landingHtml.includes('https://app.example.com'));
   assert.ok(landingHtml.includes('property="og:title"'));
   assert.ok(landingHtml.includes('уроки в KaTeX'));
   assert.ok(!landingHtml.includes('конспекты в KaTeX'));
-  assert.ok(landingHtml.includes('rel="canonical" href="https://legacy.example.com/"'));
+  assert.ok(landingHtml.includes('rel="canonical" href="https://example.com/"'));
 
   const appHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'app' });
   assert.ok(appHtml.includes('<meta name="anymath-mode" content="app" />'));

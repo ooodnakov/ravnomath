@@ -63,7 +63,7 @@ cd ~/Projects/anymath
 - Контейнер: `anymath` (образ `anymath:local`), порт `8095`, сеть `proxy`, том загрузок `anymath_uploads:/data/uploads` (fallback).
 - База: `postgres:5432`, база и роль `anymath`.
 - Объектное хранилище: `s3:9000` (RustFS в `~/Documents/shared-infra`, сеть `proxy`, консоль `:9001`, бакет `anymath`; без ключей `S3_*` используется локальный том).
-- Nginx Proxy Manager: оба домена проксируются на `anymath:8095` (схема `http`) — `https://legacy.example.com` отдаёт лендинг (а старые ссылки приложения перенаправляет `302` на `app.legacy.example.com`), `https://app.legacy.example.com` открывает основную платформу; `/api/*` и `/api/mcp` работают на обоих доменах.
+- Nginx Proxy Manager: оба домена проксируются на `anymath:8095` (схема `http`, без `Cache Assets`) — `https://example.com` отдаёт лендинг (а пути приложения перенаправляет `302` на `app.example.com`), `https://app.example.com` открывает основную платформу; `/api/*` и `/api/mcp` работают на обоих доменах.
 - Локальный просмотр лендинга в dev: http://localhost:5173/landing.
 
 Переменные окружения (`~/Projects/anymath/.env`, не коммитится):
@@ -119,7 +119,7 @@ bun scripts/sync-notes.mjs           # синхронизация content/notes/
 bun scripts/s3-smoke.mjs             # проверка подключения к RustFS S3 (или локальному хранилищу)
 ```
 
-Удалённый MCP-сервер доступен по адресу `https://legacy.example.com/api/mcp` и принимает персональный токен преподавателя (создаётся в `/teacher` → «Инвайты и MCP» и ограничен только его учениками) либо глобальный `TUTOR_SECRET` через заголовок `Authorization: Bearer <TOKEN>` или параметр `?key=<TOKEN>`.
+Удалённый MCP-сервер доступен по адресу `https://app.example.com/api/mcp` и принимает персональный токен преподавателя (создаётся в `/teacher` → «Инвайты и MCP» и ограничен только его учениками) либо глобальный `TUTOR_SECRET` через заголовок `Authorization: Bearer <TOKEN>` или параметр `?key=<TOKEN>`.
 
 Доступны 17 инструментов MCP:
 
@@ -133,7 +133,7 @@ bun scripts/s3-smoke.mjs             # проверка подключения �
 
 | Путь | Что там |
 |---|---|
-| `src/landing/` | Публичный лендинг (`legacy.example.com`) и интерактивные превью |
+| `src/landing/` | Публичный лендинг (`example.com`) и интерактивные превью |
 | `src/workspace/` | Рабочее место ученика: боковая панель, вкладки, режим «Рядом» |
 | `src/platform/` | Авторизация, профиль (`/profile`), учебный план, освоение тем, фото/QR-загрузка, просмотр проверенной работы, уведомления |
 | `src/teacher/` | Кабинет преподавателя: очередь проверки, Split Review Workbench, SVG-аннотации, ученики (вкл. удаление), курсы, банк заданий, инвайты, MCP и пользователи |

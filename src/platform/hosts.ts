@@ -14,23 +14,53 @@ export function isLocalHostname(hostname: string): boolean {
 }
 
 export function getConfiguredLandingHost(): string {
-  return readMeta('anymath-landing-host').toLowerCase() || 'legacy.example.com';
+  const meta = readMeta('anymath-landing-host').toLowerCase();
+  if (meta) return meta;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'legacy.example.com' || host === 'app.legacy.example.com') {
+      return 'legacy.example.com';
+    }
+  }
+  return 'example.com';
 }
 
 export function getConfiguredAppOrigin(): string {
   const meta = trimTrailingSlash(readMeta('anymath-app-url'));
   if (meta) return meta;
-  if (typeof window !== 'undefined' && window.location.hostname.toLowerCase() === 'legacy.example.com') {
-    return 'https://app.legacy.example.com';
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'example.com') return 'https://app.example.com';
+    if (host === 'legacy.example.com') return 'https://app.legacy.example.com';
   }
   return '';
+}
+
+export function getConfiguredAppHost(): string {
+  const origin = getConfiguredAppOrigin();
+  if (origin) {
+    try {
+      return new URL(origin).hostname;
+    } catch {
+      // fall through
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'legacy.example.com' || host === 'app.legacy.example.com') {
+      return 'app.legacy.example.com';
+    }
+  }
+  return 'app.example.com';
 }
 
 export function getConfiguredLandingOrigin(): string {
   const meta = trimTrailingSlash(readMeta('anymath-landing-url'));
   if (meta) return meta;
-  if (typeof window !== 'undefined' && window.location.hostname.toLowerCase() === 'app.legacy.example.com') {
-    return 'https://legacy.example.com';
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'app.example.com') return 'https://example.com';
+    if (host === 'app.legacy.example.com') return 'https://legacy.example.com';
   }
   return '';
 }
@@ -64,7 +94,7 @@ export function isLandingRoute(pathname: string, search: string): boolean {
 }
 
 /**
- * Builds a URL pointing to the main application (`app.legacy.example.com` when
+ * Builds a URL pointing to the main application (`app.example.com` when
  * viewed from the landing host, or a relative path during local development).
  */
 export function buildAppHref(path = '/'): string {

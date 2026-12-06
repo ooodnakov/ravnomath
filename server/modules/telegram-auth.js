@@ -47,11 +47,18 @@ function sanitizeNextPath(raw) {
 }
 
 function resolveRedirectUri(c, { isDev, appUrl }) {
-  if (!isDev && appUrl) {
-    return `${appUrl.replace(/\/+$/, '')}/api/auth/telegram/callback`;
-  }
   const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
   const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
+  if (!isDev && appUrl) {
+    // Allow both primary appUrl host and legacy/transition subdomain when forwarded over HTTPS
+    if (forwardedHost && !/^localhost(?::\d+)?$/i.test(forwardedHost)) {
+      const cleanHost = forwardedHost.toLowerCase().replace(/:\d+$/, '');
+      if (cleanHost === 'app.example.com' || cleanHost === 'app.legacy.example.com') {
+        return `https://${cleanHost}/api/auth/telegram/callback`;
+      }
+    }
+    return `${appUrl.replace(/\/+$/, '')}/api/auth/telegram/callback`;
+  }
   if (forwardedHost) {
     const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
     return `${proto}://${forwardedHost}/api/auth/telegram/callback`;

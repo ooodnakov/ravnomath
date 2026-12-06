@@ -21,7 +21,7 @@
 2. Откройте [chatgpt.com/plugins](https://chatgpt.com/plugins).
 3. Нажмите плюс и выберите **Add custom MCP server**.
 4. Вставьте адрес сервера, заменив `YOUR_TUTOR_SECRET` на ваш токен:
-   `https://legacy.example.com/api/mcp?key=YOUR_TUTOR_SECRET`
+   `https://app.example.com/api/mcp?key=YOUR_TUTOR_SECRET`
 5. Подтвердите предупреждение о рисках и нажмите **Create as a plugin**.
 6. Проверьте подключение в новом чате: попросите показать список учеников или последние работы.
 
