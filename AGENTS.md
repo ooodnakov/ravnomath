@@ -186,8 +186,7 @@ uv venv .venv && uv pip install --python .venv/Scripts/python.exe -r scripts/lib
 .venv/Scripts/python.exe scripts/library/fetch.py            # все источники
 .venv/Scripts/python.exe scripts/library/fetch.py sdamgia --problems 5
 .venv/Scripts/python.exe scripts/library/textbooks.py        # PDF 5–11 класса
-# GPU-OCR сканов — только в WSL (в Windows onnxruntime не видит CUDA):
-wsl -d Ubuntu-24.04 -- ~/ocr-eval/.venv/bin/python scripts/library/gpu_ocr.py --pdf makarychev-7.pdf
+.venv/Scripts/python.exe scripts/library/gpu_ocr.py --pdf makarychev-7.pdf  # OCR сканов через Ollama
 .venv/Scripts/python.exe scripts/library/geometry.py         # геометрия 7–11 (100urokov.ru)
 .venv/Scripts/python.exe scripts/library/extra_sources.py    # проверка других порталов
 .venv/Scripts/python.exe scripts/library/build_index.py      # library/INDEX.md
@@ -195,7 +194,7 @@ wsl -d Ubuntu-24.04 -- ~/ocr-eval/.venv/bin/python scripts/library/gpu_ocr.py --
 
 - `fetch.py`: ИнтернетУрок (программа 5–6 класса), РЕШУ ЕГЭ (каталог + задачи с решениями, раскладка по темам `02-drobi`…`09-podgotovka-k-ege`), ФИПИ (навигатор, демоверсия/спецификация/кодификатор 2026), федеральная программа 5–9 (PDF и текст), math-prosto (конспекты 5–11).
 - `textbooks.py`: 15 учебников 5–11 (Виленкин, Мерзляк, Макарычев, Никольский, Алимов, Атанасян, Погорелов, Смирнов); проверяет текстовый слой через pypdf. Часть источников — школьные библиотеки на `gosuslugi.ru`, 11klasov банит массовые скачивания.
-- `gpu_ocr.py`: OCR сканов через PaddleOCR-VL-1.6 в WSL2 на GPU (~15 с/страница, ~2 ГБ VRAM), пишет `<slug>-gpu-ocr.md` постранично и возобновляемо. OCR на CPU намеренно не делается: RapidOCR в Windows жжёт часы процессора и не подхватывает CUDA.
+- `gpu_ocr.py`: OCR сканов через GLM-OCR в Ollama (`ollama pull glm-ocr`), ~3 с/страница на GPU, формулы в LaTeX. Пишет `<slug>-gpu-ocr.md` постранично и возобновляемо. OCR на CPU намеренно не делается: RapidOCR жжёт часы процессора, а `onnxruntime-gpu` в Windows не подхватывает CUDA; vLLM под CUDA 12 не знает архитектуру qwen3_5.
 - `geometry.py`: геометрия 7–11 с 100urokov.ru — планиметрия 8–9 и стереометрия 10–11, 42 урока с формулами-картинками.
 - Формулы РЕШУ ЕГЭ, math-prosto и 100urokov — картинки, лежат рядом в `images/`.
 - ЯКласс и моиуроки.рф без браузерной сессии недоступны; статус пишется в `library/00-programma-i-karta-tem/`.
