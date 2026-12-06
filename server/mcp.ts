@@ -1,21 +1,65 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
-import { registerCoreMcpTools } from './mcp-tools-core.js';
-import { registerPlatformMcpTools } from './mcp-tools-platform.js';
-import { registerStudentMcpTools } from './mcp-tools-student.js';
+import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { registerCoreMcpTools } from './mcp-tools-core.ts';
+import { registerPlatformMcpTools } from './mcp-tools-platform.ts';
+import { registerStudentMcpTools } from './mcp-tools-student.ts';
+import type { AuthRole, McpActor, SqlClient, StorageProvider } from './types.ts';
 
 const MAX_BODY = 200000;
 
-const MCP_CORS_HEADERS = {
+const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version',
   'Access-Control-Expose-Headers': 'WWW-Authenticate, Mcp-Session-Id',
 };
 
-function resolveMcpOrigin(request, appUrl) {
+export interface McpToolContext {
+  sql: SqlClient;
+  key?: string;
+  storage: StorageProvider | null;
+  actorRole: AuthRole;
+  isAdminActor: boolean;
+  actorUserId: string | null;
+  canAccessStudentMcp: (studentId: string | null | undefined) => Promise<boolean>;
+  iso: (value: unknown) => string;
+  okResult: (text: string, structuredContent?: Record<string, unknown>) => CallToolResult;
+  errResult: (text: string) => CallToolResult;
+  annotations: {
+    read: ToolAnnotations;
+    write: ToolAnnotations;
+    del: ToolAnnotations;
+  };
+}
+
+export interface CreateMcpServerOptions {
+  sql: SqlClient;
+  key?: string;
+  storage?: StorageProvider | null;
+  mcpActor?: McpActor;
+}
+
+export interface HandleMcpRequestOptions {
+  req: IncomingMessage & { body?: unknown };
+  res: ServerResponse;
+  sql: SqlClient;
+  key?: string;
+  storage?: StorageProvider | null;
+}
+
+export interface HandleMcpWebRequestOptions {
+  request: Request;
+  sql: SqlClient;
+  key?: string;
+  storage?: StorageProvider | null;
+  appUrl?: string;
+}
+
+function resolveMcpOrigin(request: Request, appUrl: string | undefined): string {
   const raw = appUrl !== undefined ? appUrl : process.env.APP_URL;
   const clean = String(raw || '').trim().replace(/\/+$/, '');
   if (clean) return clean;
@@ -32,7 +76,7 @@ function resolveMcpOrigin(request, appUrl) {
   return new URL(request.url, 'http://localhost').origin;
 }
 
-function withMcpCors(response) {
+function withMcpCors(response: Response): Response {
   const headers = new Headers(response.headers);
   for (const [name, value] of Object.entries(MCP_CORS_HEADERS)) {
     headers.set(name, value);
@@ -44,16 +88,16 @@ function withMcpCors(response) {
   });
 }
 
-const annotationsRead = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
-const annotationsWrite = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
-const annotationsDelete = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+const annotationsRead: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const annotationsWrite: ToolAnnotations = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+const annotationsDelete: ToolAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
-function iso(value) {
-  const date = value instanceof Date ? value : new Date(value);
+function iso(value: unknown): string {
+  const date = value instanceof Date ? value : new Date(value as string | number);
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
 }
 
-function sendJson(res, status, data) {
+function sendJson(res: ServerResponse, status: number, data: unknown): void {
   if (res.headersSent) {
     res.end();
     return;
@@ -64,40 +108,49 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function tokenFrom(req) {
+function tokenFrom(req: IncomingMessage): string {
   const url = new URL(req.url || '/', 'http://local');
   const fromQuery = url.searchParams.get('key');
   if (fromQuery) return fromQuery;
-  const header = req.headers?.authorization || '';
+  const rawHeader = req.headers?.authorization;
+  const header = Array.isArray(rawHeader) ? rawHeader[0] || '' : rawHeader || '';
   const match = /^Bearer\s+(.+)$/i.exec(header);
   return match ? match[1].trim() : '';
 }
 
-function safeEqual(given, secret) {
+function safeEqual(given: unknown, secret: unknown): boolean {
   if (typeof given !== 'string' || !given) return false;
   if (typeof secret !== 'string' || secret.length < 32) return false;
-  return timingSafeEqual(createHash('sha256').update(given).digest(), createHash('sha256').update(secret).digest());
+  return timingSafeEqual(
+    createHash('sha256').update(given).digest(),
+    createHash('sha256').update(secret).digest(),
+  );
 }
 
-async function readBody(req) {
+async function readBody(req: IncomingMessage & { body?: unknown }): Promise<unknown> {
   if (Buffer.isBuffer(req.body)) return JSON.parse(req.body.toString('utf8') || '{}');
   if (typeof req.body === 'string') return JSON.parse(req.body);
   if (req.body && typeof req.body === 'object') return req.body;
   let raw = '';
   for await (const chunk of req) {
-    raw += chunk;
+    raw += typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8');
     if (raw.length > MAX_BODY) throw new Error('Слишком большое тело запроса');
   }
   return JSON.parse(raw || '{}');
 }
 
-export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutorSecret: true, role: 'admin', userId: null } }) {
-  const actorRole = mcpActor?.isTutorSecret ? 'admin' : mcpActor?.role || 'student';
+export function createMcpServer({
+  sql,
+  key,
+  storage = null,
+  mcpActor = { isTutorSecret: true, role: 'admin', userId: null },
+}: CreateMcpServerOptions): McpServer {
+  const actorRole: AuthRole = mcpActor?.isTutorSecret ? 'admin' : mcpActor?.role || 'student';
   const isStudentActor = actorRole === 'student';
   const isAdminActor = !isStudentActor && Boolean(mcpActor?.isTutorSecret || actorRole === 'admin');
   const actorUserId = mcpActor?.userId || null;
 
-  async function canAccessStudentMcp(studentId) {
+  async function canAccessStudentMcp(studentId: string | null | undefined): Promise<boolean> {
     if (isAdminActor) return true;
     if (isStudentActor) return Boolean(actorUserId && studentId && actorUserId === studentId);
     if (!actorUserId || !studentId) return false;
@@ -118,7 +171,7 @@ export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutor
     },
   );
 
-  const ctx = {
+  const ctx: McpToolContext = {
     sql,
     key,
     storage,
@@ -127,7 +180,10 @@ export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutor
     actorUserId,
     canAccessStudentMcp,
     iso,
-    okResult: (text, structuredContent) => ({ content: [{ type: 'text', text }], structuredContent }),
+    okResult: (text, structuredContent) => ({
+      content: [{ type: 'text', text }],
+      ...(structuredContent !== undefined ? { structuredContent } : {}),
+    }),
     errResult: (text) => ({ content: [{ type: 'text', text }], isError: true }),
     annotations: { read: annotationsRead, write: annotationsWrite, del: annotationsDelete },
   };
@@ -144,7 +200,15 @@ export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutor
   return server;
 }
 
-async function authorizeMcpToken({ token, sql, key }) {
+async function authorizeMcpToken({
+  token,
+  sql,
+  key,
+}: {
+  token: string;
+  sql: SqlClient;
+  key?: string;
+}): Promise<McpActor | null> {
   if (!token) return null;
   if (safeEqual(token, key)) {
     return { isTutorSecret: true, role: 'admin', userId: null };
@@ -152,7 +216,7 @@ async function authorizeMcpToken({ token, sql, key }) {
   if (token.length >= 16) {
     const tokenHash = createHash('sha256').update(token).digest('hex');
     try {
-      const rows = await sql`
+      const rows = await sql<{ id: string; user_id: string; role: AuthRole }>`
         UPDATE mcp_tokens mt
         SET last_used_at = now()
         FROM users u
@@ -174,7 +238,7 @@ async function authorizeMcpToken({ token, sql, key }) {
     }
 
     try {
-      const oauthRows = await sql`
+      const oauthRows = await sql<{ id: string; user_id: string; role: AuthRole }>`
         UPDATE oauth_tokens ot
         SET last_used_at = now()
         FROM users u
@@ -200,7 +264,13 @@ async function authorizeMcpToken({ token, sql, key }) {
   return null;
 }
 
-export async function handleMcpRequest({ req, res, sql, key, storage = null }) {
+export async function handleMcpRequest({
+  req,
+  res,
+  sql,
+  key,
+  storage = null,
+}: HandleMcpRequestOptions): Promise<void> {
   const mcpActor = await authorizeMcpToken({ token: tokenFrom(req), sql, key });
   if (!mcpActor) {
     sendJson(res, 401, { error: 'Нет доступа' });
@@ -222,7 +292,11 @@ export async function handleMcpRequest({ req, res, sql, key, storage = null }) {
   }
 }
 
-async function readBoundedWebRequest(request) {
+type BoundedWebRequestResult =
+  | { tooLarge: true; request?: undefined }
+  | { tooLarge?: false; request: Request };
+
+async function readBoundedWebRequest(request: Request): Promise<BoundedWebRequestResult> {
   const contentLength = Number(request.headers.get('content-length') || 0);
   if (Number.isFinite(contentLength) && contentLength > MAX_BODY) {
     return { tooLarge: true };
@@ -231,7 +305,7 @@ async function readBoundedWebRequest(request) {
     return { request };
   }
   const reader = request.body.getReader();
-  const chunks = [];
+  const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -252,7 +326,13 @@ async function readBoundedWebRequest(request) {
   return { request: rebuilt };
 }
 
-export async function handleMcpWebRequest({ request, sql, key, storage = null, appUrl = undefined }) {
+export async function handleMcpWebRequest({
+  request,
+  sql,
+  key,
+  storage = null,
+  appUrl = undefined,
+}: HandleMcpWebRequestOptions): Promise<Response> {
   if (request.method === 'OPTIONS') {
     return new Response(null, {
       status: 204,
@@ -295,8 +375,8 @@ export async function handleMcpWebRequest({ request, sql, key, storage = null, a
     });
   }
 
-  let server = null;
-  let transport = null;
+  let server: McpServer | null = null;
+  let transport: WebStandardStreamableHTTPServerTransport | null = null;
   try {
     server = createMcpServer({ sql, key, storage, mcpActor });
     transport = new WebStandardStreamableHTTPServerTransport({

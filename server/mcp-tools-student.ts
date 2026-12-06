@@ -1,12 +1,51 @@
 import { randomUUID } from 'node:crypto';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { flattenQuestions, sanitizeHomework } from '../lib.js';
-import { formatMasteryRow } from './modules/mastery.js';
-import { checkAccess } from './shared/entitlements.js';
+import { flattenQuestions, sanitizeHomework, type HomeworkData, type HomeworkLike } from '../lib.ts';
+import { formatMasteryRow } from './modules/mastery.ts';
+import { checkAccess } from './shared/entitlements.ts';
+import type { McpToolContext } from './mcp.ts';
+import type { DbRow } from './types.ts';
 
 const MAX_NOTE_LENGTH = 5000;
 const MAX_QUOTE_LENGTH = 500;
 const MAX_CONTEXT_LENGTH = 80;
+
+interface FormattedMasteryTopic {
+  topic: string;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  stability: number;
+  difficulty: number;
+  masteryScore: number;
+  retrievability: number;
+  dueForReview: boolean;
+  lastPracticedAt: string;
+  nextReviewAt: string | null;
+}
+
+interface StudentPlanItem {
+  id: string;
+  plan_id: string;
+  kind: string;
+  lesson_id: string | null;
+  assignment_id: string | null;
+  title: string;
+  due_at: string | null;
+  sort_order: number;
+  status: string;
+  lesson_title: string | null;
+  lesson_topic: string | null;
+  assignment_status: string | null;
+  homework_title: string | null;
+}
+
+interface FormattedAnnotation {
+  id: string;
+  kind: string;
+  comment_md: string;
+}
 
 const planItemSchema = z.object({
   id: z.string(),
@@ -57,42 +96,43 @@ const personalLessonNoteSchema = z.object({
   updated_at: z.string(),
 });
 
-function formatLessonSummary(row, iso) {
-  const progressStatus =
+function formatLessonSummary(row: DbRow, iso: (value: unknown) => string) {
+  const progressStatus: 'unread' | 'reading' | 'completed' =
     row.progress_status === 'completed' || row.progress_status === 'reading'
       ? row.progress_status
       : 'unread';
   return {
-    id: row.id,
-    title: row.title,
+    id: String(row.id),
+    title: String(row.title),
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
     order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
-    source: row.source === 'repo' ? 'repo' : 'db',
+    source: (row.source === 'repo' ? 'repo' : 'db') as 'repo' | 'db',
     progress_status: progressStatus,
     completed_at: row.completed_at ? iso(row.completed_at) : null,
     updated_at: iso(row.updated_at),
   };
 }
 
-function formatPersonalLessonNote(row, iso) {
+function formatPersonalLessonNote(row: DbRow, iso: (value: unknown) => string) {
   return {
-    id: row.id,
-    lesson_id: row.note_id,
+    id: String(row.id),
+    lesson_id: String(row.note_id),
     lesson_title: typeof row.lesson_title === 'string' ? row.lesson_title : '',
     lesson_topic: typeof row.lesson_topic === 'string' ? row.lesson_topic : '',
-    content: row.content || '',
-    quote: row.quote || '',
-    prefix: row.prefix || '',
-    suffix: row.suffix || '',
+    content: String(row.content || ''),
+    quote: String(row.quote || ''),
+    prefix: String(row.prefix || ''),
+    suffix: String(row.suffix || ''),
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
   };
 }
 
-export function registerStudentMcpTools(server, ctx) {
+export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext): void {
   const { sql, storage, actorUserId, iso, okResult, errResult, annotations } = ctx;
-  const studentActor = { id: actorUserId, role: 'student', active: true };
+  if (!actorUserId) return;
+  const studentActor = { id: actorUserId, role: 'student' as const, active: true };
 
   // 1. get_my_profile_and_plan
   server.registerTool(
@@ -150,44 +190,45 @@ export function registerStudentMcpTools(server, ctx) {
         `,
       ]);
 
-      const itemsByPlan = new Map();
+      const itemsByPlan = new Map<string, StudentPlanItem[]>();
       for (const it of itemRows) {
-        const list = itemsByPlan.get(it.plan_id) || [];
+        const pid = String(it.plan_id);
+        const list = itemsByPlan.get(pid) || [];
         list.push({
-          id: it.id,
-          plan_id: it.plan_id,
-          kind: it.kind,
-          lesson_id: it.lesson_id || null,
-          assignment_id: it.assignment_id || null,
-          title: it.title,
+          id: String(it.id),
+          plan_id: pid,
+          kind: String(it.kind),
+          lesson_id: it.lesson_id ? String(it.lesson_id) : null,
+          assignment_id: it.assignment_id ? String(it.assignment_id) : null,
+          title: String(it.title),
           due_at: it.due_at ? iso(it.due_at) : null,
           sort_order: Number(it.sort_order || 0),
-          status: it.status,
-          lesson_title: it.lesson_title || null,
-          lesson_topic: it.lesson_topic || null,
-          assignment_status: it.assignment_status || null,
-          homework_title: it.homework_title || null,
+          status: String(it.status),
+          lesson_title: it.lesson_title ? String(it.lesson_title) : null,
+          lesson_topic: it.lesson_topic ? String(it.lesson_topic) : null,
+          assignment_status: it.assignment_status ? String(it.assignment_status) : null,
+          homework_title: it.homework_title ? String(it.homework_title) : null,
         });
-        itemsByPlan.set(it.plan_id, list);
+        itemsByPlan.set(pid, list);
       }
 
       const plans = planRows.map((p) => ({
-        id: p.id,
-        title: p.title,
+        id: String(p.id),
+        title: String(p.title),
         active: Boolean(p.active),
         created_at: iso(p.created_at),
-        items: itemsByPlan.get(p.id) || [],
+        items: itemsByPlan.get(String(p.id)) || [],
       }));
       const activePlan = plans.find((p) => p.active) || plans[0] || null;
 
       const profile = {
-        id: u.id,
-        email: u.email,
-        full_name: u.full_name,
-        role: u.role,
-        grammatical_gender: u.grammatical_gender || 'neutral',
-        grade: u.grade || '',
-        timezone: u.timezone || 'Europe/Moscow',
+        id: String(u.id),
+        email: String(u.email),
+        full_name: String(u.full_name),
+        role: String(u.role),
+        grammatical_gender: String(u.grammatical_gender || 'neutral'),
+        grade: String(u.grade || ''),
+        timezone: String(u.timezone || 'Europe/Moscow'),
         email_verified: Boolean(u.email_verified_at),
         email_notifications: u.email_notifications !== false,
         created_at: iso(u.created_at),
@@ -239,7 +280,7 @@ export function registerStudentMcpTools(server, ctx) {
       },
       annotations: annotations.read,
     },
-    async ({ status } = {}) => {
+    async ({ status }) => {
       const rows = await sql`
         SELECT a.*,
           h.title AS homework_title,
@@ -261,17 +302,17 @@ export function registerStudentMcpTools(server, ctx) {
       const assignments = rows
         .filter((row) => !statusFilter || row.status === statusFilter)
         .map((row) => ({
-          id: row.id,
-          homework_id: row.homework_id,
-          title: row.title_override || row.homework_title || 'Задание',
+          id: String(row.id),
+          homework_id: String(row.homework_id),
+          title: String(row.title_override || row.homework_title || 'Задание'),
           description: typeof row.homework_data?.description === 'string' ? row.homework_data.description : '',
-          status: row.status,
+          status: String(row.status),
           due_at: row.due_at ? iso(row.due_at) : null,
           max_attempts: Number(row.max_attempts || 1),
           attempts_used: Number(row.attempts_used || 0),
-          question_count: flattenQuestions(row.homework_data).length,
-          last_submission_id: row.last_submission_id || null,
-          last_submission_status: row.last_submission_status || null,
+          question_count: flattenQuestions(row.homework_data as HomeworkLike).length,
+          last_submission_id: row.last_submission_id ? String(row.last_submission_id) : null,
+          last_submission_status: row.last_submission_status ? String(row.last_submission_status) : null,
           created_at: iso(row.created_at),
         }));
 
@@ -353,15 +394,15 @@ export function registerStudentMcpTools(server, ctx) {
         `,
       ]);
 
-      const hwData = row.homework_data || { title: row.homework_title, questions: [] };
+      const hwData = (row.homework_data || { title: String(row.homework_title || ''), questions: [] }) as HomeworkData;
       const sanitized = sanitizeHomework(hwData);
-      const homework = { ...sanitized, id: row.homework_id };
+      const homework = { ...sanitized, id: String(row.homework_id) };
 
       const assignment = {
-        id: row.id,
-        homework_id: row.homework_id,
-        title: row.title_override || row.homework_title || 'Задание',
-        status: row.status,
+        id: String(row.id),
+        homework_id: String(row.homework_id),
+        title: String(row.title_override || row.homework_title || 'Задание'),
+        status: String(row.status),
         due_at: row.due_at ? iso(row.due_at) : null,
         max_attempts: Number(row.max_attempts || 1),
         attempts_used: subRows.length,
@@ -371,7 +412,10 @@ export function registerStudentMcpTools(server, ctx) {
 
       const draft = draftRows.length
         ? {
-            payload: draftRows[0].payload && typeof draftRows[0].payload === 'object' ? draftRows[0].payload : {},
+            payload:
+              draftRows[0].payload && typeof draftRows[0].payload === 'object'
+                ? (draftRows[0].payload as Record<string, unknown>)
+                : {},
             updated_at: draftRows[0].updated_at ? iso(draftRows[0].updated_at) : null,
           }
         : { payload: {}, updated_at: null };
@@ -379,9 +423,9 @@ export function registerStudentMcpTools(server, ctx) {
       const submissions = subRows.map((s) => {
         const hasFeedback = s.status === 'reviewed' || s.status === 'needs_revision';
         return {
-          id: s.id,
+          id: String(s.id),
           attempt_no: Number(s.attempt_no || 1),
-          status: s.status,
+          status: String(s.status),
           manual_score: hasFeedback && s.manual_score !== null ? Number(s.manual_score) : null,
           max_score: s.max_score !== null ? Number(s.max_score) : null,
           created_at: iso(s.created_at),
@@ -431,7 +475,7 @@ export function registerStudentMcpTools(server, ctx) {
       },
       annotations: annotations.read,
     },
-    async ({ assignment_id, limit } = {}) => {
+    async ({ assignment_id, limit }) => {
       const cap = Math.min(100, Math.max(1, Number(limit) || 50));
       const rows = assignment_id
         ? await sql`
@@ -466,16 +510,16 @@ export function registerStudentMcpTools(server, ctx) {
         const hasFeedback = isReviewed || row.status === 'needs_revision';
         const canSeeAnswers = isReviewed && row.show_answers_after_review !== false;
         return {
-          id: row.id,
-          homework_id: row.homework_id,
-          assignment_id: row.assignment_id || null,
-          title: row.title_override || row.homework_title || 'Работа',
+          id: String(row.id),
+          homework_id: String(row.homework_id),
+          assignment_id: row.assignment_id ? String(row.assignment_id) : null,
+          title: String(row.title_override || row.homework_title || 'Работа'),
           attempt_no: Number(row.attempt_no || 1),
-          status: row.status,
+          status: String(row.status),
           auto_score: canSeeAnswers && row.auto_score !== null ? Number(row.auto_score) : null,
           manual_score: hasFeedback && row.manual_score !== null ? Number(row.manual_score) : null,
           max_score: row.max_score !== null ? Number(row.max_score) : null,
-          summary_comment: hasFeedback ? row.summary_comment || '' : '',
+          summary_comment: hasFeedback ? String(row.summary_comment || '') : '',
           created_at: iso(row.created_at),
           reviewed_at: row.reviewed_at ? iso(row.reviewed_at) : null,
         };
@@ -577,7 +621,7 @@ export function registerStudentMcpTools(server, ctx) {
         `,
       ]);
 
-      const annotationsByAttachment = new Map();
+      const annotationsByAttachment = new Map<string, FormattedAnnotation[]>();
       if (attRows.length) {
         const annRows = await sql`
           SELECT aa.id, aa.attachment_id, aa.kind, aa.comment_md
@@ -587,13 +631,14 @@ export function registerStudentMcpTools(server, ctx) {
           ORDER BY aa.created_at ASC
         `;
         for (const ann of annRows) {
-          const list = annotationsByAttachment.get(ann.attachment_id) || [];
+          const aid = String(ann.attachment_id);
+          const list = annotationsByAttachment.get(aid) || [];
           list.push({
-            id: ann.id,
-            kind: ann.kind,
-            comment_md: ann.comment_md || '',
+            id: String(ann.id),
+            kind: String(ann.kind),
+            comment_md: String(ann.comment_md || ''),
           });
-          annotationsByAttachment.set(ann.attachment_id, list);
+          annotationsByAttachment.set(aid, list);
         }
       }
 
@@ -601,49 +646,58 @@ export function registerStudentMcpTools(server, ctx) {
       const canSeeFeedback = isReviewed || sub.status === 'needs_revision';
       const canSeeAnswers = isReviewed && sub.show_answers_after_review !== false;
 
-      const hwData = sub.homework_data || { title: sub.homework_title, questions: [] };
+      const hwData = (sub.homework_data || { title: String(sub.homework_title || ''), questions: [] }) as HomeworkData;
       const homework = canSeeAnswers
-        ? { ...sanitizeHomework(hwData, { includeAnswers: true }), id: sub.homework_id }
-        : { ...sanitizeHomework(hwData), id: sub.homework_id };
+        ? { ...sanitizeHomework(hwData, { includeAnswers: true }), id: String(sub.homework_id) }
+        : { ...sanitizeHomework(hwData), id: String(sub.homework_id) };
 
       const submission = {
-        id: sub.id,
-        homework_id: sub.homework_id,
-        assignment_id: sub.assignment_id || null,
-        title: sub.title_override || sub.homework_title || 'Работа',
+        id: String(sub.id),
+        homework_id: String(sub.homework_id),
+        assignment_id: sub.assignment_id ? String(sub.assignment_id) : null,
+        title: String(sub.title_override || sub.homework_title || 'Работа'),
         attempt_no: Number(sub.attempt_no || 1),
-        status: sub.status,
-        answers: sub.answers && typeof sub.answers === 'object' ? sub.answers : {},
-        results: canSeeAnswers && sub.results && typeof sub.results === 'object' ? sub.results : null,
-        skipped: Array.isArray(sub.skipped) ? sub.skipped : [],
-        self_checks: sub.self_checks && typeof sub.self_checks === 'object' ? sub.self_checks : {},
-        hints_opened: Array.isArray(sub.hints_opened) ? sub.hints_opened : [],
-        comments: canSeeFeedback && sub.comments && typeof sub.comments === 'object' ? sub.comments : {},
+        status: String(sub.status),
+        answers: sub.answers && typeof sub.answers === 'object' ? (sub.answers as Record<string, unknown>) : {},
+        results:
+          canSeeAnswers && sub.results && typeof sub.results === 'object'
+            ? (sub.results as Record<string, unknown>)
+            : null,
+        skipped: Array.isArray(sub.skipped) ? (sub.skipped as string[]) : [],
+        self_checks:
+          sub.self_checks && typeof sub.self_checks === 'object'
+            ? (sub.self_checks as Record<string, unknown>)
+            : {},
+        hints_opened: Array.isArray(sub.hints_opened) ? (sub.hints_opened as string[]) : [],
+        comments:
+          canSeeFeedback && sub.comments && typeof sub.comments === 'object'
+            ? (sub.comments as Record<string, string>)
+            : {},
         auto_score: canSeeAnswers && sub.auto_score !== null ? Number(sub.auto_score) : null,
         manual_score: canSeeFeedback && sub.manual_score !== null ? Number(sub.manual_score) : null,
         max_score: sub.max_score !== null ? Number(sub.max_score) : null,
-        summary_comment: canSeeFeedback ? sub.summary_comment || '' : '',
+        summary_comment: canSeeFeedback ? String(sub.summary_comment || '') : '',
         answers_visible: canSeeAnswers,
         created_at: iso(sub.created_at),
         reviewed_at: sub.reviewed_at ? iso(sub.reviewed_at) : null,
       };
 
       const reviews = (canSeeFeedback ? reviewRows : []).map((r) => ({
-        id: r.id,
-        question_id: r.question_id,
-        verdict: r.verdict,
+        id: String(r.id),
+        question_id: String(r.question_id),
+        verdict: String(r.verdict),
         points: Number(r.points || 0),
         max_points: Number(r.max_points || 1),
-        comment_md: r.comment_md || '',
+        comment_md: String(r.comment_md || ''),
       }));
 
       const attachments = attRows.map((att) => ({
-        id: att.id,
-        question_id: att.question_id ?? null,
-        original_name: att.original_name || 'Файл',
-        mime_type: att.mime_type || 'application/octet-stream',
-        url: storage && typeof storage.signDownloadUrl === 'function' ? storage.signDownloadUrl(att.id) : null,
-        annotations: canSeeFeedback ? annotationsByAttachment.get(att.id) || [] : [],
+        id: String(att.id),
+        question_id: att.question_id !== null && att.question_id !== undefined ? String(att.question_id) : null,
+        original_name: String(att.original_name || 'Файл'),
+        mime_type: String(att.mime_type || 'application/octet-stream'),
+        url: storage && typeof storage.signDownloadUrl === 'function' ? storage.signDownloadUrl(String(att.id)) : null,
+        annotations: canSeeFeedback ? annotationsByAttachment.get(String(att.id)) || [] : [],
       }));
 
       return okResult(
@@ -685,8 +739,8 @@ export function registerStudentMcpTools(server, ctx) {
         ORDER BY mastery_score ASC, topic ASC
       `;
       const nowMs = Date.now();
-      const topics = rows.map((row) => {
-        const formatted = formatMasteryRow(row, nowMs);
+      const topics: FormattedMasteryTopic[] = rows.map((row) => {
+        const formatted = formatMasteryRow(row, nowMs) as FormattedMasteryTopic;
         return {
           ...formatted,
           lastPracticedAt: iso(formatted.lastPracticedAt),
@@ -718,7 +772,7 @@ export function registerStudentMcpTools(server, ctx) {
       },
       annotations: annotations.read,
     },
-    async ({ topic, query } = {}) => {
+    async ({ topic, query }) => {
       const rows = await sql`
         SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.source, n.module_id, n.updated_at,
                lp.status AS progress_status, lp.completed_at
@@ -731,13 +785,13 @@ export function registerStudentMcpTools(server, ctx) {
       const topicFilter = typeof topic === 'string' && topic.trim() ? topic.trim().toLowerCase() : null;
       const queryFilter = typeof query === 'string' && query.trim() ? query.trim().toLowerCase() : null;
 
-      const lessons = [];
+      const lessons: ReturnType<typeof formatLessonSummary>[] = [];
       for (const row of rows) {
         const allowed = await checkAccess({
           sql,
           user: studentActor,
           scopeType: 'lesson',
-          scopeId: row.id,
+          scopeId: String(row.id),
         });
         if (!allowed) continue;
         const item = formatLessonSummary(row, iso);
@@ -804,7 +858,7 @@ export function registerStudentMcpTools(server, ctx) {
 
       const lesson = {
         ...formatLessonSummary(rows[0], iso),
-        content: rows[0].content || '',
+        content: String(rows[0].content || ''),
       };
       const personalNotes = noteRows.map((r) => formatPersonalLessonNote(r, iso));
 
@@ -829,7 +883,7 @@ export function registerStudentMcpTools(server, ctx) {
       },
       annotations: annotations.read,
     },
-    async ({ lesson_id } = {}) => {
+    async ({ lesson_id }) => {
       const cleanLessonId = typeof lesson_id === 'string' && lesson_id.trim() ? lesson_id.trim() : null;
       const rows = cleanLessonId
         ? await sql`

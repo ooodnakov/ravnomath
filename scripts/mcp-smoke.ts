@@ -4,10 +4,21 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-function loadEnv() {
-  const env = { ...process.env };
+interface TextContentItem {
+  type: string;
+  text?: string;
+}
+
+interface ToolCallOutput {
+  content?: unknown;
+  structuredContent?: Record<string, unknown>;
+  isError?: unknown;
+}
+
+function loadEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
   for (const file of ['.env.local', '.env']) {
-    let raw;
+    let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
     } catch {
@@ -29,14 +40,25 @@ function loadEnv() {
   return env;
 }
 
-function show(label, result) {
-  console.log(`\n${label}`);
-  const text = (result.content || [])
-    .filter(item => item.type === 'text')
-    .map(item => item.text)
+function extractText(result: ToolCallOutput): string {
+  const items = Array.isArray(result.content) ? (result.content as TextContentItem[]) : [];
+  return items
+    .filter((item) => item.type === 'text' && typeof item.text === 'string')
+    .map((item) => item.text as string)
     .join('\n');
+}
+
+function show(label: string, result: ToolCallOutput): void {
+  console.log(`\n${label}`);
+  const text = extractText(result);
   console.log(text || '(пусто)');
   if (result.structuredContent) console.log(JSON.stringify(result.structuredContent, null, 2));
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
 }
 
 const env = loadEnv();
@@ -59,7 +81,7 @@ try {
   console.log(`Подключено: ${endpoint}`);
 
   const listed = await client.listTools();
-  const names = listed.tools.map(tool => tool.name);
+  const names = listed.tools.map((tool) => tool.name);
   console.log(`\nИнструменты (${names.length}): ${names.join(', ')}`);
   const required = [
     'list_homeworks',
@@ -80,24 +102,24 @@ try {
     'manage_study_plan',
     'list_question_bank',
   ];
-  const missing = required.filter(name => !names.includes(name));
+  const missing = required.filter((name) => !names.includes(name));
   if (missing.length) throw new Error(`Не найдены инструменты: ${missing.join(', ')}`);
 
-  const homeworks = await client.callTool({ name: 'list_homeworks', arguments: {} });
+  const homeworks = (await client.callTool({ name: 'list_homeworks', arguments: {} })) as ToolCallOutput;
   if (homeworks.isError) throw new Error('list_homeworks вернул ошибку');
   if (!Array.isArray(homeworks.structuredContent?.homeworks)) {
     throw new Error('list_homeworks не вернул массив homeworks');
   }
   show('list_homeworks', homeworks);
 
-  const submissions = await client.callTool({ name: 'list_submissions', arguments: { limit: 1 } });
+  const submissions = (await client.callTool({ name: 'list_submissions', arguments: { limit: 1 } })) as ToolCallOutput;
   if (submissions.isError) throw new Error('list_submissions вернул ошибку');
   if (!Array.isArray(submissions.structuredContent?.submissions)) {
     throw new Error('list_submissions не вернул массив submissions');
   }
   show('list_submissions {limit: 1}', submissions);
 
-  const published = await client.callTool({
+  const published = (await client.callTool({
     name: 'publish_homework',
     arguments: {
       homework: {
@@ -115,34 +137,36 @@ try {
         ],
       },
     },
-  });
+  })) as ToolCallOutput;
   if (published.isError) throw new Error('publish_homework вернул ошибку');
   const createdId = published.structuredContent?.id;
   if (typeof createdId !== 'string' || !createdId) throw new Error('publish_homework не вернул id');
   show('publish_homework', published);
 
-  const missingSubmission = await client.callTool({ name: 'delete_submission', arguments: { id: randomUUID() } });
+  const missingSubmission = (await client.callTool({
+    name: 'delete_submission',
+    arguments: { id: randomUUID() },
+  })) as ToolCallOutput;
   show('delete_submission (несуществующий id)', missingSubmission);
   if (!missingSubmission.isError) throw new Error('delete_submission должен вернуть ошибку для неизвестного id');
-  const missingText = (missingSubmission.content || [])
-    .filter(item => item.type === 'text')
-    .map(item => item.text)
-    .join('\n');
+  const missingText = extractText(missingSubmission);
   if (!missingText.includes('Ответы не найдены')) throw new Error('delete_submission вернул другой текст ошибки');
 
-  const notesList = await client.callTool({ name: 'list_notes', arguments: {} });
+  const notesList = (await client.callTool({ name: 'list_notes', arguments: {} })) as ToolCallOutput;
   if (notesList.isError) throw new Error('list_notes вернул ошибку');
-  if (!Array.isArray(notesList.structuredContent?.notes) || !Array.isArray(notesList.structuredContent?.topics)) {
+  const listedNotes = notesList.structuredContent?.notes;
+  if (!Array.isArray(listedNotes) || !Array.isArray(notesList.structuredContent?.topics)) {
     throw new Error('list_notes не вернул notes и topics');
   }
-  for (const item of notesList.structuredContent.notes) {
-    if (typeof item.order !== 'number' || (item.source !== 'repo' && item.source !== 'db')) {
+  for (const rawItem of listedNotes) {
+    const item = asRecord(rawItem);
+    if (!item || typeof item.order !== 'number' || (item.source !== 'repo' && item.source !== 'db')) {
       throw new Error('list_notes вернул конспект без order или source');
     }
   }
   show('list_notes', notesList);
 
-  const createdNote = await client.callTool({
+  const createdNote = (await client.callTool({
     name: 'publish_note',
     arguments: {
       title: `Проверка MCP ${new Date().toISOString()}`,
@@ -151,25 +175,23 @@ try {
       order: 25,
       content: '## Теорема\n\n> **Правило.** $a^2 + b^2 = c^2$.',
     },
-  });
+  })) as ToolCallOutput;
   if (createdNote.isError) throw new Error('publish_note вернул ошибку');
   const noteId = createdNote.structuredContent?.id;
+  const createdNoteObj = asRecord(createdNote.structuredContent?.note);
   if (typeof noteId !== 'string' || !noteId) throw new Error('publish_note не вернул id');
-  if (createdNote.structuredContent?.note?.order !== 25 || createdNote.structuredContent?.note?.source !== 'db') {
+  if (createdNoteObj?.order !== 25 || createdNoteObj?.source !== 'db') {
     throw new Error('publish_note не сохранил order или source');
   }
   show('publish_note', createdNote);
 
-  const fetchedNote = await client.callTool({ name: 'get_note', arguments: { id: noteId } });
-  if (
-    fetchedNote.isError ||
-    fetchedNote.structuredContent?.note?.id !== noteId ||
-    fetchedNote.structuredContent?.note?.order !== 25
-  ) {
+  const fetchedNote = (await client.callTool({ name: 'get_note', arguments: { id: noteId } })) as ToolCallOutput;
+  const fetchedNoteObj = asRecord(fetchedNote.structuredContent?.note);
+  if (fetchedNote.isError || fetchedNoteObj?.id !== noteId || fetchedNoteObj?.order !== 25) {
     throw new Error('get_note не вернул созданный конспект с order');
   }
 
-  const updatedNote = await client.callTool({
+  const updatedNote = (await client.callTool({
     name: 'update_note',
     arguments: {
       id: noteId,
@@ -179,17 +201,18 @@ try {
       order: 15,
       content: '## Итог\n\n$$\n\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6}\n$$',
     },
-  });
+  })) as ToolCallOutput;
+  const updatedNoteObj = asRecord(updatedNote.structuredContent?.note);
   if (
     updatedNote.isError ||
-    updatedNote.structuredContent?.note?.title !== 'Обновлённый конспект MCP' ||
-    updatedNote.structuredContent?.note?.order !== 15 ||
-    updatedNote.structuredContent?.note?.source !== 'db'
+    updatedNoteObj?.title !== 'Обновлённый конспект MCP' ||
+    updatedNoteObj?.order !== 15 ||
+    updatedNoteObj?.source !== 'db'
   ) {
     throw new Error('update_note не обновил конспект или order');
   }
 
-  const deletedNote = await client.callTool({ name: 'delete_note', arguments: { id: noteId } });
+  const deletedNote = (await client.callTool({ name: 'delete_note', arguments: { id: noteId } })) as ToolCallOutput;
   if (deletedNote.isError || deletedNote.structuredContent?.deleted !== 1) {
     throw new Error('delete_note не удалил тестовый конспект');
   }

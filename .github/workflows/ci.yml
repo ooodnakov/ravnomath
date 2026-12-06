@@ -28,11 +28,6 @@ jobs:
         with:
           bun-version: "1.4.5"
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 

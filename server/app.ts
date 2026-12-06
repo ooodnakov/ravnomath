@@ -1,14 +1,15 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
-import { createApp } from './app-hono.js';
-import { createPool, createSql } from './db.js';
-import { seedStarterBankIfEmpty } from './modules/bank-seed.js';
-import { enqueueDueReminders } from './modules/reminders.js';
-import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.js';
-import { createLogger } from './shared/logger.js';
+import { createApp } from './app-hono.ts';
+import { createPool, createSql } from './db.ts';
+import { seedStarterBankIfEmpty } from './modules/bank-seed.ts';
+import { enqueueDueReminders } from './modules/reminders.ts';
+import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.ts';
+import { createLogger } from './shared/logger.ts';
+import type { JobWorkerHandle } from './types.ts';
 
-const MIME = {
+const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -27,7 +28,7 @@ const MIME = {
 
 const logger = createLogger({ service: 'anymath-server' });
 
-function requireEnv(name) {
+function requireEnv(name: string): string {
   const value = process.env[name];
   if (!value) {
     logger.error('startup_missing_env', { name });
@@ -69,12 +70,12 @@ const app = createApp({
   isDev: false,
 });
 
-function buildStaticResponse(method, filePath) {
+function buildStaticResponse(method: string, filePath: string): Response {
   const type = MIME[extname(filePath)] || 'application/octet-stream';
   const stats = statSync(filePath);
   const isServiceWorker = basename(filePath) === 'sw.js';
   const immutable = !isServiceWorker && filePath.includes(`${sep}assets${sep}`);
-  const headers = {
+  const headers: Record<string, string> = {
     'Content-Type': type,
     'Content-Length': String(stats.size),
     'Cache-Control': isServiceWorker
@@ -93,12 +94,13 @@ function buildStaticResponse(method, filePath) {
   if (typeof globalThis.Bun !== 'undefined') {
     return new Response(globalThis.Bun.file(filePath), { status: 200, headers });
   }
-  return new Response(Readable.toWeb(createReadStream(filePath)), { status: 200, headers });
+  const webStream = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream;
+  return new Response(webStream, { status: 200, headers });
 }
 
-function buildHtmlResponse(method, mode) {
+function buildHtmlResponse(method: string, mode: 'landing' | 'app'): Response {
   const buf = mode === 'landing' ? htmlBuffers.landing : htmlBuffers.app;
-  const headers = {
+  const headers: Record<string, string> = {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Length': String(buf.length),
     'Cache-Control': 'no-cache',
@@ -112,8 +114,8 @@ function buildHtmlResponse(method, mode) {
   return new Response(buf, { status: 200, headers });
 }
 
-function serveStatic(method, pathname, htmlMode = 'app') {
-  let decoded;
+function serveStatic(method: string, pathname: string, htmlMode: 'landing' | 'app' = 'app'): Response {
+  let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
@@ -144,7 +146,7 @@ function serveStatic(method, pathname, htmlMode = 'app') {
   });
 }
 
-async function handleFetch(request) {
+async function handleFetch(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const requestHost =
     request.headers.get('x-forwarded-host') || request.headers.get('host') || url.host;
@@ -184,12 +186,12 @@ async function handleFetch(request) {
 const port = Number(process.env.PORT || 8095);
 const host = process.env.HOST || '0.0.0.0';
 const REMINDER_INTERVAL_MS = 15 * 60 * 1000;
-let jobWorker = null;
-let reminderTimer = null;
+let jobWorker: JobWorkerHandle | null = null;
+let reminderTimer: ReturnType<typeof setInterval> | null = null;
 let reminderBusy = false;
 let shuttingDown = false;
 
-async function runRemindersTick() {
+async function runRemindersTick(): Promise<void> {
   if (shuttingDown || reminderBusy) return;
   reminderBusy = true;
   try {
@@ -220,7 +222,7 @@ void app
       logger.info('starter_bank_seeded', { inserted: bankSeed.inserted, total: bankSeed.total });
     }
   })
-  .catch((error) => {
+  .catch((error: unknown) => {
     logger.error('startup_init_failed', { error: error instanceof Error ? error.message : String(error) });
   })
   .finally(() => {
@@ -233,7 +235,7 @@ void app
     }
   });
 
-let stopServer;
+let stopServer: () => Promise<void>;
 if (typeof globalThis.Bun !== 'undefined') {
   const server = globalThis.Bun.serve({
     port,
@@ -242,24 +244,27 @@ if (typeof globalThis.Bun !== 'undefined') {
   });
   logger.info('server_started', { runtime: 'bun', host, port });
   stopServer = async () => {
-    server.stop(true);
+    await server.stop(true);
   };
 } else {
   const { serve } = await import('@hono/node-server');
-  const server = serve({
-    fetch: handleFetch,
-    port,
-    hostname: host,
-  }, () => {
-    logger.info('server_started', { runtime: 'node', host, port });
-  });
+  const server = serve(
+    {
+      fetch: handleFetch,
+      port,
+      hostname: host,
+    },
+    () => {
+      logger.info('server_started', { runtime: 'node', host, port });
+    },
+  );
   stopServer = () =>
-    new Promise((resolveClose) => {
+    new Promise<void>((resolveClose) => {
       server.close(() => resolveClose());
     });
 }
 
-for (const signal of ['SIGTERM', 'SIGINT']) {
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   process.on(signal, async () => {
     shuttingDown = true;
     logger.info('server_stopping', { signal });

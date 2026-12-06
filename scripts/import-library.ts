@@ -2,10 +2,10 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { normalizeNote, validateHomework, validateNote } from '../lib.js';
-import { formatNoteMarkdown, slugifyFilename } from '../src/math/frontmatter.js';
+import { normalizeNote, validateHomework, validateNote, type LeafQuestion, type NormalizedNote } from '../lib.ts';
+import { formatNoteMarkdown, slugifyFilename } from '../src/math/frontmatter.ts';
 
-const FOLDER_TOPIC_MAP = {
+const FOLDER_TOPIC_MAP: Record<string, string> = {
   '02-drobi': 'Дроби и проценты',
   '03-procenty': 'Дроби и проценты',
   '04-proporcii': 'Пропорции и отношения',
@@ -19,12 +19,59 @@ const FOLDER_TOPIC_MAP = {
 const FRACTION_RE = /^(-?\d+)\s*\/\s*(-?\d+)$/;
 const NUMBER_RE = /^[+-]?\d+(?:[.,]\d+)?$/;
 
-function normalizeWhitespace(text) {
+export interface ParseLibraryMarkdownOptions {
+  sourcePath?: string;
+  topic?: string;
+  order?: number;
+}
+
+export interface ParsedLibraryNote extends NormalizedNote {
+  id: string;
+  order: number;
+  sourceUrl: string;
+  filename: string;
+  markdown: string;
+}
+
+export type ParseLibraryMarkdownResult =
+  | { ok: true; note: ParsedLibraryNote; error?: undefined }
+  | { ok: false; error: string; note?: undefined };
+
+export interface ExtractQuestionsOptions {
+  sourcePath?: string;
+  topic?: string;
+  difficulty?: number;
+}
+
+export interface ExtractedBankQuestion {
+  id: string;
+  topic: string;
+  difficulty: number;
+  sourceUrl?: string;
+  question: LeafQuestion;
+}
+
+interface ParsedAnswerToken {
+  type: 'fraction' | 'number' | 'open';
+  answer: string | number;
+}
+
+interface CliOptions {
+  input: string;
+  mode: string;
+  out: string;
+  topic: string;
+  limit: number | null;
+  dryRun: boolean;
+  help: boolean;
+}
+
+function normalizeWhitespace(text: unknown): string {
   return String(text || '')
     .replace(/\uFEFF/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\u00a0/g, ' ')
-    .replace(/[−–—]/g, (ch, offset, str) => {
+    .replace(/[−–—]/g, (ch: string, offset: number, str: string) => {
       // Convert Unicode minus before digits to ASCII minus
       const next = str[offset + 1] || '';
       if (ch === '−' && /\d/.test(next)) return '-';
@@ -32,7 +79,7 @@ function normalizeWhitespace(text) {
     });
 }
 
-function inferTopicFromPath(sourcePath) {
+function inferTopicFromPath(sourcePath: string | undefined): string {
   if (!sourcePath) return '';
   const parts = String(sourcePath).replace(/\\/g, '/').split('/');
   for (let i = parts.length - 2; i >= 0; i -= 1) {
@@ -42,7 +89,7 @@ function inferTopicFromPath(sourcePath) {
   return '';
 }
 
-function cleanEditorialText(text) {
+function cleanEditorialText(text: string): string {
   return text
     .replace(/!\[([^\]]*)\]\([^)]+\)/g, '')
     .replace(/!+/g, '.')
@@ -52,7 +99,7 @@ function cleanEditorialText(text) {
     .trim();
 }
 
-function summarizeBody(content) {
+function summarizeBody(content: string): string {
   const lines = content
     .split('\n')
     .map((line) => line.trim())
@@ -68,13 +115,16 @@ function summarizeBody(content) {
  * Parses a raw scraped Markdown file from `library/` (mathprosto, sdamgia, textbooks)
  * into a clean frontmatter-formatted draft lesson compatible with `content/notes/`.
  */
-export function parseLibraryMarkdown(markdown, options = {}) {
+export function parseLibraryMarkdown(
+  markdown: string,
+  options: ParseLibraryMarkdownOptions = {},
+): ParseLibraryMarkdownResult {
   const raw = normalizeWhitespace(markdown);
   const lines = raw.split('\n');
 
   let title = '';
   let sourceUrl = '';
-  const bodyLines = [];
+  const bodyLines: string[] = [];
 
   for (let i = 0; i < lines.length; i += 1) {
     const trimmed = lines[i].trim();
@@ -97,7 +147,7 @@ export function parseLibraryMarkdown(markdown, options = {}) {
   }
 
   // Promote standalone "Важно!" / "Запомните!" cues into editorial callouts
-  const formattedLines = [];
+  const formattedLines: string[] = [];
   for (let i = 0; i < bodyLines.length; i += 1) {
     const trimmed = bodyLines[i].trim();
     if (/^(Запомните|Важно)[!.:]?\s*$/i.test(trimmed)) {
@@ -162,7 +212,7 @@ export function parseLibraryMarkdown(markdown, options = {}) {
   }
 
   const normalized = normalizeNote(noteInput);
-  const note = {
+  const note: ParsedLibraryNote = {
     id,
     ...normalized,
     order,
@@ -174,7 +224,7 @@ export function parseLibraryMarkdown(markdown, options = {}) {
   return { ok: true, note };
 }
 
-function parseAnswerToken(rawAnswer) {
+function parseAnswerToken(rawAnswer: unknown): ParsedAnswerToken | null {
   const cleaned = String(rawAnswer || '')
     .replace(/\u00a0/g, ' ')
     .replace(/−/g, '-')
@@ -182,8 +232,9 @@ function parseAnswerToken(rawAnswer) {
     .trim();
   if (!cleaned) return null;
 
-  if (FRACTION_RE.test(cleaned)) {
-    const [, numStr, denStr] = FRACTION_RE.exec(cleaned);
+  const fracMatch = FRACTION_RE.exec(cleaned);
+  if (fracMatch) {
+    const [, numStr, denStr] = fracMatch;
     const num = Number(numStr);
     const den = Number(denStr);
     if (Number.isSafeInteger(num) && Number.isSafeInteger(den) && den !== 0) {
@@ -202,8 +253,8 @@ function parseAnswerToken(rawAnswer) {
   return { type: 'open', answer: cleaned.slice(0, 4000) };
 }
 
-function cleanSdamgiaPrompt(lines) {
-  const kept = [];
+function cleanSdamgiaPrompt(lines: string[]): string {
+  const kept: string[] = [];
   let skipNextShort = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
@@ -222,7 +273,7 @@ function cleanSdamgiaPrompt(lines) {
       // Skip metadata lines right under codifier header
       while (i + 1 < lines.length) {
         const peek = lines[i + 1].trim();
-        if (peek === 'i' || peek === '' || /\s\.\s/.test(peek) || kept.length === 0 && peek.length < 70 && !/[?:.]/.test(peek)) {
+        if (peek === 'i' || peek === '' || /\s\.\s/.test(peek) || (kept.length === 0 && peek.length < 70 && !/[?:.]/.test(peek))) {
           i += 1;
           if (peek === 'i') break;
           continue;
@@ -247,7 +298,10 @@ function cleanSdamgiaPrompt(lines) {
  * Extracts structured `question_bank`-compatible items from task-based library Markdown
  * (e.g., `sdamgia-*.md` with `### Задача <id>` blocks, `Решение`, and `Ответ:`).
  */
-export function extractQuestionsFromLibraryMd(markdown, options = {}) {
+export function extractQuestionsFromLibraryMd(
+  markdown: string,
+  options: ExtractQuestionsOptions = {},
+): ExtractedBankQuestion[] {
   const raw = normalizeWhitespace(markdown);
   const headingMatch = /^#\s+(.+)$/m.exec(raw);
   const fileHeading = headingMatch ? headingMatch[1].trim() : '';
@@ -267,12 +321,12 @@ export function extractQuestionsFromLibraryMd(markdown, options = {}) {
     'batch',
   ).slice(0, 32);
 
-  const items = [];
+  const items: ExtractedBankQuestion[] = [];
   for (let idx = 0; idx < matches.length; idx += 1) {
     const match = matches[idx];
     const problemNum = match[1];
-    const start = match.index + match[0].length;
-    const end = idx + 1 < matches.length ? matches[idx + 1].index : raw.length;
+    const start = (match.index ?? 0) + match[0].length;
+    const end = idx + 1 < matches.length ? (matches[idx + 1].index ?? raw.length) : raw.length;
     const block = raw.slice(start, end).trim();
     const blockLines = block.split('\n');
 
@@ -338,13 +392,14 @@ export function extractQuestionsFromLibraryMd(markdown, options = {}) {
     ).slice(0, 60);
 
     const id = `qb-lib-${fileSlug}-${problemNum}`.slice(0, 80);
-    const difficulty = Number.isInteger(options.difficulty)
-      ? Math.min(5, Math.max(1, options.difficulty))
-      : parsedAnswer.type === 'open'
-        ? 3
-        : 2;
+    const difficulty =
+      typeof options.difficulty === 'number' && Number.isInteger(options.difficulty)
+        ? Math.min(5, Math.max(1, options.difficulty))
+        : parsedAnswer.type === 'open'
+          ? 3
+          : 2;
 
-    const question = {
+    const question: LeafQuestion = {
       id,
       type: parsedAnswer.type,
       topic,
@@ -370,7 +425,7 @@ export function extractQuestionsFromLibraryMd(markdown, options = {}) {
   return items;
 }
 
-function collectMarkdownFiles(targetPath) {
+function collectMarkdownFiles(targetPath: string): string[] {
   const resolved = path.resolve(targetPath);
   if (!existsSync(resolved)) {
     throw new Error(`Путь не найден: ${targetPath}`);
@@ -379,8 +434,8 @@ function collectMarkdownFiles(targetPath) {
   if (stat.isFile()) {
     return /\.md$/i.test(resolved) ? [resolved] : [];
   }
-  const out = [];
-  function walk(dir) {
+  const out: string[] = [];
+  function walk(dir: string): void {
     const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name, 'en'),
     );
@@ -400,8 +455,8 @@ function collectMarkdownFiles(targetPath) {
   return out;
 }
 
-function parseCliArgs(argv) {
-  const opts = {
+function parseCliArgs(argv: string[]): CliOptions {
+  const opts: CliOptions = {
     input: 'library',
     mode: 'notes',
     out: '',
@@ -426,11 +481,11 @@ function parseCliArgs(argv) {
   return opts;
 }
 
-function runCli() {
+function runCli(): void {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
     console.log(`Использование:
-  bun scripts/import-library.mjs [--in <path>] --mode <notes|bank> [--out <path>] [--topic <name>] [--limit <N>] [--dry-run]
+  bun scripts/import-library.ts [--in <path>] --mode <notes|bank> [--out <path>] [--topic <name>] [--limit <N>] [--dry-run]
 
 Режимы:
   --mode notes   формирует черновики уроков с YAML frontmatter в каталог --out
@@ -458,7 +513,7 @@ function runCli() {
   const topicFilterLower = opts.topic.trim().toLowerCase();
 
   if (opts.mode === 'notes') {
-    const notes = [];
+    const notes: ParsedLibraryNote[] = [];
     let order = 200;
     for (const filePath of files) {
       if (opts.limit !== null && notes.length >= opts.limit) break;
@@ -488,8 +543,8 @@ function runCli() {
     return;
   }
 
-  const questions = [];
-  const seenIds = new Set();
+  const questions: ExtractedBankQuestion[] = [];
+  const seenIds = new Set<string>();
   for (const filePath of files) {
     if (opts.limit !== null && questions.length >= opts.limit) break;
     const raw = readFileSync(filePath, 'utf8');

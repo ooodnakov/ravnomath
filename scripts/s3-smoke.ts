@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { createStorage } from '../server/shared/storage.js';
+import { createStorage } from '../server/shared/storage.ts';
 
-function loadEnv() {
+function loadEnv(): void {
   for (const file of ['.env.local', '.env']) {
-    let raw;
+    let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
     } catch {

@@ -1,31 +1,75 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { runMigrations } from './migrate.js';
-import { createLogger } from './shared/logger.js';
-import { createStorage } from './shared/storage.js';
-import { createJobQueue } from './shared/jobs.js';
-import { createMailer } from './shared/mailer.js';
-import { checkAccess } from './shared/entitlements.js';
-import { rateLimit } from './shared/rate-limit.js';
-import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
-import { registerEmailVerificationRoutes } from './modules/email-verification.js';
-import { registerTelegramAuthRoutes } from './modules/telegram-auth.js';
-import { registerTelegramBotRoutes } from './modules/telegram-bot.js';
-import { registerCurriculumRoutes } from './modules/curriculum.js';
-import { registerGroupRoutes } from './modules/groups.js';
-import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
-import { registerMediaRoutes } from './modules/media.js';
-import { registerReviewRoutes } from './modules/review.js';
-import { registerMasteryRoutes } from './modules/mastery.js';
-import { registerNotificationRoutes } from './modules/notifications.js';
-import { registerBankRoutes } from './modules/bank.js';
-import { registerLessonNotesRoutes } from './modules/lesson-notes.js';
-import { registerOAuthRoutes } from './modules/oauth.js';
-import { registerPushRoutes } from './modules/push.js';
-import { handleMcpWebRequest } from './mcp.js';
+import { runMigrations } from './migrate.ts';
+import { createLogger } from './shared/logger.ts';
+import { createStorage } from './shared/storage.ts';
+import { createJobQueue } from './shared/jobs.ts';
+import { createMailer } from './shared/mailer.ts';
+import { checkAccess } from './shared/entitlements.ts';
+import { rateLimit } from './shared/rate-limit.ts';
+import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.ts';
+import { registerEmailVerificationRoutes } from './modules/email-verification.ts';
+import { registerTelegramAuthRoutes } from './modules/telegram-auth.ts';
+import { registerTelegramBotRoutes } from './modules/telegram-bot.ts';
+import { registerCurriculumRoutes } from './modules/curriculum.ts';
+import { registerGroupRoutes } from './modules/groups.ts';
+import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.ts';
+import { registerMediaRoutes } from './modules/media.ts';
+import { registerReviewRoutes } from './modules/review.ts';
+import { registerMasteryRoutes } from './modules/mastery.ts';
+import { registerNotificationRoutes } from './modules/notifications.ts';
+import { registerBankRoutes } from './modules/bank.ts';
+import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
+import { registerOAuthRoutes } from './modules/oauth.ts';
+import { registerPushRoutes } from './modules/push.ts';
+import { handleMcpWebRequest } from './mcp.ts';
+import type {
+  AnyMathApp,
+  AppDeps,
+  AppEnv,
+  AppLogger,
+  AppModuleRegisterFn,
+  FetchLike,
+  JobQueue,
+  Mailer,
+  SqlClient,
+  StorageProvider,
+} from './types.ts';
 
-export function registerModule(app, registerFn, customDeps = null) {
+export interface CreateAppOptions {
+  sql: SqlClient;
+  adminSecret?: string;
+  tutorSecret?: string;
+  telegramBotToken?: string;
+  telegramWebhookSecret?: string;
+  telegramLoginClientId?: string;
+  telegramLoginClientSecret?: string;
+  appUrl?: string;
+  fetchImpl?: FetchLike;
+  telegramOidcTokenUrl?: string;
+  telegramOidcJwksUrl?: string;
+  publicSignupEnabled?: boolean;
+  storage?: StorageProvider | null;
+  uploadDir?: string;
+  jobs?: JobQueue | null;
+  mailer?: Mailer | null;
+  smtpPass?: string;
+  smtpHost?: string;
+  smtpPort?: string | number;
+  smtpUser?: string;
+  smtpFrom?: string;
+  logger?: AppLogger;
+  isDev?: boolean;
+  notesDir?: string;
+  modules?: AppModuleRegisterFn[];
+}
+
+export function registerModule(
+  app: AnyMathApp,
+  registerFn: AppModuleRegisterFn,
+  customDeps: AppDeps | null = null,
+): AnyMathApp {
   const deps = customDeps || app.deps;
   if (typeof registerFn !== 'function') {
     throw new Error('registerModule expects a function (app, deps) => void');
@@ -46,6 +90,7 @@ export function createApp({
   fetchImpl = globalThis.fetch,
   telegramOidcTokenUrl = undefined,
   telegramOidcJwksUrl = undefined,
+  publicSignupEnabled = undefined,
   storage = null,
   uploadDir = undefined,
   jobs = null,
@@ -59,10 +104,10 @@ export function createApp({
   isDev = false,
   notesDir = undefined,
   modules = [],
-} = {}) {
+}: CreateAppOptions): AnyMathApp {
   if (!sql) throw new Error('createApp requires a sql instance');
 
-  const app = new Hono();
+  const app = new Hono<AppEnv>() as AnyMathApp;
   const startedAt = Date.now();
   const resolvedStorage =
     storage ||
@@ -85,10 +130,10 @@ export function createApp({
     jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, fetchImpl });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
-  let initPromise = null;
+  let initPromise: Promise<void> | null = null;
   let initialized = false;
 
-  async function ensureInitialized() {
+  async function ensureInitialized(): Promise<void> {
     if (initialized) return;
     if (!initPromise) {
       initPromise = (async () => {
@@ -98,7 +143,7 @@ export function createApp({
           await seedDevPlatform(sql, { logger });
         }
         initialized = true;
-      })().catch((error) => {
+      })().catch((error: unknown) => {
         initPromise = null;
         throw error;
       });
@@ -106,7 +151,7 @@ export function createApp({
     await initPromise;
   }
 
-  const deps = {
+  const deps: AppDeps = {
     sql,
     storage: resolvedStorage,
     jobs: resolvedJobs,
@@ -122,6 +167,7 @@ export function createApp({
     fetchImpl,
     ...(telegramOidcTokenUrl ? { telegramOidcTokenUrl } : {}),
     ...(telegramOidcJwksUrl ? { telegramOidcJwksUrl } : {}),
+    ...(typeof publicSignupEnabled === 'boolean' ? { publicSignupEnabled } : {}),
     isDev,
     auth,
     checkAccess,
@@ -131,7 +177,7 @@ export function createApp({
 
   app.deps = deps;
   app.ensureInitialized = ensureInitialized;
-  app.registerModule = (registerFn) => registerModule(app, registerFn, deps);
+  app.registerModule = (registerFn: AppModuleRegisterFn) => registerModule(app, registerFn, deps);
 
   // Body size limits: 16 MB for media uploads, 200 KB for MCP, 512 KB for JSON API
   const jsonBodyLimit = bodyLimit({

@@ -1,31 +1,60 @@
 import { randomUUID } from 'node:crypto';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { formatMasteryRow } from './modules/mastery.js';
+import { formatMasteryRow } from './modules/mastery.ts';
+import type { McpToolContext } from './mcp.ts';
+import type { DbRow } from './types.ts';
 
 const NO_TOPIC = 'Без темы';
 
-function parseIsoDate(raw) {
+interface FormattedMasteryTopic {
+  topic: string;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  stability: number;
+  difficulty: number;
+  masteryScore: number;
+  retrievability: number;
+  dueForReview: boolean;
+  lastPracticedAt: string;
+  nextReviewAt: string | null;
+}
+
+interface FormattedPlanItem {
+  id: string;
+  plan_id: string;
+  kind: string;
+  lesson_id: string | null;
+  assignment_id: string | null;
+  title: string;
+  due_at: string | null;
+  sort_order: number;
+  status: string;
+}
+
+function parseIsoDate(raw: string | undefined): { ok: boolean; value: string | null } {
   if (!raw) return { ok: true, value: null };
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return { ok: false, value: null };
   return { ok: true, value: parsed.toISOString() };
 }
 
-function formatPlanItemRow(it, iso) {
+function formatPlanItemRow(it: DbRow, iso: (value: unknown) => string): FormattedPlanItem {
   return {
-    id: it.id,
-    plan_id: it.plan_id,
-    kind: it.kind,
-    lesson_id: it.lesson_id,
-    assignment_id: it.assignment_id,
-    title: it.title,
+    id: String(it.id),
+    plan_id: String(it.plan_id),
+    kind: String(it.kind),
+    lesson_id: it.lesson_id ? String(it.lesson_id) : null,
+    assignment_id: it.assignment_id ? String(it.assignment_id) : null,
+    title: String(it.title),
     due_at: it.due_at ? iso(it.due_at) : null,
     sort_order: Number(it.sort_order),
-    status: it.status,
+    status: String(it.status),
   };
 }
 
-export function registerPlatformMcpTools(server, ctx) {
+export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext): void {
   const { sql, isAdminActor, actorUserId, canAccessStudentMcp, iso, okResult, errResult, annotations } = ctx;
 
   server.registerTool(
@@ -34,10 +63,17 @@ export function registerPlatformMcpTools(server, ctx) {
       title: 'Список учеников',
       description: 'Показывает список доступных преподавателю учеников с количеством назначенных работ и отправленных решений.',
       outputSchema: {
-        students: z.array(z.object({
-          id: z.string(), email: z.string(), full_name: z.string(), notes: z.string(),
-          assignments_count: z.number().int(), submissions_count: z.number().int(), created_at: z.string(),
-        })),
+        students: z.array(
+          z.object({
+            id: z.string(),
+            email: z.string(),
+            full_name: z.string(),
+            notes: z.string(),
+            assignments_count: z.number().int(),
+            submissions_count: z.number().int(),
+            created_at: z.string(),
+          }),
+        ),
       },
       annotations: annotations.read,
     },
@@ -64,10 +100,10 @@ export function registerPlatformMcpTools(server, ctx) {
           `;
 
       const students = rows.map((row) => ({
-        id: row.id,
-        email: row.email,
-        full_name: row.full_name,
-        notes: row.teacher_notes || '',
+        id: String(row.id),
+        email: String(row.email),
+        full_name: String(row.full_name),
+        notes: String(row.teacher_notes || ''),
         assignments_count: Number(row.assignments_count || 0),
         submissions_count: Number(row.submissions_count || 0),
         created_at: iso(row.created_at),
@@ -87,12 +123,21 @@ export function registerPlatformMcpTools(server, ctx) {
       inputSchema: { student_id: z.string().min(1).describe('id ученика из list_students') },
       outputSchema: {
         student_id: z.string(),
-        topics: z.array(z.object({
-          topic: z.string(), attempts: z.number().int(), correct: z.number().int(),
-          accuracy: z.number(), stability: z.number(), difficulty: z.number(),
-          masteryScore: z.number(), retrievability: z.number(), dueForReview: z.boolean(),
-          lastPracticedAt: z.string(), nextReviewAt: z.string().nullable(),
-        })),
+        topics: z.array(
+          z.object({
+            topic: z.string(),
+            attempts: z.number().int(),
+            correct: z.number().int(),
+            accuracy: z.number(),
+            stability: z.number(),
+            difficulty: z.number(),
+            masteryScore: z.number(),
+            retrievability: z.number(),
+            dueForReview: z.boolean(),
+            lastPracticedAt: z.string(),
+            nextReviewAt: z.string().nullable(),
+          }),
+        ),
       },
       annotations: annotations.read,
     },
@@ -103,8 +148,8 @@ export function registerPlatformMcpTools(server, ctx) {
 
       const rows = await sql`SELECT * FROM topic_mastery WHERE user_id = ${student_id} ORDER BY mastery_score ASC, topic ASC`;
       const nowMs = Date.now();
-      const topics = rows.map((row) => {
-        const formatted = formatMasteryRow(row, nowMs);
+      const topics: FormattedMasteryTopic[] = rows.map((row) => {
+        const formatted = formatMasteryRow(row, nowMs) as FormattedMasteryTopic;
         return {
           ...formatted,
           lastPracticedAt: iso(formatted.lastPracticedAt),
@@ -132,12 +177,24 @@ export function registerPlatformMcpTools(server, ctx) {
         limit: z.number().int().min(1).max(100).optional().describe('Максимум записей, по умолчанию 30'),
       },
       outputSchema: {
-        items: z.array(z.object({
-          id: z.string(), assignment_id: z.string().nullable(), homework_id: z.string(), homework_title: z.string(),
-          student_id: z.string().nullable(), student_name: z.string(), attempt_no: z.number().int(), status: z.string(),
-          auto_score: z.number().nullable(), manual_score: z.number().nullable(), max_score: z.number().nullable(),
-          attachment_count: z.number().int(), submitted_at: z.string(), reviewed_at: z.string().nullable(),
-        })),
+        items: z.array(
+          z.object({
+            id: z.string(),
+            assignment_id: z.string().nullable(),
+            homework_id: z.string(),
+            homework_title: z.string(),
+            student_id: z.string().nullable(),
+            student_name: z.string(),
+            attempt_no: z.number().int(),
+            status: z.string(),
+            auto_score: z.number().nullable(),
+            manual_score: z.number().nullable(),
+            max_score: z.number().nullable(),
+            attachment_count: z.number().int(),
+            submitted_at: z.string(),
+            reviewed_at: z.string().nullable(),
+          }),
+        ),
       },
       annotations: annotations.read,
     },
@@ -172,27 +229,32 @@ export function registerPlatformMcpTools(server, ctx) {
             LIMIT 200
           `;
 
-      let statusSet = null;
+      let statusSet: Set<string> | null = null;
       if (typeof status === 'string' && status.trim()) {
-        statusSet = new Set();
+        statusSet = new Set<string>();
         for (const p of status.split(',').map((x) => x.trim()).filter(Boolean)) {
-          if (p === 'pending') { statusSet.add('submitted'); statusSet.add('in_review'); } else statusSet.add(p);
+          if (p === 'pending') {
+            statusSet.add('submitted');
+            statusSet.add('in_review');
+          } else {
+            statusSet.add(p);
+          }
         }
       }
 
-      const toNum = (v) => (v !== null && v !== undefined ? Number(v) : null);
+      const toNum = (v: unknown): number | null => (v !== null && v !== undefined ? Number(v) : null);
       const items = rows
-        .filter((row) => (!student_id || row.student_id === student_id) && (!statusSet || statusSet.has(row.status)))
+        .filter((row) => (!student_id || row.student_id === student_id) && (!statusSet || statusSet.has(String(row.status))))
         .slice(0, capped)
         .map((row) => ({
-          id: row.id,
-          assignment_id: row.assignment_id || null,
-          homework_id: row.homework_id,
-          homework_title: row.title_override || row.homework_title || '',
-          student_id: row.student_id || null,
-          student_name: row.student_name || '',
+          id: String(row.id),
+          assignment_id: row.assignment_id ? String(row.assignment_id) : null,
+          homework_id: String(row.homework_id),
+          homework_title: String(row.title_override || row.homework_title || ''),
+          student_id: row.student_id ? String(row.student_id) : null,
+          student_name: String(row.student_name || ''),
           attempt_no: Number(row.attempt_no || 1),
-          status: row.status,
+          status: String(row.status),
           auto_score: toNum(row.auto_score),
           manual_score: toNum(row.manual_score),
           max_score: toNum(row.max_score),
@@ -223,8 +285,14 @@ export function registerPlatformMcpTools(server, ctx) {
       },
       outputSchema: {
         assignment: z.object({
-          id: z.string(), student_id: z.string(), homework_id: z.string(), title: z.string(),
-          due_at: z.string().nullable(), max_attempts: z.number().int(), status: z.string(), created_at: z.string(),
+          id: z.string(),
+          student_id: z.string(),
+          homework_id: z.string(),
+          title: z.string(),
+          due_at: z.string().nullable(),
+          max_attempts: z.number().int(),
+          status: z.string(),
+          created_at: z.string(),
         }),
       },
       annotations: annotations.write,
@@ -250,20 +318,20 @@ export function registerPlatformMcpTools(server, ctx) {
         RETURNING *
       `;
 
-      const displayTitle = titleOverride || hwRows[0].title;
+      const displayTitle = titleOverride || String(hwRows[0].title);
       await sql`
         INSERT INTO notifications (id, user_id, kind, title, body, link, payload)
         VALUES (${randomUUID()}, ${student_id}, 'assignment_assigned', 'Новое задание', ${displayTitle}, ${`/assignment/${id}`}, ${JSON.stringify({ assignmentId: id, homeworkId: homework_id })}::jsonb)
       `;
 
       const assignment = {
-        id: rows[0].id,
-        student_id: rows[0].student_id,
-        homework_id: rows[0].homework_id,
+        id: String(rows[0].id),
+        student_id: String(rows[0].student_id),
+        homework_id: String(rows[0].homework_id),
         title: displayTitle,
         due_at: rows[0].due_at ? iso(rows[0].due_at) : null,
         max_attempts: Number(rows[0].max_attempts),
-        status: rows[0].status,
+        status: String(rows[0].status),
         created_at: iso(rows[0].created_at),
       };
       return okResult(`Назначение «${displayTitle}» создано для ${studentRows[0].full_name}. id: ${id}`, { assignment });
@@ -306,19 +374,20 @@ export function registerPlatformMcpTools(server, ctx) {
             ? await sql`SELECT * FROM study_plans ORDER BY created_at DESC LIMIT 50`
             : await sql`SELECT sp.* FROM study_plans sp JOIN teacher_students ts ON ts.student_id = sp.student_id AND ts.teacher_id = ${actorUserId} ORDER BY sp.created_at DESC LIMIT 50`;
         const itemRows = planRows.length ? await sql`SELECT * FROM plan_items ORDER BY sort_order ASC, created_at ASC` : [];
-        const byPlan = new Map();
+        const byPlan = new Map<string, FormattedPlanItem[]>();
         for (const it of itemRows) {
-          const list = byPlan.get(it.plan_id) || [];
+          const pid = String(it.plan_id);
+          const list = byPlan.get(pid) || [];
           list.push(formatPlanItemRow(it, iso));
-          byPlan.set(it.plan_id, list);
+          byPlan.set(pid, list);
         }
         const plans = planRows.map((p) => ({
-          id: p.id,
-          student_id: p.student_id,
-          title: p.title,
-          active: p.active,
+          id: String(p.id),
+          student_id: String(p.student_id),
+          title: String(p.title),
+          active: Boolean(p.active),
           created_at: iso(p.created_at),
-          items: byPlan.get(p.id) || [],
+          items: byPlan.get(String(p.id)) || [],
         }));
         return okResult(`Найдено планов: ${plans.length}`, { action, plans });
       }
@@ -330,14 +399,21 @@ export function registerPlatformMcpTools(server, ctx) {
         if (!studentRows.length) return errResult('Ученик не найден');
         const id = randomUUID();
         const rows = await sql`INSERT INTO study_plans (id, student_id, teacher_id, title, active) VALUES (${id}, ${student_id}, ${actorUserId}, ${title.trim()}, true) RETURNING *`;
-        const plan = { id: rows[0].id, student_id: rows[0].student_id, title: rows[0].title, active: rows[0].active, created_at: iso(rows[0].created_at), items: [] };
+        const plan = {
+          id: String(rows[0].id),
+          student_id: String(rows[0].student_id),
+          title: String(rows[0].title),
+          active: Boolean(rows[0].active),
+          created_at: iso(rows[0].created_at),
+          items: [],
+        };
         return okResult(`Учебный план «${plan.title}» создан. id: ${plan.id}`, { action, plan });
       }
 
       if (!plan_id) return errResult('Укажите plan_id');
       const planRows = await sql`SELECT * FROM study_plans WHERE id = ${plan_id} LIMIT 1`;
       if (!planRows.length) return errResult('План не найден');
-      if (!(await canAccessStudentMcp(planRows[0].student_id))) return errResult('Нет доступа к этому плану');
+      if (!(await canAccessStudentMcp(planRows[0].student_id as string | null))) return errResult('Нет доступа к этому плану');
 
       if (action === 'add_item') {
         if (!kind || !title?.trim()) return errResult('Укажите kind и title');
@@ -395,11 +471,17 @@ export function registerPlatformMcpTools(server, ctx) {
         limit: z.number().int().min(1).max(100).optional().describe('Максимум заданий, по умолчанию 50'),
       },
       outputSchema: {
-        items: z.array(z.object({
-          id: z.string(), topic: z.string(), difficulty: z.number().int(),
-          question: z.record(z.string(), z.unknown()), created_by: z.string().nullable(),
-          created_at: z.string(), updated_at: z.string(),
-        })),
+        items: z.array(
+          z.object({
+            id: z.string(),
+            topic: z.string(),
+            difficulty: z.number().int(),
+            question: z.record(z.string(), z.unknown()),
+            created_by: z.string().nullable(),
+            created_at: z.string(),
+            updated_at: z.string(),
+          }),
+        ),
       },
       annotations: annotations.read,
     },
@@ -414,7 +496,7 @@ export function registerPlatformMcpTools(server, ctx) {
           if (topicNorm && String(row.topic || '').toLowerCase() !== topicNorm) return false;
           if (difficulty !== undefined && Number(row.difficulty) !== difficulty) return false;
           if (qNorm) {
-            const qObj = row.question || {};
+            const qObj = (row.question || {}) as Record<string, unknown>;
             const hay = [row.topic || '', qObj.prompt || '', qObj.hint || '', qObj.rubric || ''].join('\n').toLowerCase();
             if (!hay.includes(qNorm)) return false;
           }
@@ -422,11 +504,11 @@ export function registerPlatformMcpTools(server, ctx) {
         })
         .slice(0, capped)
         .map((row) => ({
-          id: row.id,
-          topic: row.topic || '',
+          id: String(row.id),
+          topic: String(row.topic || ''),
           difficulty: Number(row.difficulty ?? 2),
-          question: row.question && typeof row.question === 'object' ? row.question : {},
-          created_by: row.created_by || null,
+          question: row.question && typeof row.question === 'object' ? (row.question as Record<string, unknown>) : {},
+          created_by: row.created_by ? String(row.created_by) : null,
           created_at: iso(row.created_at),
           updated_at: iso(row.updated_at),
         }));

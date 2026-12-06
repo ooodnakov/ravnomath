@@ -1,16 +1,36 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { validateNote, normalizeNote } from '../lib.js';
-import { loadMarkdownNotes } from '../server/notes-sync.js';
-import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.js';
+import { validateNote, normalizeNote } from '../lib.ts';
+import { loadMarkdownNotes } from '../server/notes-sync.ts';
+import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.ts';
 
 const DEFAULT_SITE = 'https://app.example.com';
 
-function loadEnv() {
-  const env = { ...process.env };
+interface LocalSyncNote {
+  id: string;
+  rel: string;
+  title: string;
+  topic: string;
+  summary: string;
+  content: string;
+  order: number;
+}
+
+interface RemoteSyncNote {
+  id: string;
+  title: string;
+  topic?: string;
+  summary?: string;
+  content: string;
+  order?: number;
+  source?: string;
+}
+
+function loadEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
   for (const file of ['.env.local', '.env']) {
-    let raw;
+    let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
     } catch {
@@ -32,7 +52,7 @@ function loadEnv() {
   return env;
 }
 
-function loadSingleFile(filePath, baseDir) {
+function loadSingleFile(filePath: string, baseDir: string): LocalSyncNote {
   const full = path.resolve(filePath);
   const raw = readFileSync(full, 'utf8');
   const rel = path.relative(baseDir, full).split(path.sep).join('/');
@@ -62,12 +82,12 @@ function loadSingleFile(filePath, baseDir) {
   };
 }
 
-function collectTargets(paths) {
+function collectTargets(paths: string[]): LocalSyncNote[] {
   const defaultDir = path.resolve(process.cwd(), 'content/notes');
   if (!paths.length) {
     return loadMarkdownNotes(defaultDir);
   }
-  const items = [];
+  const items: LocalSyncNote[] = [];
   for (const target of paths) {
     const resolved = path.resolve(target);
     if (!existsSync(resolved)) {
@@ -83,7 +103,7 @@ function collectTargets(paths) {
   return items;
 }
 
-function isSameNote(remote, local) {
+function isSameNote(remote: RemoteSyncNote, local: LocalSyncNote): boolean {
   return (
     remote.title === local.title &&
     (remote.topic || '') === local.topic &&
@@ -97,11 +117,11 @@ const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const force = args.includes('--force');
 const help = args.includes('--help') || args.includes('-h');
-const paths = args.filter(arg => !arg.startsWith('--') && arg !== '-h');
+const paths = args.filter((arg) => !arg.startsWith('--') && arg !== '-h');
 
 if (help) {
   console.log(`Использование:
-  bun scripts/sync-notes.mjs [пути...] [--dry-run] [--force]
+  bun scripts/sync-notes.ts [пути...] [--dry-run] [--force]
 
 Синхронизирует локальные .md-файлы (по умолчанию content/notes/) с сервером.
 Переменные окружения (.env.local / .env):
@@ -136,8 +156,8 @@ if (!listRes.ok) {
   console.error(`Не удалось получить список конспектов (${listRes.status}): ${err}`);
   process.exit(1);
 }
-const { notes: remoteNotes } = await listRes.json();
-const byId = new Map((remoteNotes || []).map(note => [note.id, note]));
+const { notes: remoteNotes } = (await listRes.json()) as { notes?: RemoteSyncNote[] };
+const byId = new Map<string, RemoteSyncNote>((remoteNotes || []).map((note) => [note.id, note]));
 
 let created = 0;
 let updated = 0;

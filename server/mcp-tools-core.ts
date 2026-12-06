@@ -1,16 +1,27 @@
 import { randomUUID } from 'node:crypto';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { flattenQuestions, validateHomework, validateNote, normalizeNote } from '../lib.js';
-import { noteContentHash } from './notes-sync.js';
-import { deleteStorageKeys } from './shared/http.js';
+import { flattenQuestions, validateHomework, validateNote, normalizeNote, type HomeworkLike } from '../lib.ts';
+import { noteContentHash } from './notes-sync.ts';
+import { deleteStorageKeys } from './shared/http.ts';
+import type { McpToolContext } from './mcp.ts';
+import type { DbRow } from './types.ts';
 
 const NO_TOPIC = 'Без темы';
 
-function topicStats(data, row) {
-  const results = row.results && typeof row.results === 'object' ? row.results : {};
-  const skipped = new Set(Array.isArray(row.skipped) ? row.skipped : []);
-  const questions = flattenQuestions(data);
-  const topics = new Map();
+interface TopicBucket {
+  topic: string;
+  correct: number;
+  answered: number;
+  skipped: number;
+}
+
+function topicStats(data: unknown, row: { results?: unknown; skipped?: unknown }) {
+  const results: Record<string, unknown> =
+    row.results && typeof row.results === 'object' ? (row.results as Record<string, unknown>) : {};
+  const skipped = new Set<string>(Array.isArray(row.skipped) ? (row.skipped as string[]) : []);
+  const questions = flattenQuestions(data as HomeworkLike);
+  const topics = new Map<string, TopicBucket>();
   let correct = 0;
   let answered = 0;
   for (const question of questions) {
@@ -34,41 +45,42 @@ function topicStats(data, row) {
   return { topics: [...topics.values()], correct, answered };
 }
 
-function submissionRow(row, iso) {
-  const answers = row.answers && typeof row.answers === 'object' ? row.answers : {};
-  const results = row.results && typeof row.results === 'object' ? row.results : {};
-  const selfChecks = row.self_checks && typeof row.self_checks === 'object' ? row.self_checks : {};
-  const comments = row.comments && typeof row.comments === 'object' ? row.comments : {};
+function submissionRow(row: DbRow, iso: (value: unknown) => string) {
+  const answers = row.answers && typeof row.answers === 'object' ? (row.answers as Record<string, unknown>) : {};
+  const results = row.results && typeof row.results === 'object' ? (row.results as Record<string, unknown>) : {};
+  const selfChecks =
+    row.self_checks && typeof row.self_checks === 'object' ? (row.self_checks as Record<string, unknown>) : {};
+  const comments = row.comments && typeof row.comments === 'object' ? (row.comments as Record<string, unknown>) : {};
   return {
-    id: row.id,
-    homework_id: row.homework_id,
-    homework_title: row.homework_title,
+    id: String(row.id),
+    homework_id: String(row.homework_id),
+    homework_title: String(row.homework_title ?? ''),
     created_at: iso(row.created_at),
     answers,
     results,
-    skipped: Array.isArray(row.skipped) ? row.skipped : [],
+    skipped: Array.isArray(row.skipped) ? (row.skipped as string[]) : [],
     self_checks: selfChecks,
-    hints_opened: Array.isArray(row.hints_opened) ? row.hints_opened : [],
+    hints_opened: Array.isArray(row.hints_opened) ? (row.hints_opened as string[]) : [],
     comments,
     ...topicStats(row.data, { results, skipped: row.skipped }),
   };
 }
 
-function noteSummaryItem(row, iso) {
+function noteSummaryItem(row: DbRow, iso: (value: unknown) => string) {
   return {
-    id: row.id,
-    title: row.title,
+    id: String(row.id),
+    title: String(row.title),
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
     order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
-    source: row.source === 'repo' ? 'repo' : 'db',
+    source: (row.source === 'repo' ? 'repo' : 'db') as 'repo' | 'db',
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
   };
 }
 
-function noteItem(row, iso) {
-  return { ...noteSummaryItem(row, iso), content: row.content };
+function noteItem(row: DbRow, iso: (value: unknown) => string) {
+  return { ...noteSummaryItem(row, iso), content: String(row.content ?? '') };
 }
 
 const noteSummaryShape = z.object({
@@ -84,7 +96,7 @@ const noteSummaryShape = z.object({
 
 const noteOutputShape = noteSummaryShape.extend({ content: z.string() });
 
-export function registerCoreMcpTools(server, ctx) {
+export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): void {
   const { sql, storage, isAdminActor, actorUserId, canAccessStudentMcp, iso, okResult, errResult, annotations } = ctx;
 
   server.registerTool(
@@ -106,9 +118,9 @@ export function registerCoreMcpTools(server, ctx) {
         LIMIT 50
       `;
       const homeworks = rows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        questions: flattenQuestions(row.data).length,
+        id: String(row.id),
+        title: String(row.title),
+        questions: flattenQuestions(row.data as HomeworkLike).length,
         created_at: iso(row.created_at),
       }));
       const lines = homeworks.map((item) => `- ${item.title} (${item.id}): заданий ${item.questions}, ${item.created_at}`);
@@ -128,7 +140,7 @@ export function registerCoreMcpTools(server, ctx) {
     async ({ id }) => {
       const rows = await sql`SELECT data FROM homework WHERE id=${id}`;
       if (!rows.length) return errResult('Работа не найдена');
-      const homework = rows[0].data;
+      const homework = rows[0].data as Record<string, unknown>;
       return okResult(JSON.stringify(homework, null, 2), { homework });
     },
   );
@@ -195,21 +207,23 @@ export function registerCoreMcpTools(server, ctx) {
       const error = validateHomework(homework);
       if (error) return errResult(error);
       const id = randomUUID();
-      const flatQuestions = flattenQuestions(homework);
+      const hwTitle = String(homework.title ?? '');
+      const flatQuestions = flattenQuestions(homework as HomeworkLike);
       const hasOpen = flatQuestions.some((q) => q.type === 'open');
       const hasAuto = flatQuestions.some((q) => q.type !== 'open');
-      const gradingMode = typeof homework.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(homework.gradingMode)
-        ? homework.gradingMode
-        : hasOpen && hasAuto
-          ? 'mixed'
-          : hasOpen
-            ? 'manual'
-            : 'auto';
+      const gradingMode =
+        typeof homework.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(homework.gradingMode)
+          ? homework.gradingMode
+          : hasOpen && hasAuto
+            ? 'mixed'
+            : hasOpen
+              ? 'manual'
+              : 'auto';
       await sql`
         INSERT INTO homework (id, title, data, grading_mode, created_by)
-        VALUES (${id}, ${homework.title}, ${JSON.stringify(homework)}::jsonb, ${gradingMode}, ${actorUserId})
+        VALUES (${id}, ${hwTitle}, ${JSON.stringify(homework)}::jsonb, ${gradingMode}, ${actorUserId})
       `;
-      return okResult(`Работа «${homework.title}» опубликована. id: ${id}`, { id });
+      return okResult(`Работа «${hwTitle}» опубликована. id: ${id}`, { id });
     },
   );
 
@@ -226,7 +240,7 @@ export function registerCoreMcpTools(server, ctx) {
       if (!isAdminActor) {
         const subRows = await sql`SELECT student_id FROM submissions WHERE id=${id} LIMIT 1`;
         if (!subRows.length) return errResult('Ответы не найдены');
-        if (!(await canAccessStudentMcp(subRows[0].student_id))) return errResult('Нет доступа к этим ответам');
+        if (!(await canAccessStudentMcp(subRows[0].student_id as string | null))) return errResult('Нет доступа к этим ответам');
       }
       const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id = ${id}`;
       const rows = await sql`DELETE FROM submissions WHERE id=${id} RETURNING id`;
@@ -269,7 +283,7 @@ export function registerCoreMcpTools(server, ctx) {
     },
     async ({ topic }) => {
       const allRows = await sql`SELECT id,title,topic,summary,sort_order,source,created_at,updated_at FROM notes ORDER BY sort_order ASC, updated_at DESC, created_at DESC LIMIT 100`;
-      const counts = new Map();
+      const counts = new Map<string, number>();
       for (const row of allRows) {
         const label = typeof row.topic === 'string' && row.topic.trim() ? row.topic.trim() : NO_TOPIC;
         counts.set(label, (counts.get(label) || 0) + 1);

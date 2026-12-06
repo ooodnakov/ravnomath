@@ -1,20 +1,29 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Plugin, ViteDevServer } from 'vite';
 import { getRequestListener } from '@hono/node-server';
-import { createApp } from '../server/app-hono.js';
-import { createPgliteSql } from '../server/db.js';
-import { syncRepoNotes } from '../server/notes-sync.js';
+import { createApp } from '../server/app-hono.ts';
+import { createPgliteSql } from '../server/db.ts';
+import { syncRepoNotes } from '../server/notes-sync.ts';
+import type { AnyMathApp, ManagedSqlClient } from '../server/types.ts';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
 
-export function devApiPlugin(env) {
+interface DevApiContext {
+  sql: ManagedSqlClient;
+  app: AnyMathApp;
+  listener: ReturnType<typeof getRequestListener>;
+}
+
+export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
   return {
     name: 'anymath-dev-api',
     apply: 'serve',
-    configureServer(server) {
-      let ready;
+    configureServer(server: ViteDevServer) {
+      let ready: Promise<DevApiContext> | undefined;
 
-      function ensure() {
+      function ensure(): Promise<DevApiContext> {
         if (!ready) {
           ready = (async () => {
             const { PGlite } = await import('@electric-sql/pglite');
@@ -50,7 +59,7 @@ export function devApiPlugin(env) {
       }
 
       const notesDir = path.resolve(process.cwd(), 'content/notes');
-      const resync = async (filePath) => {
+      const resync = async (filePath: string) => {
         if (!filePath || !filePath.startsWith(notesDir) || !/\.md$/i.test(filePath)) return;
         if (!ready) return;
         try {
@@ -61,15 +70,19 @@ export function devApiPlugin(env) {
             console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
           }
         } catch (e) {
-          console.error('[dev-api] notes sync error:', e.message);
+          console.error('[dev-api] notes sync error:', e instanceof Error ? e.message : String(e));
         }
       };
       server.watcher.add(notesDir);
-      server.watcher.on('add', (filePath) => { void resync(filePath); });
-      server.watcher.on('change', (filePath) => { void resync(filePath); });
+      server.watcher.on('add', (filePath: string) => {
+        void resync(filePath);
+      });
+      server.watcher.on('change', (filePath: string) => {
+        void resync(filePath);
+      });
 
-      server.middlewares.use(async (req, res, next) => {
-        const pathname = new URL(req.url, 'http://local').pathname;
+      server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+        const pathname = new URL(req.url || '/', 'http://local').pathname;
         if (pathname !== '/api' && !pathname.startsWith('/api/') && !pathname.startsWith('/.well-known/')) {
           return next();
         }

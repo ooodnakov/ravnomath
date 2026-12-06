@@ -1,13 +1,13 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
-import { createPool, createSql } from '../server/db.js';
-import { runMigrations } from '../server/migrate.js';
-import { loadStarterBank, seedStarterBankIfEmpty } from '../server/modules/bank-seed.js';
+import { createPool, createSql } from '../server/db.ts';
+import { runMigrations } from '../server/migrate.ts';
+import { loadStarterBank, seedStarterBankIfEmpty } from '../server/modules/bank-seed.ts';
 
-function loadEnv() {
-  const env = { ...process.env };
+function loadEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
   for (const file of ['.env.local', '.env']) {
-    let raw;
+    let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
     } catch {
@@ -36,7 +36,7 @@ const dryRun = args.includes('--dry-run');
 
 if (help) {
   console.log(`Использование:
-  bun scripts/seed-bank.mjs [--force] [--dry-run]
+  bun scripts/seed-bank.ts [--force] [--dry-run]
 
 Наполняет таблицу question_bank стартовым набором заданий из content/bank/starter-bank.json.
 По умолчанию вставка выполняется, если в question_bank меньше 10 записей.
@@ -46,7 +46,7 @@ if (help) {
   process.exit(0);
 }
 
-const items = loadStarterBank();
+const items = loadStarterBank() as Array<{ topic: string }>;
 const topics = [...new Set(items.map((item) => item.topic))];
 if (dryRun) {
   console.log(

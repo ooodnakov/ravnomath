@@ -1,14 +1,38 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { flattenQuestions } from '../lib.js';
+import { flattenQuestions, type HomeworkLike, type LeafQuestion } from '../lib.ts';
 
 const DEFAULT_SITE = 'https://app.example.com';
 
-function loadEnv() {
-  const env = { ...process.env };
+type CheckKey = 'alone' | 'hint' | 'stuck';
+
+interface TutorCallOptions extends RequestInit {
+  token?: string;
+}
+
+interface TutorSubmission {
+  id?: string;
+  title?: string;
+  created_at: string;
+  data?: HomeworkLike;
+  results?: Record<string, boolean | null>;
+  skipped?: string[];
+  self_checks?: Record<string, string>;
+  comments?: Record<string, string>;
+}
+
+interface TutorHomeworkItem {
+  id: string;
+  title: string;
+  created_at: string;
+  data?: HomeworkLike;
+}
+
+function loadEnv(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env };
   for (const file of ['.env.local', '.env']) {
-    let raw;
+    let raw: string;
     try {
       raw = readFileSync(file, 'utf8');
     } catch {
@@ -39,36 +63,45 @@ if (!token && process.argv[2] !== 'delete') {
   process.exit(1);
 }
 
-async function call(path, options = {}) {
+async function call<T = unknown>(urlPath: string, options: TutorCallOptions = {}): Promise<T> {
   const { token: bearer, ...init } = options;
-  const response = await fetch(`${site}${path}`, {
+  const extraHeaders: Record<string, string> = {};
+  if (init.headers) {
+    new Headers(init.headers).forEach((v, k) => {
+      extraHeaders[k] = v;
+    });
+  }
+  const response = await fetch(`${site}${urlPath}`, {
     ...init,
     headers: {
       Authorization: `Bearer ${bearer || token}`,
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers || {}),
+      ...extraHeaders,
     },
   });
   const raw = await response.text();
-  let data = null;
+  let data: unknown = null;
   try {
     data = raw ? JSON.parse(raw) : null;
   } catch {
     data = null;
   }
   if (!response.ok) {
-    const message = data && typeof data === 'object' && 'error' in data ? data.error : raw;
+    const message =
+      data && typeof data === 'object' && 'error' in data
+        ? String((data as { error?: unknown }).error ?? '')
+        : raw;
     throw new Error(`${response.status}: ${message || 'ошибка запроса'}`);
   }
-  return data;
+  return data as T;
 }
 
-function topicOf(question) {
+function topicOf(question: LeafQuestion): string {
   const topic = typeof question.topic === 'string' ? question.topic.trim() : '';
   return topic || 'Без темы';
 }
 
-function formatDate(iso) {
+function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString('ru-RU', {
@@ -79,7 +112,7 @@ function formatDate(iso) {
   });
 }
 
-function printResults(data) {
+function printResults(data: { submissions?: TutorSubmission[] }): void {
   const submissions = data.submissions ?? [];
   if (!submissions.length) {
     console.log('Ответов пока нет.');
@@ -91,7 +124,7 @@ function printResults(data) {
     const skipped = new Set(submission.skipped ?? []);
     let correct = 0;
     let answered = 0;
-    const topics = new Map();
+    const topics = new Map<string, { correct: number; answered: number; skipped: number }>();
     for (const question of questions) {
       const topic = topicOf(question);
       const row = topics.get(topic) ?? { correct: 0, answered: 0, skipped: 0 };
@@ -107,9 +140,11 @@ function printResults(data) {
       if (typeof result === 'boolean') answered += 1;
     }
     const checks = submission.self_checks ?? {};
-    const checkCounts = { alone: 0, hint: 0, stuck: 0 };
+    const checkCounts: Record<CheckKey, number> = { alone: 0, hint: 0, stuck: 0 };
     for (const value of Object.values(checks)) {
-      if (value in checkCounts) checkCounts[value] += 1;
+      if (value === 'alone' || value === 'hint' || value === 'stuck') {
+        checkCounts[value] += 1;
+      }
     }
     console.log(`\n${formatDate(submission.created_at)} · ${submission.title ?? ''}`);
     console.log(
@@ -126,7 +161,7 @@ function printResults(data) {
   }
 }
 
-function plural(count, forms) {
+function plural(count: number, forms: [string, string, string]): string {
   const abs = Math.abs(count) % 100;
   const tail = abs % 10;
   if (abs > 10 && abs < 20) return forms[2];
@@ -135,11 +170,11 @@ function plural(count, forms) {
   return forms[2];
 }
 
-function questionCount(count) {
+function questionCount(count: number): string {
   return `${count} ${plural(count, ['задание', 'задания', 'заданий'])}`;
 }
 
-function printHomeworks(data) {
+function printHomeworks(data: { homeworks?: TutorHomeworkItem[] }): void {
   const homeworks = data.homeworks ?? [];
   if (!homeworks.length) {
     console.log('Заданий пока нет.');
@@ -153,39 +188,39 @@ function printHomeworks(data) {
   }
 }
 
-async function main() {
+async function main(): Promise<void> {
   const [command, argument] = process.argv.slice(2);
   if (!command || command === 'help' || command === '--help') {
     console.log(`Использование:
-  bun scripts/tutor.mjs results [--json]
-  bun scripts/tutor.mjs homework [--json]
-  bun scripts/tutor.mjs publish <file.json>
-  bun scripts/tutor.mjs delete <id>
+  bun scripts/tutor.ts results [--json]
+  bun scripts/tutor.ts homework [--json]
+  bun scripts/tutor.ts publish <file.json>
+  bun scripts/tutor.ts delete <id>
 
 Переменные: SITE_URL (по умолчанию ${DEFAULT_SITE}), TUTOR_SECRET, ADMIN_SECRET (для delete).`);
     return;
   }
 
   if (command === 'results') {
-    const data = await call('/api/tutor/results');
+    const data = await call<{ submissions?: TutorSubmission[] }>('/api/tutor/results');
     if (argument === '--json') console.log(JSON.stringify(data, null, 2));
     else printResults(data);
     return;
   }
   if (command === 'homework') {
-    const data = await call('/api/tutor/homework');
+    const data = await call<{ homeworks?: TutorHomeworkItem[] }>('/api/tutor/homework');
     if (argument === '--json') console.log(JSON.stringify(data, null, 2));
     else printHomeworks(data);
     return;
   }
   if (command === 'publish') {
     if (!argument) {
-      console.error('Укажите файл с JSON: bun scripts/tutor.mjs publish homework.json');
+      console.error('Укажите файл с JSON: bun scripts/tutor.ts publish homework.json');
       process.exitCode = 1;
       return;
     }
     const homework = JSON.parse(readFileSync(resolve(argument), 'utf8'));
-    const data = await call('/api/tutor/homework', {
+    const data = await call<{ id: string }>('/api/tutor/homework', {
       method: 'POST',
       body: JSON.stringify(homework),
     });
@@ -200,7 +235,7 @@ async function main() {
       return;
     }
     if (!argument) {
-      console.error('Укажите id ответа: bun scripts/tutor.mjs delete <id>');
+      console.error('Укажите id ответа: bun scripts/tutor.ts delete <id>');
       process.exitCode = 1;
       return;
     }
@@ -216,7 +251,7 @@ async function main() {
   process.exitCode = 1;
 }
 
-main().catch((error) => {
-  console.error(error.message);
+main().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 });

@@ -21,15 +21,15 @@ COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY server ./server
-COPY lib.js ./
-COPY src/math/frontmatter.js ./src/math/frontmatter.js
-COPY src/math/expression.js ./src/math/expression.js
+COPY lib.ts ./
+COPY src/math/frontmatter.ts ./src/math/frontmatter.ts
+COPY src/math/expression.ts ./src/math/expression.ts
 COPY homework-01.json ./
 COPY content ./content
 COPY scripts/schema.sql ./scripts/schema.sql
-COPY scripts/s3-smoke.mjs ./scripts/s3-smoke.mjs
-COPY scripts/seed-bank.mjs ./scripts/seed-bank.mjs
+COPY scripts/s3-smoke.ts ./scripts/s3-smoke.ts
+COPY scripts/seed-bank.ts ./scripts/seed-bank.ts
 EXPOSE 8095
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD bun -e "fetch('http://127.0.0.1:8095/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-CMD ["bun", "server/app.js"]
+CMD ["bun", "server/app.ts"]
