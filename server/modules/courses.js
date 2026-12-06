@@ -1,13 +1,5 @@
 import { randomUUID } from 'node:crypto';
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
+import { readJsonBody } from '../shared/http.js';
 
 function slugifyCourse(title) {
   const base = String(title || '')
@@ -57,7 +49,13 @@ export function registerCourseRoutes(app, deps) {
           SELECT DISTINCT c.*
           FROM courses c
           LEFT JOIN enrollments e ON e.course_id = c.id AND e.user_id = ${user.id} AND e.status = 'active'
-          LEFT JOIN entitlements ent ON ent.user_id = ${user.id} AND ent.scope_type = 'course' AND (ent.scope_id = c.id OR ent.scope_id = '') AND ent.status = 'active'
+          LEFT JOIN entitlements ent
+            ON ent.user_id = ${user.id}
+           AND ent.scope_type = 'course'
+           AND (ent.scope_id = c.id OR ent.scope_id = '')
+           AND ent.status = 'active'
+           AND (ent.starts_at IS NULL OR ent.starts_at <= now())
+           AND (ent.ends_at IS NULL OR ent.ends_at > now())
           WHERE c.status = 'active' AND (e.id IS NOT NULL OR ent.id IS NOT NULL)
           ORDER BY c.created_at DESC
           LIMIT 100
@@ -154,7 +152,7 @@ export function registerCourseRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && existing[0].owner_id && existing[0].owner_id !== user.id) {
+    if (!isAdmin && existing[0].owner_id !== user.id) {
       return c.json({ error: 'Нет доступа к этому курсу' }, 403);
     }
 
@@ -187,7 +185,7 @@ export function registerCourseRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && existing[0].owner_id && existing[0].owner_id !== user.id) {
+    if (!isAdmin && existing[0].owner_id !== user.id) {
       return c.json({ error: 'Нет доступа к этому курсу' }, 403);
     }
 
@@ -204,7 +202,7 @@ export function registerCourseRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && courseRows[0].owner_id && courseRows[0].owner_id !== user.id) {
+    if (!isAdmin && courseRows[0].owner_id !== user.id) {
       return c.json({ error: 'Нет доступа к этому курсу' }, 403);
     }
 
@@ -234,7 +232,7 @@ export function registerCourseRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && courseRows[0].owner_id && courseRows[0].owner_id !== user.id) {
+    if (!isAdmin && courseRows[0].owner_id !== user.id) {
       return c.json({ error: 'Нет доступа к этому курсу' }, 403);
     }
 

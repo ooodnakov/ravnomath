@@ -1,3 +1,4 @@
+import { runInTx } from '../shared/http.js';
 import { canAccessStudent } from './auth.js';
 
 const NO_TOPIC = 'Без темы';
@@ -134,67 +135,72 @@ export async function updateTopicMastery({ sql, studentId, outcomes }) {
     byTopic.set(topic, list);
   }
 
-  const updated = [];
+  const sortedTopics = [...byTopic.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const nowMs = Date.now();
 
-  for (const [topic, topicOutcomes] of byTopic.entries()) {
-    const existingRows = await sql`
-      SELECT * FROM topic_mastery
-      WHERE user_id = ${studentId} AND topic = ${topic}
-      LIMIT 1
-    `;
+  return runInTx(sql, async (txSql) => {
+    const updated = [];
 
-    let state = existingRows.length
-      ? {
-          attempts: Number(existingRows[0].attempts || 0),
-          correct: Number(existingRows[0].correct || 0),
-          stability: Number(existingRows[0].stability ?? 1.0),
-          difficulty: Number(existingRows[0].difficulty ?? 5.0),
-        }
-      : {
-          attempts: 0,
-          correct: 0,
-          stability: 1.0,
-          difficulty: 5.0,
-        };
+    for (const topic of sortedTopics) {
+      const topicOutcomes = byTopic.get(topic);
+      const existingRows = await txSql`
+        SELECT * FROM topic_mastery
+        WHERE user_id = ${studentId} AND topic = ${topic}
+        FOR UPDATE
+      `;
 
-    for (const outcome of topicOutcomes) {
-      state = computeNextMasteryState(state, outcome, nowMs);
+      let state = existingRows.length
+        ? {
+            attempts: Number(existingRows[0].attempts || 0),
+            correct: Number(existingRows[0].correct || 0),
+            stability: Number(existingRows[0].stability ?? 1.0),
+            difficulty: Number(existingRows[0].difficulty ?? 5.0),
+          }
+        : {
+            attempts: 0,
+            correct: 0,
+            stability: 1.0,
+            difficulty: 5.0,
+          };
+
+      for (const outcome of topicOutcomes) {
+        state = computeNextMasteryState(state, outcome, nowMs);
+      }
+
+      const saved = await txSql`
+        INSERT INTO topic_mastery (
+          user_id, topic, attempts, correct, stability, difficulty, mastery_score, last_practiced_at, next_review_at
+        )
+        VALUES (
+          ${studentId},
+          ${topic},
+          ${state.attempts},
+          ${state.correct},
+          ${state.stability},
+          ${state.difficulty},
+          ${state.masteryScore},
+          ${state.lastPracticedAt}::timestamptz,
+          ${state.nextReviewAt}::timestamptz
+        )
+        ON CONFLICT (user_id, topic)
+        DO UPDATE SET
+          attempts = EXCLUDED.attempts,
+          correct = EXCLUDED.correct,
+          stability = EXCLUDED.stability,
+          difficulty = EXCLUDED.difficulty,
+          mastery_score = EXCLUDED.mastery_score,
+          last_practiced_at = EXCLUDED.last_practiced_at,
+          next_review_at = EXCLUDED.next_review_at
+        RETURNING *
+      `;
+
+      if (saved.length) {
+        updated.push(formatMasteryRow(saved[0], nowMs));
+      }
     }
 
-    const saved = await sql`
-      INSERT INTO topic_mastery (
-        user_id, topic, attempts, correct, stability, difficulty, mastery_score, last_practiced_at, next_review_at
-      )
-      VALUES (
-        ${studentId},
-        ${topic},
-        ${state.attempts},
-        ${state.correct},
-        ${state.stability},
-        ${state.difficulty},
-        ${state.masteryScore},
-        ${state.lastPracticedAt}::timestamptz,
-        ${state.nextReviewAt}::timestamptz
-      )
-      ON CONFLICT (user_id, topic)
-      DO UPDATE SET
-        attempts = EXCLUDED.attempts,
-        correct = EXCLUDED.correct,
-        stability = EXCLUDED.stability,
-        difficulty = EXCLUDED.difficulty,
-        mastery_score = EXCLUDED.mastery_score,
-        last_practiced_at = EXCLUDED.last_practiced_at,
-        next_review_at = EXCLUDED.next_review_at
-      RETURNING *
-    `;
-
-    if (saved.length) {
-      updated.push(formatMasteryRow(saved[0], nowMs));
-    }
-  }
-
-  return updated;
+    return updated;
+  });
 }
 
 export function registerMasteryRoutes(app, deps) {

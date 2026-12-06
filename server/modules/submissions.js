@@ -1,205 +1,153 @@
 import { randomUUID } from 'node:crypto';
 import { grade, sanitizeHomework } from '../../lib.js';
+import { readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
 import { canAccessStudent } from './auth.js';
 import { updateTopicMastery } from './mastery.js';
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
-
-function sanitizeIds(value, ids) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((id) => typeof id === 'string' && ids.has(id)))];
-}
-
-function sanitizeSelfChecks(value, ids) {
-  const clean = {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return clean;
-  for (const [id, check] of Object.entries(value)) {
-    if (ids.has(id) && (check === 'alone' || check === 'hint' || check === 'stuck')) {
-      clean[id] = check;
-    }
-  }
-  return clean;
-}
+import { createNotification } from './notifications.js';
 
 export function registerSubmissionRoutes(app, deps) {
-  const { sql, storage, auth } = deps;
+  const { sql, storage, jobs, auth } = deps;
   const { requireUser } = auth;
 
   app.post('/api/assignments/:id/submit', requireUser, async (c) => {
     const user = c.get('user');
     const assignmentId = c.req.param('id');
 
-    const rows = await sql`
-      SELECT a.*, h.title AS homework_title, h.data AS homework_data, h.grading_mode
-      FROM assignments a
-      JOIN homework h ON h.id = a.homework_id
-      WHERE a.id = ${assignmentId}
-      LIMIT 1
-    `;
-    if (!rows.length) return c.json({ error: 'Назначение не найдено' }, 404);
-    const assignment = rows[0];
-
-    if (assignment.student_id !== user.id) {
-      return c.json({ error: 'Нельзя сдать чужое задание' }, 403);
-    }
-
-    const attemptRows = await sql`
-      SELECT COUNT(*)::int AS cnt FROM submissions
-      WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}
-    `;
-    const attemptsUsed = Number(attemptRows[0]?.cnt || 0);
-    if (attemptsUsed >= assignment.max_attempts) {
-      return c.json({ error: 'Превышено максимальное число попыток' }, 400);
-    }
-
     const body = await readJsonBody(c);
     if (!body || !body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
 
-    const hw = assignment.homework_data;
-    const questions = Array.isArray(hw?.questions) ? hw.questions : [];
-    const ids = new Set(questions.map((q) => q.id));
+    const txResult = await runInTx(sql, async (txSql) => {
+      const lockedRows = await txSql`SELECT * FROM assignments WHERE id = ${assignmentId} FOR UPDATE`;
+      if (!lockedRows.length) return { error: 'Назначение не найдено', status: 404 };
+      const lockedAssignment = lockedRows[0];
 
-    const skipped = sanitizeIds(body.skipped, ids);
-    const hintsOpened = sanitizeIds(body.hintsOpened, ids);
-    const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
+      if (lockedAssignment.student_id !== user.id) {
+        return { error: 'Нельзя сдать чужое задание', status: 403 };
+      }
 
-    // Resolve optional draft attachments linked to this submission
-    const rawAttachmentIds = Array.isArray(body.attachmentIds)
-      ? [...new Set(body.attachmentIds.filter((x) => typeof x === 'string' && x.trim()))]
-      : [];
-    let verifiedAttachments = [];
-    if (rawAttachmentIds.length) {
-      const existingAtts = await sql`
-        SELECT id, question_id FROM submission_attachments
-        WHERE assignment_id = ${assignmentId}
-          AND uploader_id = ${user.id}
-          AND submission_id IS NULL
+      const hwRows = await txSql`
+        SELECT title AS homework_title, data AS homework_data, grading_mode
+        FROM homework WHERE id = ${lockedAssignment.homework_id} LIMIT 1
       `;
-      const allowedAttMap = new Map(existingAtts.map((a) => [a.id, a]));
-      verifiedAttachments = rawAttachmentIds
-        .map((attId) => allowedAttMap.get(attId))
-        .filter(Boolean);
-    }
+      if (!hwRows.length) return { error: 'Задание не найдено', status: 404 };
+      const assignment = { ...lockedAssignment, ...hwRows[0] };
 
-    // Allow open questions with uploaded photos to omit text (defaults to "")
-    const answersForGrading = { ...body.answers };
-    const skipSet = new Set(skipped);
-    const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
-    for (const q of questions) {
-      if (q.type === 'open' && !skipSet.has(q.id) && answersForGrading[q.id] === undefined && attQuestionIds.has(q.id)) {
-        answersForGrading[q.id] = '';
-      }
-    }
-
-    const graded = grade(hw, answersForGrading, skipped);
-    if (graded.error) {
-      return c.json({ error: graded.error }, 400);
-    }
-    if (graded.skipped.length >= questions.length) {
-      return c.json({ error: 'Ответьте хотя бы на одно задание перед отправкой' }, 400);
-    }
-
-    // Score calculation
-    let autoScore = 0;
-    let maxScore = 0;
-    for (const q of questions) {
-      const qMax = Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
-      maxScore += qMax;
-      if (graded.results[q.id] === true) {
-        autoScore += qMax;
-      }
-    }
-
-    const submissionId = randomUUID();
-    const attemptNo = attemptsUsed + 1;
-    const status = 'submitted';
-
-    const inserted = await sql`
-      INSERT INTO submissions (
-        id, homework_id, student_id, assignment_id, attempt_no, status,
-        answers, results, skipped, self_checks, hints_opened,
-        auto_score, max_score
-      )
-      VALUES (
-        ${submissionId},
-        ${assignment.homework_id},
-        ${user.id},
-        ${assignmentId},
-        ${attemptNo},
-        ${status},
-        ${JSON.stringify(graded.answers)}::jsonb,
-        ${JSON.stringify(graded.results)}::jsonb,
-        ${JSON.stringify(graded.skipped)}::jsonb,
-        ${JSON.stringify(selfChecks)}::jsonb,
-        ${JSON.stringify(hintsOpened)}::jsonb,
-        ${autoScore},
-        ${maxScore}
-      )
-      RETURNING id, created_at
-    `;
-
-    for (const att of verifiedAttachments) {
-      await sql`
-        UPDATE submission_attachments
-        SET submission_id = ${submissionId}
-        WHERE id = ${att.id} AND assignment_id = ${assignmentId} AND uploader_id = ${user.id} AND submission_id IS NULL
+      const attemptRows = await txSql`
+        SELECT COUNT(*)::int AS cnt, COALESCE(MAX(attempt_no), 0)::int AS max_attempt
+        FROM submissions
+        WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}
       `;
-    }
-
-    await sql`DELETE FROM drafts WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}`;
-    await sql`UPDATE assignments SET status = 'submitted' WHERE id = ${assignmentId}`;
-    await sql`UPDATE plan_items SET status = 'submitted' WHERE assignment_id = ${assignmentId}`;
-
-    const masteryOutcomes = [];
-    for (const q of questions) {
-      const res = graded.results[q.id];
-      if (res === true || res === false) {
-        masteryOutcomes.push({
-          topic: q.topic || 'Без темы',
-          correct: res === true,
-          selfCheck: selfChecks[q.id],
-        });
+      const attemptsUsed = Number(attemptRows[0]?.cnt || 0);
+      const maxAttempt = Number(attemptRows[0]?.max_attempt || 0);
+      if (attemptsUsed >= assignment.max_attempts) {
+        return { error: 'Превышено максимальное число попыток', status: 400 };
       }
-    }
-    if (masteryOutcomes.length) {
-      await updateTopicMastery({ sql, studentId: user.id, outcomes: masteryOutcomes });
-    }
 
-    // Notify teacher(s)
-    const notifyTeachers = new Set();
-    if (assignment.teacher_id) notifyTeachers.add(assignment.teacher_id);
-    if (notifyTeachers.size === 0) {
-      const linked = await sql`SELECT teacher_id FROM teacher_students WHERE student_id = ${user.id}`;
-      for (const row of linked) notifyTeachers.add(row.teacher_id);
-    }
-    const title = assignment.title_override || assignment.homework_title;
-    for (const teacherId of notifyTeachers) {
-      await sql`
-        INSERT INTO notifications (id, user_id, kind, title, body, link, payload)
-        VALUES (
-          ${randomUUID()},
-          ${teacherId},
-          'submission_created',
-          'Новая работа на проверку',
-          ${`${user.full_name}: «${title}» (попытка ${attemptNo})`},
-          ${`/teacher/submissions/${submissionId}`},
-          ${JSON.stringify({ submissionId, assignmentId, studentId: user.id, attemptNo })}::jsonb
+      const hw = assignment.homework_data;
+      const questions = Array.isArray(hw?.questions) ? hw.questions : [];
+      const ids = new Set(questions.map((q) => q.id));
+
+      const skipped = sanitizeIds(body.skipped, ids);
+      const hintsOpened = sanitizeIds(body.hintsOpened, ids);
+      const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
+
+      // Resolve optional draft attachments linked to this submission
+      const rawAttachmentIds = Array.isArray(body.attachmentIds)
+        ? [...new Set(body.attachmentIds.filter((x) => typeof x === 'string' && x.trim()))]
+        : [];
+      let verifiedAttachments = [];
+      if (rawAttachmentIds.length) {
+        const existingAtts = await txSql`
+          SELECT id, question_id FROM submission_attachments
+          WHERE assignment_id = ${assignmentId}
+            AND uploader_id = ${user.id}
+            AND submission_id IS NULL
+        `;
+        const allowedAttMap = new Map(existingAtts.map((a) => [a.id, a]));
+        verifiedAttachments = rawAttachmentIds
+          .map((attId) => allowedAttMap.get(attId))
+          .filter(Boolean);
+      }
+
+      // Allow open questions with uploaded photos to omit text (defaults to "")
+      const answersForGrading = { ...body.answers };
+      const skipSet = new Set(skipped);
+      const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
+      for (const q of questions) {
+        if (q.type === 'open' && !skipSet.has(q.id) && answersForGrading[q.id] === undefined && attQuestionIds.has(q.id)) {
+          answersForGrading[q.id] = '';
+        }
+      }
+
+      const graded = grade(hw, answersForGrading, skipped);
+      if (graded.error) return { error: graded.error, status: 400 };
+      if (graded.skipped.length >= questions.length) {
+        return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
+      }
+
+      let autoScore = 0;
+      let maxScore = 0;
+      for (const q of questions) {
+        const qMax = Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
+        maxScore += qMax;
+        if (graded.results[q.id] === true) autoScore += qMax;
+      }
+
+      const submissionId = randomUUID();
+      const attemptNo = Math.max(attemptsUsed, maxAttempt) + 1;
+      const status = 'submitted';
+
+      const inserted = await txSql`
+        INSERT INTO submissions (
+          id, homework_id, student_id, assignment_id, attempt_no, status,
+          answers, results, skipped, self_checks, hints_opened,
+          auto_score, max_score
         )
+        VALUES (
+          ${submissionId},
+          ${assignment.homework_id},
+          ${user.id},
+          ${assignmentId},
+          ${attemptNo},
+          ${status},
+          ${JSON.stringify(graded.answers)}::jsonb,
+          ${JSON.stringify(graded.results)}::jsonb,
+          ${JSON.stringify(graded.skipped)}::jsonb,
+          ${JSON.stringify(selfChecks)}::jsonb,
+          ${JSON.stringify(hintsOpened)}::jsonb,
+          ${autoScore},
+          ${maxScore}
+        )
+        RETURNING id, created_at
       `;
-    }
 
-    return c.json(
-      {
-        ok: true,
+      for (const att of verifiedAttachments) {
+        await txSql`
+          UPDATE submission_attachments
+          SET submission_id = ${submissionId}
+          WHERE id = ${att.id} AND assignment_id = ${assignmentId} AND uploader_id = ${user.id} AND submission_id IS NULL
+        `;
+      }
+
+      await txSql`DELETE FROM drafts WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}`;
+      await txSql`UPDATE assignments SET status = 'submitted' WHERE id = ${assignmentId}`;
+      await txSql`UPDATE plan_items SET status = 'submitted' WHERE assignment_id = ${assignmentId}`;
+
+      const masteryOutcomes = [];
+      for (const q of questions) {
+        const res = graded.results[q.id];
+        if (res === true || res === false) {
+          masteryOutcomes.push({ topic: q.topic || 'Без темы', correct: res === true, selfCheck: selfChecks[q.id] });
+        }
+      }
+      if (masteryOutcomes.length) {
+        await updateTopicMastery({ sql: txSql, studentId: user.id, outcomes: masteryOutcomes });
+      }
+
+      return {
+        assignment,
         submission: {
           id: inserted[0].id,
           assignmentId,
@@ -208,9 +156,34 @@ export function registerSubmissionRoutes(app, deps) {
           status,
           createdAt: inserted[0].created_at,
         },
-      },
-      201,
-    );
+      };
+    });
+
+    if (txResult.error) return c.json({ error: txResult.error }, txResult.status);
+
+    const { assignment, submission } = txResult;
+    const notifyTeachers = new Set();
+    if (assignment.teacher_id) notifyTeachers.add(assignment.teacher_id);
+    if (notifyTeachers.size === 0) {
+      const linked = await sql`SELECT teacher_id FROM teacher_students WHERE student_id = ${user.id}`;
+      for (const row of linked) notifyTeachers.add(row.teacher_id);
+    }
+    const title = assignment.title_override || assignment.homework_title;
+    for (const teacherId of notifyTeachers) {
+      await createNotification({
+        sql,
+        jobs,
+        userId: teacherId,
+        kind: 'submission_created',
+        title: 'Новая работа на проверку',
+        body: `${user.full_name}: «${title}» (попытка ${submission.attemptNo})`,
+        link: `/teacher/submissions/${submission.id}`,
+        payload: { submissionId: submission.id, assignmentId, studentId: user.id, attemptNo: submission.attemptNo },
+        enqueueTelegram: true,
+      });
+    }
+
+    return c.json({ ok: true, submission }, 201);
   });
 
   app.get('/api/me/submissions', requireUser, async (c) => {
@@ -231,7 +204,8 @@ export function registerSubmissionRoutes(app, deps) {
 
     return c.json({
       submissions: rows.map((row) => {
-        const reviewed = row.status === 'reviewed' || Boolean(row.reviewed_at);
+        const isReviewed = row.status === 'reviewed';
+        const hasFeedback = isReviewed || row.status === 'needs_revision';
         return {
           id: row.id,
           homeworkId: row.homework_id,
@@ -239,10 +213,10 @@ export function registerSubmissionRoutes(app, deps) {
           title: row.title_override || row.homework_title,
           attemptNo: row.attempt_no,
           status: row.status,
-          autoScore: reviewed && row.auto_score !== null ? Number(row.auto_score) : null,
-          manualScore: reviewed && row.manual_score !== null ? Number(row.manual_score) : null,
+          autoScore: isReviewed && row.auto_score !== null ? Number(row.auto_score) : null,
+          manualScore: hasFeedback && row.manual_score !== null ? Number(row.manual_score) : null,
           maxScore: row.max_score !== null ? Number(row.max_score) : null,
-          summaryComment: reviewed ? row.summary_comment || '' : '',
+          summaryComment: hasFeedback ? row.summary_comment || '' : '',
           createdAt: row.created_at,
           reviewedAt: row.reviewed_at,
         };
@@ -314,8 +288,9 @@ export function registerSubmissionRoutes(app, deps) {
       }
     }
 
-    const reviewed = sub.status === 'reviewed' || Boolean(sub.reviewed_at);
-    const showAnswersToStudent = reviewed && (sub.show_answers_after_review !== false);
+    const isReviewed = sub.status === 'reviewed';
+    const canSeeFeedback = isStaff || isReviewed || sub.status === 'needs_revision';
+    const showAnswersToStudent = isReviewed && sub.show_answers_after_review !== false;
     const canSeeAnswers = isStaff || showAnswersToStudent;
 
     const hwData = sub.homework_data || { title: sub.homework_title, questions: [] };
@@ -349,17 +324,17 @@ export function registerSubmissionRoutes(app, deps) {
         skipped: sub.skipped || [],
         selfChecks: sub.self_checks || {},
         hintsOpened: sub.hints_opened || [],
-        comments: reviewed || isStaff ? sub.comments || {} : {},
+        comments: canSeeFeedback ? sub.comments || {} : {},
         autoScore: canSeeAnswers && sub.auto_score !== null ? Number(sub.auto_score) : null,
-        manualScore: reviewed || isStaff ? (sub.manual_score !== null ? Number(sub.manual_score) : null) : null,
+        manualScore: canSeeFeedback ? (sub.manual_score !== null ? Number(sub.manual_score) : null) : null,
         maxScore: sub.max_score !== null ? Number(sub.max_score) : null,
-        summaryComment: reviewed || isStaff ? sub.summary_comment || '' : '',
+        summaryComment: canSeeFeedback ? sub.summary_comment || '' : '',
         createdAt: sub.created_at,
         reviewedAt: sub.reviewed_at,
         answersVisible: canSeeAnswers,
       },
       homework: homeworkPayload,
-      reviews: (reviewed || isStaff ? reviews : []).map((r) => ({
+      reviews: (canSeeFeedback ? reviews : []).map((r) => ({
         id: r.id,
         questionId: r.question_id,
         reviewerId: r.reviewer_id,
@@ -380,7 +355,7 @@ export function registerSubmissionRoutes(app, deps) {
         height: att.height,
         pageOrder: att.page_order,
         url: storage.signDownloadUrl(att.id),
-        annotations: reviewed || isStaff ? annotationsByAttachment.get(att.id) || [] : [],
+        annotations: canSeeFeedback ? annotationsByAttachment.get(att.id) || [] : [],
         createdAt: att.created_at,
       })),
     });

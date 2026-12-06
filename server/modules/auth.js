@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.js';
+import { readJsonBody, runInTx } from '../shared/http.js';
 import { hashPassword, verifyPassword } from '../shared/password.js';
 import { rateLimit } from '../shared/rate-limit.js';
 import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.js';
@@ -12,6 +13,7 @@ export const SESSION_COOKIE = 'math_session';
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
+const REGISTER_LOCK_KEY = 7281901;
 
 export function publicUser(row) {
   if (!row) return null;
@@ -125,15 +127,6 @@ function validateProfilePatch(body, cur) {
   return { fullName, grammaticalGender, grade, telegramId, timezone };
 }
 
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
-
 export function createAuthHelpers({ sql, adminSecret, tutorSecret }) {
   async function resolveActor(c, next) {
     const bearer = extractBearer(c);
@@ -199,6 +192,7 @@ export function registerAuthRoutes(app, deps) {
   const loginLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
   const registerLimiter = rateLimit({ windowMs: 15 * 60_000, max: 20 });
   const passwordLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
+  const bootstrapLimiter = rateLimit({ windowMs: 15 * 60_000, max: 15 });
 
   // GET /api/auth/me
   app.get('/api/auth/me', async (c) => {
@@ -277,37 +271,38 @@ export function registerAuthRoutes(app, deps) {
     }
     if (!fullName || fullName.length > 120) return c.json({ error: 'Укажите имя до 120 символов' }, 400);
 
-    const existing = await sql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
-    if (existing.length) return c.json({ error: 'Пользователь с таким email уже зарегистрирован' }, 409);
-
-    const countRows = await sql`SELECT COUNT(*)::int AS cnt FROM users`;
-    const isFirstUser = Number(countRows[0]?.cnt || 0) === 0;
-    let role = 'admin';
-    let invite = null;
-
-    if (!isFirstUser) {
-      if (!inviteCode) return c.json({ error: 'Для регистрации нужен код приглашения' }, 400);
-      const inviteRows = await sql`SELECT * FROM invites WHERE code_hash = ${sha256Hex(inviteCode)} LIMIT 1`;
-      if (!inviteRows.length) return c.json({ error: 'Приглашение недействительно или истекло' }, 400);
-      invite = inviteRows[0];
-      if (invite.used_count >= invite.max_uses) return c.json({ error: 'Лимит использований приглашения исчерпан' }, 400);
-      if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
-        return c.json({ error: 'Срок действия приглашения истёк' }, 400);
-      }
-      role = invite.role;
-    }
-
     const passwordHash = await hashPassword(password);
     const userId = randomUUID();
 
-    const applyRegistration = async (txSql) => {
-      if (invite) {
+    const result = await runInTx(sql, async (txSql) => {
+      await txSql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`;
+
+      const existing = await txSql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
+      if (existing.length) return { error: 'Пользователь с таким email уже зарегистрирован', status: 409 };
+
+      const countRows = await txSql`SELECT COUNT(*)::int AS cnt FROM users`;
+      const isFirstUser = Number(countRows[0]?.cnt || 0) === 0;
+      let role = 'admin';
+      let invite = null;
+
+      if (!isFirstUser) {
+        if (!inviteCode) return { error: 'Для регистрации нужен код приглашения', status: 400 };
+        const inviteRows = await txSql`SELECT * FROM invites WHERE code_hash = ${sha256Hex(inviteCode)} LIMIT 1 FOR UPDATE`;
+        if (!inviteRows.length) return { error: 'Приглашение недействительно или истекло', status: 400 };
+        invite = inviteRows[0];
+        if (invite.used_count >= invite.max_uses) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
+        if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
+          return { error: 'Срок действия приглашения истёк', status: 400 };
+        }
+        role = invite.role;
+
         const updated = await txSql`
           UPDATE invites SET used_count = used_count + 1
           WHERE id = ${invite.id} AND used_count < max_uses RETURNING *
         `;
-        if (!updated.length) return null;
+        if (!updated.length) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
       }
+
       const inserted = await txSql`
         INSERT INTO users (id, email, password_hash, full_name, role, grammatical_gender, grade, timezone)
         VALUES (${userId}, ${email}, ${passwordHash}, ${fullName}, ${role}, ${grammaticalGender}, ${grade}, ${timezone})
@@ -329,27 +324,22 @@ export function registerAuthRoutes(app, deps) {
           `;
         }
       }
-      return inserted[0];
-    };
-
-    const createdUser = typeof sql.transaction === 'function'
-      ? await sql.transaction(applyRegistration)
-      : await applyRegistration(sql);
-    if (!createdUser) return c.json({ error: 'Лимит использований приглашения исчерпан' }, 400);
-
-    await createSession(sql, c, createdUser.id, isDev);
-    await writeAuditLog(sql, {
-      actorId: createdUser.id, action: 'auth.register', entityType: 'user',
-      entityId: createdUser.id, meta: { role, viaInvite: Boolean(invite), isFirstUser },
+      return { user: inserted[0], role, viaInvite: Boolean(invite), isFirstUser };
     });
-    return c.json({ user: publicUser(createdUser) }, 201);
+
+    if (result.error) return c.json({ error: result.error }, result.status);
+
+    await createSession(sql, c, result.user.id, isDev);
+    await writeAuditLog(sql, {
+      actorId: result.user.id, action: 'auth.register', entityType: 'user',
+      entityId: result.user.id, meta: { role: result.role, viaInvite: result.viaInvite, isFirstUser: result.isFirstUser },
+    });
+    return c.json({ user: publicUser(result.user) }, 201);
   });
 
   // POST /api/auth/bootstrap-admin
-  app.post('/api/auth/bootstrap-admin', async (c) => {
+  app.post('/api/auth/bootstrap-admin', bootstrapLimiter, async (c) => {
     if (!c.get('isAdminSecret')) return c.json({ error: 'Нет доступа' }, 401);
-    const existingAdmin = await sql`SELECT id FROM users WHERE role = 'admin' LIMIT 1`;
-    if (existingAdmin.length) return c.json({ error: 'Администратор уже создан' }, 409);
 
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
@@ -360,18 +350,27 @@ export function registerAuthRoutes(app, deps) {
     if (password.length < 6 || password.length > 128) {
       return c.json({ error: 'Пароль должен содержать от 6 до 128 символов' }, 400);
     }
-    const existingEmail = await sql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
-    if (existingEmail.length) return c.json({ error: 'Пользователь с таким email уже существует' }, 409);
 
     const passwordHash = await hashPassword(password);
     const id = randomUUID();
-    const rows = await sql`
-      INSERT INTO users (id, email, password_hash, full_name, role)
-      VALUES (${id}, ${email}, ${passwordHash}, ${fullName}, 'admin') RETURNING *
-    `;
+    const result = await runInTx(sql, async (txSql) => {
+      await txSql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`;
+      const existingAdmin = await txSql`SELECT id FROM users WHERE role = 'admin' LIMIT 1`;
+      if (existingAdmin.length) return { error: 'Администратор уже создан', status: 409 };
+      const existingEmail = await txSql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
+      if (existingEmail.length) return { error: 'Пользователь с таким email уже существует', status: 409 };
+      const rows = await txSql`
+        INSERT INTO users (id, email, password_hash, full_name, role)
+        VALUES (${id}, ${email}, ${passwordHash}, ${fullName}, 'admin') RETURNING *
+      `;
+      return { user: rows[0] };
+    });
+
+    if (result.error) return c.json({ error: result.error }, result.status);
+
     await createSession(sql, c, id, isDev);
     await writeAuditLog(sql, { actorId: id, action: 'auth.bootstrap_admin', entityType: 'user', entityId: id });
-    return c.json({ user: publicUser(rows[0]) }, 201);
+    return c.json({ user: publicUser(result.user) }, 201);
   });
 
   // GET /api/me/profile

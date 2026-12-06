@@ -1,15 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { sanitizeHomework } from '../../lib.js';
+import { deleteStorageKeys, readJsonBody } from '../shared/http.js';
 import { canAccessStudent, writeAuditLog } from './auth.js';
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
+import { createNotification } from './notifications.js';
 
 function parseOptionalDate(value) {
   if (value === undefined || value === null || value === '') return { ok: true, value: null };
@@ -38,7 +31,7 @@ function formatAssignment(row) {
 }
 
 export function registerAssignmentRoutes(app, deps) {
-  const { sql, storage, auth } = deps;
+  const { sql, storage, jobs, auth } = deps;
   const { requireUser, requireRole } = auth;
 
   app.get('/api/me/assignments', requireUser, async (c) => {
@@ -227,18 +220,17 @@ export function registerAssignmentRoutes(app, deps) {
     `;
 
     const displayTitle = titleOverride || hwRows[0].title;
-    await sql`
-      INSERT INTO notifications (id, user_id, kind, title, body, link, payload)
-      VALUES (
-        ${randomUUID()},
-        ${studentId},
-        'assignment_assigned',
-        'Новое задание',
-        ${displayTitle},
-        ${`/assignments/${id}`},
-        ${JSON.stringify({ assignmentId: id, homeworkId })}::jsonb
-      )
-    `;
+    await createNotification({
+      sql,
+      jobs,
+      userId: studentId,
+      kind: 'assignment_assigned',
+      title: 'Новое задание',
+      body: displayTitle,
+      link: `/assignment/${id}`,
+      payload: { assignmentId: id, homeworkId },
+      enqueueTelegram: true,
+    });
 
     await writeAuditLog(sql, {
       actorId: user?.id || null,
@@ -283,7 +275,7 @@ export function registerAssignmentRoutes(app, deps) {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
       return c.json({ error: 'maxAttempts должен быть целым числом от 1 до 50' }, 400);
     }
-    const status = body.status !== undefined && ['todo', 'in_progress', 'submitted', 'reviewed', 'revision'].includes(body.status)
+    const status = body.status !== undefined && ['todo', 'in_progress', 'submitted', 'reviewed', 'needs_revision', 'revision'].includes(body.status)
       ? body.status
       : cur.status;
     const showAnswersAfterReview = body.showAnswersAfterReview !== undefined
@@ -314,7 +306,9 @@ export function registerAssignmentRoutes(app, deps) {
     });
     if (!allowed) return c.json({ error: 'Нет доступа к этому назначению' }, 403);
 
+    const atts = await sql`SELECT storage_key FROM submission_attachments WHERE assignment_id = ${id}`;
     await sql`DELETE FROM assignments WHERE id = ${id}`;
+    await deleteStorageKeys(storage, atts);
     return c.json({ ok: true });
   }
   app.delete('/api/teacher/assignments/:id', requireRole('teacher', 'admin'), deleteAssignmentHandler);

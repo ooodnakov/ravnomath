@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { validateHomework, validateNote, normalizeNote } from '../lib.js';
 import { noteContentHash } from './notes-sync.js';
+import { deleteStorageKeys } from './shared/http.js';
 
 const NO_TOPIC = 'Без темы';
 
@@ -70,14 +71,6 @@ function noteItem(row, iso) {
   return { ...noteSummaryItem(row, iso), content: row.content };
 }
 
-async function ensureNotesTable(sql) {
-  await sql`CREATE TABLE IF NOT EXISTS notes (id text PRIMARY KEY, title text NOT NULL, topic text NOT NULL DEFAULT '', summary text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`;
-  await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS sort_order integer NOT NULL DEFAULT 1000`;
-  await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'db'`;
-  await sql`ALTER TABLE notes ADD COLUMN IF NOT EXISTS content_hash text NOT NULL DEFAULT ''`;
-  await sql`CREATE TABLE IF NOT EXISTS app_meta (key text PRIMARY KEY, value text NOT NULL)`;
-}
-
 const noteSummaryShape = z.object({
   id: z.string(),
   title: z.string(),
@@ -92,7 +85,7 @@ const noteSummaryShape = z.object({
 const noteOutputShape = noteSummaryShape.extend({ content: z.string() });
 
 export function registerCoreMcpTools(server, ctx) {
-  const { sql, isAdminActor, actorUserId, canAccessStudentMcp, iso, okResult, errResult, annotations } = ctx;
+  const { sql, storage, isAdminActor, actorUserId, canAccessStudentMcp, iso, okResult, errResult, annotations } = ctx;
 
   server.registerTool(
     'list_homeworks',
@@ -196,7 +189,19 @@ export function registerCoreMcpTools(server, ctx) {
       const error = validateHomework(homework);
       if (error) return errResult(error);
       const id = randomUUID();
-      await sql`INSERT INTO homework (id,title,data) VALUES (${id},${homework.title},${JSON.stringify(homework)}::jsonb)`;
+      const hasOpen = homework.questions.some((q) => q.type === 'open');
+      const hasAuto = homework.questions.some((q) => q.type !== 'open');
+      const gradingMode = typeof homework.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(homework.gradingMode)
+        ? homework.gradingMode
+        : hasOpen && hasAuto
+          ? 'mixed'
+          : hasOpen
+            ? 'manual'
+            : 'auto';
+      await sql`
+        INSERT INTO homework (id, title, data, grading_mode, created_by)
+        VALUES (${id}, ${homework.title}, ${JSON.stringify(homework)}::jsonb, ${gradingMode}, ${actorUserId})
+      `;
       return okResult(`Работа «${homework.title}» опубликована. id: ${id}`, { id });
     },
   );
@@ -216,8 +221,10 @@ export function registerCoreMcpTools(server, ctx) {
         if (!subRows.length) return errResult('Ответы не найдены');
         if (!(await canAccessStudentMcp(subRows[0].student_id))) return errResult('Нет доступа к этим ответам');
       }
+      const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id = ${id}`;
       const rows = await sql`DELETE FROM submissions WHERE id=${id} RETURNING id`;
       if (!rows.length) return errResult('Ответы не найдены');
+      await deleteStorageKeys(storage, atts);
       return okResult('Удалено ответов: 1', { deleted: 1 });
     },
   );
@@ -234,7 +241,9 @@ export function registerCoreMcpTools(server, ctx) {
     async ({ confirm }) => {
       if (!isAdminActor) return errResult('Удаление всех ответов доступно только администратору.');
       if (confirm !== 'DELETE') return errResult('Удаление всех ответов требует подтверждения. Передайте confirm: "DELETE".');
+      const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id IS NOT NULL`;
       const rows = await sql`DELETE FROM submissions RETURNING id`;
+      await deleteStorageKeys(storage, atts);
       return okResult(`Удалено ответов: ${rows.length}`, { deleted: rows.length });
     },
   );
@@ -252,7 +261,6 @@ export function registerCoreMcpTools(server, ctx) {
       annotations: annotations.read,
     },
     async ({ topic }) => {
-      await ensureNotesTable(sql);
       const allRows = await sql`SELECT id,title,topic,summary,sort_order,source,created_at,updated_at FROM notes ORDER BY sort_order ASC, updated_at DESC, created_at DESC LIMIT 100`;
       const counts = new Map();
       for (const row of allRows) {
@@ -286,7 +294,6 @@ export function registerCoreMcpTools(server, ctx) {
       annotations: annotations.read,
     },
     async ({ id }) => {
-      await ensureNotesTable(sql);
       const rows = await sql`SELECT id,title,topic,summary,content,sort_order,source,created_at,updated_at FROM notes WHERE id=${id}`;
       if (!rows.length) return errResult('Конспект не найден');
       const note = noteItem(rows[0], iso);
@@ -310,7 +317,7 @@ export function registerCoreMcpTools(server, ctx) {
       annotations: annotations.write,
     },
     async ({ title, topic, summary, order, content }) => {
-      await ensureNotesTable(sql);
+      if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
       const input = { title, topic: topic ?? '', summary: summary ?? '', order, content };
       const error = validateNote(input);
       if (error) return errResult(error);
@@ -341,14 +348,22 @@ export function registerCoreMcpTools(server, ctx) {
       annotations: annotations.write,
     },
     async ({ id, title, topic, summary, order, content }) => {
-      await ensureNotesTable(sql);
+      if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
       const input = { title, topic: topic ?? '', summary: summary ?? '', order, content };
       const error = validateNote(input);
       if (error) return errResult(error);
       const clean = normalizeNote(input);
-      const rows = clean.order !== null
-        ? await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, sort_order=${clean.order}, source='db', content_hash=${noteContentHash({ ...clean, order: clean.order })}, updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`
-        : await sql`UPDATE notes SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content}, source='db', updated_at=now() WHERE id=${id} RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
+      const existing = await sql`SELECT sort_order FROM notes WHERE id=${id} LIMIT 1`;
+      if (!existing.length) return errResult('Конспект не найден');
+      const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
+      const hash = noteContentHash({ ...clean, order: nextOrder });
+      const rows = await sql`
+        UPDATE notes
+        SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content},
+            sort_order=${nextOrder}, source='db', content_hash=${hash}, updated_at=now()
+        WHERE id=${id}
+        RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at
+      `;
       if (!rows.length) return errResult('Конспект не найден');
       const note = noteItem(rows[0], iso);
       return okResult(`Конспект «${note.title}» обновлён.`, { note });
@@ -365,7 +380,7 @@ export function registerCoreMcpTools(server, ctx) {
       annotations: annotations.del,
     },
     async ({ id }) => {
-      await ensureNotesTable(sql);
+      if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
       const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id, source, content_hash`;
       if (!rows.length) return errResult('Конспект не найден');
       if (rows[0].source === 'repo' && rows[0].content_hash) {

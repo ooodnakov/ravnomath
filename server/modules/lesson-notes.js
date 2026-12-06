@@ -1,15 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { readJsonBody } from '../shared/http.js';
 
 const MAX_NOTE_LENGTH = 5000;
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
 
 function formatLessonNote(row) {
   return {

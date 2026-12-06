@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readJsonBody } from '../shared/http.js';
 
 function formatNotification(row) {
   return {
@@ -11,15 +12,6 @@ function formatNotification(row) {
     readAt: row.read_at || null,
     createdAt: row.created_at,
   };
-}
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
 }
 
 export async function createNotification({

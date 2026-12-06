@@ -2,34 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { grade, normalizeNote, sanitizeHomework, validateHomework, validateNote } from '../../lib.js';
 import initialHomework from '../../homework-01.json' with { type: 'json' };
 import { noteContentHash, syncRepoNotes } from '../notes-sync.js';
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
+import { deleteStorageKeys, readJsonBody, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
+import { rateLimit } from '../shared/rate-limit.js';
 
 function knownIds(hw) {
   return new Set(Array.isArray(hw?.questions) ? hw.questions.map((q) => q.id) : []);
-}
-
-function sanitizeIds(value, ids) {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((id) => typeof id === 'string' && ids.has(id)))];
-}
-
-function sanitizeSelfChecks(value, ids) {
-  const clean = {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return clean;
-  for (const [id, check] of Object.entries(value)) {
-    if (ids.has(id) && (check === 'alone' || check === 'hint' || check === 'stuck')) {
-      clean[id] = check;
-    }
-  }
-  return clean;
 }
 
 function noteRow(row) {
@@ -99,8 +76,9 @@ export async function seedInitialContent(sql, { notesDir } = {}) {
 }
 
 export function registerLegacyRoutes(app, deps) {
-  const { sql, auth, runMigrations } = deps;
+  const { sql, storage, auth, checkAccess, runMigrations } = deps;
   const { requireRole } = auth;
+  const publicSubmitLimiter = rateLimit({ windowMs: 5 * 60_000, max: 60 });
 
   async function requireTutor(c, next) {
     if (!c.get('isTutorSecret')) {
@@ -181,10 +159,31 @@ export function registerLegacyRoutes(app, deps) {
   });
 
   app.get('/api/notes', async (c) => {
-    return c.json(await notesPayload(100));
+    const rows = await sql`
+      SELECT id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
+      FROM notes
+      ORDER BY sort_order ASC, updated_at DESC, created_at DESC
+      LIMIT 100
+    `;
+    const user = c.get('user');
+    const isPrivileged = Boolean(c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher');
+
+    if (isPrivileged) {
+      return c.json({ notes: rows.map(noteRow) });
+    }
+
+    const visible = [];
+    for (const row of rows) {
+      if (!row.module_id) {
+        visible.push(noteRow(row));
+      } else if (user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: row.id }))) {
+        visible.push(noteRow(row));
+      }
+    }
+    return c.json({ notes: visible });
   });
 
-  app.post('/api/submit', async (c) => {
+  app.post('/api/submit', publicSubmitLimiter, async (c) => {
     const body = await readJsonBody(c);
     if (!body || typeof body.homeworkId !== 'string' || !body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) {
       return c.json({ error: 'Некорректные данные' }, 400);
@@ -192,12 +191,16 @@ export function registerLegacyRoutes(app, deps) {
     const rows = await sql`SELECT data FROM homework WHERE id = ${body.homeworkId}`;
     if (!rows.length) return c.json({ error: 'Задание не найдено' }, 404);
     const hw = rows[0].data;
+    const questions = Array.isArray(hw?.questions) ? hw.questions : [];
     const ids = knownIds(hw);
     const skipped = sanitizeIds(body.skipped, ids);
     const hintsOpened = sanitizeIds(body.hintsOpened, ids);
     const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
     const result = grade(hw, body.answers, skipped);
     if (result.error) return c.json({ error: result.error }, 400);
+    if (questions.length > 0 && result.skipped.length >= questions.length) {
+      return c.json({ error: 'Ответьте хотя бы на одно задание перед отправкой' }, 400);
+    }
 
     const id = randomUUID();
     const studentId = c.get('user')?.role === 'student' ? c.get('user').id : null;
@@ -281,8 +284,10 @@ export function registerLegacyRoutes(app, deps) {
     const raw = body && typeof body.id === 'string' ? body.id : c.req.query('id');
     const id = typeof raw === 'string' ? raw.trim() : '';
     if (!id) return c.json({ error: 'Ответы не найдены' }, 404);
+    const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id = ${id}`;
     const rows = await sql`DELETE FROM submissions WHERE id = ${id} RETURNING id`;
     if (!rows.length) return c.json({ error: 'Ответы не найдены' }, 404);
+    await deleteStorageKeys(storage, atts);
     return c.json({ ok: true });
   }
   app.post('/api/admin/delete', requireRole('admin'), deleteSubmissionHandler);
@@ -293,7 +298,9 @@ export function registerLegacyRoutes(app, deps) {
     if (!body || body.confirm !== 'DELETE') {
       return c.json({ error: 'Нужно подтверждение: {"confirm":"DELETE"}' }, 400);
     }
+    const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id IS NOT NULL`;
     const rows = await sql`DELETE FROM submissions RETURNING id`;
+    await deleteStorageKeys(storage, atts);
     return c.json({ deleted: rows.length });
   });
 
@@ -347,24 +354,19 @@ export function registerLegacyRoutes(app, deps) {
     if (error) return c.json({ error }, 400);
     const clean = normalizeNote(body);
     const source = body.source === 'repo' ? 'repo' : 'db';
-    const hasOrder = clean.order !== null;
+    const existing = await sql`SELECT sort_order FROM notes WHERE id = ${id} LIMIT 1`;
+    if (!existing.length) return c.json({ error: 'Конспект не найден' }, 404);
+    const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
+    const hash = noteContentHash({ ...clean, order: nextOrder });
 
-    const rows = hasOrder
-      ? await sql`
-          UPDATE notes
-          SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
-              content = ${clean.content}, sort_order = ${clean.order}, source = ${source},
-              content_hash = ${noteContentHash({ ...clean, order: clean.order })}, updated_at = now()
-          WHERE id = ${id}
-          RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
-        `
-      : await sql`
-          UPDATE notes
-          SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
-              content = ${clean.content}, source = ${source}, updated_at = now()
-          WHERE id = ${id}
-          RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
-        `;
+    const rows = await sql`
+      UPDATE notes
+      SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
+          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
+          content_hash = ${hash}, updated_at = now()
+      WHERE id = ${id}
+      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
+    `;
     if (!rows.length) return c.json({ error: 'Конспект не найден' }, 404);
     return c.json({ note: noteRow(rows[0]) });
   });

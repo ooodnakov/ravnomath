@@ -3,7 +3,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { createApp } from './app-hono.js';
 import { createPool, createSql } from './db.js';
-import { renderHtmlForMode, resolveHostAction } from './shared/host-routing.js';
+import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.js';
 import { createLogger } from './shared/logger.js';
 
 const MIME = {
@@ -75,6 +75,7 @@ function buildStaticResponse(method, filePath) {
     'Content-Length': String(stats.size),
     'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'same-origin',
   };
 
@@ -94,6 +95,7 @@ function buildHtmlResponse(method, mode) {
     'Content-Length': String(buf.length),
     'Cache-Control': 'no-cache',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'same-origin',
   };
   if (method === 'HEAD') {
@@ -112,7 +114,7 @@ function serveStatic(method, pathname, htmlMode = 'app') {
 
   const relative = normalize(decoded).replace(/^(\.\.[/\\])+/, '');
   const filePath = join(staticRoot, relative);
-  if (!filePath.startsWith(staticRoot)) {
+  if (filePath !== staticRoot && !filePath.startsWith(`${staticRoot}${sep}`)) {
     return new Response('Forbidden', { status: 403 });
   }
 
@@ -123,8 +125,8 @@ function serveStatic(method, pathname, htmlMode = 'app') {
     return buildStaticResponse(method, filePath);
   }
 
-  // SPA routes: /admin, /notes, /assignments/* and anything without a file extension
-  if (!extname(filePath)) {
+  // SPA routes: /admin, /notes, /assignments/* and non-asset paths (including dotted IDs)
+  if (!isStaticAssetPath(decoded)) {
     return buildHtmlResponse(method, htmlMode);
   }
 

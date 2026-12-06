@@ -1,14 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { readJsonBody } from '../shared/http.js';
 import { canAccessStudent } from './auth.js';
 
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
+const VALID_PLAN_ITEM_STATUSES = new Set(['todo', 'in_progress', 'submitted', 'needs_revision', 'done']);
 
 function parseOptionalDate(value) {
   if (value === undefined || value === null || value === '') return { ok: true, value: null };
@@ -122,6 +116,20 @@ export function registerPlanRoutes(app, deps) {
     return c.json({ plans: await hydratePlans(rows) });
   });
 
+  async function validatePlanItemLinks(studentId, lessonId, assignmentId) {
+    if (lessonId) {
+      const lessonRows = await sql`SELECT id FROM notes WHERE id = ${lessonId} LIMIT 1`;
+      if (!lessonRows.length) return 'Указанный урок не найден';
+    }
+    if (assignmentId) {
+      const assignRows = await sql`
+        SELECT id FROM assignments WHERE id = ${assignmentId} AND student_id = ${studentId} LIMIT 1
+      `;
+      if (!assignRows.length) return 'Указанное назначение не найдено у этого ученика';
+    }
+    return null;
+  }
+
   app.post('/api/teacher/plans', requireRole('teacher', 'admin'), async (c) => {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
@@ -142,6 +150,31 @@ export function registerPlanRoutes(app, deps) {
     const studentRows = await sql`SELECT id FROM users WHERE id = ${studentId} AND role = 'student' LIMIT 1`;
     if (!studentRows.length) return c.json({ error: 'Ученик не найден' }, 404);
 
+    const validatedItems = [];
+    if (Array.isArray(body.items)) {
+      for (let i = 0; i < Math.min(body.items.length, 100); i += 1) {
+        const it = body.items[i];
+        if (!it || !['lesson', 'assignment', 'milestone'].includes(it.kind)) continue;
+        const itemTitle = typeof it.title === 'string' ? it.title.trim().slice(0, 160) : '';
+        if (!itemTitle) continue;
+        const due = parseOptionalDate(it.dueAt);
+        const lessonId = typeof it.lessonId === 'string' && it.lessonId.trim() ? it.lessonId.trim() : null;
+        const assignmentId = typeof it.assignmentId === 'string' && it.assignmentId.trim() ? it.assignmentId.trim() : null;
+        const linkErr = await validatePlanItemLinks(studentId, lessonId, assignmentId);
+        if (linkErr) return c.json({ error: linkErr }, 400);
+        const itemStatus = typeof it.status === 'string' && VALID_PLAN_ITEM_STATUSES.has(it.status) ? it.status : 'todo';
+        validatedItems.push({
+          kind: it.kind,
+          lessonId,
+          assignmentId,
+          title: itemTitle,
+          dueAt: due.ok ? due.value : null,
+          sortOrder: Number.isInteger(it.sortOrder) ? it.sortOrder : (i + 1) * 10,
+          status: itemStatus,
+        });
+      }
+    }
+
     const id = randomUUID();
     const rows = await sql`
       INSERT INTO study_plans (id, student_id, teacher_id, title, active)
@@ -150,30 +183,13 @@ export function registerPlanRoutes(app, deps) {
     `;
 
     const createdItems = [];
-    if (Array.isArray(body.items)) {
-      for (let i = 0; i < Math.min(body.items.length, 100); i += 1) {
-        const it = body.items[i];
-        if (!it || !['lesson', 'assignment', 'milestone'].includes(it.kind)) continue;
-        const itemTitle = typeof it.title === 'string' ? it.title.trim().slice(0, 160) : '';
-        if (!itemTitle) continue;
-        const due = parseOptionalDate(it.dueAt);
-        const itemRows = await sql`
-          INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
-          VALUES (
-            ${randomUUID()},
-            ${id},
-            ${it.kind},
-            ${typeof it.lessonId === 'string' && it.lessonId.trim() ? it.lessonId.trim() : null},
-            ${typeof it.assignmentId === 'string' && it.assignmentId.trim() ? it.assignmentId.trim() : null},
-            ${itemTitle},
-            ${due.ok ? due.value : null}::timestamptz,
-            ${Number.isInteger(it.sortOrder) ? it.sortOrder : (i + 1) * 10},
-            ${typeof it.status === 'string' && it.status.trim() ? it.status.trim() : 'todo'}
-          )
-          RETURNING *
-        `;
-        createdItems.push(formatPlanItem(itemRows[0]));
-      }
+    for (const it of validatedItems) {
+      const itemRows = await sql`
+        INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
+        VALUES (${randomUUID()}, ${id}, ${it.kind}, ${it.lessonId}, ${it.assignmentId}, ${it.title}, ${it.dueAt}::timestamptz, ${it.sortOrder}, ${it.status})
+        RETURNING *
+      `;
+      createdItems.push(formatPlanItem(itemRows[0]));
     }
 
     return c.json({ plan: formatPlan(rows[0], createdItems) }, 201);
@@ -252,8 +268,11 @@ export function registerPlanRoutes(app, deps) {
 
     const lessonId = typeof body.lessonId === 'string' && body.lessonId.trim() ? body.lessonId.trim() : null;
     const assignmentId = typeof body.assignmentId === 'string' && body.assignmentId.trim() ? body.assignmentId.trim() : null;
+    const linkErr = await validatePlanItemLinks(planRows[0].student_id, lessonId, assignmentId);
+    if (linkErr) return c.json({ error: linkErr }, 400);
+
     const sortOrder = Number.isInteger(body.sortOrder) ? body.sortOrder : 100;
-    const status = typeof body.status === 'string' && ['todo', 'in_progress', 'submitted', 'done'].includes(body.status) ? body.status : 'todo';
+    const status = typeof body.status === 'string' && VALID_PLAN_ITEM_STATUSES.has(body.status) ? body.status : 'todo';
 
     const rows = await sql`
       INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
@@ -287,7 +306,7 @@ export function registerPlanRoutes(app, deps) {
     const due = body.dueAt !== undefined ? parseOptionalDate(body.dueAt) : { ok: true, value: cur.due_at };
     if (!due.ok) return c.json({ error: 'Некорректная дата dueAt' }, 400);
     const sortOrder = body.sortOrder !== undefined && Number.isInteger(body.sortOrder) ? body.sortOrder : cur.sort_order;
-    const status = body.status !== undefined && ['todo', 'in_progress', 'submitted', 'done'].includes(body.status) ? body.status : cur.status;
+    const status = body.status !== undefined && VALID_PLAN_ITEM_STATUSES.has(body.status) ? body.status : cur.status;
 
     const rows = await sql`
       UPDATE plan_items

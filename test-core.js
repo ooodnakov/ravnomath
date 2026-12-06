@@ -13,6 +13,8 @@ import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/share
 import { createStorage, normalizeStorageKey } from './server/shared/storage.js';
 import { renderHtmlForMode, resolveHostAction } from './server/shared/host-routing.js';
 import { createJobQueue } from './server/shared/jobs.js';
+import { checkAccess } from './server/shared/entitlements.js';
+import { extractClientIp, rateLimit } from './server/shared/rate-limit.js';
 import { createApp } from './server/app-hono.js';
 
 process.env.NODE_ENV = 'test';
@@ -1079,6 +1081,155 @@ test('profile GET/PATCH with grammaticalGender & grade and password change sessi
 
     const auditRows = await sql`SELECT action FROM audit_log WHERE entity_id = ${studentId} AND action = 'auth.change_password'`;
     assert.equal(auditRows.length, 1);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job recovery, health sanitization, host routing, BigInt fractions, and register race', async () => {
+  // 1. BigInt fraction cross-multiplication avoids IEEE-754 precision collision
+  const bigFracHw = {
+    title: 'Большие дроби',
+    questions: [{ id: 'q1', type: 'fraction', prompt: 'f', answer: '9007199254740991/9007199254740990' }],
+  };
+  const bigRes = grade(bigFracHw, { q1: { numerator: 9007199254740990, denominator: 9007199254740989 } });
+  assert.equal(bigRes.results.q1, false);
+  const bigEq = grade(bigFracHw, { q1: { numerator: 9007199254740991, denominator: 9007199254740990 } });
+  assert.equal(bigEq.results.q1, true);
+
+  // 2. extractClientIp prefers x-real-ip or rightmost x-forwarded-for hop
+  const fakeCtx = (headers) => ({ req: { header: (k) => headers[k.toLowerCase()], path: '/api/auth/login' } });
+  assert.equal(extractClientIp(fakeCtx({ 'x-real-ip': '203.0.113.5', 'x-forwarded-for': '1.2.3.4, 5.6.7.8' })), '203.0.113.5');
+  assert.equal(extractClientIp(fakeCtx({ 'x-forwarded-for': '9.9.9.9, 198.51.100.2' })), '198.51.100.2');
+
+  // 3. rateLimit enforces max and bounds key map size
+  const mw = rateLimit({ windowMs: 60_000, max: 2, maxKeys: 3, force: true });
+  const runMw = async (ip) => {
+    let status = 200;
+    const c = {
+      req: { header: (k) => (k === 'x-real-ip' ? ip : undefined), path: '/test' },
+      header: () => {},
+      json: (_b, s) => { status = s; return s; },
+    };
+    await mw(c, async () => {});
+    return status;
+  };
+  assert.equal(await runMw('10.0.0.1'), 200);
+  assert.equal(await runMw('10.0.0.1'), 200);
+  assert.equal(await runMw('10.0.0.1'), 429);
+  // Evict oldest keys cleanly when maxKeys exceeded
+  assert.equal(await runMw('10.0.0.2'), 200);
+  assert.equal(await runMw('10.0.0.3'), 200);
+  assert.equal(await runMw('10.0.0.4'), 200);
+
+  // 4. Production signing secret fail-fast
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'anymath-prod-secret-'));
+  try {
+    assert.throws(
+      () => createStorage({ uploadDir: tmpDir, signingSecret: '', requireSigningSecret: true }),
+      /MEDIA_SIGNING_SECRET/,
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 5. Dotted SPA routes are not misclassified as static assets
+  const hostCfg = { landingHost: 'legacy.example.com', appUrl: 'https://app.legacy.example.com', landingUrl: 'https://legacy.example.com' };
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.legacy.example.com', pathname: '/notes/v1.2' }), { kind: 'html', mode: 'app' });
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'legacy.example.com', pathname: '/notes/v1.2' }), {
+    kind: 'redirect', status: 302, location: 'https://app.legacy.example.com/notes/v1.2',
+  });
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.legacy.example.com', pathname: '/favicon.ico' }), { kind: 'asset' });
+
+  // 6. Live app tests: /api/health sanitization, stale job lock recovery, unknown entitlement scope, register race, last-admin protection, /api/submit all-skipped, /api/notes gating, PUT /api/admin/notes hash, 413 body limit
+  const env = await makeTestEnv({ isDev: false });
+  const { req, sql } = env;
+  try {
+    // Sanitized /api/health
+    const health = await req('GET', '/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.ok, true);
+    assert.equal(health.json.db, 'ok');
+    assert.equal(health.json.storage.driver, 'local');
+    assert.equal('endpoint' in health.json.storage, false);
+    assert.equal('bucket' in health.json.storage, false);
+
+    // Concurrent first-user registration race -> strictly ONE admin created
+    const [r1, r2] = await Promise.all([
+      req('POST', '/api/auth/register', { body: { email: 'race1@x.ru', password: 'password123', fullName: 'Первый' } }),
+      req('POST', '/api/auth/register', { body: { email: 'race2@x.ru', password: 'password123', fullName: 'Второй' } }),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [201, 400]);
+    const adminRes = r1.status === 201 ? r1 : r2;
+    assert.equal(adminRes.json.user.role, 'admin');
+
+    // Last active admin cannot be deactivated or demoted via PATCH /api/admin/users/:id
+    assert.equal(
+      (await req('PATCH', `/api/admin/users/${adminRes.json.user.id}`, { cookie: adminRes.cookie, body: { active: false } })).status,
+      400,
+    );
+    assert.equal(
+      (await req('PATCH', `/api/admin/users/${adminRes.json.user.id}`, { cookie: adminRes.cookie, body: { role: 'teacher' } })).status,
+      400,
+    );
+
+    // Unknown entitlement scopeType fails closed for students
+    const inv = await req('POST', '/api/teacher/invites', { cookie: adminRes.cookie, body: { role: 'student' } });
+    const stu = await req('POST', '/api/auth/register', {
+      body: { email: 'ent@x.ru', password: 'password123', fullName: 'Ученик', inviteCode: inv.json.code },
+    });
+    assert.equal(await checkAccess({ sql, user: stu.json.user, scopeType: 'unknown_scope', scopeId: 'x' }), false);
+
+    // Course-gated note is hidden on GET /api/notes for guest & unenrolled student, visible to admin
+    const cRes = await req('POST', '/api/courses', { cookie: adminRes.cookie, body: { title: 'Платный курс' } });
+    const mRes = await req('POST', `/api/courses/${cRes.json.course.id}/modules`, {
+      cookie: adminRes.cookie, body: { title: 'Модуль 1' },
+    });
+    const gatedCreate = await req('POST', '/api/admin/notes', {
+      cookie: adminRes.cookie,
+      body: { id: 'gated-note-pub', title: 'Закрытый урок', content: 'Секрет', moduleId: mRes.json.module.id },
+    });
+    assert.equal(gatedCreate.status, 201);
+
+    const guestNotes = await req('GET', '/api/notes');
+    assert.equal(guestNotes.json.notes.some((n) => n.id === 'gated-note-pub'), false);
+    const stuNotes = await req('GET', '/api/notes', { cookie: stu.cookie });
+    assert.equal(stuNotes.json.notes.some((n) => n.id === 'gated-note-pub'), false);
+    const adminNotes = await req('GET', '/api/notes', { cookie: adminRes.cookie });
+    assert.equal(adminNotes.json.notes.some((n) => n.id === 'gated-note-pub'), true);
+
+    // PUT /api/admin/notes without order still refreshes content_hash
+    const hashBefore = (await sql`SELECT content_hash FROM notes WHERE id = 'gated-note-pub'`)[0].content_hash;
+    const updNote = await req('PUT', '/api/admin/notes', {
+      cookie: adminRes.cookie,
+      body: { id: 'gated-note-pub', title: 'Закрытый урок', content: 'Новый текст урока' },
+    });
+    assert.equal(updNote.status, 200);
+    const hashAfter = (await sql`SELECT content_hash FROM notes WHERE id = 'gated-note-pub'`)[0].content_hash;
+    assert.notEqual(hashAfter, hashBefore);
+
+    // Public POST /api/submit rejects all-skipped submissions
+    const allQIds = (await req('GET', '/api/homework')).json.homeworks[0].questions.map((q) => q.id);
+    const allSkipped = await req('POST', '/api/submit', {
+      body: { homeworkId: 'initial-homework-01', answers: {}, skipped: allQIds },
+    });
+    assert.equal(allSkipped.status, 400);
+
+    // Oversized JSON body (>512 KB) returns 413
+    const huge = await req('POST', '/api/auth/login', {
+      body: { email: 'a@b.ru', password: 'x'.repeat(600 * 1024) },
+    });
+    assert.equal(huge.status, 413);
+
+    // Stale running job (>5m locked_at) is recovered by claimNextJob
+    const jobs = createJobQueue({ sql });
+    const job = await jobs.enqueueJob({ queue: 'stale_test', payload: { n: 1 } });
+    await sql`UPDATE jobs SET status = 'running', attempts = 1, locked_at = now() - interval '10 minutes' WHERE id = ${job.id}`;
+    const reclaimed = await jobs.claimNextJob('stale_test');
+    assert.ok(reclaimed);
+    assert.equal(reclaimed.id, job.id);
+    assert.equal(reclaimed.attempts, 2);
   } finally {
     await env.cleanup();
   }

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sha256Hex } from '../shared/crypto.js';
+import { deleteStorageKeys, readJsonBody, runInTx } from '../shared/http.js';
 
 const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
 
@@ -9,15 +10,6 @@ function inviteRow(row) {
     createdBy: row.created_by, teacherId: row.teacher_id, courseId: row.course_id,
     maxUses: row.max_uses, usedCount: row.used_count, expiresAt: row.expires_at, createdAt: row.created_at,
   };
-}
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -33,7 +25,7 @@ export async function deleteUserCompletely(sql, storage, userId, { actorId = nul
        OR assignment_id IN (SELECT id FROM assignments WHERE student_id = ${userId})
   `;
 
-  const runDeletes = async (txSql) => {
+  const deleted = await runInTx(sql, async (txSql) => {
     await txSql`
       DELETE FROM submission_attachments
       WHERE uploader_id = ${userId}
@@ -42,22 +34,9 @@ export async function deleteUserCompletely(sql, storage, userId, { actorId = nul
     `;
     await txSql`DELETE FROM submissions WHERE student_id = ${userId}`;
     return txSql`DELETE FROM users WHERE id = ${userId} RETURNING id, email, role, full_name`;
-  };
+  });
 
-  const deleted = typeof sql.transaction === 'function'
-    ? await sql.transaction(runDeletes)
-    : await runDeletes(sql);
-
-  const deletedKeys = new Set();
-  for (const att of attachments) {
-    if (!att.storage_key || deletedKeys.has(att.storage_key)) continue;
-    deletedKeys.add(att.storage_key);
-    try {
-      await storage?.delete?.(att.storage_key);
-    } catch {
-      // best-effort storage cleanup must not fail account deletion
-    }
-  }
+  await deleteStorageKeys(storage, attachments);
 
   if (deleted.length) {
     const auditMeta = JSON.stringify({
@@ -340,6 +319,15 @@ export function registerAuthAdminRoutes(app, deps) {
     const role = body.role !== undefined ? body.role : current.role;
     if (!['student', 'teacher', 'admin'].includes(role)) return c.json({ error: 'Некорректная роль' }, 400);
     const active = body.active !== undefined ? Boolean(body.active) : current.active;
+
+    if (current.role === 'admin' && current.active !== false && (role !== 'admin' || !active)) {
+      const otherAdmins = await sql`
+        SELECT COUNT(*)::int AS cnt FROM users WHERE role = 'admin' AND active = true AND id <> ${id}
+      `;
+      if (Number(otherAdmins[0]?.cnt || 0) === 0) {
+        return c.json({ error: 'Нельзя отключить или понизить последнего администратора' }, 400);
+      }
+    }
     const fullName = typeof body.fullName === 'string' && body.fullName.trim() ? body.fullName.trim().slice(0, 120) : current.full_name;
     const telegramId = body.telegramId === null ? null : typeof body.telegramId === 'string' ? body.telegramId.trim().slice(0, 64) || null : current.telegram_id;
     const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim().slice(0, 64) : current.timezone;

@@ -1273,3 +1273,274 @@ test('Student and user deletion cleans up storage media & submissions, protects 
     await env.cleanup();
   }
 });
+
+test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & limits, NULL-owner RBAC, PDF CSP, media cleanup, and submit/review races', async () => {
+  const env = await makeEnv();
+  try {
+    const { admin, teacher1, teacher2, studentA, studentB, homeworkId, assignmentA, assignmentB } = await env.bootstrapUsers();
+
+    // 1. PDF upload serves with CSP sandbox + nosniff
+    const pdfFd = new FormData();
+    pdfFd.set('assignmentId', assignmentA.id);
+    pdfFd.set('questionId', 'q2');
+    pdfFd.set('file', new Blob([VALID_PDF], { type: 'application/pdf' }), 'work.pdf');
+    const pdfUp = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: pdfFd });
+    assert.equal(pdfUp.status, 201);
+    const pdfFileRes = await env.req('GET', pdfUp.json.attachment.url);
+    assert.equal(pdfFileRes.status, 200);
+    assert.equal(pdfFileRes.headers.get('content-type'), 'application/pdf');
+    assert.equal(pdfFileRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(pdfFileRes.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+
+    // 2. Submit attempt #1, reject points > maxPoints, finalize as needs_revision -> answers MUST NOT leak!
+    const sub1Res = await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: {
+        answers: { q1: 4, q2: 'Черновое решение', q3: { numerator: 1, denominator: 2 } },
+        attachmentIds: [pdfUp.json.attachment.id],
+      },
+    });
+    assert.equal(sub1Res.status, 201);
+    const sub1Id = sub1Res.json.submission.id;
+
+    // Review rejects points > maxPoints
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q2', verdict: 'correct', points: 5, maxPoints: 2 },
+      })).status,
+      400,
+    );
+
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q2', verdict: 'revision', points: 1, maxPoints: 2, commentMd: 'Допишите шаги' },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
+        cookie: teacher1.cookie,
+        body: { status: 'needs_revision', summaryComment: 'Нужна доработка' },
+      })).status,
+      200,
+    );
+
+    // Student view during needs_revision: feedback visible, answers & auto results HIDDEN!
+    const revView = await env.req('GET', `/api/submissions/${sub1Id}`, { cookie: studentA.cookie });
+    assert.equal(revView.status, 200);
+    assert.equal(revView.json.submission.answersVisible, false);
+    assert.equal(revView.json.submission.results, null);
+    assert.equal(revView.json.submission.autoScore, null);
+    assert.equal(revView.json.submission.summaryComment, 'Нужна доработка');
+    assert.equal(revView.json.reviews.length, 1);
+    assert.equal(revView.json.homework.questions.every((q) => !('answer' in q)), true);
+
+    // Open-question topic ('Геометрия') NOT finalized into mastery yet on needs_revision
+    const masteryBeforeRev = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(masteryBeforeRev.json.topics.some((t) => t.topic === 'Геометрия'), false);
+
+    // Transitioning needs_revision -> reviewed reveals answers AND updates open-question mastery ONCE
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q2', verdict: 'correct', points: 2, maxPoints: 2, commentMd: 'Зачтено' },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
+        cookie: teacher1.cookie,
+        body: { status: 'reviewed', summaryComment: 'Отлично' },
+      })).status,
+      200,
+    );
+
+    const doneView = await env.req('GET', `/api/submissions/${sub1Id}`, { cookie: studentA.cookie });
+    assert.equal(doneView.json.submission.answersVisible, true);
+    assert.ok(doneView.json.submission.results);
+    assert.equal(doneView.json.homework.questions[0].answer, 4);
+
+    const masteryAfterRev = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    const geo = masteryAfterRev.json.topics.find((t) => t.topic === 'Геометрия');
+    assert.ok(geo);
+    assert.equal(geo.attempts, 1);
+    assert.equal(geo.correct, 1);
+
+    // 3. Finalizing an older attempt does not overwrite newer assignment status
+    const sub2Res = await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: { answers: { q1: 4, q2: 'Попытка 2', q3: { numerator: 5, denominator: 6 } } },
+    });
+    assert.equal(sub2Res.status, 201);
+    assert.equal((await env.sql`SELECT status FROM assignments WHERE id = ${assignmentA.id}`)[0].status, 'submitted');
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
+        cookie: teacher1.cookie,
+        body: { status: 'needs_revision', summaryComment: 'Старая попытка' },
+      })).status,
+      200,
+    );
+    assert.equal((await env.sql`SELECT status FROM assignments WHERE id = ${assignmentA.id}`)[0].status, 'submitted');
+
+    // 4. Concurrent submit max_attempts race: maxAttempts=1 allows strictly ONE submission
+    const oneTryRes = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, homeworkId, maxAttempts: 1 },
+    });
+    assert.equal(oneTryRes.status, 201);
+    const oneTryId = oneTryRes.json.assignment.id;
+
+    // Verify assignment notification uses /assignment/:id (singular) and enqueues telegram job
+    const assignNotifs = await env.sql`SELECT link FROM notifications WHERE user_id = ${studentA.user.id} AND kind = 'assignment_assigned' ORDER BY created_at DESC LIMIT 1`;
+    assert.equal(assignNotifs[0].link, `/assignment/${oneTryId}`);
+
+    const [cSub1, cSub2] = await Promise.all([
+      env.req('POST', `/api/assignments/${oneTryId}/submit`, {
+        cookie: studentA.cookie,
+        body: { answers: { q1: 4, q2: 'A', q3: { numerator: 5, denominator: 6 } } },
+      }),
+      env.req('POST', `/api/assignments/${oneTryId}/submit`, {
+        cookie: studentA.cookie,
+        body: { answers: { q1: 4, q2: 'B', q3: { numerator: 5, denominator: 6 } } },
+      }),
+    ]);
+    assert.deepEqual([cSub1.status, cSub2.status].sort((a, b) => a - b), [201, 400]);
+
+    // 5. NULL-owner RBAC on courses & question_bank: non-admin teacher gets 403, admin gets 200
+    const sysCourse = await env.req('POST', '/api/courses', {
+      bearer: ADMIN_SECRET,
+      body: { title: 'Системный курс' },
+    });
+    assert.equal(sysCourse.status, 201);
+    assert.equal(
+      (await env.req('PUT', `/api/courses/${sysCourse.json.course.id}`, { cookie: teacher1.cookie, body: { title: 'Взлом' } })).status,
+      403,
+    );
+    assert.equal(
+      (await env.req('DELETE', `/api/courses/${sysCourse.json.course.id}`, { cookie: teacher1.cookie })).status,
+      403,
+    );
+
+    const sysBank = await env.req('POST', '/api/bank', {
+      bearer: ADMIN_SECRET,
+      body: { topic: 'Дроби', difficulty: 2, question: { id: 'bq1', type: 'number', prompt: '1+1', answer: 2 } },
+    });
+    assert.equal(sysBank.status, 201);
+    assert.equal(
+      (await env.req('PUT', `/api/bank/${sysBank.json.item.id}`, { cookie: teacher1.cookie, body: { difficulty: 5 } })).status,
+      403,
+    );
+    assert.equal(
+      (await env.req('DELETE', `/api/bank/${sysBank.json.item.id}`, { cookie: teacher1.cookie })).status,
+      403,
+    );
+    assert.equal((await env.req('DELETE', `/api/bank/${sysBank.json.item.id}`, { cookie: admin.cookie })).status, 200);
+
+    // 6. MCP teacher note RBAC, homework grading_mode, oversized body 413, and storage cleanup on delete_submission
+    const tokRes = await env.req('POST', '/api/teacher/mcp-tokens', { cookie: teacher1.cookie, body: { label: 't1' } });
+    const t1Token = tokRes.json.token;
+
+    const pubDenied = await env.mcpCall(t1Token, 'tools/call', {
+      name: 'publish_note',
+      arguments: { title: 'Несанкционированный урок', content: 'Текст' },
+    });
+    assert.equal(pubDenied.json.result.isError, true);
+
+    const updDenied = await env.mcpCall(t1Token, 'tools/call', {
+      name: 'update_note',
+      arguments: { id: 'initial-note-01', title: 'Перезапись', content: 'Текст' },
+    });
+    assert.equal(updDenied.json.result.isError, true);
+
+    const delDenied = await env.mcpCall(t1Token, 'tools/call', {
+      name: 'delete_note',
+      arguments: { id: 'initial-note-01' },
+    });
+    assert.equal(delDenied.json.result.isError, true);
+
+    // MCP publish_homework sets grading_mode='mixed' for open+number homework
+    const mcpHw = await env.mcpCall(TUTOR_SECRET, 'tools/call', {
+      name: 'publish_homework',
+      arguments: {
+        homework: {
+          title: 'MCP смешанная',
+          questions: [
+            { id: 'm1', type: 'number', prompt: '2+2', answer: 4 },
+            { id: 'm2', type: 'open', prompt: 'Докажите' },
+          ],
+        },
+      },
+    });
+    assert.equal(mcpHw.json.result.isError, undefined);
+    const mcpHwId = mcpHw.json.result.structuredContent.id;
+    assert.equal((await env.sql`SELECT grading_mode FROM homework WHERE id = ${mcpHwId}`)[0].grading_mode, 'mixed');
+
+    // MCP oversized body >200 KB rejected with 413
+    const hugeMcp = await env.app.fetch(
+      new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${TUTOR_SECRET}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(250_000) } }),
+      }),
+    );
+    assert.equal(hugeMcp.status, 413);
+
+    // MCP delete_submission cleans up storage file on disk
+    const pdfKey = (await env.sql`SELECT storage_key FROM submission_attachments WHERE id = ${pdfUp.json.attachment.id}`)[0].storage_key;
+    assert.equal(existsSync(path.join(env.uploadDir, pdfKey)), true);
+    const mcpDelSub = await env.mcpCall(t1Token, 'tools/call', {
+      name: 'delete_submission',
+      arguments: { id: sub1Id },
+    });
+    assert.equal(mcpDelSub.json.result.isError, undefined);
+    assert.equal(existsSync(path.join(env.uploadDir, pdfKey)), false);
+
+    // 7. Deleting an assignment cleans up attached media files on disk
+    const pngFd = new FormData();
+    pngFd.set('assignmentId', assignmentB.id);
+    pngFd.set('questionId', 'q2');
+    pngFd.set('file', new Blob([VALID_PNG], { type: 'image/png' }), 'cleanme.png');
+    const pngUp = await env.req('POST', '/api/media/upload', { cookie: studentB.cookie, formData: pngFd });
+    assert.equal(pngUp.status, 201);
+    const pngKey = (await env.sql`SELECT storage_key FROM submission_attachments WHERE id = ${pngUp.json.attachment.id}`)[0].storage_key;
+    assert.equal(existsSync(path.join(env.uploadDir, pngKey)), true);
+    assert.equal((await env.req('DELETE', `/api/teacher/assignments/${assignmentB.id}`, { cookie: teacher2.cookie })).status, 200);
+    assert.equal(existsSync(path.join(env.uploadDir, pngKey)), false);
+
+    // 8. Plan items validate lesson_id existence, assignment_id ownership, and accept needs_revision
+    const planRes = await env.req('POST', '/api/teacher/plans', {
+      cookie: teacher1.cookie,
+      body: { studentId: studentA.user.id, title: 'План валидации' },
+    });
+    assert.equal(planRes.status, 201);
+    const planId = planRes.json.plan.id;
+
+    assert.equal(
+      (await env.req('POST', `/api/teacher/plans/${planId}/items`, {
+        cookie: teacher1.cookie,
+        body: { kind: 'lesson', lessonId: 'missing-lesson', title: 'Нет урока' },
+      })).status,
+      400,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/teacher/plans/${planId}/items`, {
+        cookie: teacher1.cookie,
+        body: { kind: 'assignment', assignmentId: assignmentB.id, title: 'Чужое задание' },
+      })).status,
+      400,
+    );
+    const revPlanItem = await env.req('POST', `/api/teacher/plans/${planId}/items`, {
+      cookie: teacher1.cookie,
+      body: { kind: 'assignment', assignmentId: assignmentA.id, title: 'Свой шаг', status: 'needs_revision' },
+    });
+    assert.equal(revPlanItem.status, 201);
+    assert.equal(revPlanItem.json.item.status, 'needs_revision');
+  } finally {
+    await env.cleanup();
+  }
+});

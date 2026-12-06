@@ -69,5 +69,5 @@ export async function checkAccess({ sql, user, scopeType, scopeId = '' }) {
     return inPlan.length > 0;
   }
 
-  return true;
+  return false;
 }

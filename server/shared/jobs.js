@@ -12,7 +12,20 @@ export function createJobQueue({ sql, logger = null, telegramBotToken = process.
     return rows[0];
   }
 
+  async function recoverStaleLocks() {
+    await sql`
+      UPDATE jobs
+      SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
+          locked_at = NULL,
+          last_error = COALESCE(last_error, 'Worker lock expired')
+      WHERE status = 'running'
+        AND locked_at IS NOT NULL
+        AND locked_at < now() - interval '5 minutes'
+    `;
+  }
+
   async function claimNextJob(queue = null) {
+    await recoverStaleLocks();
     const rows = queue
       ? await sql`
           UPDATE jobs
@@ -94,6 +107,7 @@ export function createJobQueue({ sql, logger = null, telegramBotToken = process.
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, text }),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) {
       throw new Error(`Telegram API ${response.status}`);

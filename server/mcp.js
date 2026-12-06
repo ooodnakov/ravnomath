@@ -54,7 +54,7 @@ async function readBody(req) {
   return JSON.parse(raw || '{}');
 }
 
-export function createMcpServer({ sql, key, mcpActor = { isTutorSecret: true, role: 'admin', userId: null } }) {
+export function createMcpServer({ sql, key, storage = null, mcpActor = { isTutorSecret: true, role: 'admin', userId: null } }) {
   const isAdminActor = Boolean(mcpActor?.isTutorSecret || mcpActor?.role === 'admin');
   const actorUserId = mcpActor?.userId || null;
 
@@ -73,13 +73,14 @@ export function createMcpServer({ sql, key, mcpActor = { isTutorSecret: true, ro
     { name: 'anymath', version: '1.0.0' },
     {
       instructions:
-        'Домашние работы, ответы учеников и конспекты учебника по математике. Начните со списка работ или конспектов, чтобы увидеть существующие темы и материалы.',
+        'Домашние работы, ответы учеников и уроки учебника по математике. Начните со списка работ или уроков, чтобы увидеть существующие темы и материалы.',
     },
   );
 
   const ctx = {
     sql,
     key,
+    storage,
     isAdminActor,
     actorUserId,
     canAccessStudentMcp,
@@ -127,7 +128,7 @@ async function authorizeMcpToken({ token, sql, key }) {
   return null;
 }
 
-export async function handleMcpRequest({ req, res, sql, key }) {
+export async function handleMcpRequest({ req, res, sql, key, storage = null }) {
   const mcpActor = await authorizeMcpToken({ token: tokenFrom(req), sql, key });
   if (!mcpActor) {
     sendJson(res, 401, { error: 'Нет доступа' });
@@ -135,7 +136,7 @@ export async function handleMcpRequest({ req, res, sql, key }) {
   }
   try {
     const parsedBody = req.method === 'POST' ? await readBody(req) : undefined;
-    const server = createMcpServer({ sql, key, mcpActor });
+    const server = createMcpServer({ sql, key, storage, mcpActor });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});
@@ -149,7 +150,37 @@ export async function handleMcpRequest({ req, res, sql, key }) {
   }
 }
 
-export async function handleMcpWebRequest({ request, sql, key }) {
+async function readBoundedWebRequest(request) {
+  const contentLength = Number(request.headers.get('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY) {
+    return { tooLarge: true };
+  }
+  if (request.method === 'GET' || request.method === 'HEAD' || !request.body) {
+    return { request };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY) {
+      await reader.cancel().catch(() => {});
+      return { tooLarge: true };
+    }
+    chunks.push(value);
+  }
+  const body = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+  const rebuilt = new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body,
+  });
+  return { request: rebuilt };
+}
+
+export async function handleMcpWebRequest({ request, sql, key, storage = null }) {
   const url = new URL(request.url, 'http://local');
   const fromQuery = url.searchParams.get('key');
   const authHeader = request.headers.get('authorization') || '';
@@ -167,14 +198,27 @@ export async function handleMcpWebRequest({ request, sql, key }) {
     });
   }
 
+  const bounded = await readBoundedWebRequest(request);
+  if (bounded.tooLarge) {
+    return new Response(JSON.stringify({ error: 'Слишком большое тело запроса' }), {
+      status: 413,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  let server = null;
+  let transport = null;
   try {
-    const server = createMcpServer({ sql, key, mcpActor });
-    const transport = new WebStandardStreamableHTTPServerTransport({
+    server = createMcpServer({ sql, key, storage, mcpActor });
+    transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
     });
     await server.connect(transport);
-    return await transport.handleRequest(request);
+    return await transport.handleRequest(bounded.request);
   } catch (error) {
     console.error('[mcp]', error);
     return new Response(JSON.stringify({ error: 'Ошибка сервера' }), {
@@ -184,5 +228,8 @@ export async function handleMcpWebRequest({ request, sql, key }) {
         'Cache-Control': 'no-store',
       },
     });
+  } finally {
+    await transport?.close?.().catch(() => {});
+    await server?.close?.().catch(() => {});
   }
 }

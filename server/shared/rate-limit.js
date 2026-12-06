@@ -1,16 +1,38 @@
-function defaultKeyGenerator(c) {
+/**
+ * Extracts client IP preferring `x-real-ip` (set by Nginx Proxy Manager) or the
+ * rightmost hop in `x-forwarded-for` (appended by the trusted reverse proxy,
+ * preventing client-spoofed leftmost entries).
+ */
+export function extractClientIp(c) {
+  const realIp = c.req.header('x-real-ip')?.trim();
+  if (realIp) return realIp.slice(0, 100);
+
   const forwarded = c.req.header('x-forwarded-for');
-  const ip = forwarded ? forwarded.split(',')[0].trim() : c.req.header('x-real-ip') || 'local';
-  return `${ip}:${c.req.path}`;
+  if (forwarded) {
+    const parts = forwarded
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return parts[parts.length - 1].slice(0, 100);
+    }
+  }
+
+  return 'local';
+}
+
+function defaultKeyGenerator(c) {
+  return `${extractClientIp(c)}:${c.req.path}`;
 }
 
 /**
- * Sliding-window in-memory rate limiter middleware for Hono.
+ * Sliding-window in-memory rate limiter middleware for Hono with bounded memory.
  * Disabled by default when NODE_ENV === 'test' unless `force: true`.
  */
 export function rateLimit({
   windowMs = 60_000,
   max = 60,
+  maxKeys = 10_000,
   keyGenerator = defaultKeyGenerator,
   message = 'Слишком много запросов. Попробуйте позже.',
   force = false,
@@ -18,14 +40,24 @@ export function rateLimit({
   const hits = new Map();
   let lastPrune = Date.now();
 
-  function prune(now) {
-    if (now - lastPrune < windowMs) return;
+  function prune(now, forcePrune = false) {
+    if (!forcePrune && now - lastPrune < windowMs) return;
     lastPrune = now;
     const cutoff = now - windowMs;
     for (const [key, timestamps] of hits.entries()) {
       const active = timestamps.filter((ts) => ts > cutoff);
       if (active.length === 0) hits.delete(key);
       else hits.set(key, active);
+    }
+  }
+
+  function evictIfFull(now) {
+    if (hits.size < maxKeys) return;
+    prune(now, true);
+    while (hits.size >= maxKeys) {
+      const oldestKey = hits.keys().next().value;
+      if (oldestKey === undefined) break;
+      hits.delete(oldestKey);
     }
   }
 
@@ -39,7 +71,8 @@ export function rateLimit({
 
     const key = keyGenerator(c);
     const cutoff = now - windowMs;
-    const list = (hits.get(key) || []).filter((ts) => ts > cutoff);
+    const existing = hits.get(key);
+    const list = existing ? existing.filter((ts) => ts > cutoff) : [];
 
     if (list.length >= max) {
       const retryAfterSec = Math.max(1, Math.ceil((list[0] + windowMs - now) / 1000));
@@ -47,7 +80,11 @@ export function rateLimit({
       return c.json({ error: message }, 429);
     }
 
+    if (!existing) {
+      evictIfFull(now);
+    }
     list.push(now);
+    hits.delete(key);
     hits.set(key, list);
     return next();
   };
