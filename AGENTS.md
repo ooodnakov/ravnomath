@@ -8,7 +8,7 @@ A multi-user math tutoring and learning platform (`Математика`). Teach
 
 One codebase, two runtimes:
 
-- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container, uploaded media in volume `anymath_uploads` (`/data/uploads`). Runtime image is `oven/bun:1-alpine` running `bun server/app.js` (`Bun.serve`), with Node.js 22 (`@hono/node-server`) compatibility preserved. Public URL `https://legacy.example.com` via Nginx Proxy Manager. Vercel and Neon were removed on purpose; do not reintroduce either.
+- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container, uploaded media in shared RustFS S3 (`S3_*` env vars, with local fallback volume `anymath_uploads` at `/data/uploads`). Runtime image is `oven/bun:1-alpine` running `bun server/app.js` (`Bun.serve`), with Node.js 22 (`@hono/node-server`) compatibility preserved. Public URL `https://legacy.example.com` via Nginx Proxy Manager. Vercel and Neon were removed on purpose; do not reintroduce either.
 - **Local** — `bun run dev` runs Vite with `dev/dev-api.mjs`, which mounts the real Hono app (`server/app-hono.js`) on PGlite stored in `.dev/pgdata` and local uploads in `.dev/uploads`, and seeds demo accounts/content when `users` is empty. Production data is never touched.
 
 Frontend: React 19 + TypeScript (strict) + Base UI 1.9 + Vite 8 + Lucide icons, KaTeX for math, Literata and Golos Text (self-hosted via `@fontsource-variable`). Backend: Hono modular monolith (`server/app-hono.js`, `server/modules/*`, `server/shared/*`), `pg`, `zod`, and the MCP TypeScript SDK (`@modelcontextprotocol/sdk`).
@@ -22,6 +22,7 @@ bun run test         # node --test test.js test-core.js test-features.js
 bun run typecheck    # tsc --noEmit
 bun run build        # typecheck + vite build into dist/
 bun run mcp:smoke    # bun scripts/mcp-smoke.mjs (with BASE=... against a running server)
+bun run s3:smoke     # bun scripts/s3-smoke.mjs (verifies RustFS S3 or local storage CRUD)
 ```
 
 No linter or formatter is configured. Do not add one as a side effect of an unrelated change. Bun 1.4 (`bun@1.4.5`) is the package manager and production runtime; `bun.lock` is the lockfile.
@@ -89,7 +90,7 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 | `lib.js` | Homework (`choice`, `number`, `fraction`, `open`) and note validation/grading/sanitization, shared by app and tests |
 | `test.js`, `test-core.js`, `test-features.js` | Built-in `node --test` suites (math/notes/grading, migrations/auth/storage/jobs/curriculum/legacy, media/QR/review/mastery/bank/MCP) |
 | `homework-01.json`, `content/notes/` | Seed homework and repo-backed Markdown notes |
-| `scripts/schema.sql`, `tutor.mjs`, `sync-notes.mjs`, `mcp-smoke.mjs` | Reference schema mirror, CLI tools, and MCP end-to-end smoke check |
+| `scripts/schema.sql`, `tutor.mjs`, `sync-notes.mjs`, `mcp-smoke.mjs`, `s3-smoke.mjs` | Reference schema mirror, CLI tools, MCP smoke check, and S3/RustFS CRUD smoke check |
 | `scripts/library/`, `library/` | Python scrapers for external study material (local `library/` is gitignored) |
 | `plugins/anymath/` | ChatGPT/agent plugin package (manifest, MCP config, skill) |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Bun production image, Compose stack, `setup.sh`, `update.sh`, `backup.sh` |
@@ -162,8 +163,8 @@ Production (`~/Projects/anymath/.env`, never committed):
 - `TUTOR_SECRET` — global assistant, CLI, and MCP key (≥ 32 chars).
 - Optional:
   - `PORT` (`8095`), `HOST` (`0.0.0.0`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`).
-  - `UPLOAD_DIR` (`/data/uploads` in Docker, `.dev/uploads` locally), `MEDIA_SIGNING_SECRET` (defaults to `ADMIN_SECRET` / `TUTOR_SECRET`).
-  - S3 / RustFS storage: `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`.
+  - `UPLOAD_DIR` (`/data/uploads` in Docker, `.dev/uploads` locally — fallback when `S3_*` are unset), `MEDIA_SIGNING_SECRET` (defaults to `ADMIN_SECRET` / `TUTOR_SECRET`).
+  - Shared **RustFS** S3 on `production-host` (path-style by default; dual `Bun.S3Client` on Bun + pure-Node SigV4 fetch fallback): `S3_ENDPOINT` (e.g. `http://rustfs:9000` on `proxy` network), `S3_BUCKET` (e.g. `anymath`), `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, optional `S3_REGION` (`us-east-1`), `S3_PREFIX`, `S3_VIRTUAL_HOSTED_STYLE` (`false`). Verify connectivity with `bun scripts/s3-smoke.mjs` (or `docker exec anymath bun scripts/s3-smoke.mjs`).
   - `TELEGRAM_BOT_TOKEN` — enables Telegram delivery in the `jobs` queue worker.
 
 Local (`.env.local`): `ADMIN_SECRET` and `TUTOR_SECRET` are read by `dev/dev-api.mjs`; dev fallback admin key is `local-dev-admin-secret-0123456789abcdef`. `DATABASE_URL` is ignored locally because PGlite is used.
@@ -205,9 +206,9 @@ After pushing to `main`, on `production-host`:
 cd ~/Projects/anymath && ./deploy/update.sh
 ```
 
-The script fetches, hard-resets to `origin/main`, rebuilds the Bun image, and restarts the container. First-time provisioning is `./deploy/setup.sh`. Backups (Postgres custom dump + `/data/uploads` tar.gz + optional `rclone` offsite sync + 30-day rotation) are handled by `./deploy/backup.sh`.
+The script fetches, hard-resets to `origin/main`, rebuilds the Bun image, and restarts the container. First-time provisioning is `./deploy/setup.sh`. Backups (Postgres custom dump + local `/data/uploads` archive when not using RustFS S3 + optional `rclone` offsite sync + 30-day rotation) are handled by `./deploy/backup.sh`.
 
-- Container `anymath`, image `anymath:local`, port `8095`, network `proxy`, volume `anymath_uploads:/data/uploads`.
+- Container `anymath`, image `anymath:local`, port `8095`, network `proxy`, volume `anymath_uploads:/data/uploads` (fallback; primary media storage on `production-host` is shared RustFS via `S3_*`).
 - Nginx Proxy Manager: forward hostname `anymath`, port `8095`, http.
 
 ## Keeping this file current

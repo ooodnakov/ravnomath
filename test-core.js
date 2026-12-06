@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -178,6 +179,106 @@ test('local storage provider writes, reads, deletes, signs URLs, and blocks trav
     assert.equal(await storage.exists('submissions/att-1.txt'), false);
   } finally {
     rmSync(uploadDir, { recursive: true, force: true });
+  }
+});
+
+test('S3 storage adapter (RustFS path-style + AWS SigV4) handles health, put, exists, get, delete', async () => {
+  const objects = new Map();
+  const seenAuth = [];
+  let failList = false;
+
+  const server = http.createServer(async (req, res) => {
+    seenAuth.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', sha: req.headers['x-amz-content-sha256'] || '' });
+    const parsed = new URL(req.url, 'http://127.0.0.1');
+
+    if (req.method === 'GET' && parsed.searchParams.get('list-type') === '2') {
+      if (failList) {
+        res.writeHead(403).end('AccessDenied');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/xml' }).end('<ListBucketResult></ListBucketResult>');
+      return;
+    }
+
+    const key = parsed.pathname;
+    if (req.method === 'PUT') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      objects.set(key, {
+        body: Buffer.concat(chunks),
+        type: req.headers['content-type'] || 'application/octet-stream',
+      });
+      res.writeHead(200).end();
+      return;
+    }
+    if (req.method === 'HEAD') {
+      const found = objects.get(key);
+      res.writeHead(found ? 200 : 404).end();
+      return;
+    }
+    if (req.method === 'GET') {
+      const found = objects.get(key);
+      if (!found) {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': found.type }).end(found.body);
+      return;
+    }
+    if (req.method === 'DELETE') {
+      const existed = objects.delete(key);
+      res.writeHead(existed ? 204 : 404).end();
+      return;
+    }
+    res.writeHead(405).end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const storage = createStorage({
+      s3Endpoint: `http://127.0.0.1:${port}`,
+      s3Bucket: 'anymath',
+      s3AccessKeyId: 'rustfs-key',
+      s3SecretAccessKey: 'rustfs-secret',
+      s3Region: 'us-east-1',
+      s3Prefix: 'uploads',
+      signingSecret: ADMIN_SECRET,
+      forceFetchClient: true,
+    });
+
+    assert.equal(storage.driver, 's3');
+    assert.equal(storage.engine, 'sigv4-fetch');
+
+    const healthOk = await storage.checkHealth();
+    assert.equal(healthOk.ok, true);
+    assert.equal(healthOk.bucket, 'anymath');
+
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    await storage.put('assignments/a1/photo.png', payload, 'image/png');
+    assert.equal(objects.has('/anymath/uploads/assignments/a1/photo.png'), true);
+    assert.equal(await storage.exists('assignments/a1/photo.png'), true);
+
+    const fetched = await storage.get('assignments/a1/photo.png');
+    assert.ok(fetched);
+    assert.equal(fetched.buffer.equals(payload), true);
+
+    assert.equal(await storage.delete('assignments/a1/photo.png'), true);
+    assert.equal(await storage.exists('assignments/a1/photo.png'), false);
+    assert.equal(await storage.get('assignments/a1/photo.png'), null);
+
+    // Verify SigV4 authorization headers were attached on every request
+    assert.ok(seenAuth.length >= 5);
+    for (const entry of seenAuth) {
+      assert.ok(entry.auth.startsWith('AWS4-HMAC-SHA256 Credential=rustfs-key/'));
+      assert.match(entry.sha, /^[0-9a-f]{64}$/);
+    }
+
+    failList = true;
+    const healthFail = await storage.checkHealth();
+    assert.equal(healthFail.ok, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 

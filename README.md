@@ -114,6 +114,7 @@ bun scripts/tutor.mjs results        # сводка по попыткам и т�
 bun scripts/tutor.mjs homework       # опубликованные работы
 bun scripts/tutor.mjs publish homework.json
 bun scripts/sync-notes.mjs           # синхронизация content/notes/**/*.md
+bun scripts/s3-smoke.mjs             # проверка подключения к RustFS S3 (или локальному хранилищу)
 ```
 
 Удалённый MCP-сервер доступен по адресу `https://legacy.example.com/api/mcp` и принимает персональный токен преподавателя (создаётся в `/teacher` → «Инвайты и MCP» и ограничен только его учениками) либо глобальный `TUTOR_SECRET` через заголовок `Authorization: Bearer <TOKEN>` или параметр `?key=<TOKEN>`.

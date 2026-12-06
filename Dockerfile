@@ -26,6 +26,7 @@ COPY src/math/frontmatter.js ./src/math/frontmatter.js
 COPY homework-01.json ./
 COPY content ./content
 COPY scripts/schema.sql ./scripts/schema.sql
+COPY scripts/s3-smoke.mjs ./scripts/s3-smoke.mjs
 EXPOSE 8095
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD bun -e "fetch('http://127.0.0.1:8095/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
