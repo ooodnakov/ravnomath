@@ -1,0 +1,670 @@
+import { ApiError } from '../api';
+import type { AnswerValue, Answers, QuestionResult, SelfCheck } from '../types';
+import type {
+  AssignmentDetail,
+  AssignmentStatus,
+  AssignmentSubmissionSummary,
+  AssignmentSubmitPayload,
+  AssignmentSubmitResponse,
+  AttachmentAnnotation,
+  AuthMeResponse,
+  AuthUserResponse,
+  DraftPayload,
+  LessonProgress,
+  NotificationItem,
+  NotificationsResponse,
+  PlatformHomework,
+  PlatformQuestion,
+  QrSessionInfo,
+  QrTokenResponse,
+  QuestionReview,
+  ServerDraft,
+  StudentAssignment,
+  StudentSubmissionSummary,
+  StudyPlan,
+  SubmissionAttachment,
+  SubmissionDetail,
+  SubmissionStatus,
+  TopicMastery,
+} from './studentTypes';
+
+const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
+const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  formData?: FormData;
+  signal?: AbortSignal;
+}
+
+function errorMessage(data: unknown, status: number): string {
+  if (data && typeof data === 'object' && 'error' in data) {
+    const value = (data as { error?: unknown }).error;
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  if (status === 401) return 'Требуется вход в систему.';
+  if (status === 403) return 'Нет доступа к этому разделу.';
+  if (status === 404) return 'Материал не найден.';
+  if (status === 413) return 'Файл слишком большой. Максимальный размер — 15 МБ.';
+  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
+  return GENERIC_ERROR;
+}
+
+async function platformRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  let body: BodyInit | undefined;
+
+  if (options.formData) {
+    body = options.formData;
+  } else if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(options.body);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? 'GET',
+      credentials: 'same-origin',
+      headers,
+      body,
+      signal: options.signal,
+    });
+  } catch (error: unknown) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw error;
+    }
+    throw new ApiError(NETWORK_ERROR, 0);
+  }
+
+  const raw = await response.text();
+  let data: unknown = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiError(
+      data === null && response.status >= 500
+        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
+        : errorMessage(data, response.status),
+      response.status,
+    );
+  }
+
+  if (data === null) {
+    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
+  }
+
+  return data as T;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function asNullableNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeAnnotation(raw: unknown): AttachmentAnnotation {
+  const r = asRecord(raw);
+  const g = asRecord(r.geometry);
+  const kind = r.kind === 'rect' ? 'rect' : 'pin';
+  return {
+    id: asString(r.id),
+    attachmentId: asString(r.attachmentId) || undefined,
+    authorId: asNullableString(r.authorId),
+    kind,
+    geometry: {
+      x: asNumber(g.x, 0),
+      y: asNumber(g.y, 0),
+      ...(g.w !== undefined ? { w: asNumber(g.w, 0) } : {}),
+      ...(g.h !== undefined ? { h: asNumber(g.h, 0) } : {}),
+    },
+    commentMd: asString(r.commentMd ?? r.comment_md),
+    color: asString(r.color) || undefined,
+    createdAt: asString(r.createdAt) || undefined,
+  };
+}
+
+function normalizeAttachment(raw: unknown): SubmissionAttachment {
+  const r = asRecord(raw);
+  const rawAnns = Array.isArray(r.annotations) ? r.annotations : [];
+  return {
+    id: asString(r.id),
+    assignmentId: asNullableString(r.assignmentId),
+    submissionId: asNullableString(r.submissionId),
+    questionId: asString(r.questionId ?? r.question_id),
+    originalName: asString(r.originalName ?? r.original_name, 'Файл'),
+    mimeType: asString(r.mimeType ?? r.mime_type, 'application/octet-stream'),
+    sizeBytes: asNumber(r.sizeBytes ?? r.size_bytes, 0),
+    width: asNullableNumber(r.width),
+    height: asNullableNumber(r.height),
+    pageOrder: asNumber(r.pageOrder ?? r.page_order, 0),
+    url: asString(r.url),
+    createdAt: asString(r.createdAt) || undefined,
+    annotations: rawAnns.map(normalizeAnnotation),
+  };
+}
+
+function normalizeQuestion(raw: unknown): PlatformQuestion | null {
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  const prompt = asString(r.prompt);
+  if (!id || !prompt) return null;
+
+  const base = {
+    id,
+    prompt,
+    ...(typeof r.hint === 'string' && r.hint ? { hint: r.hint } : {}),
+    ...(typeof r.topic === 'string' && r.topic ? { topic: r.topic } : {}),
+    ...(r.maxPoints !== undefined ? { maxPoints: asNumber(r.maxPoints, 1) } : {}),
+    ...(r.answer !== undefined ? { answer: r.answer as AnswerValue } : {}),
+  };
+
+  if (r.type === 'choice') {
+    const options = Array.isArray(r.options)
+      ? r.options.filter((item): item is string => typeof item === 'string')
+      : [];
+    return { ...base, type: 'choice', options };
+  }
+  if (r.type === 'fraction') {
+    return { ...base, type: 'fraction' };
+  }
+  if (r.type === 'open') {
+    return { ...base, type: 'open' };
+  }
+  return { ...base, type: 'number' };
+}
+
+function normalizeAssignment(raw: unknown): StudentAssignment {
+  const r = asRecord(raw);
+  const topics = Array.isArray(r.topics)
+    ? r.topics.filter((t): t is string => typeof t === 'string' && t.trim() !== '')
+    : [];
+  return {
+    id: asString(r.id),
+    studentId: asString(r.studentId) || undefined,
+    homeworkId: asString(r.homeworkId),
+    teacherId: asNullableString(r.teacherId),
+    title: asString(r.title, 'Задание'),
+    titleOverride: asString(r.titleOverride) || undefined,
+    description: asString(r.description),
+    dueAt: asNullableString(r.dueAt),
+    maxAttempts: Math.max(1, asNumber(r.maxAttempts, 3)),
+    status: (asString(r.status, 'todo') as AssignmentStatus),
+    showAnswersAfterReview: r.showAnswersAfterReview !== false,
+    gradingMode: asString(r.gradingMode) || undefined,
+    allowAttachments: r.allowAttachments !== false,
+    attemptsUsed: asNumber(r.attemptsUsed ?? r.attemptCount, 0),
+    questionCount: asNumber(r.questionCount ?? r.questionsCount, 0),
+    topics,
+    lastSubmissionId: asNullableString(r.lastSubmissionId ?? r.latestSubmissionId),
+    lastSubmissionStatus: asNullableString(
+      r.lastSubmissionStatus ?? r.latestStatus,
+    ) as SubmissionStatus | null,
+    draftUpdatedAt: asNullableString(r.draftUpdatedAt),
+    createdAt: asString(r.createdAt),
+  };
+}
+
+function normalizeDraft(raw: unknown): ServerDraft {
+  const r = asRecord(raw);
+  const hasNestedPayload =
+    r.payload && typeof r.payload === 'object' && !Array.isArray(r.payload);
+  const payloadObj = hasNestedPayload ? asRecord(r.payload) : r;
+
+  const answersRaw = asRecord(payloadObj.answers);
+  const answers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(answersRaw)) {
+    if (typeof v === 'string') answers[k] = v;
+  }
+
+  const selfChecksRaw = asRecord(payloadObj.selfChecks);
+  const selfChecks: Record<string, SelfCheck> = {};
+  for (const [k, v] of Object.entries(selfChecksRaw)) {
+    if (v === 'alone' || v === 'hint' || v === 'stuck') selfChecks[k] = v;
+  }
+
+  const hintsOpened = Array.isArray(payloadObj.hintsOpened)
+    ? payloadObj.hintsOpened.filter((x): x is string => typeof x === 'string')
+    : [];
+  const skipped = Array.isArray(payloadObj.skipped)
+    ? payloadObj.skipped.filter((x): x is string => typeof x === 'string')
+    : [];
+
+  return {
+    payload: { answers, selfChecks, hintsOpened, skipped },
+    updatedAt: asNullableString(r.updatedAt),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+export function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+  return platformRequest<AuthMeResponse>('/api/auth/me', { signal });
+}
+
+export function loginUser(email: string, password: string): Promise<AuthUserResponse> {
+  return platformRequest<AuthUserResponse>('/api/auth/login', {
+    method: 'POST',
+    body: { email, password },
+  });
+}
+
+export function registerUser(input: {
+  email: string;
+  password: string;
+  fullName: string;
+  inviteCode?: string;
+}): Promise<AuthUserResponse> {
+  return platformRequest<AuthUserResponse>('/api/auth/register', {
+    method: 'POST',
+    body: {
+      email: input.email,
+      password: input.password,
+      fullName: input.fullName,
+      ...(input.inviteCode?.trim() ? { inviteCode: input.inviteCode.trim() } : {}),
+    },
+  });
+}
+
+export function logoutUser(): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+}
+
+// ---------------------------------------------------------------------------
+// Study Plan, Assignments, Drafts, Submissions, Lesson Progress
+// ---------------------------------------------------------------------------
+
+export async function fetchMyPlan(
+  signal?: AbortSignal,
+): Promise<{ plan: StudyPlan | null; plans: StudyPlan[] }> {
+  const data = await platformRequest<{ plan?: StudyPlan | null; plans?: StudyPlan[] }>(
+    '/api/me/plan',
+    { signal },
+  );
+  const plans = Array.isArray(data.plans) ? data.plans : [];
+  const plan = data.plan ?? plans.find((p) => p.active) ?? plans[0] ?? null;
+  return { plan, plans };
+}
+
+export async function fetchMyAssignments(
+  signal?: AbortSignal,
+): Promise<{ assignments: StudentAssignment[] }> {
+  const data = await platformRequest<{ assignments?: unknown[] }>('/api/me/assignments', {
+    signal,
+  });
+  const list = Array.isArray(data.assignments) ? data.assignments : [];
+  return { assignments: list.map(normalizeAssignment) };
+}
+
+export async function fetchAssignmentDetail(
+  assignmentId: string,
+  signal?: AbortSignal,
+): Promise<AssignmentDetail> {
+  const data = await platformRequest<Record<string, unknown>>(
+    `/api/assignments/${encodeURIComponent(assignmentId)}`,
+    { signal },
+  );
+
+  const assignmentObj = asRecord(data.assignment);
+  const hwSource = data.homework ? asRecord(data.homework) : asRecord(assignmentObj.homework);
+  const rawQuestions = Array.isArray(hwSource.questions)
+    ? hwSource.questions
+    : Array.isArray(assignmentObj.questions)
+      ? assignmentObj.questions
+      : [];
+
+  const questions = rawQuestions
+    .map(normalizeQuestion)
+    .filter((q): q is PlatformQuestion => q !== null);
+
+  const assignment = normalizeAssignment({
+    ...assignmentObj,
+    questionCount: questions.length,
+    description: asString(hwSource.description ?? assignmentObj.description),
+  });
+
+  const homework: PlatformHomework = {
+    id: asString(hwSource.id || assignment.homeworkId),
+    title: assignment.title || asString(hwSource.title, 'Задание'),
+    description: asString(hwSource.description ?? assignment.description),
+    questions,
+    createdAt: assignment.createdAt,
+  };
+
+  const draft = normalizeDraft(data.draft ?? assignmentObj.draft);
+
+  const rawAttachments = Array.isArray(data.attachments)
+    ? data.attachments
+    : Array.isArray(assignmentObj.attachments)
+      ? assignmentObj.attachments
+      : [];
+  const attachments = rawAttachments.map(normalizeAttachment);
+
+  const rawSubmissions = Array.isArray(data.submissions) ? data.submissions : [];
+  const submissions: AssignmentSubmissionSummary[] = rawSubmissions.map((item) => {
+    const s = asRecord(item);
+    return {
+      id: asString(s.id),
+      attemptNo: asNumber(s.attemptNo, 1),
+      status: asString(s.status, 'submitted') as SubmissionStatus,
+      manualScore: asNullableNumber(s.manualScore),
+      maxScore: asNullableNumber(s.maxScore),
+      createdAt: asString(s.createdAt ?? s.submittedAt),
+      reviewedAt: asNullableString(s.reviewedAt),
+    };
+  });
+
+  return { assignment, homework, draft, attachments, submissions };
+}
+
+export async function fetchAssignmentDraft(
+  assignmentId: string,
+  signal?: AbortSignal,
+): Promise<ServerDraft> {
+  const data = await platformRequest<Record<string, unknown>>(
+    `/api/assignments/${encodeURIComponent(assignmentId)}/draft`,
+    { signal },
+  );
+  return normalizeDraft(data.draft ?? data);
+}
+
+export async function saveAssignmentDraft(
+  assignmentId: string,
+  payload: DraftPayload,
+): Promise<ServerDraft> {
+  const data = await platformRequest<Record<string, unknown>>(
+    `/api/assignments/${encodeURIComponent(assignmentId)}/draft`,
+    {
+      method: 'PUT',
+      body: payload,
+    },
+  );
+  return normalizeDraft(data.draft ?? data);
+}
+
+export function submitAssignment(
+  assignmentId: string,
+  payload: AssignmentSubmitPayload,
+): Promise<AssignmentSubmitResponse> {
+  return platformRequest<AssignmentSubmitResponse>(
+    `/api/assignments/${encodeURIComponent(assignmentId)}/submit`,
+    {
+      method: 'POST',
+      body: payload,
+    },
+  );
+}
+
+export async function fetchMySubmissions(
+  signal?: AbortSignal,
+): Promise<{ submissions: StudentSubmissionSummary[] }> {
+  const data = await platformRequest<{ submissions?: StudentSubmissionSummary[] }>(
+    '/api/me/submissions',
+    { signal },
+  );
+  return { submissions: Array.isArray(data.submissions) ? data.submissions : [] };
+}
+
+export async function fetchSubmissionDetail(
+  submissionId: string,
+  signal?: AbortSignal,
+): Promise<SubmissionDetail> {
+  const data = await platformRequest<Record<string, unknown>>(
+    `/api/submissions/${encodeURIComponent(submissionId)}`,
+    { signal },
+  );
+
+  const sub = asRecord(data.submission);
+  const hw = asRecord(data.homework);
+
+  const rawQuestions = Array.isArray(hw.questions)
+    ? hw.questions
+    : Array.isArray(sub.questions)
+      ? sub.questions
+      : [];
+  const questions = rawQuestions
+    .map(normalizeQuestion)
+    .filter((q): q is PlatformQuestion => q !== null);
+
+  const rawReviews = Array.isArray(data.reviews)
+    ? data.reviews
+    : Array.isArray(sub.reviews)
+      ? sub.reviews
+      : [];
+  const reviews: QuestionReview[] = rawReviews.map((item) => {
+    const r = asRecord(item);
+    return {
+      id: asString(r.id) || undefined,
+      questionId: asString(r.questionId ?? r.question_id),
+      reviewerId: asNullableString(r.reviewerId),
+      verdict: asString(r.verdict, 'partial') as QuestionReview['verdict'],
+      points: asNumber(r.points, 0),
+      maxPoints: asNumber(r.maxPoints ?? r.max_points, 1),
+      commentMd: asString(r.commentMd ?? r.comment_md),
+      createdAt: asString(r.createdAt) || undefined,
+      updatedAt: asString(r.updatedAt) || undefined,
+    };
+  });
+
+  const rawAttachments = Array.isArray(data.attachments)
+    ? data.attachments
+    : Array.isArray(sub.attachments)
+      ? sub.attachments
+      : [];
+  const attachments = rawAttachments.map(normalizeAttachment);
+
+  const commentsRaw = asRecord(sub.comments);
+  const comments: Record<string, string> = {};
+  for (const [k, v] of Object.entries(commentsRaw)) {
+    if (typeof v === 'string') comments[k] = v;
+  }
+
+  const selfChecksRaw = asRecord(sub.selfChecks);
+  const selfChecks: Record<string, SelfCheck> = {};
+  for (const [k, v] of Object.entries(selfChecksRaw)) {
+    if (v === 'alone' || v === 'hint' || v === 'stuck') selfChecks[k] = v;
+  }
+
+  return {
+    id: asString(sub.id, submissionId),
+    homeworkId: asString(sub.homeworkId),
+    assignmentId: asNullableString(sub.assignmentId),
+    homeworkTitle: asString(sub.homeworkTitle ?? sub.title ?? hw.title, 'Работа'),
+    attemptNo: asNumber(sub.attemptNo, 1),
+    status: asString(sub.status, 'submitted') as SubmissionStatus,
+    answers: asRecord(sub.answers) as Answers,
+    results:
+      sub.results && typeof sub.results === 'object' && !Array.isArray(sub.results)
+        ? (sub.results as Record<string, QuestionResult | undefined>)
+        : null,
+    skipped: Array.isArray(sub.skipped)
+      ? sub.skipped.filter((x): x is string => typeof x === 'string')
+      : [],
+    selfChecks,
+    hintsOpened: Array.isArray(sub.hintsOpened)
+      ? sub.hintsOpened.filter((x): x is string => typeof x === 'string')
+      : [],
+    comments,
+    autoScore: asNullableNumber(sub.autoScore),
+    manualScore: asNullableNumber(sub.manualScore),
+    maxScore: asNullableNumber(sub.maxScore),
+    summaryComment: asString(sub.summaryComment),
+    submittedAt: asString(sub.submittedAt ?? sub.createdAt),
+    reviewedAt: asNullableString(sub.reviewedAt),
+    answersVisible: Boolean(sub.answersVisible),
+    questions,
+    reviews,
+    attachments,
+  };
+}
+
+export async function fetchLessonProgress(
+  lessonId: string,
+  signal?: AbortSignal,
+): Promise<LessonProgress> {
+  const data = await platformRequest<{ progress: LessonProgress }>(
+    `/api/lessons/${encodeURIComponent(lessonId)}/progress`,
+    { signal },
+  );
+  return data.progress;
+}
+
+export async function updateLessonProgress(
+  lessonId: string,
+  body: { status?: 'reading' | 'completed'; scrollPct?: number; bookmarks?: unknown[] },
+): Promise<LessonProgress> {
+  const data = await platformRequest<{ progress: LessonProgress }>(
+    `/api/lessons/${encodeURIComponent(lessonId)}/progress`,
+    {
+      method: 'PUT',
+      body,
+    },
+  );
+  return data.progress;
+}
+
+// ---------------------------------------------------------------------------
+// Media & QR Mobile Upload
+// ---------------------------------------------------------------------------
+
+export async function uploadSolutionFile(
+  file: File,
+  assignmentId: string,
+  questionId: string,
+): Promise<SubmissionAttachment> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('assignmentId', assignmentId);
+  formData.append('questionId', questionId);
+  const data = await platformRequest<{ attachment: unknown }>('/api/media/upload', {
+    method: 'POST',
+    formData,
+  });
+  return normalizeAttachment(data.attachment);
+}
+
+export async function fetchDraftAttachments(
+  assignmentId: string,
+  signal?: AbortSignal,
+): Promise<SubmissionAttachment[]> {
+  const data = await platformRequest<{ attachments?: unknown[] }>(
+    `/api/media/draft?assignmentId=${encodeURIComponent(assignmentId)}`,
+    { signal },
+  );
+  return Array.isArray(data.attachments) ? data.attachments.map(normalizeAttachment) : [];
+}
+
+export function deleteAttachment(attachmentId: string): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>(`/api/media/${encodeURIComponent(attachmentId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function createQrUploadToken(
+  assignmentId: string,
+  questionId: string,
+): Promise<QrTokenResponse> {
+  return platformRequest<QrTokenResponse>('/api/media/qr-token', {
+    method: 'POST',
+    body: { assignmentId, questionId },
+  });
+}
+
+export async function fetchQrUploadSession(
+  token: string,
+  signal?: AbortSignal,
+): Promise<QrSessionInfo> {
+  const data = await platformRequest<Record<string, unknown>>(
+    `/api/media/qr/${encodeURIComponent(token)}`,
+    { signal },
+  );
+  const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
+  return {
+    assignmentId: asString(data.assignmentId),
+    assignmentTitle: asString(data.assignmentTitle, 'Задание'),
+    questionId: asString(data.questionId),
+    questionPrompt: asString(data.questionPrompt),
+    expiresAt: asString(data.expiresAt),
+    attachments: rawAttachments.map(normalizeAttachment),
+  };
+}
+
+export async function uploadViaQrToken(
+  token: string,
+  file: File,
+): Promise<SubmissionAttachment> {
+  const formData = new FormData();
+  formData.append('file', file);
+  const data = await platformRequest<{ attachment: unknown }>(
+    `/api/media/qr/${encodeURIComponent(token)}/upload`,
+    {
+      method: 'POST',
+      formData,
+    },
+  );
+  return normalizeAttachment(data.attachment);
+}
+
+// ---------------------------------------------------------------------------
+// Mastery & Notifications
+// ---------------------------------------------------------------------------
+
+export async function fetchMyMastery(signal?: AbortSignal): Promise<{ topics: TopicMastery[] }> {
+  const data = await platformRequest<{ topics?: TopicMastery[] }>('/api/me/mastery', {
+    signal,
+  });
+  return { topics: Array.isArray(data.topics) ? data.topics : [] };
+}
+
+export async function fetchNotifications(
+  unreadOnly = false,
+  signal?: AbortSignal,
+): Promise<NotificationsResponse> {
+  const query = unreadOnly ? '?unreadOnly=1' : '';
+  const data = await platformRequest<{
+    notifications?: NotificationItem[];
+    unreadCount?: number;
+  }>(`/api/notifications${query}`, { signal });
+  return {
+    notifications: Array.isArray(data.notifications) ? data.notifications : [],
+    unreadCount: asNumber(data.unreadCount, 0),
+  };
+}
+
+export async function markNotificationsRead(input: {
+  id?: string;
+  all?: boolean;
+}): Promise<{ ok: true; unreadCount: number }> {
+  return platformRequest<{ ok: true; unreadCount: number }>('/api/notifications/read', {
+    method: 'POST',
+    body: input,
+  });
+}

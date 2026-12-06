@@ -1,0 +1,173 @@
+import { randomUUID } from 'node:crypto';
+import { Hono } from 'hono';
+import { runMigrations } from './migrate.js';
+import { createLogger } from './shared/logger.js';
+import { createStorage } from './shared/storage.js';
+import { createJobQueue } from './shared/jobs.js';
+import { checkAccess } from './shared/entitlements.js';
+import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
+import { registerCurriculumRoutes } from './modules/curriculum.js';
+import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
+import { registerMediaRoutes } from './modules/media.js';
+import { registerReviewRoutes } from './modules/review.js';
+import { registerMasteryRoutes } from './modules/mastery.js';
+import { registerNotificationRoutes } from './modules/notifications.js';
+import { registerBankRoutes } from './modules/bank.js';
+import { handleMcpWebRequest } from './mcp.js';
+
+export function registerModule(app, registerFn, customDeps = null) {
+  const deps = customDeps || app.deps;
+  if (typeof registerFn !== 'function') {
+    throw new Error('registerModule expects a function (app, deps) => void');
+  }
+  registerFn(app, deps);
+  return app;
+}
+
+export function createApp({
+  sql,
+  adminSecret = process.env.ADMIN_SECRET,
+  tutorSecret = process.env.TUTOR_SECRET,
+  storage = null,
+  uploadDir = undefined,
+  jobs = null,
+  logger = createLogger({ service: 'anymath' }),
+  isDev = false,
+  notesDir = undefined,
+  modules = [],
+} = {}) {
+  if (!sql) throw new Error('createApp requires a sql instance');
+
+  const app = new Hono();
+  const startedAt = Date.now();
+  const resolvedStorage = storage || createStorage({ uploadDir, signingSecret: adminSecret || tutorSecret });
+  const resolvedJobs = jobs || createJobQueue({ sql, logger });
+  const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
+
+  let initPromise = null;
+  let initialized = false;
+
+  async function ensureInitialized() {
+    if (initialized) return;
+    if (!initPromise) {
+      initPromise = (async () => {
+        await runMigrations(sql, { logger });
+        await seedInitialContent(sql, { notesDir });
+        if (isDev) {
+          await seedDevPlatform(sql, { logger });
+        }
+        initialized = true;
+      })().catch((error) => {
+        initPromise = null;
+        throw error;
+      });
+    }
+    await initPromise;
+  }
+
+  const deps = {
+    sql,
+    storage: resolvedStorage,
+    jobs: resolvedJobs,
+    logger,
+    adminSecret,
+    tutorSecret,
+    isDev,
+    auth,
+    checkAccess,
+    runMigrations,
+    ensureInitialized,
+  };
+
+  app.deps = deps;
+  app.ensureInitialized = ensureInitialized;
+  app.registerModule = (registerFn) => registerModule(app, registerFn, deps);
+
+  // Request ID, no-store on API, and structured access logging
+  app.use('/api/*', async (c, next) => {
+    const requestId = c.req.header('x-request-id') || randomUUID();
+    const start = Date.now();
+    c.set('requestId', requestId);
+    c.set('logger', logger.child({ requestId }));
+    c.header('X-Request-Id', requestId);
+    c.header('Cache-Control', 'no-store');
+    await next();
+    c.get('logger').info('http_request', {
+      method: c.req.method,
+      path: c.req.path,
+      status: c.res.status,
+      durationMs: Date.now() - start,
+    });
+  });
+
+  // Health check (lightweight DB + storage check)
+  app.get('/api/health', async (c) => {
+    let dbOk = false;
+    let dbError = null;
+    try {
+      await sql`SELECT 1 AS ok`;
+      dbOk = true;
+    } catch (error) {
+      dbError = error.message;
+    }
+
+    const storageHealth = await resolvedStorage.checkHealth();
+    const ok = dbOk && storageHealth.ok;
+
+    return c.json(
+      {
+        ok,
+        runtime: typeof globalThis.Bun !== 'undefined' ? 'bun' : 'node',
+        db: dbOk ? 'ok' : dbError || 'error',
+        storage: storageHealth,
+        uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
+      },
+      ok ? 200 : 503,
+    );
+  });
+
+  // Ensure migrations & seeds are ready for all other /api/* routes, then resolve actor
+  app.use('/api/*', async (c, next) => {
+    if (c.req.path === '/api/health') return next();
+    await ensureInitialized();
+    return auth.resolveActor(c, next);
+  });
+
+  // MCP Streamable HTTP endpoint (Web Standard transport: works on Bun & Node)
+  app.all('/api/mcp', async (c) => {
+    return handleMcpWebRequest({
+      request: c.req.raw,
+      sql,
+      key: tutorSecret,
+    });
+  });
+
+  // Register core domain modules
+  registerAuthRoutes(app, deps);
+  registerCurriculumRoutes(app, deps);
+  registerLegacyRoutes(app, deps);
+  registerMediaRoutes(app, deps);
+  registerReviewRoutes(app, deps);
+  registerMasteryRoutes(app, deps);
+  registerNotificationRoutes(app, deps);
+  registerBankRoutes(app, deps);
+
+  // Register any additional plugged-in feature modules
+  for (const mod of modules) {
+    registerModule(app, mod, deps);
+  }
+
+  app.notFound((c) => c.json({ error: 'Не найдено' }, 404));
+
+  app.onError((error, c) => {
+    const reqLogger = c.get('logger') || logger;
+    reqLogger.error('api_error', {
+      method: c.req.method,
+      path: c.req.path,
+      message: error?.message || String(error),
+    });
+    return c.json({ error: 'Ошибка сервера. Проверьте подключение базы и настройки.' }, 500);
+  });
+
+  return app;
+}

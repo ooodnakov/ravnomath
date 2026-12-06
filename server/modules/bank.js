@@ -1,0 +1,295 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { validateHomework } from '../../lib.js';
+import { sha256Hex } from '../shared/crypto.js';
+import { writeAuditLog } from './auth.js';
+
+async function readJsonBody(c) {
+  try {
+    const body = await c.req.json();
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  } catch {
+    return null;
+  }
+}
+
+function formatBankItem(row) {
+  return {
+    id: row.id,
+    topic: row.topic || '',
+    difficulty: Number(row.difficulty ?? 2),
+    question: row.question,
+    createdBy: row.created_by || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function formatMcpToken(row) {
+  return {
+    id: row.id,
+    label: row.label,
+    lastUsedAt: row.last_used_at || null,
+    createdAt: row.created_at,
+  };
+}
+
+function validateAndNormalizeBankQuestion(rawQuestion, rawTopic) {
+  if (!rawQuestion || typeof rawQuestion !== 'object' || Array.isArray(rawQuestion)) {
+    return { error: 'Укажите объект задания question' };
+  }
+
+  const normalizedTopic =
+    typeof rawTopic === 'string' && rawTopic.trim()
+      ? rawTopic.trim().slice(0, 60)
+      : typeof rawQuestion.topic === 'string' && rawQuestion.topic.trim()
+        ? rawQuestion.topic.trim().slice(0, 60)
+        : '';
+
+  const candidate = {
+    ...rawQuestion,
+    id: typeof rawQuestion.id === 'string' && rawQuestion.id.trim() ? rawQuestion.id.trim() : 'q1',
+    ...(normalizedTopic ? { topic: normalizedTopic } : {}),
+  };
+
+  const err = validateHomework({ title: 'x', questions: [candidate] });
+  if (err) {
+    return { error: err };
+  }
+
+  return { question: candidate, topic: normalizedTopic };
+}
+
+export function registerBankRoutes(app, deps) {
+  const { sql, auth } = deps;
+  const { requireRole } = auth;
+
+  // ---------------------------------------------------------------------------
+  // Reusable Question Bank
+  // ---------------------------------------------------------------------------
+
+  // GET /api/bank
+  app.get('/api/bank', requireRole('teacher', 'admin'), async (c) => {
+    const topicFilter = (c.req.query('topic') || '').trim().toLowerCase();
+    const queryFilter = (c.req.query('q') || '').trim().toLowerCase();
+    const difficultyParam = (c.req.query('difficulty') || '').trim();
+    const difficultyFilter = difficultyParam ? Number(difficultyParam) : null;
+
+    const rows = await sql`
+      SELECT * FROM question_bank
+      ORDER BY updated_at DESC, created_at DESC
+      LIMIT 300
+    `;
+
+    let items = rows.map(formatBankItem);
+
+    if (topicFilter) {
+      items = items.filter((item) => item.topic.toLowerCase() === topicFilter);
+    }
+
+    if (difficultyFilter !== null && Number.isInteger(difficultyFilter)) {
+      items = items.filter((item) => item.difficulty === difficultyFilter);
+    }
+
+    if (queryFilter) {
+      items = items.filter((item) => {
+        const q = item.question || {};
+        const haystack = [
+          item.topic,
+          typeof q.prompt === 'string' ? q.prompt : '',
+          typeof q.hint === 'string' ? q.hint : '',
+          typeof q.rubric === 'string' ? q.rubric : '',
+          typeof q.answer === 'string' ? q.answer : '',
+          Array.isArray(q.options) ? q.options.join(' ') : '',
+        ]
+          .join('\n')
+          .toLowerCase();
+        return haystack.includes(queryFilter);
+      });
+    }
+
+    return c.json({ items });
+  });
+
+  // POST /api/bank
+  app.post('/api/bank', requireRole('teacher', 'admin'), async (c) => {
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const validated = validateAndNormalizeBankQuestion(body.question, body.topic);
+    if (validated.error) {
+      return c.json({ error: validated.error }, 400);
+    }
+
+    const difficulty = body.difficulty === undefined ? 2 : Number(body.difficulty);
+    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
+      return c.json({ error: 'Сложность должна быть целым числом от 1 до 5' }, 400);
+    }
+
+    const id = randomUUID();
+    const createdBy = c.get('user')?.id || null;
+    const rows = await sql`
+      INSERT INTO question_bank (id, topic, difficulty, question, created_by)
+      VALUES (${id}, ${validated.topic}, ${difficulty}, ${JSON.stringify(validated.question)}::jsonb, ${createdBy})
+      RETURNING *
+    `;
+
+    await writeAuditLog(sql, {
+      actorId: createdBy,
+      action: 'bank.create',
+      entityType: 'question_bank',
+      entityId: id,
+      meta: { topic: validated.topic, difficulty, type: validated.question.type },
+    });
+
+    return c.json({ item: formatBankItem(rows[0]) }, 201);
+  });
+
+  // PUT /api/bank/:id
+  app.put('/api/bank/:id', requireRole('teacher', 'admin'), async (c) => {
+    const id = (c.req.param('id') || '').trim();
+    if (!id) return c.json({ error: 'Задание не найдено' }, 404);
+
+    const existing = await sql`SELECT * FROM question_bank WHERE id = ${id} LIMIT 1`;
+    if (!existing.length) return c.json({ error: 'Задание не найдено' }, 404);
+    const cur = existing[0];
+
+    const user = c.get('user');
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+    if (!isAdmin && cur.created_by && cur.created_by !== user.id) {
+      return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
+    }
+
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const nextRawQuestion = body.question !== undefined ? body.question : cur.question;
+    const nextRawTopic = body.topic !== undefined ? body.topic : cur.topic;
+    const validated = validateAndNormalizeBankQuestion(nextRawQuestion, nextRawTopic);
+    if (validated.error) {
+      return c.json({ error: validated.error }, 400);
+    }
+
+    const difficulty = body.difficulty !== undefined ? Number(body.difficulty) : Number(cur.difficulty ?? 2);
+    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
+      return c.json({ error: 'Сложность должна быть целым числом от 1 до 5' }, 400);
+    }
+
+    const rows = await sql`
+      UPDATE question_bank
+      SET topic = ${validated.topic},
+          difficulty = ${difficulty},
+          question = ${JSON.stringify(validated.question)}::jsonb,
+          updated_at = now()
+      WHERE id = ${id}
+      RETURNING *
+    `;
+
+    return c.json({ item: formatBankItem(rows[0]) });
+  });
+
+  // DELETE /api/bank/:id
+  app.delete('/api/bank/:id', requireRole('teacher', 'admin'), async (c) => {
+    const id = (c.req.param('id') || '').trim();
+    if (!id) return c.json({ error: 'Задание не найдено' }, 404);
+
+    const existing = await sql`SELECT * FROM question_bank WHERE id = ${id} LIMIT 1`;
+    if (!existing.length) return c.json({ error: 'Задание не найдено' }, 404);
+
+    const user = c.get('user');
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+    if (!isAdmin && existing[0].created_by && existing[0].created_by !== user.id) {
+      return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
+    }
+
+    await sql`DELETE FROM question_bank WHERE id = ${id}`;
+    return c.json({ ok: true });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Teacher Personal MCP Tokens
+  // ---------------------------------------------------------------------------
+
+  // GET /api/teacher/mcp-tokens
+  app.get('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), async (c) => {
+    const user = c.get('user');
+    if (!user) {
+      return c.json({ error: 'Войдите под учётной записью для просмотра личных MCP-токенов' }, 400);
+    }
+
+    const rows = await sql`
+      SELECT id, label, last_used_at, created_at
+      FROM mcp_tokens
+      WHERE user_id = ${user.id}
+      ORDER BY created_at DESC
+      LIMIT 50
+    `;
+    return c.json({ tokens: rows.map(formatMcpToken) });
+  });
+
+  // POST /api/teacher/mcp-tokens
+  app.post('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), async (c) => {
+    const user = c.get('user');
+    if (!user) {
+      return c.json({ error: 'Войдите под учётной записью для создания личного MCP-токена' }, 400);
+    }
+
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const label = typeof body.label === 'string' ? body.label.trim() : '';
+    if (!label || label.length > 100) {
+      return c.json({ error: 'Укажите название токена до 100 символов' }, 400);
+    }
+
+    const rawToken = randomBytes(32).toString('hex');
+    const tokenHash = sha256Hex(rawToken);
+    const id = randomUUID();
+
+    const rows = await sql`
+      INSERT INTO mcp_tokens (id, user_id, label, token_hash)
+      VALUES (${id}, ${user.id}, ${label}, ${tokenHash})
+      RETURNING id, label, last_used_at, created_at
+    `;
+
+    await writeAuditLog(sql, {
+      actorId: user.id,
+      action: 'mcp_token.create',
+      entityType: 'mcp_token',
+      entityId: id,
+      meta: { label },
+    });
+
+    return c.json({ token: rawToken, item: formatMcpToken(rows[0]) }, 201);
+  });
+
+  // DELETE /api/teacher/mcp-tokens/:id
+  async function deleteMcpTokenHandler(c) {
+    const user = c.get('user');
+    if (!user) {
+      return c.json({ error: 'Войдите под учётной записью для удаления личного MCP-токена' }, 400);
+    }
+    const id = (c.req.param('id') || c.req.query('id') || '').trim();
+    if (!id) return c.json({ error: 'Токен не найден' }, 404);
+
+    const rows = await sql`
+      DELETE FROM mcp_tokens
+      WHERE id = ${id} AND user_id = ${user.id}
+      RETURNING id
+    `;
+    if (!rows.length) {
+      return c.json({ error: 'Токен не найден' }, 404);
+    }
+
+    await writeAuditLog(sql, {
+      actorId: user.id,
+      action: 'mcp_token.delete',
+      entityType: 'mcp_token',
+      entityId: id,
+    });
+
+    return c.json({ ok: true });
+  }
+
+  app.delete('/api/teacher/mcp-tokens/:id', requireRole('teacher', 'admin'), deleteMcpTokenHandler);
+  app.delete('/api/teacher/mcp-tokens', requireRole('teacher', 'admin'), deleteMcpTokenHandler);
+}

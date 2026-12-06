@@ -4,145 +4,170 @@ Everything an agent needs to work on AnyMath without re-deriving it.
 
 ## What this is
 
-A math homework and study notes site (`Математика`). The teacher publishes assignments and Markdown + KaTeX study notes, the student solves assignments and reads topic-grouped notes in the browser, answers are graded on the server, and the teacher reviews results per topic with comments, self-assessment, and progress history.
+A multi-user math tutoring and learning platform (`Математика`). Teachers manage students, courses, study plans, a reusable question bank, Markdown + KaTeX study notes, and personalized assignments (including open-ended questions with photo/PDF uploads). Students follow their study plan, solve assignments in the browser or upload handwritten work via phone QR, track FSRS-based topic mastery, and review teacher feedback with SVG annotations on uploaded photos. Legacy public homework/notes and `/admin` routes remain backward-compatible.
 
 One codebase, two runtimes:
 
-- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container. Public URL `https://legacy.example.com` via Nginx Proxy Manager. Vercel and Neon were removed on purpose; do not reintroduce either.
-- **Local** — `bun run dev` runs Vite with `dev/dev-api.mjs`, which mounts the real `server/handler.js` on PGlite stored in `.dev/pgdata`. Production data is never touched.
+- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container, uploaded media in shared RustFS S3 (`s3:9000` on `proxy` via `S3_*`, with local fallback volume `anymath_uploads` at `/data/uploads`). Runtime image is `oven/bun:1-alpine` running `bun server/app.js` (`Bun.serve`), with Node.js 22 (`@hono/node-server`) compatibility preserved. Public URL `https://legacy.example.com` via Nginx Proxy Manager. Vercel and Neon were removed on purpose; do not reintroduce either.
+- **Local** — `bun run dev` runs Vite with `dev/dev-api.mjs`, which mounts the real Hono app (`server/app-hono.js`) on PGlite stored in `.dev/pgdata` and local uploads in `.dev/uploads`, and seeds demo accounts/content when `users` is empty. Production data is never touched.
 
-Frontend: React 19 + TypeScript (strict) + Base UI 1.9 + Vite 8, KaTeX for math, Literata and Golos Text (self-hosted via `@fontsource-variable`). Backend: plain Node.js 22 HTTP server, `pg`, and the MCP TypeScript SDK.
+Frontend: React 19 + TypeScript (strict) + Base UI 1.9 + Vite 8 + Lucide icons, KaTeX for math, Literata and Golos Text (self-hosted via `@fontsource-variable`). Backend: Hono modular monolith (`server/app-hono.js`, `server/modules/*`, `server/shared/*`), `pg`, `zod`, and the MCP TypeScript SDK (`@modelcontextprotocol/sdk`).
 
 ## Commands
 
 ```sh
 bun install
-bun run dev        # http://localhost:5173 — Vite + PGlite API on the same port
-bun run test       # node --test over lib.js and the math tokenizer
-bun run typecheck  # tsc --noEmit
-bun run build      # typecheck + vite build into dist/
-bun scripts/mcp-smoke.mjs   # with BASE=... against a running server
+bun run dev          # http://localhost:5173 — Vite + Hono + PGlite API on the same port
+bun run test         # node --test test.js test-core.js test-features.js
+bun run typecheck    # tsc --noEmit
+bun run build        # typecheck + vite build into dist/
+bun run mcp:smoke    # bun scripts/mcp-smoke.mjs (with BASE=... against a running server)
+bun run s3:smoke     # bun scripts/s3-smoke.mjs (verifies RustFS S3 or local storage CRUD)
 ```
 
-No linter or formatter is configured. Do not add one as a side effect of an unrelated change. Bun is the package manager; `bun.lock` is the lockfile.
+No linter or formatter is configured. Do not add one as a side effect of an unrelated change. Bun 1.4 (`bun@1.4.5`) is the package manager and production runtime; `bun.lock` is the lockfile.
 
 ## Features and invariants
 
-- **Question types**: `choice` (single option), `number` (finite number, compared with `1e-8` tolerance), `fraction` (user enters numerator and denominator; the correct answer is stored as `"a/b"` and compared by cross-multiplication, so `2/4` equals `1/2`).
-- **Topics**: optional `topic` on each question. Everything without a topic groups under `Без темы`. Topic breakdowns power the admin views.
+- **Question types**: `choice` (single option), `number` (finite number, compared with `1e-8` tolerance), `fraction` (numerator and denominator stored as `"a/b"`, compared by cross-multiplication so `2/4` equals `1/2`), and `open` (free-form text + optional photo/PDF attachments, optional `rubric`, `modelAnswer`, `maxPoints`; auto-graded as `null` until teacher review).
+- **Topics**: optional `topic` on each question; untagged questions group under `Без темы`. Topic breakdowns power admin views, student mastery, and teacher review queues.
 - **Self-check**: per question `alone` | `hint` | `stuck`. Opening a hint automatically marks `hint` unless the student already chose something. Stored in `self_checks`; opened hints in `hints_opened`.
-- **Skipping**: a question can be skipped; it is graded as `null`, excluded from the score, and requires no answer. At least one answered question is required to submit.
-- **Drafts**: `localStorage` key `hw-<id>`, shape `{ answers, selfChecks, hintsOpened, skipped }`; legacy flat drafts are still read. Cleared after a successful submit.
-- **Grading is server-side only.** The public `/api/homework` payload is sanitized: no answers, no comments.
-- **Comments**: teacher-only notes per question, stored in `submissions.comments` as a JSON object keyed by question id; an empty string deletes the entry.
-- **Deletion**: one submission at a time from the admin, with an explicit confirm dialog; bulk deletion only through MCP with `confirm: "DELETE"`.
-- **Math**: `$...$` inline, `$$...$$` display, authored text only. Rendering goes through `MathText` / `MathFormula` (`src/math/MathText.tsx`) with `katex.renderToString(..., { trust: false, throwOnError: false })`; nothing else is injected as HTML. A single math expression that fills the whole string is rendered with `\displaystyle` so fractions are not shrunk.
-- **Notes (Конспекты)**: DB-backed study notes at `/notes` and `/notes/<id>`, organized by `topic` (grouped into topic sections on the catalog view, filterable by topic and search), rendered with Markdown + KaTeX via `src/math/markdown.js` + `src/math/MathMarkdown.tsx` (headings with auto TOC, lists, pipe tables that preserve `$|x|$`, multi-line `$$...$$` blocks, and semantic callouts for `Правило` / `Пример` / `Важно`). Managed in `/admin` (`Конспекты` tab) with live preview and formatting toolbar, and via MCP tools (`list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`).
-- **Design**: cool paper background, graphite text, one cobalt accent, Literata headings + Golos Text UI, notebook gutter with question numbers. Russian copy, no emoji, no exclamation marks, no ALL CAPS labels, no gradients or glows.
+- **Skipping**: a question can be skipped; graded as `null`, excluded from score and mastery, requires no answer. At least one answered question is required to submit.
+- **Drafts**: authenticated assignments autosave to Postgres (`drafts` table via `/api/assignments/:id/draft`); legacy public homework drafts use `localStorage` key `hw-<id>` (`{ answers, selfChecks, hintsOpened, skipped }`). Cleared after submit.
+- **Grading is server-side only.** Public `/api/homework` and student `/api/assignments/:id` payloads are sanitized (`sanitizeHomework` strips answers, `rubric`, `modelAnswer`).
+- **Auth & RBAC**: cookie-based sessions (`sessions` table, `HttpOnly`, `SameSite=Lax`, 30-day TTL) plus legacy bearer keys (`ADMIN_SECRET`, `TUTOR_SECRET`). Roles: `student`, `teacher`, `admin`. Teachers only access students linked in `teacher_students`; admins see all users. Passwords use dual-runtime `server/shared/password.js`: `Bun.password.hash` (Argon2id) under Bun, `node:crypto` `scrypt` under Node, with dual verification. Rate-limited login/register via `server/shared/rate-limit.js`.
+  - **Dev demo accounts** (seeded in `isDev` when `users` is empty, password `demo1234`): `admin@math.local` (Администратор), `teacher@math.local` (Мария Петровна), `student@math.local` (Софья Орлова), `student2@math.local` (Иван Кузнецов).
+  - **Production bootstrap**: `POST /api/auth/bootstrap-admin` creates the first admin account (requires `ADMIN_SECRET` bearer header and only succeeds when no admin exists yet). Subsequent users register via invite codes (`/invite/:code` or `/register`).
+- **Media uploads & QR camera**: `POST /api/media/upload` accepts JPEG, PNG, WebP, and PDF (strict magic-byte validation, max 10 MB per file, max 5 attachments per question, max 20 per submission). Pluggable storage (`server/shared/storage.js`): local disk (`UPLOAD_DIR`, HMAC-signed download URLs `/api/media/:id/file?exp=...&sig=...`) or S3/RustFS when `S3_ENDPOINT` + `S3_BUCKET` + `S3_ACCESS_KEY_ID` + `S3_SECRET_ACCESS_KEY` are configured. Students can generate 15-minute QR tokens (`POST /api/media/qr-token`) rendered as inline SVG QR (`src/platform/qr.ts`) to snap and upload photos from a phone at `/upload/:token` without logging in on the phone; the desktop sheet polls `/api/media/draft` every 3s.
+- **Teacher Split Review Workbench & revision loop**: `/teacher` (code-split lazy chunk) offers Review Queue, Split Review Workbench (keyboard navigation `J`/`K`, per-question verdict `correct`/`partial`/`incorrect`/`revision`, points, Markdown+KaTeX comment, rubric), interactive SVG photo annotations (`pin` and `rect` in normalized `[0, 1]` coordinates in `attachment_annotations`), and `finalize` (`reviewed` or `needs_revision`). Returning `needs_revision` lets the student submit a new attempt (`attempt_no + 1`) while showing previous attempts and annotations.
+- **Study Plans, Courses & Question Bank**: teachers manage courses/modules, per-student `study_plans` + ordered `plan_items` (`lesson`, `assignment`, `milestone`), personal `assignments` (due dates, `max_attempts`, `show_answers_after_review`), and a reusable `question_bank` (filterable by topic, difficulty 1–5, search). Students track progress on `/plan` and mark notes studied (`lesson_progress`).
+- **FSRS Topic Mastery**: `topic_mastery` tracks `attempts`, `correct`, `stability`, `difficulty`, `mastery_score`, `last_practiced_at`, and `next_review_at` per `(user_id, topic)`. Auto-graded questions update mastery on submit; manually graded open/ungraded questions update mastery once on the first `finalize` transition (re-finalizing or commenting on already auto-graded questions never double-counts). Live retrievability and `dueForReview` are computed on read (`/api/me/mastery`, `/api/teacher/students/:id/mastery`, `/mastery`).
+- **Notifications, Jobs & Entitlements**: in-app notifications (`notifications` table, bell popover in workbench) plus an in-process Postgres `FOR UPDATE SKIP LOCKED` job queue (`server/shared/jobs.js`, `jobs` table, 10s worker in `server/app.js`) that enqueues `telegram_notify` jobs when `TELEGRAM_BOT_TOKEN` is configured. `server/shared/entitlements.js` (`checkAccess`) and the `entitlements` table provide the single access-control seam for future course/content monetization.
+- **Notes (Конспекты)**: DB-backed study notes at `/notes` and `/notes/<id>`, organized by `topic`, rendered with Markdown + KaTeX via `src/math/markdown.js` + `src/math/MathMarkdown.tsx` (headings with auto TOC, lists, pipe tables preserving `$|x|$`, multi-line `$$...$$` blocks, callouts for `Правило` / `Пример` / `Важно`). Repo `.md` notes in `content/notes/**/*.md` sync automatically via `server/notes-sync.js`.
+- **Math**: `$...$` inline, `$$...$$` display, authored text only. Rendering goes through `MathText` / `MathFormula` (`src/math/MathText.tsx`) with `katex.renderToString(..., { trust: false, throwOnError: false })`; it is the sole `dangerouslySetInnerHTML` boundary. Single whole-string math expressions render with `\displaystyle`.
+- **Design**: cool paper background, graphite text, one cobalt accent, Literata headings + Golos Text UI, notebook gutter with question numbers. Russian copy, no emoji, no exclamation marks, no `text-transform: uppercase`, no gradients or glows, tap targets ≥ 44px.
 
 ## Layout
 
 | Path | Purpose |
 |---|---|
-| `src/main.tsx`, `src/App.tsx` | Entry; routes `/admin*` to admin, all student routes (`/`, `/homework/:id`, `/notes`, `/notes/:id`) to `StudyWorkbench` |
-| `src/navigation.ts` | Client-side SPA navigation helper (`pushState` + `popstate`) |
-| `src/workspace/StudyWorkbench.tsx`, `src/workspace/workbench.css` | Collapsible left sidebar (homeworks + topic tree), top open tabs, desktop split view |
+| `src/main.tsx`, `src/App.tsx` | Entry; routes `/upload/:token`, `/login`, `/register`, `/invite/:code`, `/teacher*` (lazy), `/admin*`, and student routes to `StudyWorkbench` |
+| `src/navigation.ts` | Client-side SPA router (`pushState`/`popstate`) for `/plan`, `/mastery`, `/`, `/homework/:id`, `/assignment/:id`, `/submission/:id`, `/notes`, `/notes/:id` |
+| `src/workspace/StudyWorkbench.tsx`, `workbench.css` | Collapsible left sidebar (plan, mastery, homeworks, topic tree, auth/notifications), top tabs, desktop split view |
+| `src/platform/AuthView.tsx`, `platform.css` | Login, invite registration, dev quick-fill accounts, shared platform styles |
+| `src/platform/StudyPlanView.tsx`, `MasteryView.tsx` | Student study plan checklist and FSRS topic mastery dashboard |
+| `src/platform/SolutionUploader.tsx`, `QrUploadPage.tsx`, `qr.ts` | Drag-and-drop photo/PDF uploader, QR modal with pure-TS SVG QR generator, unauthenticated phone camera page |
+| `src/platform/SubmissionReviewView.tsx`, `NotificationsPopover.tsx` | Student reviewed submission page (teacher scores, comments, SVG photo overlays) and notifications bell popover |
+| `src/platform/studentApi.ts`, `studentTypes.ts` | Typed student/auth/media/plan/mastery/notifications API client and contracts |
+| `src/teacher/TeacherApp.tsx`, `teacher.css` | Teacher/admin workspace shell (review queue, students, courses & bank, invites & MCP, users) |
+| `src/teacher/ReviewQueueView.tsx`, `SplitReviewWorkbench.tsx`, `PhotoAnnotator.tsx` | Filterable review queue, split review workbench (`J`/`K`, rubric, verdicts, finalize), interactive normalized SVG pin/rect annotator |
+| `src/teacher/StudentsView.tsx`, `StudentDetailView.tsx` | Linked students list, student detail with mastery heatmap, assignment creator, and study plan builder |
+| `src/teacher/CoursesBankView.tsx`, `UsersAdminView.tsx` | Courses/modules + reusable question bank CRUD; invites, personal MCP tokens, and admin user/teacher-student management |
+| `src/teacher/teacherApi.ts`, `teacherTypes.ts` | Typed teacher/admin platform API client and contracts |
+| `src/student/StudentApp.tsx`, `student.css` | Embedded `HomeworkCatalog` & `ExerciseSheet` (legacy + assignment mode, `open` questions + KaTeX preview, drafts, uploader, submit) |
+| `src/notes/NotesApp.tsx`, `notes.css` | Embedded `NotesCatalog` & `NoteReader` (topics, search, TOC, `Изучено` toggle, next-note nav) |
+| `src/admin/*` | Legacy `/admin` cabinet (`AdminApp`, `ResultsView`, `ProgressView`, `HomeworkEditor`, `NotesManager`) backed by `ADMIN_SECRET` |
 | `src/components/AppHeader.tsx` | Top bar (`Математика` wordmark, used in `/admin`) |
-| `src/student/StudentApp.tsx` | Embedded `HomeworkCatalog` & `ExerciseSheet` (drafts, validation, submit) |
-| `src/notes/NotesApp.tsx`, `src/notes/notes.css` | Embedded `NotesCatalog` & `NoteReader` (topics, search, TOC, next-note nav) |
-| `src/admin/AdminApp.tsx` | Login, shell, tabs, data loading, toasts |
-| `src/admin/ResultsView.tsx` | Submissions, topic breakdown, per-question review, comments, delete |
-| `src/admin/ProgressView.tsx` | Per-topic history and rate-based trend in percentage points |
-| `src/admin/HomeworkEditor.tsx` | Visual constructor plus JSON mode with LaTeX previews |
-| `src/admin/NotesManager.tsx`, `src/admin/notes-admin.css` | Admin notes list (topic filters, `.md` import/export, delete dialog) and Markdown+KaTeX editor |
-| `src/math/parse.js` | `$…$` tokenizer (plain JS so `node --test` can load it) |
-| `src/math/markdown.js` | Math-first Markdown AST parser (plain JS with `.d.ts` for `node --test`) |
-| `src/math/frontmatter.js` | YAML frontmatter parser/serializer for `.md` notes (shared by browser, server, CLI, tests) |
-| `src/math/MathText.tsx` | KaTeX renderer (`MathFormula` + `MathText`, sole HTML injection boundary) |
-| `src/math/MathMarkdown.tsx`, `src/math/markdown.css` | Pure-React Markdown + KaTeX renderer and notebook typography |
-| `src/api.ts` | Typed fetch client, `ApiError` |
-| `src/types.ts` | Shared data contracts |
-| `src/format.ts` | Russian plurals, dates, answer formatting, self-check labels |
-| `src/styles.css` | Design tokens and shared primitives |
-| `server/handler.js` | API routes, secrets, schema bootstrap, seed migration |
-| `server/notes-sync.js` | Scans `content/notes/**/*.md` and syncs into `notes` by content hash |
-| `server/mcp.js` | MCP tools and auth |
-| `server/app.js` | Production HTTP server: API, MCP, static SPA |
-| `server/db.js` | `pg` pool and sql template adapter |
-| `dev/dev-api.mjs` | Vite plugin: PGlite, handler, MCP, and `content/notes/` file watcher |
-| `lib.js` | Validation and grading for homeworks and notes, shared by both runtimes and tests |
-| `test.js` | Tests for grading, validation, math parsing, Markdown AST, and frontmatter/sync |
-| `homework-01.json` | Seed homework, published only when the row is missing |
-| `content/notes/` | Local `.md` study notes with YAML frontmatter, auto-synced on startup |
-| `scripts/schema.sql` | Reference schema |
-| `scripts/tutor.mjs` | CLI for the assistant: results, homework, publish, delete |
-| `scripts/sync-notes.mjs` | CLI to push local `.md` files to local or production `/api/admin/notes` |
-| `scripts/mcp-smoke.mjs` | End-to-end MCP check |
-| `scripts/library/` | Python-скраперы учебных материалов (см. «Библиотека материалов») |
-| `library/` | Локальная выгрузка материалов; в `.gitignore`, в репозиторий не попадает |
-| `plugins/anymath/` | ChatGPT plugin package (manifest, MCP config, skill) |
-| `Dockerfile`, `docker-compose.yml` | Production image and service |
-| `deploy/setup.sh`, `deploy/update.sh` | Provisioning and one-command deploy |
+| `src/math/parse.js`, `markdown.js`, `frontmatter.js` | Plain JS (with `.d.ts`) `$…$` tokenizer, math-first Markdown AST parser, and YAML frontmatter parser/serializer |
+| `src/math/MathText.tsx`, `MathMarkdown.tsx`, `markdown.css` | KaTeX renderer (sole HTML injection boundary) and pure-React Markdown + KaTeX renderer |
+| `src/api.ts`, `src/types.ts`, `src/format.ts`, `src/styles.css` | Core fetch client, shared contracts, Russian plurals/dates/labels, design tokens |
+| `server/app.js` | Production server (`Bun.serve` on Bun, `@hono/node-server` fallback on Node), SPA static files, background job worker |
+| `server/app-hono.js`, `server/handler.js` | Hono modular monolith (`createApp`, `registerModule`, `/api/health`, `/api/mcp`) and Node `(req, res)` adapter |
+| `server/db.js` | `pg` pool (`createPool`/`createSql`) and PGlite (`createPgliteSql`) template adapters |
+| `server/migrate.js`, `server/migrations/0001..0005` | Versioned SQL migration runner (`schema_migrations`) and idempotent migrations |
+| `server/modules/auth.js` | Sessions, login/logout/register/bootstrap-admin, invites, teacher-student links, admin users, dev seeding |
+| `server/modules/curriculum.js` | Courses, modules, study plans, plan items, assignments, drafts, submissions, lesson progress |
+| `server/modules/media.js` | Magic-byte media upload, HMAC signed downloads, draft listing, 15m QR camera upload tokens |
+| `server/modules/review.js` | Review queue, detailed submission view, per-question reviews, SVG annotations, finalize & revision loop |
+| `server/modules/mastery.js` | FSRS-inspired DSR mastery calculation, retrievability, `/api/me/mastery`, teacher mastery endpoint |
+| `server/modules/notifications.js` | In-app notifications and Telegram job enqueue helper |
+| `server/modules/bank.js` | Question bank CRUD and personal teacher `mcp_tokens` management |
+| `server/modules/legacy.js` | Backward-compatible `/api/homework`, `/api/notes`, `/api/submit`, `/api/admin/*`, `/api/tutor/*`, seed bootstrap |
+| `server/shared/*` | `crypto.js`, `password.js`, `storage.js`, `jobs.js`, `entitlements.js`, `rate-limit.js`, `logger.js` |
+| `server/mcp.js` | Streamable HTTP Web-Standard MCP server (17 tools, scoped via personal `mcp_tokens` or global `TUTOR_SECRET`) |
+| `server/notes-sync.js` | Scans `content/notes/**/*.md` and syncs into `notes` by `content_hash` |
+| `dev/dev-api.mjs` | Vite dev plugin: PGlite, Hono app (`isDev: true`), `.dev/uploads`, and `content/notes/` file watcher |
+| `lib.js` | Homework (`choice`, `number`, `fraction`, `open`) and note validation/grading/sanitization, shared by app and tests |
+| `test.js`, `test-core.js`, `test-features.js` | Built-in `node --test` suites (math/notes/grading, migrations/auth/storage/jobs/curriculum/legacy, media/QR/review/mastery/bank/MCP) |
+| `homework-01.json`, `content/notes/` | Seed homework and repo-backed Markdown notes |
+| `scripts/schema.sql`, `tutor.mjs`, `sync-notes.mjs`, `mcp-smoke.mjs`, `s3-smoke.mjs` | Reference schema mirror, CLI tools, MCP smoke check, and S3/RustFS CRUD smoke check |
+| `scripts/library/`, `library/` | Python scrapers for external study material (local `library/` is gitignored) |
+| `plugins/anymath/` | ChatGPT/agent plugin package (manifest, MCP config, skill) |
+| `Dockerfile`, `docker-compose.yml`, `deploy/` | Bun production image, Compose stack, `setup.sh`, `update.sh`, `backup.sh` |
 
 ## API
 
-Public:
+Health & MCP:
 
-- `GET /api/homework` — up to 50 homework items, sanitized.
-- `POST /api/submit` — `{ homeworkId, answers, skipped?, selfChecks?, hintsOpened? }`; returns `{ ok: true }`, never correctness.
-- `GET /api/notes` — up to 100 study notes ordered by `updated_at DESC, created_at DESC`.
+- `GET /api/health` — `{ ok, runtime, db, storage, uptimeSec }`.
+- `ALL /api/mcp` — Streamable HTTP MCP endpoint; accepts personal teacher `mcp_tokens` or global `TUTOR_SECRET` via `Authorization: Bearer <token>` or `?key=<token>`.
 
-Admin (`Authorization: Bearer <ADMIN_SECRET>`, prefix `/api/admin`):
+Auth & users:
 
-- `POST /api/admin/init` — idempotent schema bootstrap.
-- `GET /api/admin/results` — up to 200 submissions with homework data.
-- `GET /api/admin/homework` — up to 100 homework rows including answers.
-- `POST /api/admin/homework` — validate and publish.
-- `POST /api/admin/comment` — `{ submissionId, questionId, comment }`.
-- `POST|DELETE /api/admin/delete` — `{ id }` or `?id=`.
-- `POST /api/admin/delete-all` — `{ confirm: "DELETE" }`; wipe all submissions.
-- `GET /api/admin/notes` — up to 200 study notes.
-- `POST /api/admin/notes` — validate and create note (`{ title, topic?, summary?, content }`); returns `201 { note }`.
-- `PUT /api/admin/notes` — validate and update note (`{ id, title, topic?, summary?, content }`); returns `200 { note }`.
-- `DELETE /api/admin/notes` — `?id=` or `{ id }`; deletes one note.
+- `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/register`, `POST /api/auth/bootstrap-admin`.
+- `GET|POST|DELETE /api/teacher/invites(/:id)`, `GET /api/teacher/students(/:id)`, `GET /api/teacher/students/:id/mastery`.
+- `GET|PATCH /api/admin/users(/:id)`, `POST|DELETE /api/admin/teacher-students`.
 
-Tutor (`Authorization: Bearer <TUTOR_SECRET>`, prefix `/api/tutor`): `GET /results`, `GET /homework`, `POST /homework`. MCP lives at `/api/mcp` and accepts the same key as `?key=` or a bearer header.
+Curriculum, assignments & student progress:
 
-MCP tools: `list_homeworks`, `get_homework`, `list_submissions` (with derived topic stats), `publish_homework`, `delete_submission`, `delete_all_submissions`, `list_notes` (with topic list/counts), `get_note`, `publish_note`, `update_note`, `delete_note`.
+- `GET|POST|PUT|DELETE /api/courses(/:id)`, `POST|DELETE /api/courses/:id/modules(/:moduleId)`.
+- `GET /api/me/plan`, `GET|POST|PUT|DELETE /api/teacher/plans(/:id)`, `POST|PUT|DELETE /api/teacher/plans/:planId/items(/:itemId)`.
+- `GET /api/me/assignments`, `GET /api/assignments/:id`, `GET|PUT /api/assignments/:id/draft`, `POST /api/assignments/:id/submit`.
+- `GET|POST|PUT|DELETE /api/teacher/assignments(/:id)`, `GET|POST /api/teacher/homework`.
+- `GET /api/me/submissions`, `GET /api/submissions/:id`, `GET /api/me/mastery`, `GET|PUT /api/lessons/:id/progress`.
 
-Auth uses sha256 + `timingSafeEqual` on both sides; secrets shorter than 32 characters are rejected. Admin and tutor keys are separate.
+Media, QR uploads, reviews, notifications & bank:
+
+- `POST /api/media/upload`, `GET /api/media/draft`, `GET /api/media/:id/file` (HMAC signed or session), `DELETE /api/media/:id`.
+- `POST /api/media/qr-token`, `GET /api/media/qr/:token`, `POST /api/media/qr/:token/upload` (unauthenticated phone upload).
+- `GET /api/teacher/review-queue`, `GET /api/teacher/submissions/:id`, `POST /api/teacher/submissions/:id/review`, `POST /api/teacher/submissions/:id/finalize`.
+- `POST /api/attachments/:id/annotations`, `DELETE /api/attachments/:id/annotations/:annId`.
+- `GET /api/notifications`, `POST /api/notifications/read`.
+- `GET|POST|PUT|DELETE /api/bank(/:id)`, `GET|POST|DELETE /api/teacher/mcp-tokens(/:id)`.
+
+Legacy / backward-compatible routes:
+
+- Public: `GET /api/homework`, `POST /api/submit`, `GET /api/notes`.
+- Admin (`Authorization: Bearer <ADMIN_SECRET>` or `admin` session): `POST /api/admin/init`, `GET /api/admin/results`, `GET|POST /api/admin/homework`, `POST /api/admin/comment`, `POST|DELETE /api/admin/delete`, `POST /api/admin/delete-all`, `GET|POST|PUT|DELETE /api/admin/notes`.
+- Tutor (`Authorization: Bearer <TUTOR_SECRET>`): `GET /api/tutor/results`, `GET|POST /api/tutor/homework`.
+
+MCP tools (17 total):
+
+- Core (11): `list_homeworks`, `get_homework`, `list_submissions` (with derived topic stats), `publish_homework`, `delete_submission`, `delete_all_submissions` (`confirm: "DELETE"`, admin/global key only), `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`.
+- Teacher-scoped platform (6): `list_students`, `get_student_mastery`, `list_review_queue`, `create_assignment`, `manage_study_plan`, `list_question_bank`. Personal `mcp_tokens` are strictly scoped to the token owner's linked students; global `TUTOR_SECRET` has admin-level scope.
+
+Auth secret comparisons use sha256 + `timingSafeEqual`; secrets shorter than 32 characters are rejected.
 
 ## Data model
 
-```sql
-homework(id text pk, title text, data jsonb, created_at timestamptz)
-submissions(id text pk, homework_id text fk, answers jsonb, results jsonb,
-            skipped jsonb, self_checks jsonb, hints_opened jsonb, comments jsonb,
-            created_at timestamptz)
-notes(id text pk, title text, topic text, summary text, content text,
-      sort_order integer, source text, content_hash text,
-      created_at timestamptz, updated_at timestamptz)
-app_meta(key text pk, value text)
-```
+Versioned SQL migrations live in `server/migrations/` and run automatically on startup via `server/migrate.js` (tracked in `schema_migrations`):
 
-`results[id]` is `true`, `false`, or `null` (skipped). `answers` holds the graded values: strings for choice, numbers for number, `{numerator, denominator}` for fraction.
+1. `0001_baseline.sql` — `homework`, `submissions`, `notes`, `app_meta`.
+2. `0002_users_auth.sql` — `users`, `sessions`, `invites`, `teacher_students`, `mcp_tokens`.
+3. `0003_courses_plans_assignments.sql` — `courses`, `modules`, `enrollments`, `study_plans`, `plan_items`, `assignments`, `drafts`, `lesson_progress` (+ `notes.module_id`, `submissions.student_id/assignment_id/attempt_no/status/auto_score/manual_score/max_score/summary_comment/reviewed_at`).
+4. `0004_media_reviews_annotations.sql` — `submission_attachments`, `submission_reviews`, `attachment_annotations`, `qr_upload_tokens`.
+5. `0005_mastery_notifications_jobs_bank.sql` — `topic_mastery`, `notifications`, `jobs`, `question_bank`, `entitlements`, `audit_log`.
 
-Schema changes must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) because they run on the first request of every environment. Add them to `server/handler.js` (`ensureSchema`) and mirror in `scripts/schema.sql`. Old submissions may lack optional fields; every reader must tolerate that.
+Keep `scripts/schema.sql` mirrored with every new migration. All migrations must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) and safe on both Postgres 16 and PGlite. Old submissions may lack optional fields; readers must tolerate that.
 
-`seedTopicBackfill` is a one-time content migration: it copies topics, LaTeX prompts, and LaTeX options from `homework-01.json` into the already-published `initial-homework-01` row without touching ids, types, or answers. Keep that property if you edit the seed. `syncRepoNotes` syncs `content/notes/**/*.md` on startup (and on file change in `bun run dev`) by `content_hash`, preserving manually edited (`source = 'db'`) notes and recording tombstones for deleted repo notes in `app_meta`.
+`results[id]` is `true`, `false`, or `null` (skipped or `open`). `answers` holds strings for `choice` and `open`, numbers for `number`, and `{numerator, denominator}` for `fraction`.
+
+`seedTopicBackfill` copies topics and LaTeX from `homework-01.json` into `initial-homework-01` once without touching ids, types, or answers. `syncRepoNotes` syncs `content/notes/**/*.md` by `content_hash`, preserving manually edited (`source = 'db'`) notes and tombstoning deleted repo notes in `app_meta`.
 
 ## Environment
 
 Production (`~/Projects/anymath/.env`, never committed):
 
-- `ANYMATH_DB_PASSWORD` — password for the `anymath` role.
-- `ADMIN_SECRET` — admin UI key.
-- `TUTOR_SECRET` — assistant, CLI, and MCP key.
-- Optional: `PORT` (8095), `PG_POOL_MAX` (10), `STATIC_DIR` (`dist`).
+- `ANYMATH_DB_PASSWORD` — password for the `anymath` role (`DATABASE_URL` is built in `docker-compose.yml` as `postgresql://anymath:<password>@postgres:5432/anymath`).
+- `ADMIN_SECRET` — admin API & bootstrap key (≥ 32 chars).
+- `TUTOR_SECRET` — global assistant, CLI, and MCP key (≥ 32 chars).
+- Optional:
+  - `PORT` (`8095`), `HOST` (`0.0.0.0`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`).
+  - `UPLOAD_DIR` (`/data/uploads` in Docker, `.dev/uploads` locally — fallback when `S3_*` are unset), `MEDIA_SIGNING_SECRET` (defaults to `ADMIN_SECRET` / `TUTOR_SECRET`).
+  - Shared **RustFS** S3 on `production-host` (`shared-infra/docker-compose.yaml`: container `s3`, image `rustfs/rustfs:1.0.7`, aliases `s3` / `s3` on `proxy`, API `:9000`, console `:9001`; path-style by default; dual `Bun.S3Client` on Bun + pure-Node SigV4 fetch fallback): `S3_ENDPOINT` (defaults to `http://s3:9000` in `docker-compose.yml`), `S3_BUCKET` (e.g. `anymath`), `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, optional `S3_REGION` (`us-east-1`), `S3_PREFIX`, `S3_VIRTUAL_HOSTED_STYLE` (`false`). Verify connectivity with `bun scripts/s3-smoke.mjs` (or `docker exec anymath bun scripts/s3-smoke.mjs`).
+  - `TELEGRAM_BOT_TOKEN` — enables Telegram delivery in the `jobs` queue worker.
 
-`DATABASE_URL` is built by `docker-compose.yml` as `postgresql://anymath:<password>@postgres:5432/anymath`.
-
-Local (`.env.local`): `ADMIN_SECRET` and `TUTOR_SECRET` are read by the Vite plugin; a development fallback admin key is `local-dev-admin-secret-0123456789abcdef`. `DATABASE_URL` is ignored locally because PGlite is used.
+Local (`.env.local`): `ADMIN_SECRET` and `TUTOR_SECRET` are read by `dev/dev-api.mjs`; dev fallback admin key is `local-dev-admin-secret-0123456789abcdef`. `DATABASE_URL` is ignored locally because PGlite is used.
 
 ## Библиотека материалов
 
@@ -173,7 +198,7 @@ After the last edit, once:
 bun run typecheck && bun run test && bun run build
 ```
 
-For UI changes, open the page in a browser at 1440×900 and 390×844 and check the real surface: no horizontal scroll, focus visible, tap targets ≥ 44px. For server changes, exercise the route with `curl` against `bun run dev`. For MCP, run the smoke script against a running dev server.
+For UI changes, open the page in a browser at 1440×900 and 390×844 and check the real surface: no horizontal scroll, focus visible, tap targets ≥ 44px. For server changes, exercise the route against `bun run dev`. For MCP, run `bun run mcp:smoke` against a running dev server.
 
 ## Deploying
 
@@ -183,9 +208,9 @@ After pushing to `main`, on `production-host`:
 cd ~/Projects/anymath && ./deploy/update.sh
 ```
 
-The script fetches, hard-resets to `origin/main`, rebuilds the image, and restarts the container. First-time provisioning is `./deploy/setup.sh`, which generates `.env`, creates the role and database in `postgres`, builds, and starts.
+The script fetches, hard-resets to `origin/main`, rebuilds the Bun image, and restarts the container. First-time provisioning is `./deploy/setup.sh`. Backups (Postgres custom dump + local `/data/uploads` archive when not using RustFS S3 + optional `rclone` offsite sync + 30-day rotation) are handled by `./deploy/backup.sh`.
 
-- Container `anymath`, image `anymath:local`, port `8095`, network `proxy`.
+- Container `anymath`, image `anymath:local`, port `8095`, network `proxy`, volume `anymath_uploads:/data/uploads` (fallback; primary media storage on `production-host` is shared RustFS `s3:9000` via `S3_*`).
 - Nginx Proxy Manager: forward hostname `anymath`, port `8095`, http.
 
 ## Keeping this file current
@@ -204,9 +229,9 @@ If you add a feature and skip this file, the change is incomplete: a later agent
 ## Gotchas
 
 - Vite sometimes serves stale modules after a rapid edit; restart `bun run dev` if a change does not appear.
-- `src/math/parse.js` and `src/math/markdown.js` are deliberately plain JS with sibling `.d.ts` files; converting them to TS breaks `node --test`.
+- `src/math/parse.js`, `src/math/markdown.js`, and `src/math/frontmatter.js` are deliberately plain JS with sibling `.d.ts` files; converting them to TS breaks `node --test`.
 - KaTeX CSS is imported once in `src/main.tsx`; the fonts are ~1 MB total but split per subset.
 - The production server serves any extensionless path as `index.html` (SPA routing) and caches `/assets/*` immutably; everything else is `no-cache`.
 - `.dockerignore` excludes `node_modules`, `dist`, `.env*`, and docs so the image build context stays small.
-- Tests use Node's built-in runner; there is no test framework dependency.
+- Tests run under Node's built-in test runner (`node --test`) so password/storage/Hono modules must keep Node 22 compatibility alongside Bun 1.4.
 - Images are built for `linux/arm64` (ARM64); avoid x86-only native dependencies.

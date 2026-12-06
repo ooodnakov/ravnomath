@@ -1,6 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, Paperclip } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
 import { Progress } from '@base-ui/react/progress';
@@ -14,9 +14,21 @@ import {
   questionCountLabel,
 } from '../format';
 import { isPlainLeftClick } from '../navigation';
-import type { Answers, Homework, Question, SelfCheck } from '../types';
+import type { Answers, Homework, SelfCheck } from '../types';
 import { AppHeader } from '../components/AppHeader';
 import { MathText } from '../math/MathText';
+import { SolutionUploader } from '../platform/SolutionUploader';
+import { saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
+import type {
+  AssignmentSubmissionSummary,
+  DraftPayload,
+  PlatformHomework,
+  PlatformQuestion,
+  RevisionDraftContext,
+  StudentAssignment,
+  SubmissionAttachment,
+  SubmissionStatus,
+} from '../platform/studentTypes';
 import './student.css';
 
 const BASE_TITLE = 'Математика';
@@ -27,8 +39,10 @@ const INTEGER_PATTERN = /^[+-]?\d+$/;
 const NUMBER_ERROR = 'Введите число, например 2,5';
 const CHOICE_ERROR = 'Выберите один из вариантов';
 const FRACTION_ERROR = 'Введите целые числа, знаменатель не 0';
+const OPEN_ERROR = 'Запишите решение или прикрепите фото';
 const NO_ANSWER_ERROR = 'Ответьте хотя бы на одно задание или верните пропущенные';
 const SELF_CHECK_OPTIONS: SelfCheck[] = ['alone', 'hint', 'stuck'];
+const SERVER_DRAFT_DEBOUNCE_MS = 1500;
 
 export const DRAFT_CHANGE_EVENT = 'anymath:draft-change';
 
@@ -45,8 +59,8 @@ interface ListState {
   message: string;
 }
 
-function draftKey(homeworkId: string): string {
-  return `hw-${homeworkId}`;
+function draftKey(storageId: string): string {
+  return `hw-${storageId}`;
 }
 
 function emptyDraft(): Draft {
@@ -86,9 +100,9 @@ function isDraftEmpty(draft: Draft): boolean {
   return true;
 }
 
-function readDraft(homeworkId: string): Draft {
+function readDraft(storageId: string): Draft {
   try {
-    const raw = localStorage.getItem(draftKey(homeworkId));
+    const raw = localStorage.getItem(draftKey(storageId));
     if (!raw) return emptyDraft();
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -119,38 +133,90 @@ function readDraft(homeworkId: string): Draft {
   }
 }
 
+function answersToDraftStrings(answers: Answers): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [id, value] of Object.entries(answers)) {
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'object' && 'numerator' in value && 'denominator' in value) {
+      result[id] = `${value.numerator}/${value.denominator}`;
+    } else if (typeof value === 'number') {
+      result[id] = String(value).replace('.', ',');
+    } else if (typeof value === 'string') {
+      result[id] = value;
+    }
+  }
+  return result;
+}
+
+function normalizeServerDraftPayload(payload: DraftPayload | null | undefined): Draft {
+  if (!payload) return emptyDraft();
+  const selfChecks: Record<string, SelfCheck> = {};
+  if (payload.selfChecks) {
+    for (const [key, value] of Object.entries(payload.selfChecks)) {
+      if (isSelfCheck(value)) selfChecks[key] = value;
+    }
+  }
+  return {
+    answers: stringRecord(payload.answers),
+    selfChecks,
+    hintsOpened: stringList(payload.hintsOpened),
+    skipped: stringList(payload.skipped),
+  };
+}
+
+function buildInitialDraft(
+  storageId: string,
+  initialDraft?: DraftPayload | null,
+  revisionContext?: RevisionDraftContext | null,
+): Draft {
+  const local = readDraft(storageId);
+  const server = normalizeServerDraftPayload(initialDraft);
+
+  if (revisionContext) {
+    const prevAnswers = answersToDraftStrings(revisionContext.previousAnswers);
+    const base = !isDraftEmpty(local) ? local : !isDraftEmpty(server) ? server : emptyDraft();
+    return {
+      ...base,
+      answers: { ...prevAnswers, ...base.answers },
+    };
+  }
+
+  if (!isDraftEmpty(local)) return local;
+  if (!isDraftEmpty(server)) return server;
+  return emptyDraft();
+}
+
 export function hasHomeworkDraft(homeworkId: string): boolean {
   return !isDraftEmpty(readDraft(homeworkId));
 }
 
-function notifyDraftChange(homeworkId: string): void {
+function notifyDraftChange(storageId: string): void {
   try {
-    window.dispatchEvent(new CustomEvent(DRAFT_CHANGE_EVENT, { detail: homeworkId }));
+    window.dispatchEvent(new CustomEvent(DRAFT_CHANGE_EVENT, { detail: storageId }));
   } catch {
     // Ignore event dispatch failures in non-browser environments.
   }
 }
 
-function saveDraft(homeworkId: string, draft: Draft): string | null {
+function saveDraft(storageId: string, draft: Draft): string | null {
   try {
-    const key = draftKey(homeworkId);
+    const key = draftKey(storageId);
     const serialized = JSON.stringify(draft);
     if (localStorage.getItem(key) === serialized) return serialized;
     localStorage.setItem(key, serialized);
-    notifyDraftChange(homeworkId);
+    notifyDraftChange(storageId);
     return serialized;
   } catch {
-    // Storage can be unavailable or full; the draft is a best-effort convenience.
     return null;
   }
 }
 
-function clearDraft(homeworkId: string): void {
+function clearDraft(storageId: string): void {
   try {
-    const key = draftKey(homeworkId);
+    const key = draftKey(storageId);
     if (localStorage.getItem(key) === null) return;
     localStorage.removeItem(key);
-    notifyDraftChange(homeworkId);
+    notifyDraftChange(storageId);
   } catch {
     // Ignore storage failures.
   }
@@ -166,19 +232,27 @@ function joinFraction(numerator: string, denominator: string): string {
   return `${numerator}/${denominator}`;
 }
 
-function hasAnswer(question: Question, answers: Record<string, string>): boolean {
+function hasAnswer(
+  question: PlatformQuestion,
+  answers: Record<string, string>,
+  attachmentsCountByQuestion: ReadonlyMap<string, number>,
+): boolean {
   const raw = answers[question.id] ?? '';
   if (question.type === 'fraction') {
     const [numerator, denominator] = splitFraction(raw);
     return numerator.trim() !== '' && denominator.trim() !== '';
   }
+  if (question.type === 'open') {
+    return raw.trim() !== '' || (attachmentsCountByQuestion.get(question.id) ?? 0) > 0;
+  }
   return raw.trim() !== '';
 }
 
 function validateAnswers(
-  questions: Question[],
+  questions: PlatformQuestion[],
   values: Record<string, string>,
   skipped: Set<string>,
+  attachmentsCountByQuestion: ReadonlyMap<string, number>,
 ): { answers: Answers; errors: Record<string, string> } {
   const answers: Answers = {};
   const errors: Record<string, string> = {};
@@ -186,6 +260,17 @@ function validateAnswers(
   for (const question of questions) {
     if (skipped.has(question.id)) continue;
     const raw = values[question.id] ?? '';
+
+    if (question.type === 'open') {
+      const trimmed = raw.trim();
+      const attCount = attachmentsCountByQuestion.get(question.id) ?? 0;
+      if (!trimmed && attCount === 0) {
+        errors[question.id] = OPEN_ERROR;
+      } else {
+        answers[question.id] = trimmed;
+      }
+      continue;
+    }
 
     if (question.type === 'choice') {
       const choice = raw.trim();
@@ -231,6 +316,19 @@ function validateAnswers(
   }
 
   return { answers, errors };
+}
+
+function submissionStatusLabel(status: SubmissionStatus): string {
+  switch (status) {
+    case 'reviewed':
+      return 'Проверено';
+    case 'needs_revision':
+      return 'На доработке';
+    case 'in_review':
+      return 'Проверяется';
+    default:
+      return 'На проверке';
+  }
 }
 
 export interface HomeworkCatalogProps {
@@ -342,11 +440,19 @@ export function HomeworkCatalog({
 }
 
 export interface ExerciseSheetProps {
-  homework: Homework;
+  homework: PlatformHomework;
   onBack: () => void;
   embedded?: boolean;
   isSecondaryPane?: boolean;
   onSubmitted?: (homeworkId: string) => void;
+  assignmentId?: string;
+  assignment?: StudentAssignment;
+  initialDraft?: DraftPayload | null;
+  initialAttachments?: SubmissionAttachment[];
+  submissions?: AssignmentSubmissionSummary[];
+  revisionContext?: RevisionDraftContext | null;
+  onSubmittedSubmission?: (submissionId: string) => void;
+  onOpenSubmission?: (submissionId: string) => void;
 }
 
 export function ExerciseSheet({
@@ -355,17 +461,49 @@ export function ExerciseSheet({
   embedded = false,
   isSecondaryPane = false,
   onSubmitted,
+  assignmentId,
+  assignment,
+  initialDraft,
+  initialAttachments,
+  submissions,
+  revisionContext,
+  onSubmittedSubmission,
+  onOpenSubmission,
 }: ExerciseSheetProps) {
   const paneUid = useId();
-  const [draft, setDraft] = useState<Draft>(() => readDraft(homework.id));
+  const storageId = assignmentId ? `asgn-${assignmentId}` : homework.id;
+  const allowAttachments = Boolean(assignmentId) && assignment?.allowAttachments !== false;
+
+  const [draft, setDraft] = useState<Draft>(() =>
+    buildInitialDraft(storageId, initialDraft, revisionContext),
+  );
+  const [attachments, setAttachments] = useState<SubmissionAttachment[]>(
+    () => initialAttachments ?? [],
+  );
+  const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [submittedId, setSubmittedId] = useState<string | null>(null);
+
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
   const lastSerializedRef = useRef<string | null>(null);
   const didMountRef = useRef(false);
+
+  const revisionQuestionSet = useMemo(
+    () => new Set(revisionContext?.revisionQuestionIds ?? []),
+    [revisionContext],
+  );
+
+  const attachmentsCountByQuestion = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const att of attachments) {
+      map.set(att.questionId, (map.get(att.questionId) ?? 0) + 1);
+    }
+    return map;
+  }, [attachments]);
 
   const total = homework.questions.length;
   const skippedSet = new Set(draft.skipped);
@@ -373,8 +511,14 @@ export function ExerciseSheet({
     skippedSet.has(question.id),
   ).length;
   const answered = homework.questions.filter(
-    (question) => !skippedSet.has(question.id) && hasAnswer(question, draft.answers),
+    (question) =>
+      !skippedSet.has(question.id) &&
+      hasAnswer(question, draft.answers, attachmentsCountByQuestion),
   ).length;
+
+  const attemptsExhausted = Boolean(
+    assignment && assignment.attemptsUsed >= assignment.maxAttempts,
+  );
 
   useEffect(() => {
     if (embedded) return;
@@ -384,29 +528,42 @@ export function ExerciseSheet({
     };
   }, [embedded, homework.title]);
 
+  // Save draft to localStorage + debounced server sync (1500ms) for assignments
   useEffect(() => {
     if (!didMountRef.current) {
       didMountRef.current = true;
       lastSerializedRef.current = isDraftEmpty(draft) ? null : JSON.stringify(draft);
       return;
     }
+
     if (isDraftEmpty(draft)) {
       lastSerializedRef.current = null;
-      clearDraft(homework.id);
+      clearDraft(storageId);
     } else {
-      lastSerializedRef.current = saveDraft(homework.id, draft);
+      lastSerializedRef.current = saveDraft(storageId, draft);
     }
-  }, [homework.id, draft]);
+
+    if (!assignmentId || submitted || attemptsExhausted) return;
+
+    setSyncState('saving');
+    const timer = window.setTimeout(() => {
+      saveAssignmentDraft(assignmentId, draft)
+        .then(() => setSyncState('saved'))
+        .catch(() => setSyncState('error'));
+    }, SERVER_DRAFT_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [storageId, assignmentId, draft, submitted, attemptsExhausted]);
 
   useEffect(() => {
     const syncFromStorage = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail !== homework.id) return;
-      if (event instanceof StorageEvent && event.key !== draftKey(homework.id)) return;
+      if (event instanceof CustomEvent && event.detail !== storageId) return;
+      if (event instanceof StorageEvent && event.key !== draftKey(storageId)) return;
       try {
-        const raw = localStorage.getItem(draftKey(homework.id));
+        const raw = localStorage.getItem(draftKey(storageId));
         if (raw === lastSerializedRef.current) return;
         lastSerializedRef.current = raw;
-        setDraft(readDraft(homework.id));
+        setDraft(readDraft(storageId));
       } catch {
         // Ignore storage read failures.
       }
@@ -417,7 +574,7 @@ export function ExerciseSheet({
       window.removeEventListener(DRAFT_CHANGE_EVENT, syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
-  }, [homework.id]);
+  }, [storageId]);
 
   const clearQuestionError = (questionId: string) => {
     setErrors((current) => {
@@ -509,7 +666,7 @@ export function ExerciseSheet({
 
   const handleSubmit = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (sending) return;
+    if (sending || attemptsExhausted) return;
 
     const knownIds = new Set(homework.questions.map((question) => question.id));
     const skipped = draft.skipped.filter((id) => knownIds.has(id));
@@ -521,7 +678,12 @@ export function ExerciseSheet({
       return;
     }
 
-    const result = validateAnswers(homework.questions, draft.answers, skippedIds);
+    const result = validateAnswers(
+      homework.questions,
+      draft.answers,
+      skippedIds,
+      attachmentsCountByQuestion,
+    );
     if (Object.keys(result.errors).length > 0) {
       setFormMessage(null);
       setErrors(result.errors);
@@ -540,18 +702,35 @@ export function ExerciseSheet({
     setSubmitError(null);
     setSending(true);
     try {
-      await submitHomework({
-        homeworkId: homework.id,
-        answers: result.answers,
-        skipped,
-        selfChecks,
-        hintsOpened,
-      });
-      lastSerializedRef.current = null;
-      clearDraft(homework.id);
-      setDraft(emptyDraft());
-      setSubmitted(true);
-      onSubmitted?.(homework.id);
+      if (assignmentId) {
+        const res = await submitAssignment(assignmentId, {
+          answers: result.answers,
+          skipped,
+          selfChecks,
+          hintsOpened,
+          attachmentIds: attachments.map((att) => att.id),
+        });
+        lastSerializedRef.current = null;
+        clearDraft(storageId);
+        setDraft(emptyDraft());
+        setAttachments([]);
+        setSubmitted(true);
+        setSubmittedId(res.submission.id);
+        onSubmittedSubmission?.(res.submission.id);
+      } else {
+        await submitHomework({
+          homeworkId: homework.id,
+          answers: result.answers,
+          skipped,
+          selfChecks,
+          hintsOpened,
+        });
+        lastSerializedRef.current = null;
+        clearDraft(storageId);
+        setDraft(emptyDraft());
+        setSubmitted(true);
+        onSubmitted?.(homework.id);
+      }
     } catch (error: unknown) {
       setSubmitError(error instanceof ApiError ? error.message : SUBMIT_ERROR);
     } finally {
@@ -566,8 +745,21 @@ export function ExerciseSheet({
       <div className="wrap">
         <div className="sheet student-success" role="status">
           <HeadingTag className="student-head__title">Ответы отправлены</HeadingTag>
-          <p className="student-success__text">Спасибо. Работа у преподавателя.</p>
+          <p className="student-success__text">
+            {assignmentId
+              ? 'Спасибо. Решение передано преподавателю на проверку.'
+              : 'Спасибо. Работа у преподавателя.'}
+          </p>
           <div className="student-success__actions">
+            {submittedId && onOpenSubmission ? (
+              <button
+                type="button"
+                className="btn"
+                onClick={() => onOpenSubmission(submittedId)}
+              >
+                Открыть отправленную работу
+              </button>
+            ) : null}
             {isSecondaryPane ? (
               <button
                 type="button"
@@ -578,7 +770,7 @@ export function ExerciseSheet({
               </button>
             ) : (
               <button type="button" className="btn btn--secondary" onClick={onBack}>
-                К домашним работам
+                {assignmentId ? 'К учебному плану' : 'К домашним работам'}
               </button>
             )}
           </div>
@@ -606,7 +798,7 @@ export function ExerciseSheet({
         {!isSecondaryPane ? (
           <button type="button" className="btn btn--quiet student-back" onClick={onBack}>
             <ArrowLeft size={18} aria-hidden="true" />
-            Все работы
+            {assignmentId ? 'К плану' : 'Все работы'}
           </button>
         ) : null}
 
@@ -617,6 +809,33 @@ export function ExerciseSheet({
               <MathText text={homework.description} />
             </p>
           ) : null}
+
+          {assignment ? (
+            <div className="student-assignment-meta meta num">
+              <span>
+                Попытка {Math.min(assignment.attemptsUsed + 1, assignment.maxAttempts)} из{' '}
+                {assignment.maxAttempts}
+              </span>
+              {assignment.dueAt ? <span>Срок до {formatDate(assignment.dueAt)}</span> : null}
+            </div>
+          ) : null}
+
+          {submissions && submissions.length > 0 && onOpenSubmission ? (
+            <div className="student-attempts-row">
+              {submissions.map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  className="student-attempt-chip num"
+                  onClick={() => onOpenSubmission(sub.id)}
+                >
+                  <span>Попытка {sub.attemptNo}</span>
+                  <span className="meta">· {submissionStatusLabel(sub.status)}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
           <div className="student-progress-row">
             <span className="student-progress-text num">
               {answered} из {total}
@@ -633,6 +852,30 @@ export function ExerciseSheet({
             </Progress.Root>
           </div>
         </header>
+
+        {revisionContext ? (
+          <div className="student-revision-banner" role="status">
+            <span>
+              Доработка после попытки {revisionContext.attemptNo}. Предыдущие ответы подставлены,
+              вопросы для исправления отмечены ниже.
+            </span>
+            {onOpenSubmission ? (
+              <button
+                type="button"
+                className="btn btn--quiet"
+                onClick={() => onOpenSubmission(revisionContext.submissionId)}
+              >
+                К замечаниям
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {attemptsExhausted ? (
+          <p className="notice student-summary" role="status">
+            Использованы все попытки ({assignment?.attemptsUsed} из {assignment?.maxAttempts}).
+          </p>
+        ) : null}
 
         {formMessage ? (
           <p className="notice notice--error student-summary" aria-live="polite">
@@ -658,7 +901,15 @@ export function ExerciseSheet({
               selfCheck={draft.selfChecks[question.id]}
               hintOpened={draft.hintsOpened.includes(question.id)}
               skipped={skippedSet.has(question.id)}
+              needsRevision={revisionQuestionSet.has(question.id)}
               error={errors[question.id]}
+              assignmentId={assignmentId}
+              allowAttachments={allowAttachments}
+              attachments={attachments}
+              onAttachmentsChange={(updater) => {
+                setAttachments(updater);
+                clearQuestionError(question.id);
+              }}
               onAnswerChange={handleAnswerChange}
               onFractionChange={handleFractionChange}
               onSelfCheckChange={handleSelfCheckChange}
@@ -692,11 +943,26 @@ export function ExerciseSheet({
 
       <div className="submit-bar">
         <div className="wrap submit-bar__inner">
-          <span className="meta num">
-            Отвечено {answered} из {total}
-            {skippedCount > 0 ? `, пропущено ${skippedCount}` : ''}
-          </span>
-          <button type="submit" className="btn" disabled={sending}>
+          <div className="submit-bar__status">
+            <span className="meta num">
+              Отвечено {answered} из {total}
+              {skippedCount > 0 ? `, пропущено ${skippedCount}` : ''}
+            </span>
+            {assignmentId && syncState !== 'idle' ? (
+              <span className="student-draft-sync meta" aria-live="polite">
+                {syncState === 'saving'
+                  ? 'Сохраняем черновик…'
+                  : syncState === 'saved'
+                    ? 'Черновик сохранён'
+                    : 'Сохранено на устройстве'}
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="submit"
+            className="btn"
+            disabled={sending || attemptsExhausted}
+          >
             {sending ? 'Отправляем…' : 'Отправить ответы'}
           </button>
         </div>
@@ -722,13 +988,20 @@ export function ExerciseSheet({
 
 interface QuestionRowProps {
   idPrefix: string;
-  question: Question;
+  question: PlatformQuestion;
   number: number;
   value: string;
   selfCheck: SelfCheck | undefined;
   hintOpened: boolean;
   skipped: boolean;
+  needsRevision: boolean;
   error: string | undefined;
+  assignmentId?: string;
+  allowAttachments: boolean;
+  attachments: SubmissionAttachment[];
+  onAttachmentsChange: (
+    updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[],
+  ) => void;
   onAnswerChange: (questionId: string, value: string) => void;
   onFractionChange: (
     questionId: string,
@@ -749,7 +1022,12 @@ function QuestionRow({
   selfCheck,
   hintOpened,
   skipped,
+  needsRevision,
   error,
+  assignmentId,
+  allowAttachments,
+  attachments,
+  onAttachmentsChange,
   onAnswerChange,
   onFractionChange,
   onSelfCheckChange,
@@ -762,18 +1040,45 @@ function QuestionRow({
   const promptId = `${idPrefix}-q-${question.id}-prompt`;
   const numId = `${idPrefix}-q-${question.id}-numerator`;
   const denId = `${idPrefix}-q-${question.id}-denominator`;
+  const openId = `${idPrefix}-q-${question.id}-open`;
   const [numerator, denominator] = splitFraction(value);
 
+  const ownAttachmentCount = attachments.filter((a) => a.questionId === question.id).length;
+  const [uploaderOpen, setUploaderOpen] = useState(
+    () => question.type === 'open' || ownAttachmentCount > 0,
+  );
+  const showUploader =
+    allowAttachments &&
+    Boolean(assignmentId) &&
+    (question.type === 'open' || uploaderOpen || ownAttachmentCount > 0);
+  const hasMathPreview = question.type === 'open' && value.includes('$');
+
   return (
-    <div className="question" data-question-id={question.id} data-skipped={skipped || undefined}>
+    <div
+      className="question"
+      data-question-id={question.id}
+      data-skipped={skipped || undefined}
+      data-revision={needsRevision || undefined}
+    >
       <div className="question__gutter num" aria-hidden="true">
         {number}
       </div>
       <div className="question__content">
         <div className="question__top">
-          <p className="question__prompt" id={promptId}>
-            <MathText text={question.prompt} />
-          </p>
+          <div className="question__prompt-block">
+            {needsRevision ? (
+              <span className="status-pill status-pill--warn">На доработку</span>
+            ) : null}
+            <p className="question__prompt" id={promptId}>
+              <MathText text={question.prompt} />
+            </p>
+            {question.maxPoints && question.maxPoints > 1 ? (
+              <span className="question__points-hint meta num">
+                До {question.maxPoints}{' '}
+                {plural(question.maxPoints, ['балла', 'баллов', 'баллов'])}
+              </span>
+            ) : null}
+          </div>
           <div className="question__actions">
             {skipped ? <span className="question__skipped">Пропущено</span> : null}
             <button
@@ -791,7 +1096,39 @@ function QuestionRow({
         </div>
 
         <div className="question__body">
-          {question.type === 'choice' ? (
+          {question.type === 'open' ? (
+            <div className="question__open-field">
+              <label className="field__label question__label" htmlFor={openId}>
+                Развёрнутое решение
+              </label>
+              <textarea
+                id={openId}
+                className="input question__open-input"
+                rows={4}
+                autoComplete="off"
+                placeholder="Запишите ход решения (можно использовать формулы $...$) или прикрепите фото…"
+                value={value}
+                onChange={(event) => onAnswerChange(question.id, event.target.value)}
+                aria-invalid={invalid || undefined}
+                aria-describedby={invalid ? errorId : undefined}
+                disabled={skipped}
+                ref={registerControl}
+              />
+              {hasMathPreview ? (
+                <div className="question__math-preview" aria-live="polite">
+                  <span className="meta">Предпросмотр формул</span>
+                  <div className="question__math-preview-body">
+                    <MathText text={value} />
+                  </div>
+                </div>
+              ) : null}
+              {invalid ? (
+                <p className="field__error question__error" id={errorId}>
+                  {error}
+                </p>
+              ) : null}
+            </div>
+          ) : question.type === 'choice' ? (
             <>
               <RadioGroup
                 className="choice-group"
@@ -905,6 +1242,30 @@ function QuestionRow({
               ) : null}
             </Field.Root>
           )}
+
+          {allowAttachments && assignmentId ? (
+            showUploader ? (
+              <div className="question__attach-wrap">
+                <SolutionUploader
+                  assignmentId={assignmentId}
+                  questionId={question.id}
+                  attachments={attachments}
+                  onAttachmentsChange={onAttachmentsChange}
+                  disabled={skipped}
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="question__attach-toggle"
+                disabled={skipped}
+                onClick={() => setUploaderOpen(true)}
+              >
+                <Paperclip size={15} aria-hidden="true" />
+                <span>Прикрепить фото решения</span>
+              </button>
+            )
+          ) : null}
 
           {question.hint ? (
             <Collapsible.Root

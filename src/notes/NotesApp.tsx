@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
-import { ArrowLeft, BookOpen, ChevronRight, FileText, Search, X } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, ChevronRight, FileText, Search, X } from 'lucide-react';
 import { ApiError, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
 import { TOPIC_FALLBACK, formatDate, noteCountLabel, sectionCountLabel } from '../format';
@@ -8,6 +8,7 @@ import { MathText } from '../math/MathText';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { extractHeadings, parseMarkdown } from '../math/markdown.js';
 import { isPlainLeftClick, navigate } from '../navigation';
+import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
 import type { Note } from '../types';
 import './notes.css';
 
@@ -99,6 +100,8 @@ export interface NotesCatalogProps {
   error: string;
   onRetry: () => void;
   onOpenNote: (id: string) => void;
+  completedLessonIds?: ReadonlySet<string>;
+  initialTopic?: string;
   embedded?: boolean;
 }
 
@@ -108,11 +111,21 @@ export function NotesCatalog({
   error,
   onRetry,
   onOpenNote,
+  completedLessonIds,
+  initialTopic,
   embedded = false,
 }: NotesCatalogProps) {
-  const [selectedTopic, setSelectedTopic] = useState<string>(ALL_TOPICS);
+  const [selectedTopic, setSelectedTopic] = useState<string>(
+    () => (initialTopic && initialTopic.trim() ? initialTopic.trim() : ALL_TOPICS),
+  );
   const [query, setQuery] = useState('');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (initialTopic && initialTopic.trim()) {
+      setSelectedTopic(initialTopic.trim());
+    }
+  }, [initialTopic]);
 
   const sectionCountById = useMemo(() => {
     const map = new Map<string, number>();
@@ -314,6 +327,7 @@ export function NotesCatalog({
                         note={note}
                         sectionCount={sectionCountById.get(note.id) ?? 0}
                         showTopic={false}
+                        completed={Boolean(completedLessonIds?.has(note.id))}
                         onOpen={handleOpenNote(note.id)}
                       />
                     ))}
@@ -344,6 +358,7 @@ export function NotesCatalog({
                     note={note}
                     sectionCount={sectionCountById.get(note.id) ?? 0}
                     showTopic
+                    completed={Boolean(completedLessonIds?.has(note.id))}
                     onOpen={handleOpenNote(note.id)}
                   />
                 ))}
@@ -376,10 +391,11 @@ interface NoteRowProps {
   note: Note;
   sectionCount: number;
   showTopic: boolean;
+  completed?: boolean;
   onOpen: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
-function NoteRow({ note, sectionCount, showTopic, onOpen }: NoteRowProps) {
+function NoteRow({ note, sectionCount, showTopic, completed = false, onOpen }: NoteRowProps) {
   const topic = note.topic.trim();
   const metaText = formatNoteMeta(sectionCount, formatNoteDate(note));
 
@@ -402,6 +418,11 @@ function NoteRow({ note, sectionCount, showTopic, onOpen }: NoteRowProps) {
         ) : null}
         {metaText ? <span className="note-row__meta meta num">{metaText}</span> : null}
       </span>
+      {completed ? (
+        <span className="note-done-mark" title="Изучено" aria-label="Изучено">
+          <Check size={12} aria-hidden="true" />
+        </span>
+      ) : null}
       <ChevronRight className="note-row__chevron" size={18} aria-hidden="true" />
     </a>
   );
@@ -440,6 +461,9 @@ export interface NoteReaderProps {
   onOpenNote: (id: string) => void;
   onBackToNotes: () => void;
   onBackToHomeworks: () => void;
+  isAuthenticated?: boolean;
+  lessonCompleted?: boolean;
+  onLessonStatusChange?: (lessonId: string, status: 'reading' | 'completed') => void;
   embedded?: boolean;
   isSecondaryPane?: boolean;
 }
@@ -453,12 +477,54 @@ export function NoteReader({
   onOpenNote,
   onBackToNotes,
   onBackToHomeworks,
+  isAuthenticated = false,
+  lessonCompleted,
+  onLessonStatusChange,
   embedded = false,
   isSecondaryPane = false,
 }: NoteReaderProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const blocks = useMemo(() => (note ? parseMarkdown(note.content) : []), [note]);
   const headings = useMemo(() => extractHeadings(blocks), [blocks]);
+  const [completed, setCompleted] = useState(Boolean(lessonCompleted));
+  const [progressSaving, setProgressSaving] = useState(false);
+
+  useEffect(() => {
+    setCompleted(Boolean(lessonCompleted));
+  }, [lessonCompleted, note?.id]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !note) return;
+    const controller = new AbortController();
+    fetchLessonProgress(note.id, controller.signal)
+      .then((progress) => {
+        const isDone = progress.status === 'completed';
+        setCompleted(isDone);
+        if (isDone) onLessonStatusChange?.(note.id, 'completed');
+      })
+      .catch(() => {
+        // Non-blocking progress lookup.
+      });
+    return () => controller.abort();
+  }, [isAuthenticated, note?.id]);
+
+  const handleToggleCompleted = async () => {
+    if (!isAuthenticated || !note || progressSaving) return;
+    const nextStatus = completed ? 'reading' : 'completed';
+    setProgressSaving(true);
+    try {
+      await updateLessonProgress(note.id, {
+        status: nextStatus,
+        scrollPct: nextStatus === 'completed' ? 100 : 50,
+      });
+      setCompleted(nextStatus === 'completed');
+      onLessonStatusChange?.(note.id, nextStatus);
+    } catch {
+      // Keep previous state on transient network failure.
+    } finally {
+      setProgressSaving(false);
+    }
+  };
 
   const nextSuggestion = useMemo(
     () => (note ? findNextNote(notes, note) : null),
@@ -593,6 +659,26 @@ export function NoteReader({
                 <p className="note-head__summary">
                   <MathText text={note.summary} />
                 </p>
+              ) : null}
+              {isAuthenticated ? (
+                <div className="note-progress-row">
+                  <button
+                    type="button"
+                    className="note-complete-btn"
+                    aria-pressed={completed}
+                    disabled={progressSaving}
+                    onClick={() => void handleToggleCompleted()}
+                  >
+                    <Check size={16} aria-hidden="true" />
+                    <span>
+                      {progressSaving
+                        ? 'Сохраняем…'
+                        : completed
+                          ? 'Изучено'
+                          : 'Отметить изученным'}
+                    </span>
+                  </button>
+                </div>
               ) : null}
             </header>
 

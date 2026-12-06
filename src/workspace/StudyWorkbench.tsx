@@ -2,17 +2,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import {
   ArrowLeftRight,
+  BarChart3,
+  CalendarCheck2,
+  Check,
   ChevronDown,
   ChevronRight,
+  ClipboardCheck,
   ClipboardList,
   Columns2,
   FileText,
+  GraduationCap,
+  LogIn,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   X,
 } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNotes } from '../api';
+import { formatDate } from '../format';
 import { isPlainLeftClick, navigate, studentRoutePath } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import {
@@ -26,19 +34,49 @@ import {
   NotesCatalog,
   groupNotesByTopic,
 } from '../notes/NotesApp';
+import { MasteryView } from '../platform/MasteryView';
+import { NotificationsPopover } from '../platform/NotificationsPopover';
+import { StudyPlanView, assignmentStatusMeta } from '../platform/StudyPlanView';
+import { SubmissionReviewView } from '../platform/SubmissionReviewView';
+import {
+  fetchAssignmentDetail,
+  fetchAuthMe,
+  fetchMyAssignments,
+  fetchMyPlan,
+  logoutUser,
+} from '../platform/studentApi';
+import type {
+  AssignmentDetail,
+  PlatformUser,
+  RevisionDraftContext,
+  StudentAssignment,
+} from '../platform/studentTypes';
 import type { Homework, Note } from '../types';
+import '../platform/platform.css';
 import './workbench.css';
 
 const BASE_TITLE = 'Математика';
 const STORAGE_KEY = 'study-workbench-v1';
 const HOMEWORKS_ERROR = 'Не получилось загрузить домашние работы. Попробуйте ещё раз.';
 const NOTES_ERROR = 'Не получилось загрузить конспекты. Попробуйте ещё раз.';
+const ASSIGNMENTS_ERROR = 'Не получилось загрузить назначенные задания. Попробуйте ещё раз.';
 const MOBILE_DRAWER_QUERY = '(max-width: 960px)';
 const DESKTOP_SPLIT_QUERY = '(min-width: 1100px)';
 
-type ItemKind = 'homework' | 'note';
+const ROLE_LABELS: Record<PlatformUser['role'], string> = {
+  student: 'Ученик',
+  teacher: 'Преподаватель',
+  admin: 'Администратор',
+};
+
+type ItemKind = 'homework' | 'note' | 'assignment' | 'submission';
 type ItemKey = `${ItemKind}:${string}`;
-type ActiveKey = 'overview:homeworks' | 'overview:notes' | ItemKey;
+type ActiveKey =
+  | 'overview:plan'
+  | 'overview:mastery'
+  | 'overview:homeworks'
+  | 'overview:notes'
+  | ItemKey;
 
 interface WorkbenchTab {
   kind: ItemKind;
@@ -58,6 +96,15 @@ interface ResourceState<T> {
   error: string;
 }
 
+function isItemKind(value: unknown): value is ItemKind {
+  return (
+    value === 'homework' ||
+    value === 'note' ||
+    value === 'assignment' ||
+    value === 'submission'
+  );
+}
+
 function makeItemKey(kind: ItemKind, id: string): ItemKey {
   return `${kind}:${id}`;
 }
@@ -68,12 +115,16 @@ function parseItemKey(raw: unknown): WorkbenchTab | null {
   if (colon <= 0) return null;
   const kind = raw.slice(0, colon);
   const id = raw.slice(colon + 1);
-  if ((kind !== 'homework' && kind !== 'note') || !id) return null;
+  if (!isItemKind(kind) || !id) return null;
   return { kind, id };
 }
 
 function routeToActiveKey(route: StudentRoute): ActiveKey {
   switch (route.view) {
+    case 'plan':
+      return 'overview:plan';
+    case 'mastery':
+      return 'overview:mastery';
     case 'homeworks':
       return 'overview:homeworks';
     case 'notes':
@@ -82,19 +133,32 @@ function routeToActiveKey(route: StudentRoute): ActiveKey {
       return makeItemKey('homework', route.id);
     case 'note':
       return makeItemKey('note', route.id);
+    case 'assignment':
+      return makeItemKey('assignment', route.id);
+    case 'submission':
+      return makeItemKey('submission', route.id);
   }
 }
 
 function routeToItem(route: StudentRoute): WorkbenchTab | null {
   if (route.view === 'homework') return { kind: 'homework', id: route.id };
   if (route.view === 'note') return { kind: 'note', id: route.id };
+  if (route.view === 'assignment') return { kind: 'assignment', id: route.id };
+  if (route.view === 'submission') return { kind: 'submission', id: route.id };
   return null;
 }
 
 function itemPath(item: WorkbenchTab): string {
-  return item.kind === 'homework'
-    ? studentRoutePath({ view: 'homework', id: item.id })
-    : studentRoutePath({ view: 'note', id: item.id });
+  switch (item.kind) {
+    case 'homework':
+      return studentRoutePath({ view: 'homework', id: item.id });
+    case 'note':
+      return studentRoutePath({ view: 'note', id: item.id });
+    case 'assignment':
+      return studentRoutePath({ view: 'assignment', id: item.id });
+    case 'submission':
+      return studentRoutePath({ view: 'submission', id: item.id });
+  }
 }
 
 function dedupeTabs(items: WorkbenchTab[]): WorkbenchTab[] {
@@ -139,11 +203,7 @@ function readPersistedState(initialRoute: StudentRoute): PersistedState {
           if (item) candidateTabs.push(item);
         } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
           const obj = entry as Record<string, unknown>;
-          if (
-            (obj.kind === 'homework' || obj.kind === 'note') &&
-            typeof obj.id === 'string' &&
-            obj.id
-          ) {
+          if (isItemKind(obj.kind) && typeof obj.id === 'string' && obj.id) {
             candidateTabs.push({ kind: obj.kind, id: obj.id });
           }
         }
@@ -201,11 +261,116 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-export interface StudyWorkbenchProps {
-  route: StudentRoute;
+function formatShortDue(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const full = formatDate(iso);
+  const parts = full.split(' ');
+  return parts.length >= 2 ? `${parts[0]} ${parts[1].slice(0, 3)}` : full;
 }
 
-export function StudyWorkbench({ route }: StudyWorkbenchProps) {
+interface AssignmentPaneProps {
+  assignmentId: string;
+  revisionContext: RevisionDraftContext | null;
+  onBack: () => void;
+  onOpenSubmission: (submissionId: string) => void;
+  onSubmitted: (assignmentId: string, submissionId: string) => void;
+  isSecondaryPane?: boolean;
+}
+
+function AssignmentPane({
+  assignmentId,
+  revisionContext,
+  onBack,
+  onOpenSubmission,
+  onSubmitted,
+  isSecondaryPane = false,
+}: AssignmentPaneProps) {
+  const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
+  const [detail, setDetail] = useState<AssignmentDetail | null>(null);
+  const [error, setError] = useState('');
+  const [reloadToken, setReloadToken] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setStatus('loading');
+    setError('');
+
+    fetchAssignmentDetail(assignmentId, controller.signal)
+      .then((res) => {
+        setDetail(res);
+        setStatus('ready');
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось загрузить задание. Попробуйте ещё раз.',
+        );
+        setStatus('error');
+      });
+
+    return () => controller.abort();
+  }, [assignmentId, reloadToken]);
+
+  if (status === 'loading') {
+    return (
+      <div className="page page-enter student-catalog--embedded">
+        <div className="wrap">
+          <p className="notice" role="status" aria-live="polite">
+            Загружаем задание…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (status === 'error' || !detail) {
+    return (
+      <div className="page page-enter student-catalog--embedded">
+        <div className="wrap">
+          <div className="notice notice--error student-error" role="alert">
+            <span>{error || 'Задание не найдено.'}</span>
+            <button
+              type="button"
+              className="btn btn--quiet student-error__action"
+              onClick={() => setReloadToken((t) => t + 1)}
+            >
+              Повторить
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <ExerciseSheet
+      key={`asgn-${assignmentId}-${revisionContext?.submissionId ?? 'base'}`}
+      homework={detail.homework}
+      assignmentId={detail.assignment.id}
+      assignment={detail.assignment}
+      initialDraft={detail.draft.payload}
+      initialAttachments={detail.attachments}
+      submissions={detail.submissions}
+      revisionContext={revisionContext}
+      onBack={onBack}
+      onOpenSubmission={onOpenSubmission}
+      onSubmittedSubmission={(subId) => onSubmitted(detail.assignment.id, subId)}
+      embedded
+      isSecondaryPane={isSecondaryPane}
+    />
+  );
+}
+
+export interface StudyWorkbenchProps {
+  route: StudentRoute;
+  search?: string;
+}
+
+export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const initialStateRef = useRef<PersistedState | null>(null);
   if (!initialStateRef.current) {
     initialStateRef.current = readPersistedState(route);
@@ -221,12 +386,25 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [sidebarQuery, setSidebarQuery] = useState('');
+  const [assignmentsOpen, setAssignmentsOpen] = useState(true);
   const [homeworksOpen, setHomeworksOpen] = useState(true);
   const [notesOpen, setNotesOpen] = useState(true);
   const [collapsedTopics, setCollapsedTopics] = useState<Set<string>>(() => new Set());
 
+  // Platform auth & student state
+  const [user, setUser] = useState<PlatformUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [completedLessonIds, setCompletedLessonIds] = useState<Set<string>>(() => new Set());
+  const [revisionByAssignment, setRevisionByAssignment] = useState<
+    Record<string, RevisionDraftContext>
+  >({});
+
   const [hwReloadToken, setHwReloadToken] = useState(0);
   const [notesReloadToken, setNotesReloadToken] = useState(0);
+  const [assignmentsReloadToken, setAssignmentsReloadToken] = useState(0);
+
   const [homeworksState, setHomeworksState] = useState<ResourceState<Homework>>({
     status: 'loading',
     items: [],
@@ -234,6 +412,11 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
   });
   const [notesState, setNotesState] = useState<ResourceState<Note>>({
     status: 'loading',
+    items: [],
+    error: '',
+  });
+  const [assignmentsState, setAssignmentsState] = useState<ResourceState<StudentAssignment>>({
+    status: 'ready',
     items: [],
     error: '',
   });
@@ -254,7 +437,83 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
   const activeKey = routeToActiveKey(route);
   const activeItem = routeToItem(route);
 
-  // Fetch homeworks
+  const notesTopicFromSearch = useMemo(() => {
+    if (!search) return '';
+    try {
+      return new URLSearchParams(search).get('topic') ?? '';
+    } catch {
+      return '';
+    }
+  }, [search]);
+
+  // Fetch session state
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAuthMe(controller.signal)
+      .then((res) => {
+        setUser(res.user);
+        setUnreadNotifications(res.unreadNotifications);
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setUser(null);
+          setAuthChecked(true);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  // Fetch student assignments & completed lessons when signed in
+  useEffect(() => {
+    if (!user) {
+      setAssignmentsState({ status: 'ready', items: [], error: '' });
+      setCompletedLessonIds(new Set());
+      return;
+    }
+
+    const controller = new AbortController();
+    setAssignmentsState((prev) => ({
+      status: prev.items.length > 0 ? 'ready' : 'loading',
+      items: prev.items,
+      error: '',
+    }));
+
+    fetchMyAssignments(controller.signal)
+      .then((res) => {
+        setAssignmentsState({ status: 'ready', items: res.assignments, error: '' });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setAssignmentsState({
+          status: 'error',
+          items: [],
+          error: error instanceof ApiError ? error.message : ASSIGNMENTS_ERROR,
+        });
+      });
+
+    fetchMyPlan(controller.signal)
+      .then((res) => {
+        if (!res.plan) return;
+        const doneLessons = res.plan.items
+          .filter((item) => item.kind === 'lesson' && item.status === 'done' && item.lessonId)
+          .map((item) => item.lessonId as string);
+        if (doneLessons.length > 0) {
+          setCompletedLessonIds((prev) => {
+            const next = new Set(prev);
+            for (const id of doneLessons) next.add(id);
+            return next;
+          });
+        }
+      })
+      .catch(() => {
+        // Non-blocking plan sync for sidebar completed marks.
+      });
+
+    return () => controller.abort();
+  }, [user, assignmentsReloadToken]);
+
+  // Fetch public homeworks
   useEffect(() => {
     const controller = new AbortController();
     setHomeworksState({ status: 'loading', items: [], error: '' });
@@ -328,6 +587,20 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     return map;
   }, [notesState.items]);
 
+  const assignmentMap = useMemo(() => {
+    const map = new Map<string, StudentAssignment>();
+    for (const a of assignmentsState.items) map.set(a.id, a);
+    return map;
+  }, [assignmentsState.items]);
+
+  const assignmentBySubmissionId = useMemo(() => {
+    const map = new Map<string, StudentAssignment>();
+    for (const a of assignmentsState.items) {
+      if (a.lastSubmissionId) map.set(a.lastSubmissionId, a);
+    }
+    return map;
+  }, [assignmentsState.items]);
+
   const allNoteGroups = useMemo(
     () => groupNotesByTopic(notesState.items),
     [notesState.items],
@@ -349,7 +622,7 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     });
   }, [activeItem?.kind, activeItem?.id]);
 
-  // Scroll active tab (including close button) into view in tab strip
+  // Scroll active tab into view
   useEffect(() => {
     if (!activeItem) return;
     const key = makeItemKey(activeItem.kind, activeItem.id);
@@ -357,17 +630,15 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     tabEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activeItem?.kind, activeItem?.id, tabs.length]);
 
-  // Reset pane scroll when navigating primary route
   useEffect(() => {
     primaryScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeKey]);
 
-  // Reset secondary pane scroll when changing split target
   useEffect(() => {
     secondaryScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, [splitKey]);
 
-  // Reconcile stale homework IDs once homeworks finish loading
+  // Reconcile stale homework IDs
   useEffect(() => {
     if (homeworksState.status !== 'ready') return;
     setTabs((current) => {
@@ -389,7 +660,7 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     });
   }, [homeworksState.status, homeworkMap, route.view, route.view === 'homework' ? route.id : '']);
 
-  // Reconcile stale note IDs once notes finish loading
+  // Reconcile stale note IDs
   useEffect(() => {
     if (notesState.status !== 'ready') return;
     setTabs((current) => {
@@ -423,7 +694,17 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
 
   // Update document title
   useEffect(() => {
-    if (route.view === 'homework') {
+    if (route.view === 'plan') {
+      document.title = `Мой план — ${BASE_TITLE}`;
+    } else if (route.view === 'mastery') {
+      document.title = `Прогресс по темам — ${BASE_TITLE}`;
+    } else if (route.view === 'assignment') {
+      const a = assignmentMap.get(route.id);
+      document.title = a ? `${a.title} — ${BASE_TITLE}` : `Задание — ${BASE_TITLE}`;
+    } else if (route.view === 'submission') {
+      const a = assignmentBySubmissionId.get(route.id);
+      document.title = a ? `${a.title} — ${BASE_TITLE}` : `Проверка работы — ${BASE_TITLE}`;
+    } else if (route.view === 'homework') {
       const hw = homeworkMap.get(route.id);
       document.title = hw ? `${hw.title} — ${BASE_TITLE}` : `Домашняя работа — ${BASE_TITLE}`;
     } else if (route.view === 'note') {
@@ -437,16 +718,14 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     return () => {
       document.title = BASE_TITLE;
     };
-  }, [route, homeworkMap, noteMap]);
+  }, [route, homeworkMap, noteMap, assignmentMap, assignmentBySubmissionId]);
 
-  // Close mobile drawer when switching back to desktop
   useEffect(() => {
     if (!isMobileDrawerMode && mobileDrawerOpen) {
       setMobileDrawerOpen(false);
     }
   }, [isMobileDrawerMode, mobileDrawerOpen]);
 
-  // Handle Escape & focus for mobile drawer
   useEffect(() => {
     if (!mobileDrawerOpen) return;
     drawerCloseBtnRef.current?.focus();
@@ -480,6 +759,97 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     [navigateWorkbench],
   );
 
+  const openAssignmentSmart = useCallback(
+    (assignment: StudentAssignment) => {
+      if (
+        assignment.lastSubmissionId &&
+        (assignment.status === 'submitted' ||
+          assignment.status === 'in_review' ||
+          assignment.status === 'reviewed' ||
+          assignment.status === 'needs_revision' ||
+          assignment.status === 'revision')
+      ) {
+        openItem('submission', assignment.lastSubmissionId);
+        return;
+      }
+      openItem('assignment', assignment.id);
+    },
+    [openItem],
+  );
+
+  const handleReviseSubmission = useCallback(
+    (context: RevisionDraftContext) => {
+      setRevisionByAssignment((prev) => ({
+        ...prev,
+        [context.assignmentId]: context,
+      }));
+      openItem('assignment', context.assignmentId);
+    },
+    [openItem],
+  );
+
+  const handleAssignmentSubmitted = useCallback((assignmentId: string, _submissionId: string) => {
+    setRevisionByAssignment((prev) => {
+      if (!(assignmentId in prev)) return prev;
+      const next = { ...prev };
+      delete next[assignmentId];
+      return next;
+    });
+    setAssignmentsReloadToken((t) => t + 1);
+  }, []);
+
+  const handleLessonStatusChange = useCallback(
+    (lessonId: string, status: 'reading' | 'completed') => {
+      setCompletedLessonIds((prev) => {
+        const has = prev.has(lessonId);
+        if (status === 'completed' && has) return prev;
+        if (status !== 'completed' && !has) return prev;
+        const next = new Set(prev);
+        if (status === 'completed') next.add(lessonId);
+        else next.delete(lessonId);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleHydrateCompletedLessons = useCallback((lessonIds: string[]) => {
+    setCompletedLessonIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const id of lessonIds) {
+        if (!next.has(id)) {
+          next.add(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const handleLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await logoutUser();
+      setUser(null);
+      setUnreadNotifications(0);
+      setTabs((prev) =>
+        prev.filter((t) => t.kind !== 'assignment' && t.kind !== 'submission'),
+      );
+      setSplitKey((prev) => {
+        const parsed = parseItemKey(prev);
+        if (parsed && (parsed.kind === 'assignment' || parsed.kind === 'submission')) {
+          return null;
+        }
+        return prev;
+      });
+      navigateWorkbench('/');
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
   const closeTab = useCallback(
     (kind: ItemKind, id: string) => {
       const targetKey = makeItemKey(kind, id);
@@ -493,7 +863,13 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
           const fallbackTab = nextTabs[Math.min(index, nextTabs.length - 1)];
           navigate(itemPath(fallbackTab), { scrollTop: false });
         } else {
-          navigate(kind === 'note' ? '/notes' : '/', { scrollTop: false });
+          const fallbackRoute =
+            kind === 'note'
+              ? '/notes'
+              : kind === 'assignment' || kind === 'submission'
+                ? '/plan'
+                : '/';
+          navigate(fallbackRoute, { scrollTop: false });
         }
       }
     },
@@ -503,6 +879,7 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
   const pickSplitCompanion = useCallback((): ItemKey | null => {
     const notes = notesState.items;
     const homeworks = homeworksState.items;
+    const assignments = assignmentsState.items;
 
     const findRecent = (kind: ItemKind, excludeId?: string): ItemKey | null => {
       for (const key of recentKeysRef.current) {
@@ -510,31 +887,35 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
         if (!item || item.kind !== kind || item.id === excludeId) continue;
         if (kind === 'note' && noteMap.has(item.id)) return key;
         if (kind === 'homework' && homeworkMap.has(item.id)) return key;
+        if (kind === 'assignment' && assignmentMap.has(item.id)) return key;
       }
       for (let i = tabs.length - 1; i >= 0; i -= 1) {
         const tab = tabs[i];
         if (tab.kind !== kind || tab.id === excludeId) continue;
         if (kind === 'note' && noteMap.has(tab.id)) return makeItemKey('note', tab.id);
-        if (kind === 'homework' && homeworkMap.has(tab.id)) {
-          return makeItemKey('homework', tab.id);
+        if (kind === 'homework' && homeworkMap.has(tab.id)) return makeItemKey('homework', tab.id);
+        if (kind === 'assignment' && assignmentMap.has(tab.id)) {
+          return makeItemKey('assignment', tab.id);
         }
       }
       return null;
     };
 
-    if (route.view === 'homework') {
-      const hw = homeworkMap.get(route.id);
-      if (hw && notes.length > 0) {
-        const questionTopics = new Set(
-          hw.questions
-            .map((question) => question.topic?.trim().toLowerCase() ?? '')
-            .filter(Boolean),
-        );
-        if (questionTopics.size > 0) {
-          const matched = notes.find((note) =>
-            questionTopics.has(note.topic.trim().toLowerCase()),
+    if (route.view === 'homework' || route.view === 'assignment' || route.view === 'submission') {
+      if (route.view === 'homework') {
+        const hw = homeworkMap.get(route.id);
+        if (hw && notes.length > 0) {
+          const questionTopics = new Set(
+            hw.questions
+              .map((question) => question.topic?.trim().toLowerCase() ?? '')
+              .filter(Boolean),
           );
-          if (matched) return makeItemKey('note', matched.id);
+          if (questionTopics.size > 0) {
+            const matched = notes.find((note) =>
+              questionTopics.has(note.topic.trim().toLowerCase()),
+            );
+            if (matched) return makeItemKey('note', matched.id);
+          }
         }
       }
       const recentNote = findRecent('note');
@@ -544,24 +925,10 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
       return otherHw ? makeItemKey('homework', otherHw.id) : null;
     }
 
-    if (route.view === 'note') {
-      const recentHw = findRecent('homework');
-      if (recentHw) return recentHw;
-      if (homeworks.length > 0) return makeItemKey('homework', homeworks[0].id);
-      const currentNote = noteMap.get(route.id);
-      if (currentNote) {
-        const sameTopic = notes.find(
-          (item) =>
-            item.id !== route.id &&
-            item.topic.trim().toLowerCase() === currentNote.topic.trim().toLowerCase(),
-        );
-        if (sameTopic) return makeItemKey('note', sameTopic.id);
-      }
-      const otherNote = notes.find((item) => item.id !== route.id);
-      return otherNote ? makeItemKey('note', otherNote.id) : null;
-    }
-
-    if (route.view === 'notes') {
+    if (route.view === 'note' || route.view === 'notes') {
+      const recentAsgn = findRecent('assignment');
+      if (recentAsgn) return recentAsgn;
+      if (assignments.length > 0) return makeItemKey('assignment', assignments[0].id);
       const recentHw = findRecent('homework');
       if (recentHw) return recentHw;
       if (homeworks.length > 0) return makeItemKey('homework', homeworks[0].id);
@@ -569,17 +936,29 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
       return null;
     }
 
-    // route.view === 'homeworks'
     const recentNote = findRecent('note');
     if (recentNote) return recentNote;
     if (notes.length > 0) return makeItemKey('note', notes[0].id);
+    if (assignments.length > 0) return makeItemKey('assignment', assignments[0].id);
     if (homeworks.length > 0) return makeItemKey('homework', homeworks[0].id);
     return null;
-  }, [route, notesState.items, homeworksState.items, homeworkMap, noteMap, tabs]);
+  }, [
+    route,
+    notesState.items,
+    homeworksState.items,
+    assignmentsState.items,
+    homeworkMap,
+    noteMap,
+    assignmentMap,
+    tabs,
+  ]);
 
   const isSplitActive = isDesktopSplitAllowed && splitKey !== null;
   const splitItem = splitKey ? parseItemKey(splitKey) : null;
-  const canSplit = homeworksState.items.length > 0 || notesState.items.length > 0;
+  const canSplit =
+    homeworksState.items.length > 0 ||
+    notesState.items.length > 0 ||
+    assignmentsState.items.length > 0;
 
   const handleToggleSplit = () => {
     if (splitKey !== null) {
@@ -609,6 +988,16 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
 
   // Sidebar search filtering
   const normalizedSidebarQuery = sidebarQuery.trim().toLowerCase();
+
+  const filteredAssignments = useMemo(() => {
+    if (!normalizedSidebarQuery) return assignmentsState.items;
+    return assignmentsState.items.filter(
+      (a) =>
+        a.title.toLowerCase().includes(normalizedSidebarQuery) ||
+        a.description.toLowerCase().includes(normalizedSidebarQuery) ||
+        a.topics.some((t) => t.toLowerCase().includes(normalizedSidebarQuery)),
+    );
+  }, [assignmentsState.items, normalizedSidebarQuery]);
 
   const filteredHomeworks = useMemo(() => {
     if (!normalizedSidebarQuery) return homeworksState.items;
@@ -704,10 +1093,26 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
     };
 
   const tabTitle = (tab: WorkbenchTab): string => {
+    if (tab.kind === 'assignment') {
+      return assignmentMap.get(tab.id)?.title ?? 'Задание';
+    }
+    if (tab.kind === 'submission') {
+      return assignmentBySubmissionId.get(tab.id)?.title ?? 'Проверка работы';
+    }
     if (tab.kind === 'homework') {
       return homeworkMap.get(tab.id)?.title ?? 'Домашняя работа';
     }
     return noteMap.get(tab.id)?.title ?? 'Конспект';
+  };
+
+  const renderTabIcon = (kind: ItemKind, className: string) => {
+    if (kind === 'submission') {
+      return <ClipboardCheck size={15} className={className} aria-hidden="true" />;
+    }
+    if (kind === 'homework' || kind === 'assignment') {
+      return <ClipboardList size={15} className={className} aria-hidden="true" />;
+    }
+    return <FileText size={15} className={className} aria-hidden="true" />;
   };
 
   const isDesktopSidebarHidden = !isMobileDrawerMode && sidebarCollapsed;
@@ -715,9 +1120,61 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
   const hasSidebarSearchEmpty =
     normalizedSidebarQuery !== '' &&
     filteredHomeworks.length === 0 &&
+    filteredAssignments.length === 0 &&
     filteredNoteCount === 0;
 
+  const isStaff = user?.role === 'teacher' || user?.role === 'admin';
+
   const renderPrimaryPane = () => {
+    if (route.view === 'plan') {
+      return (
+        <StudyPlanView
+          user={user}
+          assignments={assignmentsState.items}
+          completedLessonIds={completedLessonIds}
+          onOpenNote={(id) => openItem('note', id)}
+          onOpenAssignment={(id) => openItem('assignment', id)}
+          onOpenSubmission={(id) => openItem('submission', id)}
+          onNavigate={navigateWorkbench}
+          onHydrateCompletedLessons={handleHydrateCompletedLessons}
+        />
+      );
+    }
+
+    if (route.view === 'mastery') {
+      return (
+        <MasteryView
+          user={user}
+          notes={notesState.items}
+          onOpenNote={(id) => openItem('note', id)}
+          onNavigate={navigateWorkbench}
+        />
+      );
+    }
+
+    if (route.view === 'assignment') {
+      return (
+        <AssignmentPane
+          assignmentId={route.id}
+          revisionContext={revisionByAssignment[route.id] ?? null}
+          onBack={() => navigateWorkbench(user ? '/plan' : '/')}
+          onOpenSubmission={(subId) => openItem('submission', subId)}
+          onSubmitted={handleAssignmentSubmitted}
+        />
+      );
+    }
+
+    if (route.view === 'submission') {
+      return (
+        <SubmissionReviewView
+          submissionId={route.id}
+          onBack={() => navigateWorkbench(user ? '/plan' : '/')}
+          onRevise={handleReviseSubmission}
+          embedded
+        />
+      );
+    }
+
     if (route.view === 'homeworks') {
       return (
         <HomeworkCatalog
@@ -740,6 +1197,8 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
           error={notesState.error}
           onRetry={() => setNotesReloadToken((token) => token + 1)}
           onOpenNote={(id) => openItem('note', id)}
+          completedLessonIds={user ? completedLessonIds : undefined}
+          initialTopic={notesTopicFromSearch}
           embedded
         />
       );
@@ -756,7 +1215,10 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
           onRetry={() => setNotesReloadToken((token) => token + 1)}
           onOpenNote={(id) => openItem('note', id)}
           onBackToNotes={() => navigateWorkbench('/notes')}
-          onBackToHomeworks={() => navigateWorkbench('/')}
+          onBackToHomeworks={() => navigateWorkbench(user ? '/plan' : '/')}
+          isAuthenticated={Boolean(user)}
+          lessonCompleted={note ? completedLessonIds.has(note.id) : false}
+          onLessonStatusChange={handleLessonStatusChange}
           embedded
         />
       );
@@ -839,7 +1301,35 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
           onRetry={() => setNotesReloadToken((token) => token + 1)}
           onOpenNote={(id) => setSplitKey(makeItemKey('note', id))}
           onBackToNotes={() => navigateWorkbench('/notes')}
-          onBackToHomeworks={() => navigateWorkbench('/')}
+          onBackToHomeworks={() => navigateWorkbench(user ? '/plan' : '/')}
+          isAuthenticated={Boolean(user)}
+          lessonCompleted={note ? completedLessonIds.has(note.id) : false}
+          onLessonStatusChange={handleLessonStatusChange}
+          embedded
+          isSecondaryPane
+        />
+      );
+    }
+
+    if (splitItem.kind === 'assignment') {
+      return (
+        <AssignmentPane
+          assignmentId={splitItem.id}
+          revisionContext={revisionByAssignment[splitItem.id] ?? null}
+          onBack={() => setSplitKey(null)}
+          onOpenSubmission={(subId) => setSplitKey(makeItemKey('submission', subId))}
+          onSubmitted={handleAssignmentSubmitted}
+          isSecondaryPane
+        />
+      );
+    }
+
+    if (splitItem.kind === 'submission') {
+      return (
+        <SubmissionReviewView
+          submissionId={splitItem.id}
+          onBack={() => setSplitKey(null)}
+          onRevise={handleReviseSubmission}
           embedded
           isSecondaryPane
         />
@@ -905,7 +1395,8 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
   const splitHasValidOption =
     splitKey !== null &&
     ((splitItem?.kind === 'note' && noteMap.has(splitItem.id)) ||
-      (splitItem?.kind === 'homework' && homeworkMap.has(splitItem.id)));
+      (splitItem?.kind === 'homework' && homeworkMap.has(splitItem.id)) ||
+      (splitItem?.kind === 'assignment' && assignmentMap.has(splitItem.id)));
 
   return (
     <div
@@ -943,9 +1434,9 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
       >
         <div className="wb-sidebar__head">
           <a
-            href="/"
+            href={user ? '/plan' : '/'}
             className="wordmark wb-sidebar__brand"
-            onClick={handleNavLinkClick('/')}
+            onClick={handleNavLinkClick(user ? '/plan' : '/')}
           >
             <span className="wordmark__mark" aria-hidden="true" />
             <span>Математика</span>
@@ -972,6 +1463,60 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
             )}
           </button>
         </div>
+
+        {/* User account strip */}
+        {authChecked ? (
+          <div className="wb-user-strip">
+            {user ? (
+              <>
+                <div className="wb-user-strip__top">
+                  <div className="wb-user-strip__meta">
+                    <span className="wb-user-strip__name" title={user.fullName}>
+                      {user.fullName}
+                    </span>
+                    <span className="wb-user-strip__role">{ROLE_LABELS[user.role]}</span>
+                  </div>
+                  <div className="wb-user-strip__controls">
+                    <NotificationsPopover
+                      unreadCount={unreadNotifications}
+                      onUnreadChange={setUnreadNotifications}
+                      onNavigate={navigateWorkbench}
+                    />
+                    <button
+                      type="button"
+                      className="wb-icon-btn"
+                      aria-label="Выйти из аккаунта"
+                      title="Выйти"
+                      disabled={loggingOut}
+                      onClick={() => void handleLogout()}
+                    >
+                      <LogOut size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+                {isStaff ? (
+                  <a
+                    href="/teacher"
+                    className="wb-user-strip__teacher"
+                    onClick={handleNavLinkClick('/teacher')}
+                  >
+                    <GraduationCap size={15} aria-hidden="true" />
+                    <span>Кабинет преподавателя</span>
+                  </a>
+                ) : null}
+              </>
+            ) : (
+              <a
+                href="/login"
+                className="wb-user-strip__login"
+                onClick={handleNavLinkClick('/login')}
+              >
+                <LogIn size={16} aria-hidden="true" />
+                <span>Войти в личный кабинет</span>
+              </a>
+            )}
+          </div>
+        ) : null}
 
         <div className="wb-sidebar__search-wrap">
           <div className="wb-sidebar__search">
@@ -1008,6 +1553,31 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
         </div>
 
         <nav className="wb-sidebar__scroll" aria-label="Учебные материалы">
+          {user && !normalizedSidebarQuery ? (
+            <div className="wb-quick-nav">
+              <a
+                href="/plan"
+                className="wb-nav-link"
+                data-active={route.view === 'plan' || undefined}
+                aria-current={route.view === 'plan' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/plan')}
+              >
+                <CalendarCheck2 size={16} className="wb-nav-icon" aria-hidden="true" />
+                <span className="wb-nav-label">Мой план</span>
+              </a>
+              <a
+                href="/mastery"
+                className="wb-nav-link"
+                data-active={route.view === 'mastery' || undefined}
+                aria-current={route.view === 'mastery' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/mastery')}
+              >
+                <BarChart3 size={16} className="wb-nav-icon" aria-hidden="true" />
+                <span className="wb-nav-label">Прогресс</span>
+              </a>
+            </div>
+          ) : null}
+
           {hasSidebarSearchEmpty ? (
             <div className="wb-sidebar__empty" role="status" aria-live="polite">
               <p className="meta">Ничего не нашлось</p>
@@ -1024,7 +1594,274 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
             </div>
           ) : (
             <>
-              {/* Homeworks section */}
+              {/* Assigned Homeworks section (logged-in users) */}
+              {user ? (
+                <section className="wb-section" aria-label="Мои задания">
+                  <div className="wb-section__head">
+                    <button
+                      type="button"
+                      className="wb-section__toggle"
+                      aria-expanded={assignmentsOpen}
+                      onClick={() => setAssignmentsOpen((open) => !open)}
+                    >
+                      <ChevronDown
+                        size={15}
+                        className="wb-section__chevron"
+                        data-collapsed={!assignmentsOpen || undefined}
+                        aria-hidden="true"
+                      />
+                      <span className="wb-section__title">Мои задания</span>
+                      <span className="wb-section__count num">
+                        {filteredAssignments.length}
+                      </span>
+                    </button>
+                  </div>
+
+                  {assignmentsOpen ? (
+                    <div className="wb-section__body">
+                      {assignmentsState.status === 'loading' ? (
+                        <p className="wb-sidebar__hint meta">Загружаем…</p>
+                      ) : assignmentsState.status === 'error' ? (
+                        <div className="wb-sidebar__hint">
+                          <span className="meta">Не загрузилось</span>
+                          <button
+                            type="button"
+                            className="wb-inline-retry"
+                            onClick={() => setAssignmentsReloadToken((t) => t + 1)}
+                          >
+                            Повторить
+                          </button>
+                        </div>
+                      ) : filteredAssignments.length === 0 ? (
+                        <p className="wb-sidebar__hint meta">
+                          {normalizedSidebarQuery ? 'Нет совпадений' : 'Нет назначенных работ'}
+                        </p>
+                      ) : (
+                        <ul className="wb-nav-list">
+                          {filteredAssignments.map((asgn) => {
+                            const asgnKey = makeItemKey('assignment', asgn.id);
+                            const subKey = asgn.lastSubmissionId
+                              ? makeItemKey('submission', asgn.lastSubmissionId)
+                              : null;
+                            const isActive =
+                              activeKey === asgnKey || (subKey !== null && activeKey === subKey);
+                            const isInSplit =
+                              isSplitActive &&
+                              (splitKey === asgnKey || (subKey !== null && splitKey === subKey));
+                            const pill = assignmentStatusMeta(
+                              asgn.status,
+                              Boolean(asgn.draftUpdatedAt),
+                            );
+                            const shortDue = formatShortDue(asgn.dueAt);
+                            const href =
+                              asgn.lastSubmissionId &&
+                              (asgn.status === 'submitted' ||
+                                asgn.status === 'in_review' ||
+                                asgn.status === 'reviewed' ||
+                                asgn.status === 'needs_revision' ||
+                                asgn.status === 'revision')
+                                ? `/submission/${encodeURIComponent(asgn.lastSubmissionId)}`
+                                : `/assignment/${encodeURIComponent(asgn.id)}`;
+
+                            return (
+                              <li
+                                key={asgn.id}
+                                className="wb-nav-item"
+                                data-active={isActive || undefined}
+                                data-in-split={isInSplit || undefined}
+                              >
+                                <a
+                                  href={href}
+                                  className="wb-nav-link wb-nav-link--assignment"
+                                  aria-current={isActive ? 'page' : undefined}
+                                  title={asgn.title}
+                                  onClick={(event) => {
+                                    if (!isPlainLeftClick(event)) return;
+                                    event.preventDefault();
+                                    openAssignmentSmart(asgn);
+                                  }}
+                                >
+                                  <span className="wb-asgn-row__top">
+                                    <ClipboardList
+                                      size={15}
+                                      className="wb-nav-icon"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="wb-nav-label">{asgn.title}</span>
+                                  </span>
+                                  <span className="wb-asgn-row__meta">
+                                    <span
+                                      className={`wb-mini-pill wb-mini-pill--${pill.tone}`}
+                                    >
+                                      {pill.label}
+                                    </span>
+                                    {shortDue ? (
+                                      <span className="wb-asgn-row__due num">
+                                        до {shortDue}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                </a>
+                                {isDesktopSplitAllowed ? (
+                                  <button
+                                    type="button"
+                                    className="wb-nav-split-btn"
+                                    aria-label={`Открыть «${asgn.title}» рядом`}
+                                    title="Открыть рядом"
+                                    onClick={() => handleOpenInSplit('assignment', asgn.id)}
+                                  >
+                                    <span className="wb-hit-visual">
+                                      <Columns2 size={15} aria-hidden="true" />
+                                    </span>
+                                  </button>
+                                ) : null}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+
+              {/* Notes section with topic folders */}
+              <section className="wb-section" aria-label="Конспекты">
+                <div className="wb-section__head">
+                  <button
+                    type="button"
+                    className="wb-section__toggle"
+                    aria-expanded={notesOpen}
+                    onClick={() => setNotesOpen((open) => !open)}
+                  >
+                    <ChevronDown
+                      size={15}
+                      className="wb-section__chevron"
+                      data-collapsed={!notesOpen || undefined}
+                      aria-hidden="true"
+                    />
+                    <span className="wb-section__title">Конспекты</span>
+                    <span className="wb-section__count num">{filteredNoteCount}</span>
+                  </button>
+                  <a
+                    href="/notes"
+                    className="wb-section__all"
+                    aria-current={route.view === 'notes' ? 'page' : undefined}
+                    onClick={handleNavLinkClick('/notes')}
+                  >
+                    Все
+                  </a>
+                </div>
+
+                {notesOpen ? (
+                  <div className="wb-section__body">
+                    {notesState.status === 'loading' ? (
+                      <p className="wb-sidebar__hint meta">Загружаем…</p>
+                    ) : notesState.status === 'error' ? (
+                      <div className="wb-sidebar__hint">
+                        <span className="meta">Не загрузилось</span>
+                        <button
+                          type="button"
+                          className="wb-inline-retry"
+                          onClick={() => setNotesReloadToken((token) => token + 1)}
+                        >
+                          Повторить
+                        </button>
+                      </div>
+                    ) : filteredNoteGroups.length === 0 ? (
+                      <p className="wb-sidebar__hint meta">
+                        {normalizedSidebarQuery ? 'Нет совпадений' : 'Пока нет конспектов'}
+                      </p>
+                    ) : (
+                      <div className="wb-topic-tree">
+                        {filteredNoteGroups.map((group) => {
+                          const isExpanded =
+                            normalizedSidebarQuery !== '' || !collapsedTopics.has(group.topic);
+                          return (
+                            <div key={group.topic} className="wb-folder">
+                              <button
+                                type="button"
+                                className="wb-folder__toggle"
+                                aria-expanded={isExpanded}
+                                onClick={() => toggleTopicFolder(group.topic)}
+                              >
+                                <ChevronRight
+                                  size={14}
+                                  className="wb-folder__chevron"
+                                  data-expanded={isExpanded || undefined}
+                                  aria-hidden="true"
+                                />
+                                <span className="wb-folder__name">{group.topic}</span>
+                                <span className="wb-folder__count num">
+                                  {group.notes.length}
+                                </span>
+                              </button>
+
+                              {isExpanded ? (
+                                <ul className="wb-nav-list wb-nav-list--nested">
+                                  {group.notes.map((note) => {
+                                    const key = makeItemKey('note', note.id);
+                                    const isActive = activeKey === key;
+                                    const isInSplit = isSplitActive && splitKey === key;
+                                    const isDone = Boolean(user && completedLessonIds.has(note.id));
+                                    return (
+                                      <li
+                                        key={note.id}
+                                        className="wb-nav-item"
+                                        data-active={isActive || undefined}
+                                        data-in-split={isInSplit || undefined}
+                                      >
+                                        <a
+                                          href={`/notes/${encodeURIComponent(note.id)}`}
+                                          className="wb-nav-link wb-nav-link--nested"
+                                          aria-current={isActive ? 'page' : undefined}
+                                          title={note.title}
+                                          onClick={handleItemLinkClick('note', note.id)}
+                                        >
+                                          <FileText
+                                            size={15}
+                                            className="wb-nav-icon"
+                                            aria-hidden="true"
+                                          />
+                                          <span className="wb-nav-label">{note.title}</span>
+                                          {isDone ? (
+                                            <span
+                                              className="wb-note-done"
+                                              title="Изучено"
+                                              aria-label="Изучено"
+                                            >
+                                              <Check size={12} aria-hidden="true" />
+                                            </span>
+                                          ) : null}
+                                        </a>
+                                        {isDesktopSplitAllowed ? (
+                                          <button
+                                            type="button"
+                                            className="wb-nav-split-btn"
+                                            aria-label={`Открыть «${note.title}» рядом`}
+                                            title="Открыть рядом"
+                                            onClick={() => handleOpenInSplit('note', note.id)}
+                                          >
+                                            <span className="wb-hit-visual">
+                                              <Columns2 size={15} aria-hidden="true" />
+                                            </span>
+                                          </button>
+                                        ) : null}
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </section>
+
+              {/* Public Homeworks section */}
               <section className="wb-section" aria-label="Домашние работы">
                 <div className="wb-section__head">
                   <button
@@ -1039,7 +1876,9 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
                       data-collapsed={!homeworksOpen || undefined}
                       aria-hidden="true"
                     />
-                    <span className="wb-section__title">Домашние работы</span>
+                    <span className="wb-section__title">
+                      {user ? 'Общие работы' : 'Домашние работы'}
+                    </span>
                     <span className="wb-section__count num">{filteredHomeworks.length}</span>
                   </button>
                   <a
@@ -1048,7 +1887,7 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
                     aria-current={route.view === 'homeworks' ? 'page' : undefined}
                     onClick={handleNavLinkClick('/')}
                   >
-                    Все работы
+                    Все
                   </a>
                 </div>
 
@@ -1127,132 +1966,6 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
                   </div>
                 ) : null}
               </section>
-
-              {/* Notes section with topic folders */}
-              <section className="wb-section" aria-label="Конспекты">
-                <div className="wb-section__head">
-                  <button
-                    type="button"
-                    className="wb-section__toggle"
-                    aria-expanded={notesOpen}
-                    onClick={() => setNotesOpen((open) => !open)}
-                  >
-                    <ChevronDown
-                      size={15}
-                      className="wb-section__chevron"
-                      data-collapsed={!notesOpen || undefined}
-                      aria-hidden="true"
-                    />
-                    <span className="wb-section__title">Конспекты</span>
-                    <span className="wb-section__count num">{filteredNoteCount}</span>
-                  </button>
-                  <a
-                    href="/notes"
-                    className="wb-section__all"
-                    aria-current={route.view === 'notes' ? 'page' : undefined}
-                    onClick={handleNavLinkClick('/notes')}
-                  >
-                    Все конспекты
-                  </a>
-                </div>
-
-                {notesOpen ? (
-                  <div className="wb-section__body">
-                    {notesState.status === 'loading' ? (
-                      <p className="wb-sidebar__hint meta">Загружаем…</p>
-                    ) : notesState.status === 'error' ? (
-                      <div className="wb-sidebar__hint">
-                        <span className="meta">Не загрузилось</span>
-                        <button
-                          type="button"
-                          className="wb-inline-retry"
-                          onClick={() => setNotesReloadToken((token) => token + 1)}
-                        >
-                          Повторить
-                        </button>
-                      </div>
-                    ) : filteredNoteGroups.length === 0 ? (
-                      <p className="wb-sidebar__hint meta">
-                        {normalizedSidebarQuery ? 'Нет совпадений' : 'Пока нет конспектов'}
-                      </p>
-                    ) : (
-                      <div className="wb-topic-tree">
-                        {filteredNoteGroups.map((group) => {
-                          const isExpanded =
-                            normalizedSidebarQuery !== '' || !collapsedTopics.has(group.topic);
-                          return (
-                            <div key={group.topic} className="wb-folder">
-                              <button
-                                type="button"
-                                className="wb-folder__toggle"
-                                aria-expanded={isExpanded}
-                                onClick={() => toggleTopicFolder(group.topic)}
-                              >
-                                <ChevronRight
-                                  size={14}
-                                  className="wb-folder__chevron"
-                                  data-expanded={isExpanded || undefined}
-                                  aria-hidden="true"
-                                />
-                                <span className="wb-folder__name">{group.topic}</span>
-                                <span className="wb-folder__count num">
-                                  {group.notes.length}
-                                </span>
-                              </button>
-
-                              {isExpanded ? (
-                                <ul className="wb-nav-list wb-nav-list--nested">
-                                  {group.notes.map((note) => {
-                                    const key = makeItemKey('note', note.id);
-                                    const isActive = activeKey === key;
-                                    const isInSplit = isSplitActive && splitKey === key;
-                                    return (
-                                      <li
-                                        key={note.id}
-                                        className="wb-nav-item"
-                                        data-active={isActive || undefined}
-                                        data-in-split={isInSplit || undefined}
-                                      >
-                                        <a
-                                          href={`/notes/${encodeURIComponent(note.id)}`}
-                                          className="wb-nav-link wb-nav-link--nested"
-                                          aria-current={isActive ? 'page' : undefined}
-                                          title={note.title}
-                                          onClick={handleItemLinkClick('note', note.id)}
-                                        >
-                                          <FileText
-                                            size={15}
-                                            className="wb-nav-icon"
-                                            aria-hidden="true"
-                                          />
-                                          <span className="wb-nav-label">{note.title}</span>
-                                        </a>
-                                        {isDesktopSplitAllowed ? (
-                                          <button
-                                            type="button"
-                                            className="wb-nav-split-btn"
-                                            aria-label={`Открыть «${note.title}» рядом`}
-                                            title="Открыть рядом"
-                                            onClick={() => handleOpenInSplit('note', note.id)}
-                                          >
-                                            <span className="wb-hit-visual">
-                                              <Columns2 size={15} aria-hidden="true" />
-                                            </span>
-                                          </button>
-                                        ) : null}
-                                      </li>
-                                    );
-                                  })}
-                                </ul>
-                              ) : null}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </section>
             </>
           )}
         </nav>
@@ -1283,15 +1996,36 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
             </button>
           ) : null}
 
-          <nav className="wb-overview-nav" aria-label="Каталоги">
-            <a
-              href="/"
-              className="wb-overview-link"
-              aria-current={route.view === 'homeworks' ? 'page' : undefined}
-              onClick={handleNavLinkClick('/')}
-            >
-              Задания
-            </a>
+          <nav className="wb-overview-nav" aria-label="Разделы">
+            {user ? (
+              <>
+                <a
+                  href="/plan"
+                  className="wb-overview-link"
+                  aria-current={route.view === 'plan' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/plan')}
+                >
+                  План
+                </a>
+                <a
+                  href="/mastery"
+                  className="wb-overview-link"
+                  aria-current={route.view === 'mastery' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/mastery')}
+                >
+                  Прогресс
+                </a>
+              </>
+            ) : (
+              <a
+                href="/"
+                className="wb-overview-link"
+                aria-current={route.view === 'homeworks' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/')}
+              >
+                Задания
+              </a>
+            )}
             <a
               href="/notes"
               className="wb-overview-link"
@@ -1346,26 +2080,9 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
                           }
                         }}
                       >
-                        {tab.kind === 'homework' ? (
-                          <ClipboardList
-                            size={15}
-                            className="wb-tab__icon"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <FileText
-                            size={15}
-                            className="wb-tab__icon"
-                            aria-hidden="true"
-                          />
-                        )}
+                        {renderTabIcon(tab.kind, 'wb-tab__icon')}
                         <span className="wb-tab__title">{label}</span>
-                        {hasDraft ? (
-                          <span
-                            className="wb-draft-dot"
-                            aria-hidden="true"
-                          />
-                        ) : null}
+                        {hasDraft ? <span className="wb-draft-dot" aria-hidden="true" /> : null}
                       </button>
                       <button
                         type="button"
@@ -1384,20 +2101,40 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
             ) : null}
           </div>
 
-          {isDesktopSplitAllowed ? (
-            <div className="wb-topbar__actions">
-              <button
-                type="button"
-                className="wb-split-toggle"
-                aria-pressed={isSplitActive}
-                disabled={!canSplit && !isSplitActive}
-                onClick={handleToggleSplit}
-              >
-                <Columns2 size={16} aria-hidden="true" />
-                <span>Рядом</span>
-              </button>
-            </div>
-          ) : null}
+          <div className="wb-topbar__right">
+            {authChecked && showTopbarSidebarToggle ? (
+              user ? (
+                <NotificationsPopover
+                  unreadCount={unreadNotifications}
+                  onUnreadChange={setUnreadNotifications}
+                  onNavigate={navigateWorkbench}
+                />
+              ) : (
+                <a
+                  href="/login"
+                  className="wb-overview-link wb-topbar__login"
+                  onClick={handleNavLinkClick('/login')}
+                >
+                  Войти
+                </a>
+              )
+            ) : null}
+
+            {isDesktopSplitAllowed ? (
+              <div className="wb-topbar__actions">
+                <button
+                  type="button"
+                  className="wb-split-toggle"
+                  aria-pressed={isSplitActive}
+                  disabled={!canSplit && !isSplitActive}
+                  onClick={handleToggleSplit}
+                >
+                  <Columns2 size={16} aria-hidden="true" />
+                  <span>Рядом</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
         </header>
 
         {/* Workspace panes */}
@@ -1415,19 +2152,7 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
             >
               <div className="wb-split-head">
                 <div className="wb-split-picker-wrap">
-                  {splitItem.kind === 'homework' ? (
-                    <ClipboardList
-                      size={15}
-                      className="wb-split-picker-icon"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <FileText
-                      size={15}
-                      className="wb-split-picker-icon"
-                      aria-hidden="true"
-                    />
-                  )}
+                  {renderTabIcon(splitItem.kind, 'wb-split-picker-icon')}
                   <label className="sr-only" htmlFor="wb-split-picker">
                     Открыть в правой панели
                   </label>
@@ -1445,6 +2170,15 @@ export function StudyWorkbench({ route }: StudyWorkbenchProps) {
                         {notesState.items.map((note) => (
                           <option key={note.id} value={makeItemKey('note', note.id)}>
                             {note.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ) : null}
+                    {user && assignmentsState.items.length > 0 ? (
+                      <optgroup label="Мои задания">
+                        {assignmentsState.items.map((asgn) => (
+                          <option key={asgn.id} value={makeItemKey('assignment', asgn.id)}>
+                            {asgn.title}
                           </option>
                         ))}
                       </optgroup>

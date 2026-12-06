@@ -1,180 +1,149 @@
 # AnyMath
 
-Сайт домашних работ по математике: задания с выбором ответа, числовым и дробным ответом, подсказки, самооценка, пропуск задач, серверная проверка и закрытый кабинет преподавателя с разбором по темам.
+Платформа для занятий и домашних работ по математике: учебные планы, конспекты в Markdown + KaTeX, задания с автопроверкой и развёрнутыми ответами с фото/PDF (в том числе загрузка с телефона по QR), кабинет преподавателя с очередью проверки и аннотациями на фото, банк заданий, FSRS-освоение тем и MCP-интеграция для ИИ-ассистентов.
 
-Фронтенд: React 19 + TypeScript + Base UI, сборка Vite, пакетный менеджер Bun.
-Бэкенд: Node.js 22 (`server/app.js`), Postgres. Production — Docker Compose на домашнем сервере `production-host`, база в общем контейнере `postgres`.
-Локально: та же серверная логика работает на встроенном Postgres (PGlite), боевая база не затрагивается.
+Фронтенд: React 19 + TypeScript + Base UI + Vite 8.
+Бэкенд: Hono (`server/app-hono.js`), Bun 1.4 (`oven/bun:1-alpine`, совместимость с Node.js 22 через `@hono/node-server`), PostgreSQL 16 и версионированные SQL-миграции (`server/migrations/0001..0005`).
+Локально: та же серверная логика работает на встроенном Postgres (PGlite) в `.dev/pgdata` с локальными файлами в `.dev/uploads`, боевая база не затрагивается.
 
 ## Возможности
 
-- Список работ и лист заданий с черновиком в браузере.
-- Раздел конспектов (`/notes`) с темами, поиском, оглавлением, Markdown-форматированием и формулами KaTeX.
-- Типы заданий: `choice`, `number`, `fraction`. Дробный ответ вводится числителем и знаменателем; равнозначные дроби (1/2 и 2/4) считаются верными.
-- Формулы в условиях, вариантах, подсказках и конспектах: LaTeX между `$...$` или `$$...$$`, рендер через KaTeX.
-- Самооценка по каждому заданию: «Сама», «С подсказкой», «Не поняла». Открытие подсказки фиксируется автоматически.
-- Пропуск отдельных заданий и частичная отправка остальных.
-- Кабинет преподавателя: результат по темам, разбор каждого ответа, комментарии к заданиям, история прогресса по темам, редактор конспектов с предпросмотром.
-- Удаление отдельной попытки с подтверждением и полная очистка ответов через MCP.
-- Конструктор домашней работы без JSON и импорт JSON.
-- MCP-сервер и плагин для ChatGPT: чтение результатов, публикация, удаление ответов.
-- Отдельный токен для ассистента: доступ к `/api/tutor/*` и `/api/mcp` без ключа администратора.
+- **Учётные записи и роли (RBAC)**: роли `student`, `teacher`, `admin`, cookie-сессии, регистрация по инвайтам (`/invite/:code`), первичная настройка администратора через `/api/auth/bootstrap-admin`. Преподаватели видят только привязанных к ним учеников.
+- **Рабочее место ученика**: сворачиваемое боковое меню, вкладки, режим «Рядом» на десктопе, учебный план (`/plan`), освоение тем (`/mastery`), уведомления в колокольчике.
+- **Типы заданий**: `choice`, `number`, `fraction` (сравнение дробей по перекрёстному умножению: `2/4 = 1/2`) и `open` (развёрнутый ответ с предпросмотром KaTeX, критериями оценки и прикреплением фото/PDF).
+- **Фото и QR-загрузка с телефона**: загрузка JPEG, PNG, WebP и PDF с проверкой magic bytes и HMAC-подписанными ссылками (локальный диск или S3/RustFS). На компьютере можно показать QR-код и сфотографировать тетрадь на телефоне через `/upload/:token` без повторного входа.
+- **Кабинет преподавателя (`/teacher`)**:
+  - Очередь проверки и двухпанельный Split Review Workbench (горячие клавиши `J`/`K`, баллы, вердикты, комментарии в Markdown + KaTeX, цикл доработки `needs_revision`).
+  - SVG-аннотации поверх фото решений (точки и прямоугольники в нормализованных координатах).
+  - Карточка ученика с тепловой картой освоения тем, конструктором учебного плана и назначением работ.
+  - Курсы, модули, переиспользуемый банк заданий, управление инвайтами и персональными MCP-токенами.
+- **Освоение тем (FSRS)**: расчёт стабильности, сложности, забывания и флага «Пора повторить» по каждой теме.
+- **Конспекты (`/notes`)**: Markdown + KaTeX, авто-оглавление, поиск, синхронизация локальных `.md`-файлов из `content/notes/`, отметка «Изучено».
+- **Совместимость и автоматизация**: сохранены публичные `/api/homework`, `/api/notes`, `/api/submit`, кабинет `/admin`, CLI `scripts/tutor.mjs`, `scripts/sync-notes.mjs` и 17 инструментов MCP (`/api/mcp`).
 
 ## Запуск локально
 
-Нужны Bun и Node.js 22+.
+Нужны Bun 1.4+ и Node.js 22+.
 
 ```sh
 bun install
 bun run dev
 ```
 
-Откройте http://localhost:5173. API обслуживается тем же процессом Vite: `dev/dev-api.mjs` поднимает PGlite и монтирует `server/handler.js` на `/api/*`.
+Откройте http://localhost:5173. API обслуживается тем же процессом Vite: `dev/dev-api.mjs` поднимает PGlite, запускает миграции `0001..0005` и монтирует Hono-приложение на `/api/*`.
 
-- Локальная база лежит в `.dev/pgdata` и не коммитится. Удалить её: `rm -rf .dev`.
-- При первом запросе создаются таблицы и публикуется `homework-01.json`.
-- Ключ админки берётся из `ADMIN_SECRET` в `.env.local`; если переменной нет, используется локальный ключ `local-dev-admin-secret-0123456789abcdef`.
-- `TUTOR_SECRET` в `.env.local` включает локальный доступ ассистента к `/api/tutor/*`.
+- Локальная база лежит в `.dev/pgdata`, загрузки — в `.dev/uploads` (обе папки в `.gitignore`). Сбросить локальные данные: `rm -rf .dev`.
+- В dev-режиме при пустой таблице `users` создаются демо-аккаунты (пароль `demo1234`):
+  - `student@math.local` — Софья Орлова (`student`)
+  - `student2@math.local` — Иван Кузнецов (`student`)
+  - `teacher@math.local` — Мария Петровна (`teacher`)
+  - `admin@math.local` — Администратор (`admin`)
+- Ключ админки берётся из `ADMIN_SECRET` в `.env.local` (локальный fallback: `local-dev-admin-secret-0123456789abcdef`); `TUTOR_SECRET` включает глобальный доступ к `/api/tutor/*` и `/api/mcp`.
 
 Проверки:
 
 ```sh
-bun run test      # тесты проверки и оценивания (node --test)
-bun run typecheck # tsc --noEmit
-bun run build     # typecheck + production-сборка в dist/
+bun run typecheck  # tsc --noEmit
+bun run test       # node --test test.js test-core.js test-features.js
+bun run build      # typecheck + production-сборка в dist/
+bun run mcp:smoke  # проверка MCP-сервера (BASE=http://localhost:5173/api/mcp)
 ```
 
 ## Деплой
 
-Production живёт на домашнем сервере `production-host` (`~/Projects/anymath`), в Docker Compose, за Nginx Proxy Manager. Vercel и Neon не используются.
-
-Первичная настройка на сервере (идемпотентно: создаёт роль и базу `anymath` в общем контейнере `postgres`, генерирует `.env`, собирает и запускает контейнер):
+Production работает на домашнем сервере `production-host` (`~/Projects/anymath`) в Docker Compose (`oven/bun:1-alpine`), за Nginx Proxy Manager. Vercel и Neon не используются.
 
 ```sh
 cd ~/Projects/anymath
-./deploy/setup.sh
+./deploy/setup.sh   # первичная настройка роли/БД, .env и запуск
+./deploy/update.sh  # обновление из origin/main и пересборка контейнера
+./deploy/backup.sh  # дамп Postgres + архив /data/uploads + ротация (опц. rclone)
 ```
 
-Обновление после пуша в `main`:
-
-```sh
-cd ~/Projects/anymath && ./deploy/update.sh
-```
-
-Скрипт делает `git reset --hard origin/main`, пересобирает образ и перезапускает контейнер.
-
-- Контейнер: `anymath` (образ `anymath:local`).
-- Порт внутри Docker-сети: `8095`.
+- Контейнер: `anymath` (образ `anymath:local`), порт `8095`, сеть `proxy`, том загрузок `anymath_uploads:/data/uploads` (fallback).
 - База: `postgres:5432`, база и роль `anymath`.
-- Сеть: внешняя `proxy`, чтобы Nginx Proxy Manager видел контейнер по имени.
+- Объектное хранилище: `s3:9000` (RustFS в `~/Documents/shared-infra`, сеть `proxy`, консоль `:9001`, бакет `anymath`; без ключей `S3_*` используется локальный том).
+- Nginx Proxy Manager: forward hostname `anymath`, port `8095`, схема `http`.
 
-Внешний домен в Nginx Proxy Manager: forward hostname `anymath`, forward port `8095`, схема `http`.
-
-Переменные окружения лежат в `~/Projects/anymath/.env` (не в git):
+Переменные окружения (`~/Projects/anymath/.env`, не коммитится):
 
 - `ANYMATH_DB_PASSWORD` — пароль роли `anymath`;
-- `ADMIN_SECRET` — ключ админки, минимум 32 символа;
-- `TUTOR_SECRET` — ключ ассистента и MCP, минимум 32 символа.
-
-Схема обновляется идемпотентно при первом запросе: добавляются колонки `skipped`, `self_checks`, `hints_opened`, `comments`, а опубликованной первой работе проставляются темы и LaTeX.
-
-Необязательно: `PORT` (по умолчанию 8095), `PG_POOL_MAX` (10), `STATIC_DIR` (`dist`).
+- `ADMIN_SECRET` — ключ администратора и первичного bootstrap (не менее 32 символов);
+- `TUTOR_SECRET` — глобальный ключ ассистента и MCP (не менее 32 символов);
+- Необязательно: `PORT` (`8095`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`), `UPLOAD_DIR` (`/data/uploads`), `MEDIA_SIGNING_SECRET`, `TELEGRAM_BOT_TOKEN`, а также S3/RustFS-хранилище (`S3_ENDPOINT` — по умолчанию `http://s3:9000` в `docker-compose.yml`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`, `S3_PREFIX`).
 
 ## Формат домашней работы
 
 ```json
 {
-  "title": "Дроби",
+  "title": "Дроби и уравнения",
   "description": "Тренировка",
   "questions": [
     {
       "id": "q1",
       "type": "fraction",
       "topic": "Дроби",
-      "prompt": "Сократи дробь 2/4",
+      "prompt": "Сократи дробь $\\frac{2}{4}$",
       "answer": "1/2",
       "hint": "Раздели числитель и знаменатель на 2."
+    },
+    {
+      "id": "q2",
+      "type": "open",
+      "topic": "Геометрия",
+      "prompt": "Запиши полное решение и прикрепи фото чертежа.",
+      "rubric": "1 балл за чертёж, 2 балла за обоснование",
+      "maxPoints": 3
     }
   ]
 }
 ```
 
-- `type`: `choice`, `number` или `fraction`.
+- `type`: `choice`, `number`, `fraction` или `open`.
 - `choice`: `options` от 2 до 10 уникальных строк, `answer` — одна из них.
 - `number`: `answer` — конечное число.
 - `fraction`: `answer` — строка `"a/b"` с целыми `a` и `b`, `b ≠ 0`.
-- `topic` необязателен; задания без темы попадают в «Без темы».
-- `hint` необязателен.
-- Формулы пишутся в LaTeX между `$...$`: `Найди $\\frac{3}{5}$ от 200`. В JSON обратный слэш удваивается: `"prompt": "Найди $\\\\frac{3}{5}$"`. Двойные доллары `$$...$$` дают выключную формулу.
+- `open`: необязательные `rubric`, `modelAnswer`, `maxPoints` (проверяется преподавателем вручную).
+- Формулы пишутся в LaTeX между `$...$` или `$$...$$` (в JSON обратный слэш удваивается).
 
-Опубликованные работы не редактируются. Правка `homework-01.json` в Git не меняет уже созданную работу: сид вставляется только при отсутствии записи `initial-homework-01`.
+## CLI и MCP-интеграция
 
-## Доступ ассистента
-
-Скрипт `scripts/tutor.mjs` использует `TUTOR_SECRET` и `SITE_URL` (по умолчанию production-адрес):
+Локальный CLI (`TUTOR_SECRET` и `SITE_URL`):
 
 ```sh
 bun scripts/tutor.mjs results        # сводка по попыткам и темам
-bun scripts/tutor.mjs results --json # сырые данные
 bun scripts/tutor.mjs homework       # опубликованные работы
 bun scripts/tutor.mjs publish homework.json
+bun scripts/sync-notes.mjs           # синхронизация content/notes/**/*.md
+bun scripts/s3-smoke.mjs             # проверка подключения к RustFS S3 (или локальному хранилищу)
 ```
 
-Токен даёт только чтение результатов, публикацию и удаление ответов через MCP. Он не открывает админку и не совпадает с `ADMIN_SECRET`. Храните его в `.env.local` или в окружении, не коммитьте.
+Удалённый MCP-сервер доступен по адресу `https://legacy.example.com/api/mcp` и принимает персональный токен преподавателя (создаётся в `/teacher` → «Инвайты и MCP» и ограничен только его учениками) либо глобальный `TUTOR_SECRET` через заголовок `Authorization: Bearer <TOKEN>` или параметр `?key=<TOKEN>`.
 
-## ChatGPT-плагин
+Доступны 17 инструментов MCP:
 
-Плагин устроен как удалённый MCP-сервер; адрес — `https://legacy.example.com/api/mcp?key=<TUTOR_SECRET>`.
+- Работы и результаты: `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework`, `delete_submission`, `delete_all_submissions`.
+- Конспекты: `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`.
+- Платформа преподавателя: `list_students`, `get_student_mastery`, `list_review_queue`, `create_assignment`, `manage_study_plan`, `list_question_bank`.
 
-Готовый пакет лежит в `plugins/anymath`:
-
-- `plugin.json` — манифест плагина;
-- `mcp.json` — подключение к серверу с плейсхолдером вместо ключа;
-- `skills/anymath-homework/SKILL.md` — инструкции для модели: как смотреть результаты и публиковать домашку;
-- `README.md` — как подключить в ChatGPT.
-
-Перед подключением замените в `plugins/anymath/mcp.json` домен на тот, что настроен в Nginx Proxy Manager, и вставьте `TUTOR_SECRET` из `~/Projects/anymath/.env`.
-
-Подключение: ChatGPT → Plugins → плюс → Add custom MCP server → вставить адрес с вашим `TUTOR_SECRET` → Create as a plugin. Запись/удаление доступны на Business и Enterprise; на Pro — только чтение.
-
-Инструменты MCP: `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework`, `delete_submission`, `delete_all_submissions` (требует `confirm: "DELETE"`), `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`. Локальная проверка: `BASE=http://localhost:5173/api/mcp bun scripts/mcp-smoke.mjs`.
-
-Удаление в админке: у каждой попытки кнопка с корзиной и диалогом подтверждения. Тестовые ответы можно убрать по одному через `/api/admin/delete` или `bun scripts/tutor.mjs delete <id>` с `ADMIN_SECRET`.
+Пакет плагина для ChatGPT и инструкции модели находятся в `plugins/anymath/`.
 
 ## Структура
 
 | Путь | Что там |
 |---|---|
-| `index.html`, `src/` | React-приложение |
-| `src/student/` | Список работ, лист заданий, типы ответов, самооценка, пропуск, черновики |
-| `src/notes/` | Каталог конспектов по темам, поиск, чтение с оглавлением |
-| `src/admin/AdminApp.tsx` | Вход, оболочка, вкладки, загрузка данных |
-| `src/admin/ResultsView.tsx` | Результаты, темы, комментарии |
-| `src/admin/ProgressView.tsx` | История прогресса по темам |
-| `src/admin/HomeworkEditor.tsx` | Конструктор заданий и JSON-импорт |
-| `src/admin/NotesManager.tsx` | Управление конспектами и Markdown+KaTeX редактор |
-| `src/math/MathText.tsx` | Рендер LaTeX через KaTeX |
-| `src/math/MathMarkdown.tsx` | Рендер Markdown + KaTeX для конспектов |
-| `src/math/parse.js`, `src/math/markdown.js` | Разбор `$...$`/`$$...$$` и Markdown AST |
-| `server/mcp.js` | MCP-сервер для ChatGPT: инструменты и авторизация |
-| `server/app.js` | HTTP-сервер: API, MCP, статика SPA |
-| `server/db.js` | Пул node-postgres и sql-шим |
-| `dev/dev-api.mjs` | Локальный API на PGlite (только vite dev) |
-| `scripts/mcp-smoke.mjs` | Локальная проверка MCP-сервера |
-| `plugins/anymath/` | Пакет ChatGPT-плагина |
-| `docker-compose.yml`, `Dockerfile` | Production-образ и сервис |
-| `deploy/setup.sh`, `deploy/update.sh` | Первичная настройка и обновление |
-| `src/styles.css` | Токены, типографика, общие примитивы |
-| `server/handler.js` | Маршруты API, работа с базой, авторизация |
-| `scripts/tutor.mjs` | CLI ассистента для результатов и публикации |
-| `lib.js` | Проверка структуры заданий и оценивание |
-| `homework-01.json` | Первая работа: публикуется при пустой базе |
-| `notes-01.json` | Стартовые конспекты: добавляются один раз при пустой таблице `notes` |
-| `scripts/schema.sql` | SQL-схема |
-| `test.js` | Тесты проверки заданий и ответов |
-
-## Ограничения
-
-- Публичный `/api/submit` не имеет rate limit: спам-защиту нужно настраивать отдельно.
-- Черновики хранятся в `localStorage` браузера.
-- Локальный PGlite не является копией production: данные окружений не пересекаются.
+| `src/workspace/` | Рабочее место ученика: боковая панель, вкладки, режим «Рядом» |
+| `src/platform/` | Авторизация, учебный план, освоение тем, фото/QR-загрузка, просмотр проверенной работы, уведомления |
+| `src/teacher/` | Кабинет преподавателя: очередь проверки, Split Review Workbench, SVG-аннотации, ученики, курсы, банк заданий, инвайты и MCP |
+| `src/student/`, `src/notes/` | Лист заданий (с поддержкой `open`) и каталог/читалка конспектов |
+| `src/admin/` | Классическая админка (`/admin`) |
+| `src/math/` | Парсеры LaTeX, Markdown AST, YAML frontmatter и рендер через KaTeX |
+| `server/app.js`, `server/app-hono.js` | Сервер Bun/Node, статика SPA, воркер фоновых задач и сборка Hono-модулей |
+| `server/modules/` | Доменные модули: `auth`, `curriculum`, `media`, `review`, `mastery`, `notifications`, `bank`, `legacy` |
+| `server/shared/` | Пароли (Argon2id/scrypt), хранилище (Local/S3), очередь `SKIP LOCKED`, `entitlements`, rate-limit, логирование |
+| `server/migrations/`, `server/migrate.js` | Версионированные SQL-миграции `0001..0005` и раннер |
+| `server/mcp.js`, `server/notes-sync.js` | MCP-сервер (17 инструментов) и синхронизация `content/notes/**/*.md` |
+| `dev/dev-api.mjs` | Локальный API на PGlite и вотчер конспектов для `vite dev` |
+| `lib.js`, `test*.js` | Валидация/оценивание и тесты (`node --test`) |
+| `content/notes/`, `homework-01.json` | Репозиторные конспекты и стартовая работа |
+| `scripts/`, `plugins/anymath/`, `deploy/` | Скрипты, схема БД, ChatGPT-плагин, резервное копирование и деплой |

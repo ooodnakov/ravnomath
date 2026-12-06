@@ -1,0 +1,503 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { sha256Hex } from '../shared/crypto.js';
+import { canAccessStudent, writeAuditLog } from './auth.js';
+
+export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+export const MAX_ATTACHMENTS_PER_QUESTION = 10;
+const QR_TOKEN_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Detect allowed media format strictly from file magic bytes.
+ * Only JPEG, PNG, WebP, and PDF are permitted.
+ */
+export function detectAllowedMedia(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return { mimeType: 'image/jpeg', ext: 'jpg' };
+  }
+
+  // PNG: 89 50 4E 47
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return { mimeType: 'image/png', ext: 'png' };
+  }
+
+  // WebP: RIFF....WEBP
+  if (
+    buffer.length >= 12 &&
+    buffer[0] === 0x52 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x46 &&
+    buffer[8] === 0x57 &&
+    buffer[9] === 0x45 &&
+    buffer[10] === 0x42 &&
+    buffer[11] === 0x50
+  ) {
+    return { mimeType: 'image/webp', ext: 'webp' };
+  }
+
+  // PDF: %PDF-
+  if (
+    buffer.length >= 5 &&
+    buffer[0] === 0x25 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x44 &&
+    buffer[3] === 0x46 &&
+    buffer[4] === 0x2d
+  ) {
+    return { mimeType: 'application/pdf', ext: 'pdf' };
+  }
+
+  return null;
+}
+
+function sanitizeOriginalName(rawName, ext) {
+  const base = typeof rawName === 'string' ? path.basename(rawName).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '').trim() : '';
+  if (!base) return `solution.${ext}`;
+  return base.slice(0, 200);
+}
+
+function signMediaUrl(storage, id) {
+  if (typeof storage.signDownloadUrl === 'function') return storage.signDownloadUrl(id);
+  if (typeof storage.signUrl === 'function') return storage.signUrl(id);
+  return `/api/media/${encodeURIComponent(id)}/file`;
+}
+
+function verifyMediaSignature(storage, id, exp, sig) {
+  if (typeof storage.verifyDownloadSignature === 'function') return storage.verifyDownloadSignature(id, exp, sig);
+  if (typeof storage.verifySignedUrl === 'function') return storage.verifySignedUrl(id, exp, sig);
+  return false;
+}
+
+export function formatAttachment(row, storage, annotations = []) {
+  return {
+    id: row.id,
+    assignmentId: row.assignment_id || null,
+    submissionId: row.submission_id || null,
+    questionId: row.question_id || '',
+    originalName: row.original_name || '',
+    mimeType: row.mime_type,
+    sizeBytes: Number(row.size_bytes),
+    pageOrder: Number(row.page_order || 0),
+    url: signMediaUrl(storage, row.id),
+    createdAt: row.created_at,
+    annotations,
+  };
+}
+
+async function readJsonBody(c) {
+  try {
+    const body = await c.req.json();
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  } catch {
+    return null;
+  }
+}
+
+async function saveUploadedAttachment({ sql, storage, file, assignmentId, questionId, uploaderId }) {
+  if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function') {
+    return { error: 'Файл не передан', status: 400 };
+  }
+
+  if (typeof file.size === 'number' && file.size > MAX_UPLOAD_BYTES) {
+    return { error: 'Размер файла не должен превышать 15 МБ', status: 400 };
+  }
+
+  const buffer = Buffer.from(await file.arrayBuffer());
+  if (buffer.length === 0) {
+    return { error: 'Файл пустой', status: 400 };
+  }
+  if (buffer.length > MAX_UPLOAD_BYTES) {
+    return { error: 'Размер файла не должен превышать 15 МБ', status: 400 };
+  }
+
+  const detected = detectAllowedMedia(buffer);
+  if (!detected) {
+    return { error: 'Допускаются только файлы JPEG, PNG, WebP или PDF', status: 400 };
+  }
+
+  const countRows = await sql`
+    SELECT COUNT(*)::int AS cnt, COALESCE(MAX(page_order), -1)::int AS max_order
+    FROM submission_attachments
+    WHERE assignment_id = ${assignmentId}
+      AND question_id = ${questionId}
+      AND submission_id IS NULL
+  `;
+  const count = Number(countRows[0]?.cnt || 0);
+  if (count >= MAX_ATTACHMENTS_PER_QUESTION) {
+    return { error: 'Можно прикрепить не более 10 файлов к одному заданию', status: 400 };
+  }
+
+  const pageOrder = Number(countRows[0]?.max_order ?? -1) + 1;
+  const id = randomUUID();
+  const safeAssignmentSeg = String(assignmentId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const storageKey = `assignments/${safeAssignmentSeg}/${id}.${detected.ext}`;
+  const originalName = sanitizeOriginalName(file.name, detected.ext);
+
+  await storage.put(storageKey, buffer, { contentType: detected.mimeType });
+
+  const inserted = await sql`
+    INSERT INTO submission_attachments (
+      id, submission_id, assignment_id, question_id, uploader_id,
+      storage_key, original_name, mime_type, size_bytes, page_order
+    )
+    VALUES (
+      ${id},
+      NULL,
+      ${assignmentId},
+      ${questionId},
+      ${uploaderId},
+      ${storageKey},
+      ${originalName},
+      ${detected.mimeType},
+      ${buffer.length},
+      ${pageOrder}
+    )
+    RETURNING *
+  `;
+
+  return { attachment: formatAttachment(inserted[0], storage, []), status: 201 };
+}
+
+export function registerMediaRoutes(app, deps) {
+  const { sql, storage, auth } = deps;
+  const { requireUser } = auth;
+
+  // POST /api/media/upload
+  app.post('/api/media/upload', requireUser, async (c) => {
+    const user = c.get('user');
+    let formData;
+    try {
+      formData = await c.req.formData();
+    } catch {
+      return c.json({ error: 'Ожидается multipart/form-data' }, 400);
+    }
+
+    const file = formData.get('file');
+    const assignmentId = typeof formData.get('assignmentId') === 'string' ? formData.get('assignmentId').trim() : '';
+    const questionId = typeof formData.get('questionId') === 'string' ? formData.get('questionId').trim() : '';
+
+    if (!assignmentId || !questionId || questionId.length > 80) {
+      return c.json({ error: 'Укажите assignmentId и questionId' }, 400);
+    }
+
+    const assignmentRows = await sql`
+      SELECT a.*, h.data AS homework_data
+      FROM assignments a
+      JOIN homework h ON h.id = a.homework_id
+      WHERE a.id = ${assignmentId}
+      LIMIT 1
+    `;
+    if (!assignmentRows.length) {
+      return c.json({ error: 'Назначение не найдено' }, 404);
+    }
+    const assignment = assignmentRows[0];
+
+    const allowed = await canAccessStudent(sql, user, assignment.student_id, {
+      isAdminSecret: Boolean(c.get('isAdminSecret')),
+    });
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+    }
+
+    const questions = Array.isArray(assignment.homework_data?.questions) ? assignment.homework_data.questions : [];
+    if (questions.length && !questions.some((q) => q.id === questionId)) {
+      return c.json({ error: 'Задание не найдено в работе' }, 400);
+    }
+
+    const result = await saveUploadedAttachment({
+      sql,
+      storage,
+      file,
+      assignmentId,
+      questionId,
+      uploaderId: user.id,
+    });
+    if (result.error) {
+      return c.json({ error: result.error }, result.status);
+    }
+
+    await writeAuditLog(sql, {
+      actorId: user.id,
+      action: 'media.upload',
+      entityType: 'submission_attachment',
+      entityId: result.attachment.id,
+      meta: { assignmentId, questionId, mimeType: result.attachment.mimeType, sizeBytes: result.attachment.sizeBytes },
+    });
+
+    return c.json({ attachment: result.attachment }, 201);
+  });
+
+  // GET /api/media/draft?assignmentId=...
+  app.get('/api/media/draft', requireUser, async (c) => {
+    const user = c.get('user');
+    const assignmentId = (c.req.query('assignmentId') || '').trim();
+    const questionId = (c.req.query('questionId') || '').trim();
+
+    if (!assignmentId) {
+      return c.json({ error: 'Укажите assignmentId' }, 400);
+    }
+
+    const assignmentRows = await sql`
+      SELECT id, student_id FROM assignments WHERE id = ${assignmentId} LIMIT 1
+    `;
+    if (!assignmentRows.length) {
+      return c.json({ error: 'Назначение не найдено' }, 404);
+    }
+
+    const allowed = await canAccessStudent(sql, user, assignmentRows[0].student_id, {
+      isAdminSecret: Boolean(c.get('isAdminSecret')),
+    });
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+    }
+
+    const rows = questionId
+      ? await sql`
+          SELECT * FROM submission_attachments
+          WHERE assignment_id = ${assignmentId}
+            AND question_id = ${questionId}
+            AND submission_id IS NULL
+          ORDER BY page_order ASC, created_at ASC
+        `
+      : await sql`
+          SELECT * FROM submission_attachments
+          WHERE assignment_id = ${assignmentId}
+            AND submission_id IS NULL
+          ORDER BY question_id ASC, page_order ASC, created_at ASC
+        `;
+
+    return c.json({
+      attachments: rows.map((row) => formatAttachment(row, storage, [])),
+    });
+  });
+
+  // GET /api/media/:id/file
+  app.get('/api/media/:id/file', async (c) => {
+    const id = (c.req.param('id') || '').trim();
+    const exp = c.req.query('exp');
+    const sig = c.req.query('sig');
+
+    const hasValidSig = Boolean(exp && sig && verifyMediaSignature(storage, id, exp, sig));
+    const user = c.get('user');
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+
+    if (!hasValidSig && !user && !isAdminSecret) {
+      return c.json({ error: 'Нет доступа к файлу' }, 403);
+    }
+
+    const rows = await sql`
+      SELECT sa.*,
+             a.student_id AS assignment_student_id,
+             s.student_id AS submission_student_id
+      FROM submission_attachments sa
+      LEFT JOIN assignments a ON a.id = sa.assignment_id
+      LEFT JOIN submissions s ON s.id = sa.submission_id
+      WHERE sa.id = ${id}
+      LIMIT 1
+    `;
+    if (!rows.length) {
+      return c.json({ error: 'Файл не найден' }, 404);
+    }
+    const row = rows[0];
+
+    if (!hasValidSig) {
+      const ownerStudentId = row.submission_student_id || row.assignment_student_id || row.uploader_id;
+      const isDirectUploader = Boolean(user && row.uploader_id && row.uploader_id === user.id);
+      const canAccess =
+        isDirectUploader || (await canAccessStudent(sql, user, ownerStudentId, { isAdminSecret }));
+      if (!canAccess) {
+        return c.json({ error: 'Нет доступа к файлу' }, 403);
+      }
+    }
+
+    const fileObj = await storage.get(row.storage_key);
+    if (!fileObj || !fileObj.buffer) {
+      return c.json({ error: 'Файл не найден в хранилище' }, 404);
+    }
+
+    c.header('Content-Type', row.mime_type);
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Content-Disposition', 'inline');
+    c.header('Cache-Control', 'private, max-age=300');
+    return c.body(fileObj.buffer, 200);
+  });
+
+  // DELETE /api/media/:id
+  app.delete('/api/media/:id', requireUser, async (c) => {
+    const user = c.get('user');
+    const id = (c.req.param('id') || '').trim();
+    if (!id) {
+      return c.json({ error: 'Файл не найден' }, 404);
+    }
+
+    const rows = await sql`
+      SELECT * FROM submission_attachments WHERE id = ${id} LIMIT 1
+    `;
+    if (!rows.length) {
+      return c.json({ error: 'Файл не найден' }, 404);
+    }
+    const row = rows[0];
+
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user.role === 'admin';
+    const isDraftUploader = row.uploader_id === user.id && row.submission_id === null;
+    if (!isAdmin && !isDraftUploader) {
+      return c.json({ error: 'Нельзя удалить это вложение' }, 403);
+    }
+
+    await storage.delete(row.storage_key).catch(() => {});
+    await sql`DELETE FROM submission_attachments WHERE id = ${id}`;
+
+    await writeAuditLog(sql, {
+      actorId: user.id,
+      action: 'media.delete',
+      entityType: 'submission_attachment',
+      entityId: id,
+    });
+
+    return c.json({ ok: true });
+  });
+
+  // POST /api/media/qr-token
+  app.post('/api/media/qr-token', requireUser, async (c) => {
+    const user = c.get('user');
+    const body = await readJsonBody(c);
+    if (!body) {
+      return c.json({ error: 'Некорректные данные' }, 400);
+    }
+
+    const assignmentId = typeof body.assignmentId === 'string' ? body.assignmentId.trim() : '';
+    const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
+    if (!assignmentId || !questionId || questionId.length > 80) {
+      return c.json({ error: 'Укажите assignmentId и questionId' }, 400);
+    }
+
+    const assignmentRows = await sql`
+      SELECT a.*, h.data AS homework_data
+      FROM assignments a
+      JOIN homework h ON h.id = a.homework_id
+      WHERE a.id = ${assignmentId}
+      LIMIT 1
+    `;
+    if (!assignmentRows.length) {
+      return c.json({ error: 'Назначение не найдено' }, 404);
+    }
+    const assignment = assignmentRows[0];
+
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user.role === 'admin';
+    if (!isAdmin && assignment.student_id !== user.id) {
+      return c.json({ error: 'Нет доступа к этому заданию' }, 403);
+    }
+
+    const questions = Array.isArray(assignment.homework_data?.questions) ? assignment.homework_data.questions : [];
+    if (questions.length && !questions.some((q) => q.id === questionId)) {
+      return c.json({ error: 'Задание не найдено в работе' }, 400);
+    }
+
+    const token = randomBytes(24).toString('hex');
+    const tokenHash = sha256Hex(token);
+    const expiresAt = new Date(Date.now() + QR_TOKEN_TTL_MS).toISOString();
+
+    await sql`
+      INSERT INTO qr_upload_tokens (token_hash, assignment_id, question_id, student_id, expires_at)
+      VALUES (${tokenHash}, ${assignmentId}, ${questionId}, ${assignment.student_id}, ${expiresAt}::timestamptz)
+    `;
+
+    return c.json(
+      {
+        token,
+        expiresAt,
+        uploadPath: `/upload/${token}`,
+      },
+      201,
+    );
+  });
+
+  // GET /api/media/qr/:token (public with valid unexpired token)
+  app.get('/api/media/qr/:token', async (c) => {
+    const token = (c.req.param('token') || '').trim();
+    if (!token || token.length > 128) {
+      return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
+    }
+
+    const tokenHash = sha256Hex(token);
+    const rows = await sql`
+      SELECT t.*, a.title_override, h.title AS homework_title, h.data AS homework_data
+      FROM qr_upload_tokens t
+      JOIN assignments a ON a.id = t.assignment_id
+      JOIN homework h ON h.id = a.homework_id
+      WHERE t.token_hash = ${tokenHash}
+        AND t.expires_at > now()
+      LIMIT 1
+    `;
+    if (!rows.length) {
+      return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
+    }
+
+    const tokenRow = rows[0];
+    const questions = Array.isArray(tokenRow.homework_data?.questions) ? tokenRow.homework_data.questions : [];
+    const matchedQuestion = questions.find((q) => q.id === tokenRow.question_id);
+
+    const attRows = await sql`
+      SELECT * FROM submission_attachments
+      WHERE assignment_id = ${tokenRow.assignment_id}
+        AND question_id = ${tokenRow.question_id}
+        AND submission_id IS NULL
+      ORDER BY page_order ASC, created_at ASC
+    `;
+
+    return c.json({
+      assignmentId: tokenRow.assignment_id,
+      assignmentTitle: tokenRow.title_override || tokenRow.homework_title || '',
+      questionId: tokenRow.question_id,
+      questionPrompt: matchedQuestion?.prompt || '',
+      expiresAt: tokenRow.expires_at,
+      attachments: attRows.map((row) => formatAttachment(row, storage, [])),
+    });
+  });
+
+  // POST /api/media/qr/:token/upload (public with valid unexpired token)
+  app.post('/api/media/qr/:token/upload', async (c) => {
+    const token = (c.req.param('token') || '').trim();
+    if (!token || token.length > 128) {
+      return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
+    }
+
+    const tokenHash = sha256Hex(token);
+    const rows = await sql`
+      SELECT * FROM qr_upload_tokens
+      WHERE token_hash = ${tokenHash}
+        AND expires_at > now()
+      LIMIT 1
+    `;
+    if (!rows.length) {
+      return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
+    }
+    const tokenRow = rows[0];
+
+    let formData;
+    try {
+      formData = await c.req.formData();
+    } catch {
+      return c.json({ error: 'Ожидается multipart/form-data' }, 400);
+    }
+
+    const file = formData.get('file');
+    const result = await saveUploadedAttachment({
+      sql,
+      storage,
+      file,
+      assignmentId: tokenRow.assignment_id,
+      questionId: tokenRow.question_id,
+      uploaderId: tokenRow.student_id,
+    });
+    if (result.error) {
+      return c.json({ error: result.error }, result.status);
+    }
+
+    return c.json({ attachment: result.attachment }, 201);
+  });
+}

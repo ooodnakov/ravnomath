@@ -1,0 +1,997 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+
+import { createPgliteSql } from './server/db.js';
+import { createApp } from './server/app-hono.js';
+import { detectAllowedMedia } from './server/modules/media.js';
+
+process.env.NODE_ENV = 'test';
+
+const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
+const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
+
+// Minimal valid magic-byte payloads
+const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const VALID_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+const VALID_WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBPVP8 ')]);
+const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
+const FAKE_HTML_AS_JPG = Buffer.from('<html><script>alert(1)</script></html>');
+const FAKE_TXT_AS_JPG = Buffer.from('just plain text pretending to be a jpeg');
+
+async function makeEnv() {
+  const db = new PGlite();
+  await db.waitReady;
+  const sql = createPgliteSql(db);
+  const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-features-uploads-'));
+  const app = createApp({
+    sql,
+    adminSecret: ADMIN_SECRET,
+    tutorSecret: TUTOR_SECRET,
+    uploadDir,
+    isDev: false,
+  });
+
+  async function req(method, urlPath, { body = undefined, formData = undefined, cookie = '', bearer = '', headers: extraHeaders = {} } = {}) {
+    const headers = new Headers(extraHeaders);
+    if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
+    if (cookie) headers.set('Cookie', cookie);
+    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+
+    const response = await app.fetch(
+      new Request(`http://localhost${urlPath}`, {
+        method,
+        headers,
+        body: formData || (body !== undefined ? JSON.stringify(body) : undefined),
+      }),
+    );
+
+    const setCookieHeader = response.headers.get('set-cookie') || '';
+    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
+    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
+
+    const contentType = response.headers.get('content-type') || '';
+    let json = null;
+    let buffer = null;
+    if (contentType.includes('application/json')) {
+      try {
+        json = await response.json();
+      } catch {
+        json = null;
+      }
+    } else {
+      buffer = Buffer.from(await response.arrayBuffer());
+    }
+
+    return { status: response.status, headers: response.headers, json, buffer, cookie: nextCookie };
+  }
+
+  async function mcpCall(token, method, params = {}) {
+    const response = await app.fetch(
+      new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method,
+          params,
+        }),
+      }),
+    );
+    const json = await response.json().catch(() => null);
+    return { status: response.status, json };
+  }
+
+  async function bootstrapUsers() {
+    // 1. First user -> Admin
+    const adminReg = await req('POST', '/api/auth/register', {
+      body: { email: 'admin@test.local', password: 'password123', fullName: 'Главный Админ' },
+    });
+    assert.equal(adminReg.status, 201);
+    const adminCookie = adminReg.cookie;
+
+    // 2. Teacher 1 and Teacher 2 via admin invites
+    const tInv = await req('POST', '/api/teacher/invites', {
+      cookie: adminCookie,
+      body: { role: 'teacher', maxUses: 5 },
+    });
+    assert.equal(tInv.status, 201);
+
+    const t1Reg = await req('POST', '/api/auth/register', {
+      body: { email: 'teacher1@test.local', password: 'password123', fullName: 'Учитель Первый', inviteCode: tInv.json.code },
+    });
+    assert.equal(t1Reg.status, 201);
+
+    const t2Reg = await req('POST', '/api/auth/register', {
+      body: { email: 'teacher2@test.local', password: 'password123', fullName: 'Учитель Второй', inviteCode: tInv.json.code },
+    });
+    assert.equal(t2Reg.status, 201);
+
+    // 3. Student A invited by Teacher 1
+    const s1Inv = await req('POST', '/api/teacher/invites', {
+      cookie: t1Reg.cookie,
+      body: { role: 'student', maxUses: 1 },
+    });
+    assert.equal(s1Inv.status, 201);
+
+    const sAReg = await req('POST', '/api/auth/register', {
+      body: { email: 'studentA@test.local', password: 'password123', fullName: 'Ученик Софья', inviteCode: s1Inv.json.code },
+    });
+    assert.equal(sAReg.status, 201);
+
+    // 4. Student B invited by Teacher 2
+    const s2Inv = await req('POST', '/api/teacher/invites', {
+      cookie: t2Reg.cookie,
+      body: { role: 'student', maxUses: 1 },
+    });
+    assert.equal(s2Inv.status, 201);
+
+    const sBReg = await req('POST', '/api/auth/register', {
+      body: { email: 'studentB@test.local', password: 'password123', fullName: 'Ученик Борис', inviteCode: s2Inv.json.code },
+    });
+    assert.equal(sBReg.status, 201);
+
+    // 5. Publish a mixed homework (auto + open)
+    const hwRes = await req('POST', '/api/admin/homework', {
+      bearer: ADMIN_SECRET,
+      body: {
+        title: 'Смешанная контрольная',
+        description: 'Уравнения и развёрнутое решение с фото',
+        questions: [
+          {
+            id: 'q1',
+            type: 'number',
+            topic: 'Уравнения',
+            prompt: 'Решите $2x = 8$',
+            answer: 4,
+            maxPoints: 1,
+          },
+          {
+            id: 'q2',
+            type: 'open',
+            topic: 'Геометрия',
+            prompt: 'Докажите равенство треугольников и приложите фото решения',
+            answer: 'По двум сторонам и углу между ними',
+            rubric: '1 балл за чертёж, 1 балл за доказательство',
+            maxPoints: 2,
+          },
+          {
+            id: 'q3',
+            type: 'fraction',
+            topic: 'Дроби',
+            prompt: 'Сложите $\\frac{1}{2} + \\frac{1}{3}$',
+            answer: '5/6',
+            maxPoints: 1,
+          },
+        ],
+      },
+    });
+    assert.equal(hwRes.status, 201);
+    const homeworkId = hwRes.json.id;
+
+    // 6. Assign homework to Student A (by Teacher 1) and Student B (by Teacher 2)
+    const assignARes = await req('POST', '/api/teacher/assignments', {
+      cookie: t1Reg.cookie,
+      body: { studentId: sAReg.json.user.id, homeworkId, maxAttempts: 3 },
+    });
+    assert.equal(assignARes.status, 201);
+
+    const assignBRes = await req('POST', '/api/teacher/assignments', {
+      cookie: t2Reg.cookie,
+      body: { studentId: sBReg.json.user.id, homeworkId, maxAttempts: 3 },
+    });
+    assert.equal(assignBRes.status, 201);
+
+    return {
+      admin: { user: adminReg.json.user, cookie: adminCookie },
+      teacher1: { user: t1Reg.json.user, cookie: t1Reg.cookie },
+      teacher2: { user: t2Reg.json.user, cookie: t2Reg.cookie },
+      studentA: { user: sAReg.json.user, cookie: sAReg.cookie },
+      studentB: { user: sBReg.json.user, cookie: sBReg.cookie },
+      homeworkId,
+      assignmentA: assignARes.json.assignment,
+      assignmentB: assignBRes.json.assignment,
+    };
+  }
+
+  async function cleanup() {
+    await db.close();
+    rmSync(uploadDir, { recursive: true, force: true });
+  }
+
+  return { db, sql, app, req, mcpCall, bootstrapUsers, cleanup };
+}
+
+test('detectAllowedMedia enforces strict magic bytes for JPEG, PNG, WebP, and PDF only', () => {
+  assert.deepEqual(detectAllowedMedia(VALID_JPEG), { mimeType: 'image/jpeg', ext: 'jpg' });
+  assert.deepEqual(detectAllowedMedia(VALID_PNG), { mimeType: 'image/png', ext: 'png' });
+  assert.deepEqual(detectAllowedMedia(VALID_WEBP), { mimeType: 'image/webp', ext: 'webp' });
+  assert.deepEqual(detectAllowedMedia(VALID_PDF), { mimeType: 'application/pdf', ext: 'pdf' });
+  assert.equal(detectAllowedMedia(FAKE_HTML_AS_JPG), null);
+  assert.equal(detectAllowedMedia(FAKE_TXT_AS_JPG), null);
+  assert.equal(detectAllowedMedia(Buffer.from('<svg></svg>')), null);
+  assert.equal(detectAllowedMedia(Buffer.from('GIF89a')), null);
+  assert.equal(detectAllowedMedia(Buffer.alloc(0)), null);
+});
+
+test('Media uploads reject spoofed magic bytes, enforce limits, serve signed URLs, and enforce RBAC isolation', async () => {
+  const env = await makeEnv();
+  try {
+    const { studentA, studentB, teacher1, teacher2, assignmentA } = await env.bootstrapUsers();
+
+    // 1. Reject HTML disguised as .jpg
+    const badHtml = new FormData();
+    badHtml.append('file', new File([FAKE_HTML_AS_JPG], 'photo.jpg', { type: 'image/jpeg' }));
+    badHtml.append('assignmentId', assignmentA.id);
+    badHtml.append('questionId', 'q2');
+    const htmlRes = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: badHtml });
+    assert.equal(htmlRes.status, 400);
+
+    // 2. Reject plain .txt disguised as .jpg
+    const badTxt = new FormData();
+    badTxt.append('file', new File([FAKE_TXT_AS_JPG], 'notes.jpg', { type: 'image/jpeg' }));
+    badTxt.append('assignmentId', assignmentA.id);
+    badTxt.append('questionId', 'q2');
+    const txtRes = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: badTxt });
+    assert.equal(txtRes.status, 400);
+
+    // 3. Reject Student B uploading to Student A's assignment
+    const crossForm = new FormData();
+    crossForm.append('file', new File([VALID_PNG], 'solution.png', { type: 'image/png' }));
+    crossForm.append('assignmentId', assignmentA.id);
+    crossForm.append('questionId', 'q2');
+    const crossRes = await env.req('POST', '/api/media/upload', { cookie: studentB.cookie, formData: crossForm });
+    assert.equal(crossRes.status, 403);
+
+    // 4. Upload valid PNG, JPEG, WebP, and PDF as Student A
+    const uploaded = [];
+    for (const [buf, name, expectedMime] of [
+      [VALID_PNG, 'page1.png', 'image/png'],
+      [VALID_JPEG, 'page2.jpg', 'image/jpeg'],
+      [VALID_WEBP, 'page3.webp', 'image/webp'],
+      [VALID_PDF, 'scan.pdf', 'application/pdf'],
+    ]) {
+      const fd = new FormData();
+      // Deliberately send wrong client MIME to verify server trusts magic bytes, not client header
+      fd.append('file', new File([buf], name, { type: 'application/octet-stream' }));
+      fd.append('assignmentId', assignmentA.id);
+      fd.append('questionId', 'q2');
+      const res = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd });
+      assert.equal(res.status, 201);
+      assert.equal(res.json.attachment.mimeType, expectedMime);
+      assert.equal(res.json.attachment.submissionId, null);
+      assert.equal(res.json.attachment.assignmentId, assignmentA.id);
+      assert.equal(res.json.attachment.questionId, 'q2');
+      assert.deepEqual(res.json.attachment.annotations, []);
+      assert.ok(res.json.attachment.url.startsWith(`/api/media/${res.json.attachment.id}/file?exp=`));
+      uploaded.push(res.json.attachment);
+    }
+
+    // 5. GET /api/media/draft returns all 4 attachments for Student A, 403 for Student B
+    const draftA = await env.req('GET', `/api/media/draft?assignmentId=${assignmentA.id}`, { cookie: studentA.cookie });
+    assert.equal(draftA.status, 200);
+    assert.equal(draftA.json.attachments.length, 4);
+
+    const draftB = await env.req('GET', `/api/media/draft?assignmentId=${assignmentA.id}`, { cookie: studentB.cookie });
+    assert.equal(draftB.status, 403);
+
+    // 6. Fetch file via signed URL (no cookie!) -> 200 + strict security headers
+    const firstAtt = uploaded[0];
+    const signedFetch = await env.req('GET', firstAtt.url);
+    assert.equal(signedFetch.status, 200);
+    assert.deepEqual(signedFetch.buffer, VALID_PNG);
+    assert.equal(signedFetch.headers.get('content-type'), 'image/png');
+    assert.equal(signedFetch.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(signedFetch.headers.get('content-disposition'), 'inline');
+    assert.equal(signedFetch.headers.get('cache-control'), 'private, max-age=300');
+
+    // 7. RBAC isolation on unsigned file endpoint
+    const unsignedPath = `/api/media/${firstAtt.id}/file`;
+    assert.equal((await env.req('GET', unsignedPath)).status, 403);
+    assert.equal((await env.req('GET', `${unsignedPath}?exp=9999999999&sig=${'0'.repeat(64)}`)).status, 403);
+    assert.equal((await env.req('GET', unsignedPath, { cookie: studentB.cookie })).status, 403);
+    assert.equal((await env.req('GET', unsignedPath, { cookie: teacher2.cookie })).status, 403);
+    assert.equal((await env.req('GET', unsignedPath, { cookie: studentA.cookie })).status, 200);
+    assert.equal((await env.req('GET', unsignedPath, { cookie: teacher1.cookie })).status, 200);
+
+    // 8. Enforce max 10 attachments per (assignmentId, questionId)
+    for (let i = 4; i < 10; i += 1) {
+      const fd = new FormData();
+      fd.append('file', new File([VALID_PNG], `extra-${i}.png`, { type: 'image/png' }));
+      fd.append('assignmentId', assignmentA.id);
+      fd.append('questionId', 'q2');
+      const r = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd });
+      assert.equal(r.status, 201);
+    }
+    const eleventh = new FormData();
+    eleventh.append('file', new File([VALID_PNG], 'eleventh.png', { type: 'image/png' }));
+    eleventh.append('assignmentId', assignmentA.id);
+    eleventh.append('questionId', 'q2');
+    const eleventhRes = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: eleventh });
+    assert.equal(eleventhRes.status, 400);
+
+    // 9. DELETE /api/media/:id — Student B forbidden, Student A succeeds
+    assert.equal((await env.req('DELETE', `/api/media/${firstAtt.id}`, { cookie: studentB.cookie })).status, 403);
+    const delRes = await env.req('DELETE', `/api/media/${firstAtt.id}`, { cookie: studentA.cookie });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.ok, true);
+    assert.equal((await env.req('GET', unsignedPath, { cookie: studentA.cookie })).status, 404);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('QR mobile upload flow: generate token, phone upload without cookie, appears in draft, expired token returns 404', async () => {
+  const env = await makeEnv();
+  try {
+    const { sql } = env;
+    const { studentA, studentB, assignmentA } = await env.bootstrapUsers();
+
+    // Student B cannot mint QR token for Student A's assignment
+    const crossQr = await env.req('POST', '/api/media/qr-token', {
+      cookie: studentB.cookie,
+      body: { assignmentId: assignmentA.id, questionId: 'q2' },
+    });
+    assert.equal(crossQr.status, 403);
+
+    // Student A mints QR token
+    const qrRes = await env.req('POST', '/api/media/qr-token', {
+      cookie: studentA.cookie,
+      body: { assignmentId: assignmentA.id, questionId: 'q2' },
+    });
+    assert.equal(qrRes.status, 201);
+    const { token, expiresAt, uploadPath } = qrRes.json;
+    assert.ok(typeof token === 'string' && token.length === 48);
+    assert.equal(uploadPath, `/upload/${token}`);
+    assert.ok(new Date(expiresAt).getTime() > Date.now());
+
+    // Phone (no cookie!) inspects QR upload metadata
+    const metaRes = await env.req('GET', `/api/media/qr/${token}`);
+    assert.equal(metaRes.status, 200);
+    assert.equal(metaRes.json.assignmentId, assignmentA.id);
+    assert.equal(metaRes.json.assignmentTitle, 'Смешанная контрольная');
+    assert.equal(metaRes.json.questionId, 'q2');
+    assert.ok(metaRes.json.questionPrompt.includes('треугольников'));
+    assert.deepEqual(metaRes.json.attachments, []);
+
+    // Phone rejects spoofed HTML file
+    const badPhoneFd = new FormData();
+    badPhoneFd.append('file', new File([FAKE_HTML_AS_JPG], 'cam.jpg', { type: 'image/jpeg' }));
+    const badPhoneUpload = await env.req('POST', `/api/media/qr/${token}/upload`, { formData: badPhoneFd });
+    assert.equal(badPhoneUpload.status, 400);
+
+    // Phone (no cookie!) uploads valid PNG
+    const phoneFd = new FormData();
+    phoneFd.append('file', new File([VALID_PNG], 'notebook-photo.png', { type: 'image/png' }));
+    const phoneUpload = await env.req('POST', `/api/media/qr/${token}/upload`, { formData: phoneFd });
+    assert.equal(phoneUpload.status, 201);
+    const phoneAtt = phoneUpload.json.attachment;
+    assert.equal(phoneAtt.mimeType, 'image/png');
+    assert.equal(phoneAtt.questionId, 'q2');
+
+    // Photo appears in Student A's draft AND in QR metadata
+    const draftA = await env.req('GET', `/api/media/draft?assignmentId=${assignmentA.id}`, { cookie: studentA.cookie });
+    assert.equal(draftA.status, 200);
+    assert.equal(draftA.json.attachments.length, 1);
+    assert.equal(draftA.json.attachments[0].id, phoneAtt.id);
+
+    const metaAfter = await env.req('GET', `/api/media/qr/${token}`);
+    assert.equal(metaAfter.status, 200);
+    assert.equal(metaAfter.json.attachments.length, 1);
+
+    // Expire token -> both GET and POST return 404
+    await sql`UPDATE qr_upload_tokens SET expires_at = now() - interval '2 minutes'`;
+    const expiredGet = await env.req('GET', `/api/media/qr/${token}`);
+    assert.equal(expiredGet.status, 404);
+
+    const expiredFd = new FormData();
+    expiredFd.append('file', new File([VALID_PNG], 'late.png', { type: 'image/png' }));
+    const expiredPost = await env.req('POST', `/api/media/qr/${token}/upload`, { formData: expiredFd });
+    assert.equal(expiredPost.status, 404);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Full teacher review queue, SVG annotations, revision loop, notifications, and mastery updates', async () => {
+  const env = await makeEnv();
+  try {
+    const { sql } = env;
+    const { teacher1, teacher2, studentA, studentB, assignmentA } = await env.bootstrapUsers();
+
+    // Create a study plan item linked to assignmentA to verify plan_items sync
+    const planRes = await env.req('POST', '/api/teacher/plans', {
+      cookie: teacher1.cookie,
+      body: {
+        studentId: studentA.user.id,
+        title: 'План на неделю',
+        items: [{ kind: 'assignment', assignmentId: assignmentA.id, title: 'Смешанная контрольная' }],
+      },
+    });
+    assert.equal(planRes.status, 201);
+    const planItemId = planRes.json.plan.items[0].id;
+
+    // Student A uploads a solution photo for open question q2
+    const fd1 = new FormData();
+    fd1.append('file', new File([VALID_PNG], 'attempt1.png', { type: 'image/png' }));
+    fd1.append('assignmentId', assignmentA.id);
+    fd1.append('questionId', 'q2');
+    const att1Res = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd1 });
+    assert.equal(att1Res.status, 201);
+    const att1 = att1Res.json.attachment;
+
+    // Student A submits attempt #1 (q1 correct alone, q2 open with photo, q3 wrong & stuck)
+    const sub1Res = await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: {
+        answers: {
+          q1: 4,
+          q2: 'Рассмотрим два треугольника',
+          q3: { numerator: 1, denominator: 5 },
+        },
+        selfChecks: { q1: 'alone', q2: 'hint', q3: 'stuck' },
+        hintsOpened: ['q2'],
+        attachmentIds: [att1.id],
+      },
+    });
+    assert.equal(sub1Res.status, 201);
+    const sub1Id = sub1Res.json.submission.id;
+
+    // Student A cannot delete submitted attachment anymore
+    assert.equal((await env.req('DELETE', `/api/media/${att1.id}`, { cookie: studentA.cookie })).status, 403);
+
+    // RBAC isolation: Teacher 2 (unlinked) cannot see Student A in review queue, submission, review, finalize, or annotations
+    const qT2 = await env.req('GET', '/api/teacher/review-queue', { cookie: teacher2.cookie });
+    assert.equal(qT2.status, 200);
+    assert.equal(qT2.json.items.length, 0);
+    assert.equal((await env.req('GET', `/api/teacher/submissions/${sub1Id}`, { cookie: teacher2.cookie })).status, 403);
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub1Id}/review`, {
+        cookie: teacher2.cookie,
+        body: { questionId: 'q2', verdict: 'correct', points: 2 },
+      })).status,
+      403,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/attachments/${att1.id}/annotations`, {
+        cookie: teacher2.cookie,
+        body: { kind: 'pin', geometry: { x: 0.5, y: 0.5 }, commentMd: 'Чужое' },
+      })).status,
+      403,
+    );
+
+    // Teacher 1 sees submission in review queue (with filters)
+    const qT1 = await env.req('GET', '/api/teacher/review-queue?status=submitted&topic=Геометрия', {
+      cookie: teacher1.cookie,
+    });
+    assert.equal(qT1.status, 200);
+    assert.equal(qT1.json.items.length, 1);
+    assert.equal(qT1.json.items[0].id, sub1Id);
+    assert.equal(qT1.json.items[0].attachmentCount, 1);
+    assert.equal(qT1.json.items[0].studentName, 'Ученик Софья');
+
+    // Teacher 1 opens detailed submission
+    const detail1 = await env.req('GET', `/api/teacher/submissions/${sub1Id}`, { cookie: teacher1.cookie });
+    assert.equal(detail1.status, 200);
+    assert.equal(detail1.json.submission.questions.length, 3);
+    assert.equal(detail1.json.submission.questions[1].rubric, '1 балл за чертёж, 1 балл за доказательство');
+    assert.equal(detail1.json.submission.attachments.length, 1);
+
+    // Annotation geometry validation rejects out-of-range coordinates
+    assert.equal(
+      (await env.req('POST', `/api/attachments/${att1.id}/annotations`, {
+        cookie: teacher1.cookie,
+        body: { kind: 'pin', geometry: { x: 1.2, y: 0.5 }, commentMd: 'Out of bounds' },
+      })).status,
+      400,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/attachments/${att1.id}/annotations`, {
+        cookie: teacher1.cookie,
+        body: { kind: 'rect', geometry: { x: 0.2, y: 0.2, w: 0, h: 0.3 }, commentMd: 'Zero width' },
+      })).status,
+      400,
+    );
+
+    // Teacher 1 places pin + rect annotations (and deletes a temp annotation)
+    const pinRes = await env.req('POST', `/api/attachments/${att1.id}/annotations`, {
+      cookie: teacher1.cookie,
+      body: { kind: 'pin', geometry: { x: 0.35, y: 0.45 }, commentMd: 'Проверьте угол $\\angle ABC$', color: '#d64545' },
+    });
+    assert.equal(pinRes.status, 201);
+    assert.equal(pinRes.json.annotation.kind, 'pin');
+
+    const rectRes = await env.req('POST', `/api/attachments/${att1.id}/annotations`, {
+      cookie: teacher1.cookie,
+      body: { kind: 'rect', geometry: { x: 0.1, y: 0.2, w: 0.4, h: 0.25 }, commentMd: 'Не хватает обоснования', color: '#1f4fd8' },
+    });
+    assert.equal(rectRes.status, 201);
+
+    const tempPin = await env.req('POST', `/api/attachments/${att1.id}/annotations`, {
+      cookie: teacher1.cookie,
+      body: { kind: 'pin', geometry: { x: 0.8, y: 0.8 }, commentMd: 'Удалить' },
+    });
+    assert.equal(tempPin.status, 201);
+    const delAnn = await env.req('DELETE', `/api/attachments/${att1.id}/annotations/${tempPin.json.annotation.id}`, {
+      cookie: teacher1.cookie,
+    });
+    assert.equal(delAnn.status, 200);
+
+    // Teacher 1 reviews q2 with verdict: 'revision' -> transitions submission to in_review
+    const rev1 = await env.req('POST', `/api/teacher/submissions/${sub1Id}/review`, {
+      cookie: teacher1.cookie,
+      body: {
+        questionId: 'q2',
+        verdict: 'revision',
+        points: 1,
+        maxPoints: 2,
+        commentMd: 'Допишите второй признак равенства.',
+      },
+    });
+    assert.equal(rev1.status, 200);
+    assert.equal(rev1.json.review.verdict, 'revision');
+
+    const subStatusCheck = await sql`SELECT status FROM submissions WHERE id = ${sub1Id}`;
+    assert.equal(subStatusCheck[0].status, 'in_review');
+
+    // Teacher 1 finalizes as needs_revision
+    const fin1 = await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'needs_revision', summaryComment: 'Исправьте доказательство и отправьте снова.' },
+    });
+    assert.equal(fin1.status, 200);
+    assert.equal(fin1.json.submission.status, 'needs_revision');
+    // Score: q1 auto true (1) + q2 manual (1) + q3 auto false (0) = 2 out of 4
+    assert.equal(fin1.json.submission.manualScore, 2);
+    assert.equal(fin1.json.submission.maxScore, 4);
+    assert.ok(fin1.json.submission.reviewedAt);
+
+    // Assignment & linked plan_item updated to needs_revision
+    const aRow1 = await sql`SELECT status FROM assignments WHERE id = ${assignmentA.id}`;
+    assert.equal(aRow1[0].status, 'needs_revision');
+    const piRow1 = await sql`SELECT status FROM plan_items WHERE id = ${planItemId}`;
+    assert.equal(piRow1[0].status, 'needs_revision');
+
+    // Telegram notification job enqueued in jobs table
+    const jobRows = await sql`SELECT * FROM jobs WHERE queue = 'telegram_notify'`;
+    assert.ok(jobRows.length >= 1);
+
+    // Student A receives notification & sees annotations on GET /api/submissions/:id
+    const notifA = await env.req('GET', '/api/notifications', { cookie: studentA.cookie });
+    assert.equal(notifA.status, 200);
+    const revNotif = notifA.json.notifications.find((n) => n.kind === 'submission_needs_revision');
+    assert.ok(revNotif);
+    assert.ok(notifA.json.unreadCount >= 1);
+
+    // Student B cannot mark Student A's notification read
+    await env.req('POST', '/api/notifications/read', { cookie: studentB.cookie, body: { id: revNotif.id } });
+    const notifStillUnread = await env.req('GET', '/api/notifications?unreadOnly=1', { cookie: studentA.cookie });
+    assert.ok(notifStillUnread.json.notifications.some((n) => n.id === revNotif.id));
+
+    // Student A marks one notification read, then marks all read
+    const readOne = await env.req('POST', '/api/notifications/read', {
+      cookie: studentA.cookie,
+      body: { id: revNotif.id },
+    });
+    assert.equal(readOne.status, 200);
+    assert.equal(readOne.json.unreadCount, notifA.json.unreadCount - 1);
+
+    const readAll = await env.req('POST', '/api/notifications/read', {
+      cookie: studentA.cookie,
+      body: { all: true },
+    });
+    assert.equal(readAll.status, 200);
+    assert.equal(readAll.json.unreadCount, 0);
+
+    // Student A sees teacher reviews & both SVG annotations
+    const studentView1 = await env.req('GET', `/api/submissions/${sub1Id}`, { cookie: studentA.cookie });
+    assert.equal(studentView1.status, 200);
+    assert.equal(studentView1.json.reviews.length, 1);
+    assert.equal(studentView1.json.attachments.length, 1);
+    assert.equal(studentView1.json.attachments[0].annotations.length, 2);
+
+    // Student A uploads updated photo and submits attempt #2
+    const fd2 = new FormData();
+    fd2.append('file', new File([VALID_JPEG], 'attempt2.jpg', { type: 'image/jpeg' }));
+    fd2.append('assignmentId', assignmentA.id);
+    fd2.append('questionId', 'q2');
+    const att2Res = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd2 });
+    assert.equal(att2Res.status, 201);
+
+    const sub2Res = await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: {
+        answers: {
+          q1: 4,
+          q2: 'Исправленное полное доказательство',
+          q3: { numerator: 5, denominator: 6 },
+        },
+        selfChecks: { q1: 'alone', q2: 'alone', q3: 'alone' },
+        attachmentIds: [att2Res.json.attachment.id],
+      },
+    });
+    assert.equal(sub2Res.status, 201);
+    assert.equal(sub2Res.json.submission.attemptNo, 2);
+    const sub2Id = sub2Res.json.submission.id;
+
+    // Teacher 1 inspects attempt #2 and sees previousAttempts
+    const detail2 = await env.req('GET', `/api/teacher/submissions/${sub2Id}`, { cookie: teacher1.cookie });
+    assert.equal(detail2.status, 200);
+    assert.equal(detail2.json.submission.previousAttempts.length, 1);
+    assert.equal(detail2.json.submission.previousAttempts[0].id, sub1Id);
+
+    // Teacher 1 marks q2 correct and finalizes as reviewed
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${sub2Id}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q2', verdict: 'correct', points: 2, maxPoints: 2, commentMd: 'Отличное доказательство.' },
+      })).status,
+      200,
+    );
+
+    const fin2 = await env.req('POST', `/api/teacher/submissions/${sub2Id}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Работа зачтена.' },
+    });
+    assert.equal(fin2.status, 200);
+    assert.equal(fin2.json.submission.status, 'reviewed');
+    assert.equal(fin2.json.submission.manualScore, 4);
+    assert.equal(fin2.json.submission.maxScore, 4);
+
+    // Assignment & plan_item are now reviewed / done
+    assert.equal((await sql`SELECT status FROM assignments WHERE id = ${assignmentA.id}`)[0].status, 'reviewed');
+    assert.equal((await sql`SELECT status FROM plan_items WHERE id = ${planItemId}`)[0].status, 'done');
+
+    // FSRS Mastery checks: Уравнения (2/2 alone -> high stability, not dueForReview)
+    const masteryRes = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(masteryRes.status, 200);
+    const byTopic = new Map(masteryRes.json.topics.map((t) => [t.topic, t]));
+    assert.ok(byTopic.has('Уравнения'));
+    assert.ok(byTopic.has('Геометрия'));
+    assert.ok(byTopic.has('Дроби'));
+
+    const eqTopic = byTopic.get('Уравнения');
+    assert.equal(eqTopic.attempts, 2);
+    assert.equal(eqTopic.correct, 2);
+    assert.equal(eqTopic.accuracy, 1);
+    assert.ok(eqTopic.stability > 2);
+    assert.ok(eqTopic.masteryScore >= 65);
+    assert.equal(eqTopic.dueForReview, false);
+
+    // Teacher 1 can read Student A's mastery; Teacher 2 gets 403
+    assert.equal(
+      (await env.req('GET', `/api/teacher/students/${studentA.user.id}/mastery`, { cookie: teacher1.cookie })).status,
+      200,
+    );
+    assert.equal(
+      (await env.req('GET', `/api/teacher/students/${studentA.user.id}/mastery`, { cookie: teacher2.cookie })).status,
+      403,
+    );
+
+    // Simulate forgetting: age last_practiced_at & next_review_at by 30 days -> retrievability drops & dueForReview = true
+    await sql`
+      UPDATE topic_mastery
+      SET last_practiced_at = now() - interval '30 days',
+          next_review_at = now() - interval '10 days'
+      WHERE user_id = ${studentA.user.id} AND topic = 'Уравнения'
+    `;
+    const agedMastery = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    const agedEq = agedMastery.json.topics.find((t) => t.topic === 'Уравнения');
+    assert.ok(agedEq.retrievability < 0.7);
+    assert.equal(agedEq.dueForReview, true);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict isolation', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher1, teacher2, studentA, studentB, homeworkId, assignmentA, assignmentB } = await env.bootstrapUsers();
+
+    // Student cannot access question bank or MCP token management
+    assert.equal((await env.req('GET', '/api/bank', { cookie: studentA.cookie })).status, 403);
+    assert.equal((await env.req('GET', '/api/teacher/mcp-tokens', { cookie: studentA.cookie })).status, 403);
+
+    // Question bank validation rejects invalid question
+    assert.equal(
+      (await env.req('POST', '/api/bank', {
+        cookie: teacher1.cookie,
+        body: { topic: 'Алгебра', difficulty: 2, question: { type: 'number', prompt: 'Плохо', answer: 'not-a-number' } },
+      })).status,
+      400,
+    );
+
+    // Teacher 1 creates 2 bank items (open + choice)
+    const bank1 = await env.req('POST', '/api/bank', {
+      cookie: teacher1.cookie,
+      body: {
+        topic: 'Уравнения',
+        difficulty: 3,
+        question: {
+          type: 'open',
+          prompt: 'Решите уравнение $x^2 - 5x + 6 = 0$ с подробным разбором',
+          answer: '$x_1 = 2, x_2 = 3$',
+          rubric: '1 балл за дискриминант, 1 балл за корни',
+          maxPoints: 2,
+        },
+      },
+    });
+    assert.equal(bank1.status, 201);
+    const bankItemId = bank1.json.item.id;
+
+    const bank2 = await env.req('POST', '/api/bank', {
+      cookie: teacher1.cookie,
+      body: {
+        topic: 'Дроби',
+        difficulty: 1,
+        question: {
+          type: 'choice',
+          prompt: 'Сократите $\\frac{4}{8}$',
+          options: ['$\\frac{1}{2}$', '$\\frac{1}{4}$', '$\\frac{2}{3}$'],
+          answer: '$\\frac{1}{2}$',
+        },
+      },
+    });
+    assert.equal(bank2.status, 201);
+
+    // Search/filter bank
+    const filteredBank = await env.req('GET', '/api/bank?topic=Уравнения&difficulty=3&q=дискриминант', {
+      cookie: teacher1.cookie,
+    });
+    assert.equal(filteredBank.status, 200);
+    assert.equal(filteredBank.json.items.length, 1);
+    assert.equal(filteredBank.json.items[0].id, bankItemId);
+
+    // Teacher 2 cannot modify or delete Teacher 1's bank item
+    assert.equal(
+      (await env.req('PUT', `/api/bank/${bankItemId}`, {
+        cookie: teacher2.cookie,
+        body: { difficulty: 5 },
+      })).status,
+      403,
+    );
+    assert.equal((await env.req('DELETE', `/api/bank/${bankItemId}`, { cookie: teacher2.cookie })).status, 403);
+
+    // Teacher 1 updates bank item
+    const updatedBank = await env.req('PUT', `/api/bank/${bankItemId}`, {
+      cookie: teacher1.cookie,
+      body: { difficulty: 4 },
+    });
+    assert.equal(updatedBank.status, 200);
+    assert.equal(updatedBank.json.item.difficulty, 4);
+
+    // Create submissions for Student A and Student B so we can test MCP scoping
+    await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: { answers: { q1: 4, q2: 'Ответ Софьи', q3: { numerator: 5, denominator: 6 } } },
+    });
+    await env.req('POST', `/api/assignments/${assignmentB.id}/submit`, {
+      cookie: studentB.cookie,
+      body: { answers: { q1: 4, q2: 'Ответ Бориса', q3: { numerator: 5, denominator: 6 } } },
+    });
+
+    // Teacher 1 creates a personal MCP token
+    const tokRes = await env.req('POST', '/api/teacher/mcp-tokens', {
+      cookie: teacher1.cookie,
+      body: { label: 'Рабочий агент' },
+    });
+    assert.equal(tokRes.status, 201);
+    const teacher1Token = tokRes.json.token;
+    const tokenItemId = tokRes.json.item.id;
+    assert.ok(typeof teacher1Token === 'string' && teacher1Token.length === 64);
+
+    // Listing tokens never returns raw token
+    const tokList = await env.req('GET', '/api/teacher/mcp-tokens', { cookie: teacher1.cookie });
+    assert.equal(tokList.status, 200);
+    assert.equal(tokList.json.tokens.length, 1);
+    assert.equal('token' in tokList.json.tokens[0], false);
+
+    // MCP tools/list exposes all 17 tools (11 original + 6 new)
+    const toolsRes = await env.mcpCall(teacher1Token, 'tools/list');
+    assert.equal(toolsRes.status, 200);
+    const toolNames = toolsRes.json.result.tools.map((t) => t.name);
+    for (const requiredTool of [
+      'list_students',
+      'get_student_mastery',
+      'list_review_queue',
+      'create_assignment',
+      'manage_study_plan',
+      'list_question_bank',
+    ]) {
+      assert.ok(toolNames.includes(requiredTool), `Missing MCP tool: ${requiredTool}`);
+    }
+
+    // Teacher 1's MCP token sees ONLY Student A in list_students
+    const t1Students = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'list_students',
+      arguments: {},
+    });
+    assert.equal(t1Students.status, 200);
+    assert.equal(t1Students.json.result.isError, undefined);
+    const t1StudentIds = t1Students.json.result.structuredContent.students.map((s) => s.id);
+    assert.deepEqual(t1StudentIds, [studentA.user.id]);
+
+    // Global TUTOR_SECRET sees BOTH Student A and Student B
+    const adminStudents = await env.mcpCall(TUTOR_SECRET, 'tools/call', {
+      name: 'list_students',
+      arguments: {},
+    });
+    assert.equal(adminStudents.json.result.structuredContent.students.length, 2);
+
+    // Teacher 1 MCP can read Student A's mastery, CANNOT read unlinked Student B's mastery
+    const masteryA = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'get_student_mastery',
+      arguments: { student_id: studentA.user.id },
+    });
+    assert.equal(masteryA.json.result.isError, undefined);
+    assert.ok(masteryA.json.result.structuredContent.topics.length >= 2);
+
+    const masteryB = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'get_student_mastery',
+      arguments: { student_id: studentB.user.id },
+    });
+    assert.equal(masteryB.json.result.isError, true);
+
+    // Teacher 1 MCP list_review_queue sees ONLY Student A's submission
+    const queueMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'list_review_queue',
+      arguments: {},
+    });
+    assert.equal(queueMcp.json.result.isError, undefined);
+    assert.equal(queueMcp.json.result.structuredContent.items.length, 1);
+    assert.equal(queueMcp.json.result.structuredContent.items[0].student_id, studentA.user.id);
+
+    // Teacher 1 MCP create_assignment succeeds for Student A, fails for Student B
+    const createAssignOk = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'create_assignment',
+      arguments: { student_id: studentA.user.id, homework_id: homeworkId, title_override: 'Доп. практика' },
+    });
+    assert.equal(createAssignOk.json.result.isError, undefined);
+    assert.equal(createAssignOk.json.result.structuredContent.assignment.title, 'Доп. практика');
+
+    const createAssignDenied = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'create_assignment',
+      arguments: { student_id: studentB.user.id, homework_id: homeworkId },
+    });
+    assert.equal(createAssignDenied.json.result.isError, true);
+
+    // Teacher 1 MCP manage_study_plan works for Student A, denied for Student B
+    const planCreateMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'manage_study_plan',
+      arguments: { action: 'create_plan', student_id: studentA.user.id, title: 'План через MCP' },
+    });
+    assert.equal(planCreateMcp.json.result.isError, undefined);
+    const mcpPlanId = planCreateMcp.json.result.structuredContent.plan.id;
+
+    const itemAddMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'manage_study_plan',
+      arguments: { action: 'add_item', plan_id: mcpPlanId, kind: 'milestone', title: 'Контрольная точка' },
+    });
+    assert.equal(itemAddMcp.json.result.isError, undefined);
+    const mcpItemId = itemAddMcp.json.result.structuredContent.item.id;
+
+    const itemUpdateMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'manage_study_plan',
+      arguments: { action: 'update_item', plan_id: mcpPlanId, item_id: mcpItemId, status: 'done' },
+    });
+    assert.equal(itemUpdateMcp.json.result.structuredContent.item.status, 'done');
+
+    const planDeniedMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'manage_study_plan',
+      arguments: { action: 'create_plan', student_id: studentB.user.id, title: 'Чужой план' },
+    });
+    assert.equal(planDeniedMcp.json.result.isError, true);
+
+    // Teacher 1 MCP list_question_bank returns matching items
+    const bankMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'list_question_bank',
+      arguments: { topic: 'Уравнения' },
+    });
+    assert.equal(bankMcp.json.result.isError, undefined);
+    assert.equal(bankMcp.json.result.structuredContent.items.length, 1);
+
+    // Teacher 1 MCP cannot wipe all submissions
+    const wipeDenied = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'delete_all_submissions',
+      arguments: { confirm: 'DELETE' },
+    });
+    assert.equal(wipeDenied.json.result.isError, true);
+
+    // Revoke MCP token -> immediate 401
+    assert.equal((await env.req('DELETE', `/api/teacher/mcp-tokens/${tokenItemId}`, { cookie: teacher1.cookie })).status, 200);
+    const afterRevoke = await env.mcpCall(teacher1Token, 'tools/list');
+    assert.equal(afterRevoke.status, 401);
+
+    // Delete bank item
+    assert.equal((await env.req('DELETE', `/api/bank/${bankItemId}`, { cookie: teacher1.cookie })).status, 200);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Finalizing reviewed auto-graded questions and re-finalizing never double-counts topic_mastery', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher1, studentA, assignmentA } = await env.bootstrapUsers();
+
+    // 1. Student submits mixed assignment: q1 (number, Уравнения) & q3 (fraction, Дроби) auto-graded; q2 (open, Геометрия) pending manual review
+    const subRes = await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: {
+        answers: {
+          q1: 4,
+          q2: 'Полное доказательство',
+          q3: { numerator: 5, denominator: 6 },
+        },
+        selfChecks: { q1: 'alone', q2: 'alone', q3: 'alone' },
+      },
+    });
+    assert.equal(subRes.status, 201);
+    const subId = subRes.json.submission.id;
+
+    const afterSubmit = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(afterSubmit.status, 200);
+    const submitMap = new Map(afterSubmit.json.topics.map((t) => [t.topic, t]));
+    assert.equal(submitMap.get('Уравнения')?.attempts, 1);
+    assert.equal(submitMap.get('Дроби')?.attempts, 1);
+    assert.equal(submitMap.has('Геометрия'), false);
+
+    // 2. Teacher leaves a comment/review on already auto-graded q1 AND grades open q2
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${subId}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q1', verdict: 'correct', points: 1, maxPoints: 1, commentMd: 'Отличное оформление.' },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${subId}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q2', verdict: 'correct', points: 2, maxPoints: 2, commentMd: 'Верное доказательство.' },
+      })).status,
+      200,
+    );
+
+    // 3. First finalize: open q2 counted once, auto-graded q1 NOT double-counted
+    const fin1 = await env.req('POST', `/api/teacher/submissions/${subId}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Всё верно.' },
+    });
+    assert.equal(fin1.status, 200);
+    assert.equal(fin1.json.submission.manualScore, 4);
+
+    const afterFin1 = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(afterFin1.status, 200);
+    const fin1Map = new Map(afterFin1.json.topics.map((t) => [t.topic, t]));
+    assert.equal(fin1Map.get('Уравнения')?.attempts, 1);
+    assert.equal(fin1Map.get('Уравнения')?.correct, 1);
+    assert.equal(fin1Map.get('Дроби')?.attempts, 1);
+    assert.equal(fin1Map.get('Геометрия')?.attempts, 1);
+    assert.equal(fin1Map.get('Геометрия')?.correct, 1);
+
+    // 4. Re-finalizing an already-reviewed submission must NOT increment any topic_mastery.attempts
+    const fin2 = await env.req('POST', `/api/teacher/submissions/${subId}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Обновлённый итоговый комментарий.' },
+    });
+    assert.equal(fin2.status, 200);
+
+    const afterFin2 = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(afterFin2.status, 200);
+    const fin2Map = new Map(afterFin2.json.topics.map((t) => [t.topic, t]));
+    assert.equal(fin2Map.get('Уравнения')?.attempts, 1);
+    assert.equal(fin2Map.get('Дроби')?.attempts, 1);
+    assert.equal(fin2Map.get('Геометрия')?.attempts, 1);
+  } finally {
+    await env.cleanup();
+  }
+});

@@ -1,0 +1,153 @@
+import { randomUUID } from 'node:crypto';
+
+export function createJobQueue({ sql, logger = null, telegramBotToken = process.env.TELEGRAM_BOT_TOKEN } = {}) {
+  async function enqueueJob({ queue, payload = {}, runAt = null, maxAttempts = 5 }) {
+    const id = randomUUID();
+    const runAtIso = runAt ? new Date(runAt).toISOString() : new Date().toISOString();
+    const rows = await sql`
+      INSERT INTO jobs (id, queue, payload, status, attempts, max_attempts, run_at)
+      VALUES (${id}, ${queue}, ${JSON.stringify(payload)}::jsonb, 'pending', 0, ${maxAttempts}, ${runAtIso}::timestamptz)
+      RETURNING *
+    `;
+    return rows[0];
+  }
+
+  async function claimNextJob(queue = null) {
+    const rows = queue
+      ? await sql`
+          UPDATE jobs
+          SET status = 'running', locked_at = now(), attempts = attempts + 1
+          WHERE id = (
+            SELECT id FROM jobs
+            WHERE status = 'pending'
+              AND queue = ${queue}
+              AND run_at <= now()
+              AND attempts < max_attempts
+            ORDER BY run_at ASC, created_at ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+          )
+          RETURNING *
+        `
+      : await sql`
+          UPDATE jobs
+          SET status = 'running', locked_at = now(), attempts = attempts + 1
+          WHERE id = (
+            SELECT id FROM jobs
+            WHERE status = 'pending'
+              AND run_at <= now()
+              AND attempts < max_attempts
+            ORDER BY run_at ASC, created_at ASC
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+          )
+          RETURNING *
+        `;
+    return rows[0] || null;
+  }
+
+  async function completeJob(id) {
+    const rows = await sql`
+      UPDATE jobs
+      SET status = 'done', locked_at = NULL, last_error = NULL
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    return rows[0] || null;
+  }
+
+  async function failJob(id, errorMessage, { retryDelaySec = null } = {}) {
+    const existing = await sql`SELECT attempts, max_attempts FROM jobs WHERE id = ${id}`;
+    if (!existing.length) return null;
+    const { attempts, max_attempts: maxAttempts } = existing[0];
+    const message = String(errorMessage || 'Unknown error').slice(0, 2000);
+    if (attempts < maxAttempts) {
+      const delaySec = retryDelaySec ?? Math.min(3600, 15 * 2 ** Math.max(0, attempts - 1));
+      const nextRunAt = new Date(Date.now() + delaySec * 1000).toISOString();
+      const rows = await sql`
+        UPDATE jobs
+        SET status = 'pending', locked_at = NULL, last_error = ${message}, run_at = ${nextRunAt}::timestamptz
+        WHERE id = ${id}
+        RETURNING *
+      `;
+      return rows[0] || null;
+    }
+    const rows = await sql`
+      UPDATE jobs
+      SET status = 'failed', locked_at = NULL, last_error = ${message}
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    return rows[0] || null;
+  }
+
+  async function handleTelegramNotify(payload) {
+    if (!telegramBotToken) return;
+    let chatId = payload?.telegramId || null;
+    if (!chatId && payload?.userId) {
+      const rows = await sql`SELECT telegram_id FROM users WHERE id = ${payload.userId} LIMIT 1`;
+      chatId = rows[0]?.telegram_id || null;
+    }
+    if (!chatId) return;
+    const text = [payload?.title, payload?.body].filter(Boolean).join('\n\n') || 'Уведомление от Математика';
+    const response = await fetch(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text }),
+    });
+    if (!response.ok) {
+      throw new Error(`Telegram API ${response.status}`);
+    }
+  }
+
+  const defaultHandlers = {
+    telegram_notify: handleTelegramNotify,
+  };
+
+  async function processNext(customHandlers = {}) {
+    const job = await claimNextJob();
+    if (!job) return null;
+    const handlers = { ...defaultHandlers, ...customHandlers };
+    const handler = handlers[job.queue];
+    if (!handler) {
+      return failJob(job.id, `Unknown job queue: ${job.queue}`);
+    }
+    try {
+      await handler(job.payload, job);
+      return await completeJob(job.id);
+    } catch (error) {
+      logger?.warn?.('job_failed', { jobId: job.id, queue: job.queue, error: error.message });
+      return failJob(job.id, error.message);
+    }
+  }
+
+  function startWorker({ intervalMs = 5000, handlers = {} } = {}) {
+    let busy = false;
+    const timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        while (await processNext(handlers)) {
+          // drain due jobs
+        }
+      } catch (error) {
+        logger?.error?.('job_worker_error', { error: error.message });
+      } finally {
+        busy = false;
+      }
+    }, intervalMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    return {
+      stop: () => clearInterval(timer),
+    };
+  }
+
+  return {
+    enqueueJob,
+    claimNextJob,
+    completeJob,
+    failJob,
+    processNext,
+    startWorker,
+  };
+}

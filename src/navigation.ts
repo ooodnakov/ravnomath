@@ -1,12 +1,16 @@
 import type { MouseEvent } from 'react';
 
 export type StudentRoute =
+  | { view: 'plan' }
   | { view: 'homeworks' }
   | { view: 'homework'; id: string }
+  | { view: 'assignment'; id: string }
+  | { view: 'submission'; id: string }
+  | { view: 'mastery' }
   | { view: 'notes' }
   | { view: 'note'; id: string };
 
-function decodeSegment(segment: string): string {
+export function decodeRouteSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);
   } catch {
@@ -15,14 +19,32 @@ function decodeSegment(segment: string): string {
 }
 
 export function parseStudentRoute(pathname: string): StudentRoute {
+  if (pathname === '/plan' || pathname === '/plan/') {
+    return { view: 'plan' };
+  }
+
+  if (pathname === '/mastery' || pathname === '/mastery/') {
+    return { view: 'mastery' };
+  }
+
+  const assignmentMatch = /^\/assignments?\/([^/]+)\/?$/.exec(pathname);
+  if (assignmentMatch) {
+    return { view: 'assignment', id: decodeRouteSegment(assignmentMatch[1]) };
+  }
+
+  const submissionMatch = /^\/submissions?\/([^/]+)\/?$/.exec(pathname);
+  if (submissionMatch) {
+    return { view: 'submission', id: decodeRouteSegment(submissionMatch[1]) };
+  }
+
   const hwMatch = /^\/homework\/([^/]+)\/?$/.exec(pathname);
   if (hwMatch) {
-    return { view: 'homework', id: decodeSegment(hwMatch[1]) };
+    return { view: 'homework', id: decodeRouteSegment(hwMatch[1]) };
   }
 
   const noteMatch = /^\/notes\/([^/]+)\/?$/.exec(pathname);
   if (noteMatch) {
-    return { view: 'note', id: decodeSegment(noteMatch[1]) };
+    return { view: 'note', id: decodeRouteSegment(noteMatch[1]) };
   }
 
   if (pathname === '/notes' || pathname === '/notes/') {
@@ -34,10 +56,18 @@ export function parseStudentRoute(pathname: string): StudentRoute {
 
 export function studentRoutePath(route: StudentRoute): string {
   switch (route.view) {
+    case 'plan':
+      return '/plan';
+    case 'mastery':
+      return '/mastery';
     case 'homeworks':
       return '/';
     case 'homework':
       return `/homework/${encodeURIComponent(route.id)}`;
+    case 'assignment':
+      return `/assignment/${encodeURIComponent(route.id)}`;
+    case 'submission':
+      return `/submission/${encodeURIComponent(route.id)}`;
     case 'notes':
       return '/notes';
     case 'note':
@@ -62,7 +92,8 @@ export interface NavigateOptions {
 }
 
 export function navigate(to: string, options: NavigateOptions = {}): void {
-  if (window.location.pathname === to) return;
+  const current = `${window.location.pathname}${window.location.search}`;
+  if (current === to) return;
   if (options.replace) {
     window.history.replaceState(null, '', to);
   } else {

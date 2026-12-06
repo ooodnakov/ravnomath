@@ -1,0 +1,707 @@
+import { randomUUID } from 'node:crypto';
+import { canAccessStudent, writeAuditLog } from './auth.js';
+import { formatAttachment } from './media.js';
+import { updateTopicMastery } from './mastery.js';
+import { createNotification } from './notifications.js';
+
+const NO_TOPIC = 'Без темы';
+const VALID_VERDICTS = new Set(['correct', 'partial', 'incorrect', 'revision']);
+const VALID_FINAL_STATUSES = new Set(['reviewed', 'needs_revision']);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+async function readJsonBody(c) {
+  try {
+    const body = await c.req.json();
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  } catch {
+    return null;
+  }
+}
+
+function extractTopics(homeworkData) {
+  const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+  const seen = new Set();
+  for (const q of questions) {
+    const label = typeof q?.topic === 'string' && q.topic.trim() ? q.topic.trim() : NO_TOPIC;
+    seen.add(label);
+  }
+  return [...seen];
+}
+
+function formatReview(row) {
+  return {
+    id: row.id,
+    submissionId: row.submission_id,
+    questionId: row.question_id,
+    reviewerId: row.reviewer_id || null,
+    verdict: row.verdict,
+    points: Number(row.points),
+    maxPoints: Number(row.max_points),
+    commentMd: row.comment_md || '',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function formatAnnotation(row) {
+  return {
+    id: row.id,
+    attachmentId: row.attachment_id,
+    authorId: row.author_id || null,
+    kind: row.kind,
+    geometry: row.geometry,
+    commentMd: row.comment_md || '',
+    color: row.color || '#1f4fd8',
+    createdAt: row.created_at,
+  };
+}
+
+async function canAccessSubmissionRow(sql, user, subRow, isAdminSecret) {
+  if (isAdminSecret || user?.role === 'admin') return true;
+  if (!user || !subRow?.student_id) return false;
+  return canAccessStudent(sql, user, subRow.student_id, { isAdminSecret });
+}
+
+async function loadDetailedSubmission({ sql, storage, submissionId }) {
+  const rows = await sql`
+    SELECT s.*,
+           h.title AS homework_title, h.data AS homework_data,
+           a.title_override,
+           u.full_name AS student_name, u.email AS student_email
+    FROM submissions s
+    JOIN homework h ON h.id = s.homework_id
+    LEFT JOIN assignments a ON a.id = s.assignment_id
+    LEFT JOIN users u ON u.id = s.student_id
+    WHERE s.id = ${submissionId}
+    LIMIT 1
+  `;
+  if (!rows.length) return null;
+  const sub = rows[0];
+
+  const [reviewRows, attRows, annRows, prevRows] = await Promise.all([
+    sql`
+      SELECT * FROM submission_reviews
+      WHERE submission_id = ${submissionId}
+      ORDER BY created_at ASC
+    `,
+    sql`
+      SELECT * FROM submission_attachments
+      WHERE submission_id = ${submissionId}
+      ORDER BY question_id ASC, page_order ASC, created_at ASC
+    `,
+    sql`
+      SELECT aa.*
+      FROM attachment_annotations aa
+      JOIN submission_attachments sa ON sa.id = aa.attachment_id
+      WHERE sa.submission_id = ${submissionId}
+      ORDER BY aa.created_at ASC
+    `,
+    sub.assignment_id && sub.student_id
+      ? sql`
+          SELECT id, attempt_no, status, auto_score, manual_score, max_score, created_at, reviewed_at
+          FROM submissions
+          WHERE assignment_id = ${sub.assignment_id}
+            AND student_id = ${sub.student_id}
+            AND id <> ${submissionId}
+          ORDER BY attempt_no DESC, created_at DESC
+        `
+      : Promise.resolve([]),
+  ]);
+
+  const annotationsByAttachment = new Map();
+  for (const ann of annRows) {
+    const list = annotationsByAttachment.get(ann.attachment_id) || [];
+    list.push(formatAnnotation(ann));
+    annotationsByAttachment.set(ann.attachment_id, list);
+  }
+
+  const questions = Array.isArray(sub.homework_data?.questions) ? sub.homework_data.questions : [];
+
+  return {
+    raw: sub,
+    submission: {
+      id: sub.id,
+      assignmentId: sub.assignment_id || null,
+      homeworkId: sub.homework_id,
+      homeworkTitle: sub.title_override || sub.homework_title || '',
+      studentId: sub.student_id || null,
+      studentName: sub.student_name || '',
+      studentEmail: sub.student_email || '',
+      attemptNo: Number(sub.attempt_no || 1),
+      status: sub.status,
+      answers: sub.answers && typeof sub.answers === 'object' ? sub.answers : {},
+      results: sub.results && typeof sub.results === 'object' ? sub.results : {},
+      skipped: Array.isArray(sub.skipped) ? sub.skipped : [],
+      selfChecks: sub.self_checks && typeof sub.self_checks === 'object' ? sub.self_checks : {},
+      hintsOpened: Array.isArray(sub.hints_opened) ? sub.hints_opened : [],
+      comments: sub.comments && typeof sub.comments === 'object' ? sub.comments : {},
+      autoScore: sub.auto_score !== null && sub.auto_score !== undefined ? Number(sub.auto_score) : null,
+      manualScore: sub.manual_score !== null && sub.manual_score !== undefined ? Number(sub.manual_score) : null,
+      maxScore: sub.max_score !== null && sub.max_score !== undefined ? Number(sub.max_score) : null,
+      summaryComment: sub.summary_comment || '',
+      submittedAt: sub.created_at,
+      reviewedAt: sub.reviewed_at || null,
+      questions,
+      reviews: reviewRows.map(formatReview),
+      attachments: attRows.map((att) => formatAttachment(att, storage, annotationsByAttachment.get(att.id) || [])),
+      previousAttempts: prevRows.map((p) => ({
+        id: p.id,
+        attemptNo: Number(p.attempt_no || 1),
+        status: p.status,
+        autoScore: p.auto_score !== null && p.auto_score !== undefined ? Number(p.auto_score) : null,
+        manualScore: p.manual_score !== null && p.manual_score !== undefined ? Number(p.manual_score) : null,
+        maxScore: p.max_score !== null && p.max_score !== undefined ? Number(p.max_score) : null,
+        submittedAt: p.created_at,
+        reviewedAt: p.reviewed_at || null,
+      })),
+    },
+  };
+}
+
+function validateAnnotationGeometry(kind, geometry) {
+  if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry)) {
+    return { error: 'Некорректная геометрия аннотации' };
+  }
+  const x = Number(geometry.x);
+  const y = Number(geometry.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
+    return { error: 'Координаты x и y должны быть числами от 0 до 1' };
+  }
+
+  if (kind === 'pin') {
+    return { geometry: { x, y } };
+  }
+
+  const w = Number(geometry.w);
+  const h = Number(geometry.h);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || w > 1 || h <= 0 || h > 1) {
+    return { error: 'Размеры рамки w и h должны быть числами в пределах (0, 1]' };
+  }
+  return { geometry: { x, y, w, h } };
+}
+
+export function registerReviewRoutes(app, deps) {
+  const { sql, storage, jobs, auth } = deps;
+  const { requireRole } = auth;
+
+  // ---------------------------------------------------------------------------
+  // GET /api/teacher/review-queue
+  // ---------------------------------------------------------------------------
+  app.get('/api/teacher/review-queue', requireRole('teacher', 'admin'), async (c) => {
+    const user = c.get('user');
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+    const isAdmin = isAdminSecret || user?.role === 'admin';
+
+    const statusParam = (c.req.query('status') || '').trim();
+    const studentId = (c.req.query('studentId') || '').trim();
+    const topicParam = (c.req.query('topic') || '').trim().toLowerCase();
+
+    if (studentId) {
+      const allowed = await canAccessStudent(sql, user, studentId, { isAdminSecret });
+      if (!allowed) {
+        return c.json({ error: 'Нет доступа к этому ученику' }, 403);
+      }
+    }
+
+    const rows = isAdmin
+      ? await sql`
+          SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
+                 s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
+                 h.title AS homework_title, h.data AS homework_data,
+                 a.title_override,
+                 u.full_name AS student_name, u.email AS student_email,
+                 (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
+          FROM submissions s
+          JOIN homework h ON h.id = s.homework_id
+          LEFT JOIN assignments a ON a.id = s.assignment_id
+          LEFT JOIN users u ON u.id = s.student_id
+          ORDER BY
+            CASE
+              WHEN s.status IN ('submitted', 'in_review') THEN 0
+              WHEN s.status = 'needs_revision' THEN 1
+              ELSE 2
+            END ASC,
+            s.created_at DESC
+          LIMIT 200
+        `
+      : await sql`
+          SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
+                 s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
+                 h.title AS homework_title, h.data AS homework_data,
+                 a.title_override,
+                 u.full_name AS student_name, u.email AS student_email,
+                 (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
+          FROM submissions s
+          JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user.id}
+          JOIN homework h ON h.id = s.homework_id
+          LEFT JOIN assignments a ON a.id = s.assignment_id
+          LEFT JOIN users u ON u.id = s.student_id
+          ORDER BY
+            CASE
+              WHEN s.status IN ('submitted', 'in_review') THEN 0
+              WHEN s.status = 'needs_revision' THEN 1
+              ELSE 2
+            END ASC,
+            s.created_at DESC
+          LIMIT 200
+        `;
+
+    let allowedStatuses = null;
+    if (statusParam) {
+      const parts = statusParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const expanded = new Set();
+      for (const p of parts) {
+        if (p === 'pending') {
+          expanded.add('submitted');
+          expanded.add('in_review');
+        } else {
+          expanded.add(p);
+        }
+      }
+      if (expanded.size > 0) allowedStatuses = expanded;
+    }
+
+    const items = [];
+    for (const row of rows) {
+      if (studentId && row.student_id !== studentId) continue;
+      if (allowedStatuses && !allowedStatuses.has(row.status)) continue;
+
+      const topics = extractTopics(row.homework_data);
+      if (topicParam && !topics.some((t) => t.toLowerCase() === topicParam)) continue;
+
+      items.push({
+        id: row.id,
+        assignmentId: row.assignment_id || null,
+        homeworkId: row.homework_id,
+        homeworkTitle: row.title_override || row.homework_title || '',
+        studentId: row.student_id || null,
+        studentName: row.student_name || '',
+        studentEmail: row.student_email || '',
+        attemptNo: Number(row.attempt_no || 1),
+        status: row.status,
+        autoScore: row.auto_score !== null && row.auto_score !== undefined ? Number(row.auto_score) : null,
+        manualScore: row.manual_score !== null && row.manual_score !== undefined ? Number(row.manual_score) : null,
+        maxScore: row.max_score !== null && row.max_score !== undefined ? Number(row.max_score) : null,
+        attachmentCount: Number(row.attachment_count || 0),
+        submittedAt: row.created_at,
+        reviewedAt: row.reviewed_at || null,
+        topics,
+      });
+    }
+
+    return c.json({ items });
+  });
+
+  // ---------------------------------------------------------------------------
+  // GET /api/teacher/submissions/:id
+  // ---------------------------------------------------------------------------
+  app.get('/api/teacher/submissions/:id', requireRole('teacher', 'admin'), async (c) => {
+    const submissionId = (c.req.param('id') || '').trim();
+    const loaded = await loadDetailedSubmission({ sql, storage, submissionId });
+    if (!loaded) {
+      return c.json({ error: 'Работа не найдена' }, 404);
+    }
+
+    const allowed = await canAccessSubmissionRow(
+      sql,
+      c.get('user'),
+      loaded.raw,
+      Boolean(c.get('isAdminSecret')),
+    );
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этой работе' }, 403);
+    }
+
+    return c.json({ submission: loaded.submission });
+  });
+
+  // ---------------------------------------------------------------------------
+  // POST /api/teacher/submissions/:id/review
+  // ---------------------------------------------------------------------------
+  app.post('/api/teacher/submissions/:id/review', requireRole('teacher', 'admin'), async (c) => {
+    const submissionId = (c.req.param('id') || '').trim();
+    const user = c.get('user');
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+
+    const subRows = await sql`
+      SELECT s.*, h.data AS homework_data
+      FROM submissions s
+      JOIN homework h ON h.id = s.homework_id
+      WHERE s.id = ${submissionId}
+      LIMIT 1
+    `;
+    if (!subRows.length) {
+      return c.json({ error: 'Работа не найдена' }, 404);
+    }
+    const sub = subRows[0];
+
+    const allowed = await canAccessSubmissionRow(sql, user, sub, isAdminSecret);
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этой работе' }, 403);
+    }
+
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
+    const questions = Array.isArray(sub.homework_data?.questions) ? sub.homework_data.questions : [];
+    const question = questions.find((q) => q.id === questionId);
+    if (!questionId || (questions.length > 0 && !question)) {
+      return c.json({ error: 'Задание не найдено в этой работе' }, 400);
+    }
+
+    const verdict = typeof body.verdict === 'string' ? body.verdict.trim() : '';
+    if (!VALID_VERDICTS.has(verdict)) {
+      return c.json({ error: 'Некорректный вердикт проверки' }, 400);
+    }
+
+    const points = Number(body.points);
+    if (!Number.isFinite(points) || points < 0 || points > 1000) {
+      return c.json({ error: 'Баллы должны быть неотрицательным числом' }, 400);
+    }
+
+    const defaultMaxPoints = Number.isInteger(question?.maxPoints) ? question.maxPoints : 1;
+    const maxPoints = body.maxPoints !== undefined ? Number(body.maxPoints) : defaultMaxPoints;
+    if (!Number.isFinite(maxPoints) || maxPoints <= 0 || maxPoints > 1000) {
+      return c.json({ error: 'Максимум баллов должен быть положительным числом' }, 400);
+    }
+
+    if (body.commentMd !== undefined && typeof body.commentMd !== 'string') {
+      return c.json({ error: 'Комментарий должен быть строкой' }, 400);
+    }
+    const commentMd = typeof body.commentMd === 'string' ? body.commentMd.trim() : '';
+    if (commentMd.length > 4000) {
+      return c.json({ error: 'Комментарий не должен превышать 4000 символов' }, 400);
+    }
+
+    const reviewRows = await sql`
+      INSERT INTO submission_reviews (
+        id, submission_id, reviewer_id, question_id, verdict, points, max_points, comment_md, updated_at
+      )
+      VALUES (
+        ${randomUUID()},
+        ${submissionId},
+        ${user?.id || null},
+        ${questionId},
+        ${verdict},
+        ${points},
+        ${maxPoints},
+        ${commentMd},
+        now()
+      )
+      ON CONFLICT (submission_id, question_id)
+      DO UPDATE SET
+        reviewer_id = EXCLUDED.reviewer_id,
+        verdict = EXCLUDED.verdict,
+        points = EXCLUDED.points,
+        max_points = EXCLUDED.max_points,
+        comment_md = EXCLUDED.comment_md,
+        updated_at = now()
+      RETURNING *
+    `;
+
+    if (sub.status === 'submitted') {
+      await sql`
+        UPDATE submissions
+        SET status = 'in_review'
+        WHERE id = ${submissionId} AND status = 'submitted'
+      `;
+    }
+
+    return c.json({ review: formatReview(reviewRows[0]) });
+  });
+
+  // ---------------------------------------------------------------------------
+  // POST /api/teacher/submissions/:id/finalize
+  // ---------------------------------------------------------------------------
+  app.post('/api/teacher/submissions/:id/finalize', requireRole('teacher', 'admin'), async (c) => {
+    const submissionId = (c.req.param('id') || '').trim();
+    const user = c.get('user');
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+
+    const subRows = await sql`
+      SELECT s.*, h.title AS homework_title, h.data AS homework_data, a.title_override
+      FROM submissions s
+      JOIN homework h ON h.id = s.homework_id
+      LEFT JOIN assignments a ON a.id = s.assignment_id
+      WHERE s.id = ${submissionId}
+      LIMIT 1
+    `;
+    if (!subRows.length) {
+      return c.json({ error: 'Работа не найдена' }, 404);
+    }
+    const sub = subRows[0];
+
+    const allowed = await canAccessSubmissionRow(sql, user, sub, isAdminSecret);
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этой работе' }, 403);
+    }
+
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const status = typeof body.status === 'string' ? body.status.trim() : '';
+    if (!VALID_FINAL_STATUSES.has(status)) {
+      return c.json({ error: 'Статус должен быть reviewed или needs_revision' }, 400);
+    }
+
+    if (body.summaryComment !== undefined && typeof body.summaryComment !== 'string') {
+      return c.json({ error: 'Итоговый комментарий должен быть строкой' }, 400);
+    }
+    const summaryComment =
+      body.summaryComment !== undefined ? body.summaryComment.trim() : sub.summary_comment || '';
+    if (summaryComment.length > 4000) {
+      return c.json({ error: 'Итоговый комментарий не должен превышать 4000 символов' }, 400);
+    }
+
+    const reviewRows = await sql`
+      SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}
+    `;
+    const reviewByQuestion = new Map(reviewRows.map((r) => [r.question_id, r]));
+
+    const questions = Array.isArray(sub.homework_data?.questions) ? sub.homework_data.questions : [];
+    const autoResults = sub.results && typeof sub.results === 'object' ? sub.results : {};
+    const skippedSet = new Set(Array.isArray(sub.skipped) ? sub.skipped : []);
+    const selfChecks = sub.self_checks && typeof sub.self_checks === 'object' ? sub.self_checks : {};
+    const isFirstFinalization = !VALID_FINAL_STATUSES.has(sub.status) && !sub.reviewed_at;
+
+    let manualScore = 0;
+    let maxScore = 0;
+    const manualOutcomes = [];
+    const autoOutcomes = [];
+
+    for (const q of questions) {
+      const rev = reviewByQuestion.get(q.id);
+      const qMax = rev
+        ? Number(rev.max_points)
+        : Number.isInteger(q.maxPoints)
+          ? q.maxPoints
+          : 1;
+      maxScore += qMax;
+
+      const wasAutoGraded = autoResults[q.id] === true || autoResults[q.id] === false;
+
+      if (rev) {
+        manualScore += Number(rev.points);
+        if (!wasAutoGraded && !skippedSet.has(q.id)) {
+          manualOutcomes.push({
+            topic: q.topic || NO_TOPIC,
+            correct: rev.verdict === 'correct',
+            partial: rev.verdict === 'partial',
+            selfCheck: selfChecks[q.id],
+          });
+        }
+      } else if (!skippedSet.has(q.id) && wasAutoGraded) {
+        if (autoResults[q.id] === true) {
+          manualScore += qMax;
+        }
+        autoOutcomes.push({
+          topic: q.topic || NO_TOPIC,
+          correct: autoResults[q.id] === true,
+          partial: false,
+          selfCheck: selfChecks[q.id],
+        });
+      }
+    }
+
+    manualScore = Math.round(manualScore * 100) / 100;
+    maxScore = Math.round(maxScore * 100) / 100;
+
+    await sql`
+      UPDATE submissions
+      SET status = ${status},
+          manual_score = ${manualScore},
+          max_score = ${maxScore},
+          summary_comment = ${summaryComment},
+          reviewed_at = now()
+      WHERE id = ${submissionId}
+    `;
+
+    if (sub.assignment_id) {
+      const planItemStatus = status === 'reviewed' ? 'done' : 'needs_revision';
+      await sql`
+        UPDATE assignments
+        SET status = ${status}
+        WHERE id = ${sub.assignment_id}
+      `;
+      await sql`
+        UPDATE plan_items
+        SET status = ${planItemStatus}
+        WHERE assignment_id = ${sub.assignment_id}
+      `;
+    }
+
+    if (sub.student_id) {
+      if (isFirstFinalization) {
+        if (manualOutcomes.length > 0) {
+          await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: manualOutcomes });
+        } else if (autoOutcomes.length > 0) {
+          const existingMastery = await sql`
+            SELECT 1 FROM topic_mastery WHERE user_id = ${sub.student_id} LIMIT 1
+          `;
+          if (!existingMastery.length) {
+            await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: autoOutcomes });
+          }
+        }
+      }
+
+      const hwTitle = sub.title_override || sub.homework_title || 'Работа';
+      const notifKind = status === 'reviewed' ? 'submission_reviewed' : 'submission_needs_revision';
+      const notifTitle = status === 'reviewed' ? 'Работа проверена' : 'Работа возвращена на доработку';
+      const notifBody =
+        status === 'reviewed'
+          ? `«${hwTitle}»: ${manualScore} из ${maxScore}`
+          : `«${hwTitle}»: есть замечания, исправьте и отправьте снова`;
+
+      await createNotification({
+        sql,
+        jobs,
+        userId: sub.student_id,
+        kind: notifKind,
+        title: notifTitle,
+        body: notifBody,
+        link: `/submission/${submissionId}`,
+        payload: {
+          submissionId,
+          assignmentId: sub.assignment_id || null,
+          status,
+          manualScore,
+          maxScore,
+        },
+        enqueueTelegram: true,
+      });
+    }
+
+    await writeAuditLog(sql, {
+      actorId: user?.id || null,
+      action: 'submission.finalize',
+      entityType: 'submission',
+      entityId: submissionId,
+      meta: { status, manualScore, maxScore },
+    });
+
+    const loaded = await loadDetailedSubmission({ sql, storage, submissionId });
+    return c.json({ submission: loaded.submission });
+  });
+
+  // ---------------------------------------------------------------------------
+  // POST /api/attachments/:id/annotations
+  // ---------------------------------------------------------------------------
+  app.post('/api/attachments/:id/annotations', requireRole('teacher', 'admin'), async (c) => {
+    const attachmentId = (c.req.param('id') || '').trim();
+    const user = c.get('user');
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+
+    const attRows = await sql`
+      SELECT sa.*,
+             a.student_id AS assignment_student_id,
+             s.student_id AS submission_student_id
+      FROM submission_attachments sa
+      LEFT JOIN assignments a ON a.id = sa.assignment_id
+      LEFT JOIN submissions s ON s.id = sa.submission_id
+      WHERE sa.id = ${attachmentId}
+      LIMIT 1
+    `;
+    if (!attRows.length) {
+      return c.json({ error: 'Вложение не найдено' }, 404);
+    }
+    const att = attRows[0];
+    const ownerStudentId = att.submission_student_id || att.assignment_student_id || att.uploader_id;
+
+    const allowed = await canAccessStudent(sql, user, ownerStudentId, { isAdminSecret });
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этому вложению' }, 403);
+    }
+
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+
+    const kind = body.kind === 'pin' || body.kind === 'rect' ? body.kind : '';
+    if (!kind) {
+      return c.json({ error: 'Тип аннотации должен быть pin или rect' }, 400);
+    }
+
+    const geoCheck = validateAnnotationGeometry(kind, body.geometry);
+    if (geoCheck.error) {
+      return c.json({ error: geoCheck.error }, 400);
+    }
+
+    if (body.commentMd !== undefined && typeof body.commentMd !== 'string') {
+      return c.json({ error: 'Комментарий должен быть строкой' }, 400);
+    }
+    const commentMd = typeof body.commentMd === 'string' ? body.commentMd.trim() : '';
+    if (commentMd.length > 4000) {
+      return c.json({ error: 'Комментарий не должен превышать 4000 символов' }, 400);
+    }
+
+    let color = '#1f4fd8';
+    if (body.color !== undefined) {
+      if (typeof body.color !== 'string' || !HEX_COLOR_RE.test(body.color.trim())) {
+        return c.json({ error: 'Цвет должен быть в hex-формате, например #1f4fd8' }, 400);
+      }
+      color = body.color.trim();
+    }
+
+    const id = randomUUID();
+    const inserted = await sql`
+      INSERT INTO attachment_annotations (id, attachment_id, author_id, kind, geometry, comment_md, color)
+      VALUES (
+        ${id},
+        ${attachmentId},
+        ${user?.id || null},
+        ${kind},
+        ${JSON.stringify(geoCheck.geometry)}::jsonb,
+        ${commentMd},
+        ${color}
+      )
+      RETURNING *
+    `;
+
+    return c.json({ annotation: formatAnnotation(inserted[0]) }, 201);
+  });
+
+  // ---------------------------------------------------------------------------
+  // DELETE /api/attachments/:id/annotations/:annId
+  // ---------------------------------------------------------------------------
+  app.delete('/api/attachments/:id/annotations/:annId', requireRole('teacher', 'admin'), async (c) => {
+    const attachmentId = (c.req.param('id') || '').trim();
+    const annId = (c.req.param('annId') || '').trim();
+    const user = c.get('user');
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+
+    const attRows = await sql`
+      SELECT sa.*,
+             a.student_id AS assignment_student_id,
+             s.student_id AS submission_student_id
+      FROM submission_attachments sa
+      LEFT JOIN assignments a ON a.id = sa.assignment_id
+      LEFT JOIN submissions s ON s.id = sa.submission_id
+      WHERE sa.id = ${attachmentId}
+      LIMIT 1
+    `;
+    if (!attRows.length) {
+      return c.json({ error: 'Вложение не найдено' }, 404);
+    }
+    const att = attRows[0];
+    const ownerStudentId = att.submission_student_id || att.assignment_student_id || att.uploader_id;
+
+    const allowed = await canAccessStudent(sql, user, ownerStudentId, { isAdminSecret });
+    if (!allowed) {
+      return c.json({ error: 'Нет доступа к этому вложению' }, 403);
+    }
+
+    const deleted = await sql`
+      DELETE FROM attachment_annotations
+      WHERE id = ${annId} AND attachment_id = ${attachmentId}
+      RETURNING id
+    `;
+    if (!deleted.length) {
+      return c.json({ error: 'Аннотация не найдена' }, 404);
+    }
+
+    return c.json({ ok: true });
+  });
+}

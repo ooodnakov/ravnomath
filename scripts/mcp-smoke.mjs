@@ -73,6 +73,12 @@ try {
     'publish_note',
     'update_note',
     'delete_note',
+    'list_students',
+    'get_student_mastery',
+    'list_review_queue',
+    'create_assignment',
+    'manage_study_plan',
+    'list_question_bank',
   ];
   const missing = required.filter(name => !names.includes(name));
   if (missing.length) throw new Error(`Не найдены инструменты: ${missing.join(', ')}`);

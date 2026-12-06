@@ -1,0 +1,431 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export function normalizeStorageKey(rawKey) {
+  if (typeof rawKey !== 'string') throw new Error('Invalid storage key');
+  const cleaned = rawKey.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!cleaned || cleaned.includes('\0') || cleaned.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
+    throw new Error('Unsafe storage key');
+  }
+  return cleaned;
+}
+
+function normalizePrefix(rawPrefix) {
+  if (typeof rawPrefix !== 'string' || !rawPrefix.trim()) return '';
+  const cleaned = rawPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return '';
+  return `${normalizeStorageKey(cleaned)}/`;
+}
+
+function resolveContentType(optionsOrType) {
+  if (typeof optionsOrType === 'string' && optionsOrType.trim()) return optionsOrType.trim();
+  if (optionsOrType && typeof optionsOrType.contentType === 'string' && optionsOrType.contentType.trim()) {
+    return optionsOrType.contentType.trim();
+  }
+  return 'application/octet-stream';
+}
+
+function createSigner(signingSecret) {
+  const secret = signingSecret || 'dev-media-signing-secret-change-in-production';
+
+  function sign(attachmentId, exp) {
+    return createHmac('sha256', secret).update(`${attachmentId}:${exp}`).digest('hex');
+  }
+
+  function signDownloadUrl(attachmentId, { expiresInSec = 900, basePath = '/api/media' } = {}) {
+    const exp = Math.floor(Date.now() / 1000) + expiresInSec;
+    const sig = sign(attachmentId, exp);
+    return `${basePath}/${encodeURIComponent(attachmentId)}/file?exp=${exp}&sig=${sig}`;
+  }
+
+  function verifyDownloadSignature(attachmentId, expRaw, sigRaw) {
+    const exp = Number(expRaw);
+    if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+    if (typeof sigRaw !== 'string' || !/^[0-9a-f]{64}$/i.test(sigRaw)) return false;
+    const expected = Buffer.from(sign(attachmentId, exp), 'hex');
+    const actual = Buffer.from(sigRaw, 'hex');
+    if (expected.length !== actual.length) return false;
+    return timingSafeEqual(expected, actual);
+  }
+
+  return { signDownloadUrl, verifyDownloadSignature };
+}
+
+function sha256Hex(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function hmacBuf(key, data) {
+  return createHmac('sha256', key).update(data).digest();
+}
+
+function encodeS3UriSegment(segment) {
+  return encodeURIComponent(segment).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+function encodeS3Path(rawPath) {
+  return rawPath
+    .split('/')
+    .map((seg) => encodeS3UriSegment(seg))
+    .join('/');
+}
+
+/**
+ * Minimal zero-dependency AWS Signature V4 client over `fetch` (path-style by
+ * default for RustFS / MinIO / self-hosted S3) used when `Bun.S3Client` is
+ * unavailable (e.g. Node 22 in `vite dev` or `node --test`).
+ */
+function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey, region, virtualHostedStyle = false }) {
+  const baseUrl = new URL(endpoint.replace(/\/+$/, ''));
+
+  function buildUrl(key, query = {}) {
+    const url = new URL(baseUrl.toString());
+    const basePath = url.pathname.replace(/\/+$/, '');
+    const keyPart = key ? `/${encodeS3Path(key)}` : '';
+    if (virtualHostedStyle) {
+      url.hostname = `${bucket}.${url.hostname}`;
+      url.pathname = `${basePath}${keyPart || '/'}`;
+    } else {
+      url.pathname = `${basePath}/${encodeS3UriSegment(bucket)}${keyPart}`;
+    }
+    const sortedKeys = Object.keys(query).sort();
+    for (const qk of sortedKeys) {
+      url.searchParams.append(qk, String(query[qk]));
+    }
+    return url;
+  }
+
+  async function request(method, key, { body = null, contentType = null, query = {}, timeoutMs = 15000 } = {}) {
+    const url = buildUrl(key, query);
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const payload = body ? (Buffer.isBuffer(body) ? body : Buffer.from(body)) : Buffer.alloc(0);
+    const payloadHash = sha256Hex(payload);
+
+    const headers = {
+      host: url.host,
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+    };
+    if (contentType) headers['content-type'] = contentType;
+
+    const canonicalQuery = [...url.searchParams.entries()]
+      .sort(([aKey, aVal], [bKey, bVal]) => (aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey)))
+      .map(([k, v]) => `${encodeS3UriSegment(k)}=${encodeS3UriSegment(v)}`)
+      .join('&');
+
+    const signedHeaderNames = Object.keys(headers).sort();
+    const canonicalHeaders = signedHeaderNames.map((name) => `${name}:${headers[name].trim()}\n`).join('');
+    const signedHeaders = signedHeaderNames.join(';');
+
+    const canonicalRequest = [
+      method,
+      url.pathname,
+      canonicalQuery,
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join('\n');
+
+    const scope = `${dateStamp}/${region}/s3/aws4_request`;
+    const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(canonicalRequest)].join('\n');
+
+    const kDate = hmacBuf(`AWS4${secretAccessKey}`, dateStamp);
+    const kRegion = hmacBuf(kDate, region);
+    const kService = hmacBuf(kRegion, 's3');
+    const kSigning = hmacBuf(kService, 'aws4_request');
+    const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+
+    const fetchHeaders = {
+      'x-amz-content-sha256': payloadHash,
+      'x-amz-date': amzDate,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    };
+    if (contentType) fetchHeaders['content-type'] = contentType;
+
+    return fetch(url.toString(), {
+      method,
+      headers: fetchHeaders,
+      body: body ? payload : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+
+  return { request };
+}
+
+function createLocalStorage({ uploadDir, signingSecret }) {
+  const rootDir = path.resolve(uploadDir || path.join(process.cwd(), '.dev/uploads'));
+  const signer = createSigner(signingSecret);
+
+  function resolvePath(key) {
+    const safeKey = normalizeStorageKey(key);
+    const full = path.resolve(rootDir, safeKey);
+    const rel = path.relative(rootDir, full);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('Storage path traversal blocked');
+    }
+    return { safeKey, full };
+  }
+
+  return {
+    driver: 'local',
+    rootDir,
+    ...signer,
+
+    async put(key, data) {
+      const { safeKey, full } = resolvePath(key);
+      mkdirSync(path.dirname(full), { recursive: true });
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+      await writeFile(full, buf);
+      return { key: safeKey, size: buf.length };
+    },
+
+    async get(key) {
+      const { full } = resolvePath(key);
+      if (!existsSync(full)) return null;
+      const buf = await readFile(full);
+      return { buffer: buf, size: buf.length };
+    },
+
+    async delete(key) {
+      const { full } = resolvePath(key);
+      if (!existsSync(full)) return false;
+      await unlink(full);
+      return true;
+    },
+
+    async exists(key) {
+      const { full } = resolvePath(key);
+      try {
+        const s = await stat(full);
+        return s.isFile();
+      } catch {
+        return false;
+      }
+    },
+
+    async checkHealth() {
+      try {
+        mkdirSync(rootDir, { recursive: true });
+        const probe = path.join(rootDir, `.health-${process.pid}-${Date.now()}`);
+        await writeFile(probe, 'ok');
+        try {
+          unlinkSync(probe);
+        } catch {
+          // ignore probe cleanup error
+        }
+        return { ok: true, driver: 'local' };
+      } catch (error) {
+        return { ok: false, driver: 'local', error: error.message };
+      }
+    },
+  };
+}
+
+function createS3Storage({
+  endpoint,
+  bucket,
+  accessKeyId,
+  secretAccessKey,
+  region = 'us-east-1',
+  prefix = '',
+  virtualHostedStyle = false,
+  signingSecret,
+  forceFetchClient = false,
+}) {
+  const cleanEndpoint = String(endpoint).replace(/\/+$/, '');
+  const cleanPrefix = normalizePrefix(prefix);
+  const signer = createSigner(signingSecret);
+
+  const bunClient =
+    !forceFetchClient && globalThis.Bun?.S3Client
+      ? new globalThis.Bun.S3Client({
+          endpoint: cleanEndpoint,
+          bucket,
+          accessKeyId,
+          secretAccessKey,
+          region,
+          virtualHostedStyle,
+        })
+      : null;
+
+  const fetchClient = createSigV4FetchClient({
+    endpoint: cleanEndpoint,
+    bucket,
+    accessKeyId,
+    secretAccessKey,
+    region,
+    virtualHostedStyle,
+  });
+
+  function fullKey(rawKey) {
+    const safeKey = normalizeStorageKey(rawKey);
+    return { safeKey, remoteKey: `${cleanPrefix}${safeKey}` };
+  }
+
+  return {
+    driver: 's3',
+    engine: bunClient ? 'bun-s3' : 'sigv4-fetch',
+    bucket,
+    endpoint: cleanEndpoint,
+    prefix: cleanPrefix,
+    ...signer,
+
+    async put(key, data, optionsOrType = {}) {
+      const { safeKey, remoteKey } = fullKey(key);
+      const contentType = resolveContentType(optionsOrType);
+      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+
+      if (bunClient) {
+        await bunClient.file(remoteKey).write(buf, { type: contentType });
+        return { key: safeKey, size: buf.length };
+      }
+
+      const res = await fetchClient.request('PUT', remoteKey, { body: buf, contentType });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`S3 PUT failed (${res.status}): ${text.slice(0, 200)}`);
+      }
+      return { key: safeKey, size: buf.length };
+    },
+
+    async get(key) {
+      const { remoteKey } = fullKey(key);
+
+      if (bunClient) {
+        const file = bunClient.file(remoteKey);
+        if (!(await file.exists())) return null;
+        const arr = await file.arrayBuffer();
+        const buffer = Buffer.from(arr);
+        return { buffer, size: buffer.length };
+      }
+
+      const res = await fetchClient.request('GET', remoteKey);
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`S3 GET failed (${res.status}): ${text.slice(0, 200)}`);
+      }
+      const buffer = Buffer.from(await res.arrayBuffer());
+      return { buffer, size: buffer.length };
+    },
+
+    async delete(key) {
+      const { remoteKey } = fullKey(key);
+
+      if (bunClient) {
+        const file = bunClient.file(remoteKey);
+        if (!(await file.exists())) return false;
+        await file.delete();
+        return true;
+      }
+
+      const existed = await this.exists(key);
+      if (!existed) return false;
+      const res = await fetchClient.request('DELETE', remoteKey);
+      if (res.status === 404) return false;
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`S3 DELETE failed (${res.status}): ${text.slice(0, 200)}`);
+      }
+      return true;
+    },
+
+    async exists(key) {
+      const { remoteKey } = fullKey(key);
+
+      if (bunClient) {
+        return bunClient.file(remoteKey).exists();
+      }
+
+      const res = await fetchClient.request('HEAD', remoteKey);
+      if (res.status === 404) return false;
+      if (!res.ok) {
+        throw new Error(`S3 HEAD failed (${res.status})`);
+      }
+      return true;
+    },
+
+    async checkHealth() {
+      try {
+        if (bunClient && typeof bunClient.list === 'function') {
+          const listPromise = bunClient.list({ maxKeys: 1, prefix: cleanPrefix || undefined });
+          listPromise.catch(() => {});
+          let timer;
+          try {
+            await Promise.race([
+              listPromise,
+              new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('S3 health check timeout (3000ms)')), 3000);
+              }),
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+          return { ok: true, driver: 's3', engine: 'bun-s3', bucket, endpoint: cleanEndpoint };
+        }
+        const query = { 'list-type': '2', 'max-keys': '1' };
+        if (cleanPrefix) query.prefix = cleanPrefix;
+        const res = await fetchClient.request('GET', '', { query, timeoutMs: 3000 });
+        if (!res.ok) {
+          return {
+            ok: false,
+            driver: 's3',
+            engine: 'sigv4-fetch',
+            bucket,
+            endpoint: cleanEndpoint,
+            error: `HTTP ${res.status}`,
+          };
+        }
+        return { ok: true, driver: 's3', engine: 'sigv4-fetch', bucket, endpoint: cleanEndpoint };
+      } catch (error) {
+        return {
+          ok: false,
+          driver: 's3',
+          engine: bunClient ? 'bun-s3' : 'sigv4-fetch',
+          bucket,
+          endpoint: cleanEndpoint,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+  };
+}
+
+export function createStorage(options = {}) {
+  const endpoint = options.s3Endpoint ?? process.env.S3_ENDPOINT;
+  const bucket = options.s3Bucket ?? process.env.S3_BUCKET;
+  const accessKeyId = options.s3AccessKeyId ?? process.env.S3_ACCESS_KEY_ID;
+  const secretAccessKey = options.s3SecretAccessKey ?? process.env.S3_SECRET_ACCESS_KEY;
+  const prefix = options.s3Prefix ?? process.env.S3_PREFIX ?? '';
+  const virtualHostedStyle =
+    options.s3VirtualHostedStyle ?? process.env.S3_VIRTUAL_HOSTED_STYLE === 'true';
+  const signingSecret =
+    options.signingSecret ??
+    process.env.MEDIA_SIGNING_SECRET ??
+    process.env.ADMIN_SECRET ??
+    process.env.TUTOR_SECRET;
+
+  if (endpoint && bucket && accessKeyId && secretAccessKey) {
+    return createS3Storage({
+      endpoint,
+      bucket,
+      accessKeyId,
+      secretAccessKey,
+      region: options.s3Region ?? process.env.S3_REGION ?? 'us-east-1',
+      prefix,
+      virtualHostedStyle,
+      signingSecret,
+      forceFetchClient: Boolean(options.forceFetchClient),
+    });
+  }
+
+  return createLocalStorage({
+    uploadDir: options.uploadDir ?? process.env.UPLOAD_DIR,
+    signingSecret,
+  });
+}

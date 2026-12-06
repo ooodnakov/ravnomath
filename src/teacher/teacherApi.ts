@@ -1,0 +1,767 @@
+import { ApiError } from '../api';
+import type { Homework, Note } from '../types';
+import type {
+  AdminUsersResponse,
+  AnnotationGeometry,
+  AnnotationKind,
+  AssignmentStatus,
+  AuthMeResponse,
+  Course,
+  CourseModule,
+  CourseStatus,
+  InviteItem,
+  McpTokenItem,
+  PhotoAnnotation,
+  PlanItemKind,
+  PlanItemStatus,
+  PlatformUser,
+  PreviousAttemptSummary,
+  QuestionBankItem,
+  QuestionReview,
+  ReviewQueueItem,
+  ReviewVerdict,
+  StudentDetailData,
+  StudentEnrollment,
+  StudentSubmissionBrief,
+  StudentSummary,
+  StudyPlan,
+  StudyPlanItem,
+  SubmissionAttachment,
+  SubmissionStatus,
+  TeacherAssignment,
+  TeacherQuestion,
+  TeacherSubmissionDetail,
+  TopicMasteryItem,
+  UserRole,
+} from './teacherTypes';
+
+const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+function extractError(data: unknown, status: number): string {
+  if (data && typeof data === 'object' && 'error' in data) {
+    const val = (data as { error?: unknown }).error;
+    if (typeof val === 'string' && val.trim()) return val;
+  }
+  if (status === 401) return 'Требуется вход в систему.';
+  if (status === 403) return 'Недостаточно прав для этого действия.';
+  if (status === 404) return 'Запись не найдена.';
+  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
+  return GENERIC_ERROR;
+}
+
+async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: options.method ?? 'GET',
+      credentials: 'same-origin',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
+  }
+
+  const raw = await response.text();
+  let data: unknown = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!response.ok) {
+    throw new ApiError(
+      data === null && response.status >= 500
+        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
+        : extractError(data, response.status),
+      response.status,
+    );
+  }
+
+  if (data === null) {
+    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
+  }
+
+  return data as T;
+}
+
+function asNumberOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function asString(v: unknown, fallback = ''): string {
+  return typeof v === 'string' ? v : fallback;
+}
+
+function normalizeStatus(v: unknown): SubmissionStatus {
+  if (v === 'in_review' || v === 'needs_revision' || v === 'reviewed' || v === 'submitted') {
+    return v;
+  }
+  if (v === 'revision') return 'needs_revision';
+  return 'submitted';
+}
+
+function normalizeAnnotation(raw: Record<string, unknown>): PhotoAnnotation {
+  const geom = (raw.geometry && typeof raw.geometry === 'object' ? raw.geometry : {}) as Record<string, unknown>;
+  return {
+    id: asString(raw.id),
+    attachmentId: asString(raw.attachmentId ?? raw.attachment_id),
+    authorId: raw.authorId !== undefined ? (raw.authorId as string | null) : ((raw.author_id as string | null) ?? null),
+    kind: raw.kind === 'rect' ? 'rect' : 'pin',
+    geometry: {
+      x: Number(geom.x ?? 0),
+      y: Number(geom.y ?? 0),
+      ...(geom.w !== undefined ? { w: Number(geom.w) } : {}),
+      ...(geom.h !== undefined ? { h: Number(geom.h) } : {}),
+    },
+    commentMd: asString(raw.commentMd ?? raw.comment_md),
+    color: asString(raw.color, '#1f4fd8'),
+    createdAt: asString(raw.createdAt ?? raw.created_at),
+  };
+}
+
+function normalizeAttachment(raw: Record<string, unknown>): SubmissionAttachment {
+  const anns = Array.isArray(raw.annotations)
+    ? raw.annotations
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map(normalizeAnnotation)
+    : [];
+  return {
+    id: asString(raw.id),
+    assignmentId: (raw.assignmentId ?? raw.assignment_id ?? null) as string | null,
+    submissionId: (raw.submissionId ?? raw.submission_id ?? null) as string | null,
+    questionId: asString(raw.questionId ?? raw.question_id),
+    originalName: asString(raw.originalName ?? raw.original_name),
+    mimeType: asString(raw.mimeType ?? raw.mime_type, 'application/octet-stream'),
+    sizeBytes: Number(raw.sizeBytes ?? raw.size_bytes ?? 0),
+    width: asNumberOrNull(raw.width),
+    height: asNumberOrNull(raw.height),
+    pageOrder: Number(raw.pageOrder ?? raw.page_order ?? 0),
+    url: asString(raw.url),
+    annotations: anns,
+    createdAt: asString(raw.createdAt ?? raw.created_at),
+  };
+}
+
+function normalizeReview(raw: Record<string, unknown>): QuestionReview {
+  const verdictRaw = raw.verdict;
+  const verdict: ReviewVerdict =
+    verdictRaw === 'correct' || verdictRaw === 'partial' || verdictRaw === 'incorrect' || verdictRaw === 'revision'
+      ? verdictRaw
+      : 'incorrect';
+  return {
+    id: raw.id ? String(raw.id) : undefined,
+    questionId: asString(raw.questionId ?? raw.question_id),
+    reviewerId: (raw.reviewerId ?? raw.reviewer_id ?? null) as string | null,
+    verdict,
+    points: Number(raw.points ?? 0),
+    maxPoints: Number(raw.maxPoints ?? raw.max_points ?? 1),
+    commentMd: asString(raw.commentMd ?? raw.comment_md),
+    createdAt: raw.createdAt ? String(raw.createdAt) : raw.created_at ? String(raw.created_at) : undefined,
+    updatedAt: raw.updatedAt ? String(raw.updatedAt) : raw.updated_at ? String(raw.updated_at) : undefined,
+  };
+}
+
+function normalizePreviousAttempt(raw: Record<string, unknown>): PreviousAttemptSummary {
+  return {
+    id: asString(raw.id),
+    attemptNo: Number(raw.attemptNo ?? raw.attempt_no ?? 1),
+    status: normalizeStatus(raw.status),
+    autoScore: asNumberOrNull(raw.autoScore ?? raw.auto_score),
+    manualScore: asNumberOrNull(raw.manualScore ?? raw.manual_score),
+    maxScore: asNumberOrNull(raw.maxScore ?? raw.max_score),
+    submittedAt: asString(raw.submittedAt ?? raw.createdAt ?? raw.created_at),
+    reviewedAt: (raw.reviewedAt ?? raw.reviewed_at ?? null) as string | null,
+  };
+}
+
+function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSubmissionDetail {
+  const sub = (payload.submission && typeof payload.submission === 'object'
+    ? payload.submission
+    : payload) as Record<string, unknown>;
+
+  const hwObj = (payload.homework && typeof payload.homework === 'object'
+    ? payload.homework
+    : null) as Record<string, unknown> | null;
+
+  const rawQuestions = Array.isArray(sub.questions)
+    ? sub.questions
+    : Array.isArray(hwObj?.questions)
+      ? hwObj.questions
+      : [];
+
+  const rawReviews = Array.isArray(sub.reviews)
+    ? sub.reviews
+    : Array.isArray(payload.reviews)
+      ? payload.reviews
+      : sub.reviews && typeof sub.reviews === 'object'
+        ? Object.entries(sub.reviews as Record<string, Record<string, unknown>>).map(([qId, rev]) => ({
+            questionId: qId,
+            ...rev,
+          }))
+        : [];
+
+  const rawAttachments = Array.isArray(sub.attachments)
+    ? sub.attachments
+    : Array.isArray(payload.attachments)
+      ? payload.attachments
+      : [];
+
+  const rawAttempts = Array.isArray(sub.previousAttempts)
+    ? sub.previousAttempts
+    : Array.isArray(payload.previousAttempts)
+      ? payload.previousAttempts
+      : [];
+
+  return {
+    id: asString(sub.id),
+    assignmentId: (sub.assignmentId ?? sub.assignment_id ?? null) as string | null,
+    homeworkId: asString(sub.homeworkId ?? sub.homework_id),
+    homeworkTitle: asString(sub.homeworkTitle ?? sub.title ?? sub.homework_title ?? hwObj?.title, 'Домашняя работа'),
+    studentId: (sub.studentId ?? sub.student_id ?? null) as string | null,
+    studentName: asString(sub.studentName ?? sub.student_name, 'Ученик'),
+    studentEmail: asString(sub.studentEmail ?? sub.student_email),
+    attemptNo: Number(sub.attemptNo ?? sub.attempt_no ?? 1),
+    status: normalizeStatus(sub.status),
+    answers: (sub.answers && typeof sub.answers === 'object' ? sub.answers : {}) as TeacherSubmissionDetail['answers'],
+    results: (sub.results && typeof sub.results === 'object' ? sub.results : {}) as TeacherSubmissionDetail['results'],
+    skipped: Array.isArray(sub.skipped) ? sub.skipped.map(String) : [],
+    selfChecks: (sub.selfChecks ?? sub.self_checks ?? {}) as TeacherSubmissionDetail['selfChecks'],
+    hintsOpened: Array.isArray(sub.hintsOpened ?? sub.hints_opened)
+      ? ((sub.hintsOpened ?? sub.hints_opened) as unknown[]).map(String)
+      : [],
+    comments: (sub.comments && typeof sub.comments === 'object' ? sub.comments : {}) as Record<string, string>,
+    autoScore: asNumberOrNull(sub.autoScore ?? sub.auto_score),
+    manualScore: asNumberOrNull(sub.manualScore ?? sub.manual_score),
+    maxScore: asNumberOrNull(sub.maxScore ?? sub.max_score),
+    summaryComment: asString(sub.summaryComment ?? sub.summary_comment),
+    submittedAt: asString(sub.submittedAt ?? sub.createdAt ?? sub.created_at),
+    reviewedAt: (sub.reviewedAt ?? sub.reviewed_at ?? null) as string | null,
+    questions: rawQuestions as TeacherQuestion[],
+    reviews: rawReviews
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+      .map(normalizeReview),
+    attachments: rawAttachments
+      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+      .map(normalizeAttachment),
+    previousAttempts: rawAttempts
+      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+      .map(normalizePreviousAttempt),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+export function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+  return apiRequest<AuthMeResponse>('/api/auth/me', { signal });
+}
+
+export function loginWithPassword(email: string, password: string): Promise<{ user: PlatformUser }> {
+  return apiRequest<{ user: PlatformUser }>('/api/auth/login', {
+    method: 'POST',
+    body: { email, password },
+  });
+}
+
+export function logoutSession(): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+}
+
+// ---------------------------------------------------------------------------
+// Review Queue, Grading & Annotations
+// ---------------------------------------------------------------------------
+
+export async function fetchReviewQueue(
+  filters?: { status?: string; studentId?: string; topic?: string },
+  signal?: AbortSignal,
+): Promise<ReviewQueueItem[]> {
+  const params = new URLSearchParams();
+  if (filters?.status) params.set('status', filters.status);
+  if (filters?.studentId) params.set('studentId', filters.studentId);
+  if (filters?.topic) params.set('topic', filters.topic);
+  const qs = params.toString();
+  const data = await apiRequest<{ items?: Array<Record<string, unknown>> }>(
+    `/api/teacher/review-queue${qs ? `?${qs}` : ''}`,
+    { signal },
+  );
+  return (data.items ?? []).map((item) => ({
+    id: asString(item.id),
+    assignmentId: (item.assignmentId ?? item.assignment_id ?? null) as string | null,
+    homeworkId: asString(item.homeworkId ?? item.homework_id),
+    homeworkTitle: asString(item.homeworkTitle ?? item.homework_title ?? item.title, 'Домашняя работа'),
+    studentId: (item.studentId ?? item.student_id ?? null) as string | null,
+    studentName: asString(item.studentName ?? item.student_name, 'Ученик'),
+    studentEmail: asString(item.studentEmail ?? item.student_email),
+    attemptNo: Number(item.attemptNo ?? item.attempt_no ?? 1),
+    status: normalizeStatus(item.status),
+    autoScore: asNumberOrNull(item.autoScore ?? item.auto_score),
+    manualScore: asNumberOrNull(item.manualScore ?? item.manual_score),
+    maxScore: asNumberOrNull(item.maxScore ?? item.max_score),
+    attachmentCount: Number(item.attachmentCount ?? item.attachment_count ?? 0),
+    submittedAt: asString(item.submittedAt ?? item.createdAt ?? item.created_at),
+    reviewedAt: (item.reviewedAt ?? item.reviewed_at ?? null) as string | null,
+    topics: Array.isArray(item.topics) ? item.topics.map(String) : [],
+  }));
+}
+
+export async function fetchTeacherSubmission(
+  submissionId: string,
+  signal?: AbortSignal,
+): Promise<TeacherSubmissionDetail> {
+  const data = await apiRequest<Record<string, unknown>>(
+    `/api/teacher/submissions/${encodeURIComponent(submissionId)}`,
+    { signal },
+  );
+  return normalizeSubmissionDetail(data);
+}
+
+export async function saveQuestionReview(
+  submissionId: string,
+  payload: {
+    questionId: string;
+    verdict: ReviewVerdict;
+    points: number;
+    maxPoints?: number;
+    commentMd?: string;
+  },
+): Promise<QuestionReview> {
+  const data = await apiRequest<{ review: Record<string, unknown> }>(
+    `/api/teacher/submissions/${encodeURIComponent(submissionId)}/review`,
+    { method: 'POST', body: payload },
+  );
+  return normalizeReview(data.review);
+}
+
+export async function finalizeSubmissionReview(
+  submissionId: string,
+  payload: {
+    status: 'reviewed' | 'needs_revision';
+    summaryComment?: string;
+  },
+): Promise<TeacherSubmissionDetail> {
+  const data = await apiRequest<Record<string, unknown>>(
+    `/api/teacher/submissions/${encodeURIComponent(submissionId)}/finalize`,
+    { method: 'POST', body: payload },
+  );
+  return normalizeSubmissionDetail(data);
+}
+
+export async function createAttachmentAnnotation(
+  attachmentId: string,
+  payload: {
+    kind: AnnotationKind;
+    geometry: AnnotationGeometry;
+    commentMd?: string;
+    color?: string;
+  },
+): Promise<PhotoAnnotation> {
+  const data = await apiRequest<{ annotation: Record<string, unknown> }>(
+    `/api/attachments/${encodeURIComponent(attachmentId)}/annotations`,
+    { method: 'POST', body: payload },
+  );
+  return normalizeAnnotation(data.annotation);
+}
+
+export function deleteAttachmentAnnotation(
+  attachmentId: string,
+  annotationId: string,
+): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(
+    `/api/attachments/${encodeURIComponent(attachmentId)}/annotations/${encodeURIComponent(annotationId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Students, Mastery, Plans & Assignments
+// ---------------------------------------------------------------------------
+
+export async function fetchTeacherStudents(signal?: AbortSignal): Promise<StudentSummary[]> {
+  const data = await apiRequest<{ students?: StudentSummary[] }>('/api/teacher/students', { signal });
+  return data.students ?? [];
+}
+
+export async function fetchTeacherStudentDetail(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<StudentDetailData> {
+  const data = await apiRequest<{
+    student: PlatformUser & { notes: string };
+    enrollments?: Array<Record<string, unknown>>;
+    submissions?: Array<Record<string, unknown>>;
+  }>(`/api/teacher/students/${encodeURIComponent(studentId)}`, { signal });
+
+  const enrollments: StudentEnrollment[] = (data.enrollments ?? []).map((e) => ({
+    id: asString(e.id),
+    courseId: asString(e.courseId ?? e.course_id),
+    courseTitle: asString(e.courseTitle ?? e.course_title),
+    courseSlug: asString(e.courseSlug ?? e.course_slug),
+    status: asString(e.status, 'active'),
+  }));
+
+  const submissions: StudentSubmissionBrief[] = (data.submissions ?? []).map((s) => ({
+    id: asString(s.id),
+    homeworkId: asString(s.homeworkId ?? s.homework_id),
+    assignmentId: (s.assignmentId ?? s.assignment_id ?? null) as string | null,
+    homeworkTitle: asString(s.homeworkTitle ?? s.homework_title ?? s.title, 'Домашняя работа'),
+    attemptNo: Number(s.attemptNo ?? s.attempt_no ?? 1),
+    status: normalizeStatus(s.status),
+    autoScore: asNumberOrNull(s.autoScore ?? s.auto_score),
+    manualScore: asNumberOrNull(s.manualScore ?? s.manual_score),
+    maxScore: asNumberOrNull(s.maxScore ?? s.max_score),
+    createdAt: asString(s.createdAt ?? s.created_at),
+    reviewedAt: (s.reviewedAt ?? s.reviewed_at ?? null) as string | null,
+  }));
+
+  return {
+    student: data.student,
+    enrollments,
+    submissions,
+  };
+}
+
+export async function fetchStudentMastery(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<TopicMasteryItem[]> {
+  const data = await apiRequest<{ topics?: TopicMasteryItem[] }>(
+    `/api/teacher/students/${encodeURIComponent(studentId)}/mastery`,
+    { signal },
+  );
+  return data.topics ?? [];
+}
+
+export async function fetchTeacherPlans(
+  studentId?: string,
+  signal?: AbortSignal,
+): Promise<StudyPlan[]> {
+  const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : '';
+  const data = await apiRequest<{ plans?: StudyPlan[] }>(`/api/teacher/plans${qs}`, { signal });
+  return data.plans ?? [];
+}
+
+export async function createStudyPlan(payload: {
+  studentId: string;
+  title: string;
+  active?: boolean;
+}): Promise<StudyPlan> {
+  const data = await apiRequest<{ plan: StudyPlan }>('/api/teacher/plans', {
+    method: 'POST',
+    body: payload,
+  });
+  return data.plan;
+}
+
+export function deleteStudyPlan(planId: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/api/teacher/plans/${encodeURIComponent(planId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function createPlanItem(
+  planId: string,
+  payload: {
+    kind: PlanItemKind;
+    lessonId?: string | null;
+    assignmentId?: string | null;
+    title: string;
+    dueAt?: string | null;
+    sortOrder?: number;
+    status?: PlanItemStatus;
+  },
+): Promise<StudyPlanItem> {
+  const data = await apiRequest<{ item: StudyPlanItem }>(
+    `/api/teacher/plans/${encodeURIComponent(planId)}/items`,
+    { method: 'POST', body: payload },
+  );
+  return data.item;
+}
+
+export async function updatePlanItem(
+  planId: string,
+  itemId: string,
+  payload: {
+    title?: string;
+    dueAt?: string | null;
+    sortOrder?: number;
+    status?: 'todo' | 'in_progress' | 'submitted' | 'done';
+  },
+): Promise<StudyPlanItem> {
+  const data = await apiRequest<{ item: StudyPlanItem }>(
+    `/api/teacher/plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}`,
+    { method: 'PUT', body: payload },
+  );
+  return data.item;
+}
+
+export function deletePlanItem(planId: string, itemId: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(
+    `/api/teacher/plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function fetchTeacherAssignments(
+  studentId?: string,
+  signal?: AbortSignal,
+): Promise<TeacherAssignment[]> {
+  const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : '';
+  const data = await apiRequest<{ assignments?: TeacherAssignment[] }>(`/api/teacher/assignments${qs}`, {
+    signal,
+  });
+  return data.assignments ?? [];
+}
+
+export async function createTeacherAssignment(payload: {
+  studentId: string;
+  homeworkId: string;
+  titleOverride?: string;
+  dueAt?: string | null;
+  maxAttempts?: number;
+  showAnswersAfterReview?: boolean;
+}): Promise<TeacherAssignment> {
+  const data = await apiRequest<{ assignment: TeacherAssignment }>('/api/teacher/assignments', {
+    method: 'POST',
+    body: payload,
+  });
+  return data.assignment;
+}
+
+export async function updateTeacherAssignment(
+  id: string,
+  payload: {
+    titleOverride?: string;
+    dueAt?: string | null;
+    maxAttempts?: number;
+    status?: AssignmentStatus;
+    showAnswersAfterReview?: boolean;
+  },
+): Promise<TeacherAssignment> {
+  const data = await apiRequest<{ assignment: TeacherAssignment }>(
+    `/api/teacher/assignments/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: payload },
+  );
+  return data.assignment;
+}
+
+export function deleteTeacherAssignment(id: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/api/teacher/assignments/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Public Homework Templates & Notes (for Plan & Assignment pickers)
+// ---------------------------------------------------------------------------
+
+export async function fetchHomeworkTemplates(signal?: AbortSignal): Promise<Homework[]> {
+  const data = await apiRequest<{ homeworks?: Homework[] }>('/api/homework', { signal });
+  return data.homeworks ?? [];
+}
+
+export async function fetchNoteTemplates(signal?: AbortSignal): Promise<Note[]> {
+  const data = await apiRequest<{ notes?: Note[] }>('/api/notes', { signal });
+  return data.notes ?? [];
+}
+
+// ---------------------------------------------------------------------------
+// Courses, Modules & Question Bank
+// ---------------------------------------------------------------------------
+
+export async function fetchCourses(signal?: AbortSignal): Promise<Course[]> {
+  const data = await apiRequest<{ courses?: Course[] }>('/api/courses', { signal });
+  return data.courses ?? [];
+}
+
+export async function createCourse(payload: {
+  title: string;
+  description?: string;
+  gradeRange?: string;
+  status?: CourseStatus;
+}): Promise<Course> {
+  const data = await apiRequest<{ course: Course }>('/api/courses', {
+    method: 'POST',
+    body: payload,
+  });
+  return data.course;
+}
+
+export async function updateCourse(
+  id: string,
+  payload: {
+    title?: string;
+    description?: string;
+    gradeRange?: string;
+    status?: CourseStatus;
+  },
+): Promise<Course> {
+  const data = await apiRequest<{ course: Course }>(`/api/courses/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+  });
+  return data.course;
+}
+
+export function deleteCourse(id: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function createCourseModule(
+  courseId: string,
+  payload: { title: string; topic?: string; sortOrder?: number },
+): Promise<CourseModule> {
+  const data = await apiRequest<{ module: CourseModule }>(
+    `/api/courses/${encodeURIComponent(courseId)}/modules`,
+    { method: 'POST', body: payload },
+  );
+  return data.module;
+}
+
+export function deleteCourseModule(courseId: string, moduleId: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(
+    `/api/courses/${encodeURIComponent(courseId)}/modules/${encodeURIComponent(moduleId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function fetchQuestionBank(
+  filters?: { topic?: string; q?: string; difficulty?: number | null },
+  signal?: AbortSignal,
+): Promise<QuestionBankItem[]> {
+  const params = new URLSearchParams();
+  if (filters?.topic) params.set('topic', filters.topic);
+  if (filters?.q) params.set('q', filters.q);
+  if (filters?.difficulty) params.set('difficulty', String(filters.difficulty));
+  const qs = params.toString();
+  const data = await apiRequest<{ items?: QuestionBankItem[] }>(`/api/bank${qs ? `?${qs}` : ''}`, {
+    signal,
+  });
+  return data.items ?? [];
+}
+
+export async function createBankQuestion(payload: {
+  topic: string;
+  difficulty: number;
+  question: TeacherQuestion;
+}): Promise<QuestionBankItem> {
+  const data = await apiRequest<{ item: QuestionBankItem }>('/api/bank', {
+    method: 'POST',
+    body: payload,
+  });
+  return data.item;
+}
+
+export async function updateBankQuestion(
+  id: string,
+  payload: { topic: string; difficulty: number; question: TeacherQuestion },
+): Promise<QuestionBankItem> {
+  const data = await apiRequest<{ item: QuestionBankItem }>(`/api/bank/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: payload,
+  });
+  return data.item;
+}
+
+export function deleteBankQuestion(id: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/api/bank/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+// ---------------------------------------------------------------------------
+// Invites, Teacher MCP Tokens & Admin Users
+// ---------------------------------------------------------------------------
+
+export async function fetchInvites(signal?: AbortSignal): Promise<InviteItem[]> {
+  const data = await apiRequest<{ invites?: InviteItem[] }>('/api/teacher/invites', { signal });
+  return data.invites ?? [];
+}
+
+export function createInvite(payload: {
+  role: 'student' | 'teacher';
+  courseId?: string;
+  maxUses?: number;
+  expiresInDays?: number;
+}): Promise<{ code: string; invite: InviteItem }> {
+  return apiRequest<{ code: string; invite: InviteItem }>('/api/teacher/invites', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function deleteInvite(id: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/api/teacher/invites/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchMcpTokens(signal?: AbortSignal): Promise<McpTokenItem[]> {
+  const data = await apiRequest<{ tokens?: McpTokenItem[] }>('/api/teacher/mcp-tokens', { signal });
+  return data.tokens ?? [];
+}
+
+export function createMcpToken(label: string): Promise<{ token: string; item: McpTokenItem }> {
+  return apiRequest<{ token: string; item: McpTokenItem }>('/api/teacher/mcp-tokens', {
+    method: 'POST',
+    body: { label },
+  });
+}
+
+export function deleteMcpToken(id: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(`/api/teacher/mcp-tokens/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function fetchAdminUsers(signal?: AbortSignal): Promise<AdminUsersResponse> {
+  return apiRequest<AdminUsersResponse>('/api/admin/users', { signal });
+}
+
+export async function patchAdminUser(
+  id: string,
+  payload: { role?: UserRole; active?: boolean; fullName?: string },
+): Promise<PlatformUser> {
+  const data = await apiRequest<{ user: PlatformUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: payload,
+  });
+  return data.user;
+}
+
+export function linkTeacherStudent(payload: {
+  teacherId: string;
+  studentId: string;
+  notes?: string;
+}): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>('/api/admin/teacher-students', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function unlinkTeacherStudent(teacherId: string, studentId: string): Promise<{ ok: true }> {
+  return apiRequest<{ ok: true }>(
+    `/api/admin/teacher-students?teacherId=${encodeURIComponent(teacherId)}&studentId=${encodeURIComponent(studentId)}`,
+    { method: 'DELETE' },
+  );
+}
