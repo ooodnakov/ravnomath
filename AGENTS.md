@@ -4,7 +4,7 @@ Everything an agent needs to work on AnyMath without re-deriving it.
 
 ## What this is
 
-A multi-user math tutoring and learning platform (`Математика`). Teachers manage students, courses, study plans, a reusable question bank, Markdown + KaTeX study notes, and personalized assignments (including open-ended questions with photo/PDF uploads). Students follow their study plan, solve assignments in the browser or upload handwritten work via phone QR, track FSRS-based topic mastery, and review teacher feedback with SVG annotations on uploaded photos. Legacy public homework/notes and `/admin` routes remain backward-compatible.
+A multi-user math tutoring and learning platform (`Математика`). Teachers manage students, courses, study plans, a reusable question bank, Markdown + KaTeX lessons, and personalized assignments (including open-ended questions with photo/PDF uploads). Students follow their study plan, solve assignments in the browser or upload handwritten work via phone QR, keep personal notes per lesson, configure their `/profile` (including grammatical gender for self-check), track FSRS-based topic mastery, and review teacher feedback with SVG annotations on uploaded photos. Legacy public homework/notes and `/admin` routes remain backward-compatible.
 
 One codebase, two runtimes:
 
@@ -31,19 +31,19 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 
 - **Question types**: `choice` (single option), `number` (finite number, compared with `1e-8` tolerance), `fraction` (numerator and denominator stored as `"a/b"`, compared by cross-multiplication so `2/4` equals `1/2`), and `open` (free-form text + optional photo/PDF attachments, optional `rubric`, `modelAnswer`, `maxPoints`; auto-graded as `null` until teacher review).
 - **Topics**: optional `topic` on each question; untagged questions group under `Без темы`. Topic breakdowns power admin views, student mastery, and teacher review queues.
-- **Self-check**: per question `alone` | `hint` | `stuck`. Opening a hint automatically marks `hint` unless the student already chose something. Stored in `self_checks`; opened hints in `hints_opened`.
+- **Self-check**: right-aligned per-question selector `alone` | `hint` | `stuck` with gender-aware Russian labels (`female`: `Сама` / `С подсказкой` / `Не поняла`; `male`: `Сам` / `С подсказкой` / `Не понял`; `neutral`: `Самостоятельно` / `С подсказкой` / `Не получилось`). Signed-in users store `grammatical_gender` in Postgres (`/profile`); guests store preference in `localStorage` (`anymath-gender-pref`). Opening a hint automatically marks `hint` unless the student already chose something. Stored in `self_checks`; opened hints in `hints_opened`.
 - **Skipping**: a question can be skipped; graded as `null`, excluded from score and mastery, requires no answer. At least one answered question is required to submit.
 - **Drafts**: authenticated assignments autosave to Postgres (`drafts` table via `/api/assignments/:id/draft`); legacy public homework drafts use `localStorage` key `hw-<id>` (`{ answers, selfChecks, hintsOpened, skipped }`). Cleared after submit.
-- **Grading is server-side only.** Public `/api/homework` and student `/api/assignments/:id` payloads are sanitized (`sanitizeHomework` strips answers, `rubric`, `modelAnswer`).
-- **Auth & RBAC**: cookie-based sessions (`sessions` table, `HttpOnly`, `SameSite=Lax`, 30-day TTL) plus legacy bearer keys (`ADMIN_SECRET`, `TUTOR_SECRET`). Roles: `student`, `teacher`, `admin`. Teachers only access students linked in `teacher_students`; admins see all users. Passwords use dual-runtime `server/shared/password.js`: `Bun.password.hash` (Argon2id) under Bun, `node:crypto` `scrypt` under Node, with dual verification. Rate-limited login/register via `server/shared/rate-limit.js`.
-  - **Dev demo accounts** (seeded in `isDev` when `users` is empty, password `demo1234`): `admin@math.local` (Администратор), `teacher@math.local` (Мария Петровна), `student@math.local` (Софья Орлова), `student2@math.local` (Иван Кузнецов).
+- **Grading is server-side only.** Public `/api/homework` and student `/api/assignments/:id` payloads are sanitized (`sanitizeHomework` strips answers, `rubric`, `modelAnswer`). On `needs_revision` submissions, answer keys and auto-grade verdicts stay hidden until the submission is finalized as `reviewed` (while teacher comments, reviews, and photo annotations remain visible).
+- **Auth, Profile & RBAC**: cookie-based sessions (`sessions` table, `HttpOnly`, `SameSite=Lax`, 30-day TTL) plus legacy bearer keys (`ADMIN_SECRET`, `TUTOR_SECRET`). Roles: `student`, `teacher`, `admin`. Teachers only access students linked in `teacher_students`; admins see all users. Passwords use dual-runtime `server/shared/password.js`: `Bun.password.hash` (Argon2id) under Bun, `node:crypto` `scrypt` under Node, with dual verification. Rate-limited auth, submit, media/QR, and MCP routes via `server/shared/rate-limit.js`. `/profile` lets signed-in users edit name, grade, grammatical gender, timezone, and Telegram ID, change password (`POST /api/auth/change-password`), and browse their personal lesson notes (guests can still pick gender preference and view local lesson notes). Teachers can delete/unlink students (`DELETE /api/teacher/students/:id?mode=delete|unlink`) and admins can delete users (`DELETE /api/admin/users/:id`, blocking self-delete and last active admin removal), with `AlertDialog` confirmation in `/teacher` and RustFS/local media cleanup.
+  - **Dev demo accounts** (seeded in `isDev` when `users` is empty, password `demo1234`): `admin@math.local` (Администратор, `neutral`), `teacher@math.local` (Мария Петровна, `female`), `student@math.local` (Софья Орлова, `female`, `6 класс`), `student2@math.local` (Иван Кузнецов, `male`, `7 класс`).
   - **Production bootstrap**: `POST /api/auth/bootstrap-admin` creates the first admin account (requires `ADMIN_SECRET` bearer header and only succeeds when no admin exists yet). Subsequent users register via invite codes (`/invite/:code` or `/register`).
-- **Media uploads & QR camera**: `POST /api/media/upload` accepts JPEG, PNG, WebP, and PDF (strict magic-byte validation, max 10 MB per file, max 5 attachments per question, max 20 per submission). Pluggable storage (`server/shared/storage.js`): local disk (`UPLOAD_DIR`, HMAC-signed download URLs `/api/media/:id/file?exp=...&sig=...`) or S3/RustFS when `S3_ENDPOINT` + `S3_BUCKET` + `S3_ACCESS_KEY_ID` + `S3_SECRET_ACCESS_KEY` are configured. Students can generate 15-minute QR tokens (`POST /api/media/qr-token`) rendered as inline SVG QR (`src/platform/qr.ts`) to snap and upload photos from a phone at `/upload/:token` without logging in on the phone; the desktop sheet polls `/api/media/draft` every 3s.
-- **Teacher Split Review Workbench & revision loop**: `/teacher` (code-split lazy chunk) offers Review Queue, Split Review Workbench (keyboard navigation `J`/`K`, per-question verdict `correct`/`partial`/`incorrect`/`revision`, points, Markdown+KaTeX comment, rubric), interactive SVG photo annotations (`pin` and `rect` in normalized `[0, 1]` coordinates in `attachment_annotations`), and `finalize` (`reviewed` or `needs_revision`). Returning `needs_revision` lets the student submit a new attempt (`attempt_no + 1`) while showing previous attempts and annotations.
-- **Study Plans, Courses & Question Bank**: teachers manage courses/modules, per-student `study_plans` + ordered `plan_items` (`lesson`, `assignment`, `milestone`), personal `assignments` (due dates, `max_attempts`, `show_answers_after_review`), and a reusable `question_bank` (filterable by topic, difficulty 1–5, search). Students track progress on `/plan` and mark notes studied (`lesson_progress`).
-- **FSRS Topic Mastery**: `topic_mastery` tracks `attempts`, `correct`, `stability`, `difficulty`, `mastery_score`, `last_practiced_at`, and `next_review_at` per `(user_id, topic)`. Auto-graded questions update mastery on submit; manually graded open/ungraded questions update mastery once on the first `finalize` transition (re-finalizing or commenting on already auto-graded questions never double-counts). Live retrievability and `dueForReview` are computed on read (`/api/me/mastery`, `/api/teacher/students/:id/mastery`, `/mastery`).
+- **Media uploads & QR camera**: `POST /api/media/upload` accepts JPEG, PNG, WebP, and PDF (strict magic-byte validation, max 10 MB per file, max 5 attachments per question, max 20 per submission; PDF downloads set `Content-Security-Policy: default-src 'none'; sandbox`). Pluggable storage (`server/shared/storage.js`): local disk (`UPLOAD_DIR`, HMAC-signed download URLs `/api/media/:id/file?exp=...&sig=...`) or S3/RustFS when `S3_ENDPOINT` + `S3_BUCKET` + `S3_ACCESS_KEY_ID` + `S3_SECRET_ACCESS_KEY` are configured. Students can generate 15-minute QR tokens (`POST /api/media/qr-token`) rendered as inline SVG QR (`src/platform/qr.ts`) to snap and upload photos from a phone at `/upload/:token` without logging in on the phone; the desktop sheet polls `/api/media/draft` every 3s.
+- **Teacher Split Review Workbench & revision loop**: `/teacher` (code-split lazy chunk) offers Review Queue, Split Review Workbench (keyboard navigation `J`/`K`, gender-aware student self-check display, per-question verdict `correct`/`partial`/`incorrect`/`revision`, points, Markdown+KaTeX comment, rubric), interactive SVG photo annotations (`pin` and `rect` in normalized `[0, 1]` coordinates in `attachment_annotations`), `finalize` (`reviewed` or `needs_revision`), student/user deletion with confirmation, and a clickable header badge linking to `/profile`. Returning `needs_revision` lets the student submit a new attempt (`attempt_no + 1`) while showing previous attempts and annotations.
+- **Study Plans, Courses & Question Bank**: teachers manage courses/modules, per-student `study_plans` + ordered `plan_items` (`lesson`, `assignment`, `milestone`), personal `assignments` (due dates, `max_attempts`, `show_answers_after_review`), and a reusable `question_bank` (filterable by topic, difficulty 1–5, search). Students track progress on `/plan` and mark lessons studied (`lesson_progress`).
+- **FSRS Topic Mastery**: `topic_mastery` tracks `attempts`, `correct`, `stability`, `difficulty`, `mastery_score`, `last_practiced_at`, and `next_review_at` per `(user_id, topic)`. Auto-graded questions update mastery on submit; manually graded open/ungraded questions update mastery once on the first `finalize` transition into `reviewed` (re-finalizing or commenting on already auto-graded questions never double-counts). Live retrievability and `dueForReview` are computed on read (`/api/me/mastery`, `/api/teacher/students/:id/mastery`, `/mastery`).
 - **Notifications, Jobs & Entitlements**: in-app notifications (`notifications` table, bell popover in workbench) plus an in-process Postgres `FOR UPDATE SKIP LOCKED` job queue (`server/shared/jobs.js`, `jobs` table, 10s worker in `server/app.js`) that enqueues `telegram_notify` jobs when `TELEGRAM_BOT_TOKEN` is configured. `server/shared/entitlements.js` (`checkAccess`) and the `entitlements` table provide the single access-control seam for future course/content monetization.
-- **Notes (Конспекты)**: DB-backed study notes at `/notes` and `/notes/<id>`, organized by `topic`, rendered with Markdown + KaTeX via `src/math/markdown.js` + `src/math/MathMarkdown.tsx` (headings with auto TOC, lists, pipe tables preserving `$|x|$`, multi-line `$$...$$` blocks, callouts for `Правило` / `Пример` / `Важно`). Repo `.md` notes in `content/notes/**/*.md` sync automatically via `server/notes-sync.js`.
+- **Lessons (Уроки, formerly Конспекты)**: UI labels were renamed from «Конспекты» to «Уроки», while keeping `/notes`, `/notes/:id`, `/api/notes`, and `content/notes/` intact for backward compatibility. DB-backed lessons are organized by `topic` and rendered with Markdown + KaTeX via `src/math/markdown.js` + `src/math/MathMarkdown.tsx` (headings with auto TOC, lists, pipe tables preserving `$|x|$`, multi-line `$$...$$` blocks, callouts for `Правило` / `Пример` / `Важно`). Repo `.md` files in `content/notes/**/*.md` sync automatically via `server/notes-sync.js`. Each lesson includes a personal notes panel (`LessonNotesPanel`): persisted in Postgres (`lesson_notes`) for signed-in users and in `localStorage` (`anymath-lesson-notes:<noteId>`) for guests, with an overview on `/profile`.
 - **Math**: `$...$` inline, `$$...$$` display, authored text only. Rendering goes through `MathText` / `MathFormula` (`src/math/MathText.tsx`) with `katex.renderToString(..., { trust: false, throwOnError: false })`; it is the sole `dangerouslySetInnerHTML` boundary. Single whole-string math expressions render with `\displaystyle`.
 - **Design**: cool paper background, graphite text, one cobalt accent, Literata headings + Golos Text UI, notebook gutter with question numbers. Russian copy, no emoji, no exclamation marks, no `text-transform: uppercase`, no gradients or glows, tap targets ≥ 44px.
 
@@ -51,41 +51,44 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 
 | Path | Purpose |
 |---|---|
-| `src/main.tsx`, `src/App.tsx` | Entry; host-aware routing to `LandingPage` (lazy, `legacy.example.com/` or `/landing`), `/upload/:token`, `/login`, `/register`, `/invite/:code`, `/teacher*` (lazy), `/admin*`, and student routes to `StudyWorkbench` |
-| `src/landing/LandingPage.tsx`, `landing.css`, `src/platform/hosts.ts` | Public landing page (`legacy.example.com`) with interactive notebook/KaTeX/QR/photo-annotation previews and cross-subdomain link helper |
-| `src/navigation.ts` | Client-side SPA router (`pushState`/`popstate`) for `/plan`, `/mastery`, `/`, `/homework/:id`, `/assignment/:id`, `/submission/:id`, `/notes`, `/notes/:id` |
-| `src/workspace/StudyWorkbench.tsx`, `workbench.css` | Collapsible left sidebar (plan, mastery, homeworks, topic tree, auth/notifications), top tabs, desktop split view |
-| `src/platform/AuthView.tsx`, `platform.css` | Login, invite registration, dev quick-fill accounts, shared platform styles |
+| `src/main.tsx`, `src/App.tsx` | Entry; host-aware lazy routing to `LandingPage` (`legacy.example.com/` or `/landing`), `QrUploadPage` (`/upload/:token`), `AuthView` (`/login`, `/register`, `/invite/:code`), `TeacherApp` (`/teacher*`), `AdminApp` (`/admin*`), and `StudyWorkbench` |
+| `src/landing/LandingPage.tsx`, `HeroNotebookPreview.tsx`, `PhotoReviewPreview.tsx`, `landing.css`, `src/platform/hosts.ts` | Public landing page (`legacy.example.com`) with interactive notebook/KaTeX/QR/photo-annotation previews and cross-subdomain link helper |
+| `src/navigation.ts` | Client-side SPA router (`pushState`/`popstate`) for `/plan`, `/profile`, `/mastery`, `/`, `/homework/:id`, `/assignment/:id`, `/submission/:id`, `/notes`, `/notes/:id` |
+| `src/workspace/StudyWorkbench.tsx`, `WorkbenchSidebar.tsx`, `WorkbenchTabBar.tsx`, `workbenchState.ts`, `workbench.css` | Collapsible left sidebar (plan, mastery, profile, homeworks, lesson tree, auth/notifications), top tabs, desktop split view |
+| `src/platform/AuthView.tsx`, `ProfileView.tsx`, `genderPref.ts`, `platform.css`, `profile.css` | Login, invite registration, dev quick-fill accounts, `/profile` settings + password change + personal lesson notes overview, guest gender preference helper |
 | `src/platform/StudyPlanView.tsx`, `MasteryView.tsx` | Student study plan checklist and FSRS topic mastery dashboard |
 | `src/platform/SolutionUploader.tsx`, `QrUploadPage.tsx`, `qr.ts` | Drag-and-drop photo/PDF uploader, QR modal with pure-TS SVG QR generator, unauthenticated phone camera page |
 | `src/platform/SubmissionReviewView.tsx`, `NotificationsPopover.tsx` | Student reviewed submission page (teacher scores, comments, SVG photo overlays) and notifications bell popover |
-| `src/platform/studentApi.ts`, `studentTypes.ts` | Typed student/auth/media/plan/mastery/notifications API client and contracts |
-| `src/teacher/TeacherApp.tsx`, `teacher.css` | Teacher/admin workspace shell (review queue, students, courses & bank, invites & MCP, users) |
-| `src/teacher/ReviewQueueView.tsx`, `SplitReviewWorkbench.tsx`, `PhotoAnnotator.tsx` | Filterable review queue, split review workbench (`J`/`K`, rubric, verdicts, finalize), interactive normalized SVG pin/rect annotator |
-| `src/teacher/StudentsView.tsx`, `StudentDetailView.tsx` | Linked students list, student detail with mastery heatmap, assignment creator, and study plan builder |
-| `src/teacher/CoursesBankView.tsx`, `UsersAdminView.tsx` | Courses/modules + reusable question bank CRUD; invites, personal MCP tokens, and admin user/teacher-student management |
+| `src/platform/studentApi.ts`, `studentTypes.ts` | Typed student/auth/profile/lesson-notes/media/plan/mastery/notifications API client and contracts |
+| `src/teacher/TeacherApp.tsx`, `TeacherAuthGate.tsx`, `teacherFormat.ts`, `teacher.css`, `teacher-review.css`, `teacher-admin.css` | Teacher/admin workspace shell, auth gate, profile link badge, gender-aware formatters, split styles |
+| `src/teacher/ReviewQueueView.tsx`, `SplitReviewWorkbench.tsx`, `ReviewGradingPanel.tsx`, `ReviewQuestionCard.tsx` | Filterable review queue and split review workbench (`J`/`K`, rubric, verdicts, finalize) |
+| `src/teacher/PhotoAnnotator.tsx`, `AnnotatorToolbar.tsx`, `AnnotatorSvgLayer.tsx`, `AnnotatorNotesPanel.tsx`, `annotatorMath.ts` | Interactive normalized SVG pin/rect photo annotator |
+| `src/teacher/StudentsView.tsx`, `StudentDetailView.tsx`, `StudentPlanPanel.tsx`, `StudentAssignPanel.tsx` | Linked students list & deletion, student detail with mastery heatmap, assignment creator, and study plan builder |
+| `src/teacher/CoursesBankView.tsx`, `CoursesPanel.tsx`, `QuestionBankPanel.tsx`, `QuestionBankForm.tsx` | Courses/modules and reusable question bank CRUD |
+| `src/teacher/UsersAdminView.tsx`, `InvitesMcpPanel.tsx`, `UsersTablePanel.tsx` | Invites, personal MCP tokens, and admin user/teacher-student management (including user deletion) |
 | `src/teacher/teacherApi.ts`, `teacherTypes.ts` | Typed teacher/admin platform API client and contracts |
-| `src/student/StudentApp.tsx`, `student.css` | Embedded `HomeworkCatalog` & `ExerciseSheet` (legacy + assignment mode, `open` questions + KaTeX preview, drafts, uploader, submit) |
-| `src/notes/NotesApp.tsx`, `notes.css` | Embedded `NotesCatalog` & `NoteReader` (topics, search, TOC, `Изучено` toggle, next-note nav) |
-| `src/admin/*` | Legacy `/admin` cabinet (`AdminApp`, `ResultsView`, `ProgressView`, `HomeworkEditor`, `NotesManager`) backed by `ADMIN_SECRET` |
+| `src/student/StudentApp.tsx`, `HomeworkCatalog.tsx`, `QuestionCard.tsx`, `draftStorage.ts`, `student.css` | Embedded homework catalog & exercise sheet (legacy + assignment mode, right-aligned gender-aware self-check, `open` questions + KaTeX preview, drafts, uploader, submit) |
+| `src/notes/NotesApp.tsx`, `LessonsCatalog.tsx`, `LessonNotesPanel.tsx`, `lessonNotesStorage.ts`, `notes.css` | Embedded lessons («Уроки») catalog, reader (topics, search, TOC, `Изучено` toggle, next-lesson nav), and per-lesson personal notes panel (Postgres + guest `localStorage`) |
+| `src/admin/*` | Legacy `/admin` cabinet (`AdminApp`, `ResultsView`, `ProgressView`, `HomeworkEditor`, `NotesManager`, `LessonEditorForm`, `lessonImportExport`) backed by `ADMIN_SECRET` |
 | `src/components/AppHeader.tsx` | Top bar (`Математика` wordmark, used in `/admin`) |
 | `src/math/parse.js`, `markdown.js`, `frontmatter.js` | Plain JS (with `.d.ts`) `$…$` tokenizer, math-first Markdown AST parser, and YAML frontmatter parser/serializer |
 | `src/math/MathText.tsx`, `MathMarkdown.tsx`, `markdown.css` | KaTeX renderer (sole HTML injection boundary) and pure-React Markdown + KaTeX renderer |
-| `src/api.ts`, `src/types.ts`, `src/format.ts`, `src/styles.css` | Core fetch client, shared contracts, Russian plurals/dates/labels, design tokens |
+| `src/api.ts`, `src/types.ts`, `src/format.ts`, `src/styles.css` | Core fetch client, shared contracts, Russian plurals/dates/gender-aware self-check labels, design tokens |
 | `server/app.js` | Production server (`Bun.serve` on Bun, `@hono/node-server` fallback on Node), SPA static files, background job worker |
-| `server/app-hono.js`, `server/handler.js` | Hono modular monolith (`createApp`, `registerModule`, `/api/health`, `/api/mcp`) and Node `(req, res)` adapter |
+| `server/app-hono.js`, `server/handler.js` | Hono modular monolith (`createApp`, `registerModule`, sanitized `/api/health`, `/api/mcp`, body limits) and Node `(req, res)` adapter |
 | `server/db.js` | `pg` pool (`createPool`/`createSql`) and PGlite (`createPgliteSql`) template adapters |
-| `server/migrate.js`, `server/migrations/0001..0005` | Versioned SQL migration runner (`schema_migrations`) and idempotent migrations |
-| `server/modules/auth.js` | Sessions, login/logout/register/bootstrap-admin, invites, teacher-student links, admin users, dev seeding |
-| `server/modules/curriculum.js` | Courses, modules, study plans, plan items, assignments, drafts, submissions, lesson progress |
+| `server/migrate.js`, `server/migrations/0001..0006` | Versioned SQL migration runner (`schema_migrations`) and idempotent migrations |
+| `server/modules/auth.js`, `auth-admin.js`, `auth-dev-seed.js` | Sessions, login/logout/register/bootstrap-admin, `/api/me/profile`, password change; invites, teacher-student links, student/user deletion with media cleanup, admin users; dev seeding |
+| `server/modules/curriculum.js`, `courses.js`, `plans.js`, `assignments.js`, `submissions.js` | Curriculum router composing courses/modules, study plans & lesson progress, personal assignments & drafts, and assignment submissions |
+| `server/modules/lesson-notes.js` | Per-user personal lesson notes CRUD (`/api/lessons/:id/notes`, `/api/lesson-notes/:id`, `/api/me/lesson-notes`) |
 | `server/modules/media.js` | Magic-byte media upload, HMAC signed downloads, draft listing, 15m QR camera upload tokens |
 | `server/modules/review.js` | Review queue, detailed submission view, per-question reviews, SVG annotations, finalize & revision loop |
 | `server/modules/mastery.js` | FSRS-inspired DSR mastery calculation, retrievability, `/api/me/mastery`, teacher mastery endpoint |
 | `server/modules/notifications.js` | In-app notifications and Telegram job enqueue helper |
 | `server/modules/bank.js` | Question bank CRUD and personal teacher `mcp_tokens` management |
 | `server/modules/legacy.js` | Backward-compatible `/api/homework`, `/api/notes`, `/api/submit`, `/api/admin/*`, `/api/tutor/*`, seed bootstrap |
-| `server/shared/*` | `crypto.js`, `password.js`, `storage.js`, `host-routing.js`, `jobs.js`, `entitlements.js`, `rate-limit.js`, `logger.js` |
-| `server/mcp.js` | Streamable HTTP Web-Standard MCP server (17 tools, scoped via personal `mcp_tokens` or global `TUTOR_SECRET`) |
+| `server/shared/*` | `crypto.js`, `password.js`, `storage.js`, `host-routing.js`, `http.js`, `jobs.js`, `entitlements.js`, `rate-limit.js`, `logger.js` |
+| `server/mcp.js`, `mcp-tools-core.js`, `mcp-tools-platform.js` | Streamable HTTP Web-Standard MCP server (17 tools split into core + platform modules, scoped via personal `mcp_tokens` or global `TUTOR_SECRET`) |
 | `server/notes-sync.js` | Scans `content/notes/**/*.md` and syncs into `notes` by `content_hash` |
 | `dev/dev-api.mjs` | Vite dev plugin: PGlite, Hono app (`isDev: true`), `.dev/uploads`, and `content/notes/` file watcher |
 | `lib.js` | Homework (`choice`, `number`, `fraction`, `open`) and note validation/grading/sanitization, shared by app and tests |
@@ -100,22 +103,24 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 
 Health & MCP:
 
-- `GET /api/health` — `{ ok, runtime, db, storage, uptimeSec }`.
+- `GET /api/health` — sanitized `{ ok, runtime, db, storage: { ok, driver, engine? }, uptimeSec }` (no internal DB errors or S3 endpoint/bucket leak).
 - `ALL /api/mcp` — Streamable HTTP MCP endpoint; accepts personal teacher `mcp_tokens` or global `TUTOR_SECRET` via `Authorization: Bearer <token>` or `?key=<token>`.
 
-Auth & users:
+Auth, profile & users:
 
-- `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/register`, `POST /api/auth/bootstrap-admin`.
-- `GET|POST|DELETE /api/teacher/invites(/:id)`, `GET /api/teacher/students(/:id)`, `GET /api/teacher/students/:id/mastery`.
-- `GET|PATCH /api/admin/users(/:id)`, `POST|DELETE /api/admin/teacher-students`.
+- `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/register`, `POST /api/auth/bootstrap-admin`, `POST /api/auth/change-password`.
+- `GET|PATCH /api/me/profile` (name, `grade`, `grammaticalGender`, `timezone`, `telegramId`).
+- `GET|POST|DELETE /api/teacher/invites(/:id)`, `GET|DELETE /api/teacher/students/:id` (`DELETE` supports `?mode=delete|unlink`, cleans up RustFS/local media on full deletion, falls back to unlink when other teachers are linked), `GET /api/teacher/students`, `GET /api/teacher/students/:id/mastery`.
+- `GET|PATCH|DELETE /api/admin/users(/:id)`, `POST|DELETE /api/admin/teacher-students`.
 
-Curriculum, assignments & student progress:
+Curriculum, assignments, lesson notes & student progress:
 
 - `GET|POST|PUT|DELETE /api/courses(/:id)`, `POST|DELETE /api/courses/:id/modules(/:moduleId)`.
 - `GET /api/me/plan`, `GET|POST|PUT|DELETE /api/teacher/plans(/:id)`, `POST|PUT|DELETE /api/teacher/plans/:planId/items(/:itemId)`.
 - `GET /api/me/assignments`, `GET /api/assignments/:id`, `GET|PUT /api/assignments/:id/draft`, `POST /api/assignments/:id/submit`.
 - `GET|POST|PUT|DELETE /api/teacher/assignments(/:id)`, `GET|POST /api/teacher/homework`.
 - `GET /api/me/submissions`, `GET /api/submissions/:id`, `GET /api/me/mastery`, `GET|PUT /api/lessons/:id/progress`.
+- `GET|POST /api/lessons/:id/notes`, `PATCH|DELETE /api/lesson-notes/:id`, `GET /api/me/lesson-notes` (per-user personal notes on lessons).
 
 Media, QR uploads, reviews, notifications & bank:
 
@@ -134,7 +139,7 @@ Legacy / backward-compatible routes:
 
 MCP tools (17 total):
 
-- Core (11): `list_homeworks`, `get_homework`, `list_submissions` (with derived topic stats), `publish_homework`, `delete_submission`, `delete_all_submissions` (`confirm: "DELETE"`, admin/global key only), `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`.
+- Core (11): `list_homeworks`, `get_homework`, `list_submissions` (with derived topic stats), `publish_homework`, `delete_submission`, `delete_all_submissions` (`confirm: "DELETE"`, admin/global key only), `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note` (note write/delete require admin/global key).
 - Teacher-scoped platform (6): `list_students`, `get_student_mastery`, `list_review_queue`, `create_assignment`, `manage_study_plan`, `list_question_bank`. Personal `mcp_tokens` are strictly scoped to the token owner's linked students; global `TUTOR_SECRET` has admin-level scope.
 
 Auth secret comparisons use sha256 + `timingSafeEqual`; secrets shorter than 32 characters are rejected.
@@ -148,6 +153,7 @@ Versioned SQL migrations live in `server/migrations/` and run automatically on s
 3. `0003_courses_plans_assignments.sql` — `courses`, `modules`, `enrollments`, `study_plans`, `plan_items`, `assignments`, `drafts`, `lesson_progress` (+ `notes.module_id`, `submissions.student_id/assignment_id/attempt_no/status/auto_score/manual_score/max_score/summary_comment/reviewed_at`).
 4. `0004_media_reviews_annotations.sql` — `submission_attachments`, `submission_reviews`, `attachment_annotations`, `qr_upload_tokens`.
 5. `0005_mastery_notifications_jobs_bank.sql` — `topic_mastery`, `notifications`, `jobs`, `question_bank`, `entitlements`, `audit_log`.
+6. `0006_profile_and_lesson_notes.sql` — `users.grammatical_gender` (`female` | `male` | `neutral`, default `neutral`), `users.grade`, and `lesson_notes` table.
 
 Keep `scripts/schema.sql` mirrored with every new migration. All migrations must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) and safe on both Postgres 16 and PGlite. Old submissions may lack optional fields; readers must tolerate that.
 
