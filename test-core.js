@@ -374,11 +374,12 @@ test('auth lifecycle, invites, strict RBAC isolation, curriculum, drafts, open s
     assert.ok(adminReg.cookie.startsWith('math_session='));
     const adminCookie = adminReg.cookie;
 
-    // Subsequent registration without invite is rejected
+    // Subsequent registration without invite succeeds as student by default (open signup) and ignores spoofed role
     const noInvite = await req('POST', '/api/auth/register', {
-      body: { email: 'stranger@example.com', password: 'password123', fullName: 'Чужой' },
+      body: { email: 'stranger@example.com', password: 'password123', fullName: 'Чужой', role: 'admin' },
     });
-    assert.equal(noInvite.status, 400);
+    assert.equal(noInvite.status, 201);
+    assert.equal(noInvite.json.user.role, 'student');
 
     // 4. Admin creates course + module + teacher invite
     const courseRes = await req('POST', '/api/courses', {
@@ -1269,14 +1270,15 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
     assert.equal('endpoint' in health.json.storage, false);
     assert.equal('bucket' in health.json.storage, false);
 
-    // Concurrent first-user registration race -> strictly ONE admin created
+    // Concurrent first-user registration race -> strictly ONE admin and ONE student created
     const [r1, r2] = await Promise.all([
       req('POST', '/api/auth/register', { body: { email: 'race1@x.ru', password: 'password123', fullName: 'Первый' } }),
       req('POST', '/api/auth/register', { body: { email: 'race2@x.ru', password: 'password123', fullName: 'Второй' } }),
     ]);
-    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
-    assert.deepEqual(statuses, [201, 400]);
-    const adminRes = r1.status === 201 ? r1 : r2;
+    assert.deepEqual([r1.status, r2.status], [201, 201]);
+    const roles = [r1.json.user.role, r2.json.user.role].sort();
+    assert.deepEqual(roles, ['admin', 'student']);
+    const adminRes = r1.json.user.role === 'admin' ? r1 : r2;
     assert.equal(adminRes.json.user.role, 'admin');
 
     // Last active admin cannot be deactivated or demoted via PATCH /api/admin/users/:id

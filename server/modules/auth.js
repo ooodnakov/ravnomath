@@ -16,6 +16,12 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
 const REGISTER_LOCK_KEY = 7281901;
 
+function isPublicSignupEnabled(deps) {
+  if (typeof deps?.publicSignupEnabled === 'boolean') return deps.publicSignupEnabled;
+  const raw = String(process.env.PUBLIC_SIGNUP_ENABLED ?? '').trim().toLowerCase();
+  return raw !== 'false' && raw !== '0';
+}
+
 export function publicUser(row) {
   if (!row) return null;
   const gender = row.grammatical_gender;
@@ -222,6 +228,7 @@ export function registerAuthRoutes(app, deps) {
       unreadNotifications,
       hasUsers,
       emailVerificationEnabled: Boolean(mailer?.enabled),
+      publicSignupEnabled: isPublicSignupEnabled(deps),
     });
   });
 
@@ -291,6 +298,7 @@ export function registerAuthRoutes(app, deps) {
 
     const passwordHash = await hashPassword(password);
     const userId = randomUUID();
+    const publicSignupEnabled = isPublicSignupEnabled(deps);
 
     const result = await runInTx(sql, async (txSql) => {
       await txSql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`;
@@ -304,21 +312,27 @@ export function registerAuthRoutes(app, deps) {
       let invite = null;
 
       if (!isFirstUser) {
-        if (!inviteCode) return { error: 'Для регистрации нужен код приглашения', status: 400 };
-        const inviteRows = await txSql`SELECT * FROM invites WHERE code_hash = ${sha256Hex(inviteCode)} LIMIT 1 FOR UPDATE`;
-        if (!inviteRows.length) return { error: 'Приглашение недействительно или истекло', status: 400 };
-        invite = inviteRows[0];
-        if (invite.used_count >= invite.max_uses) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
-        if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
-          return { error: 'Срок действия приглашения истёк', status: 400 };
-        }
-        role = invite.role;
+        if (inviteCode) {
+          const inviteRows = await txSql`SELECT * FROM invites WHERE code_hash = ${sha256Hex(inviteCode)} LIMIT 1 FOR UPDATE`;
+          if (!inviteRows.length) return { error: 'Приглашение недействительно или истекло', status: 400 };
+          invite = inviteRows[0];
+          if (invite.used_count >= invite.max_uses) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
+          if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
+            return { error: 'Срок действия приглашения истёк', status: 400 };
+          }
+          role = invite.role;
 
-        const updated = await txSql`
-          UPDATE invites SET used_count = used_count + 1
-          WHERE id = ${invite.id} AND used_count < max_uses RETURNING *
-        `;
-        if (!updated.length) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
+          const updated = await txSql`
+            UPDATE invites SET used_count = used_count + 1
+            WHERE id = ${invite.id} AND used_count < max_uses RETURNING *
+          `;
+          if (!updated.length) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
+        } else if (publicSignupEnabled) {
+          // Public self-registration strictly forces student role regardless of request body
+          role = 'student';
+        } else {
+          return { error: 'Для регистрации нужен код приглашения', status: 400 };
+        }
       }
 
       const inserted = await txSql`

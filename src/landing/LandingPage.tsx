@@ -61,6 +61,31 @@ function AppLink({
   );
 }
 
+function LocalLink({
+  to,
+  className,
+  children,
+  onAfterClick,
+}: {
+  to: string;
+  className: string;
+  children: ReactNode;
+  onAfterClick?: () => void;
+}) {
+  function handleClick(event: MouseEvent<HTMLAnchorElement>) {
+    onAfterClick?.();
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    navigate(to);
+  }
+
+  return (
+    <a href={to} className={className} onClick={handleClick}>
+      {children}
+    </a>
+  );
+}
+
 export function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -109,9 +134,9 @@ export function LandingPage() {
               <a className="lp-nav__link" href="#mastery-tools">
                 Повторение и план
               </a>
-              <a className="lp-nav__link" href="#start-paths">
-                Как начать
-              </a>
+              <LocalLink to="/try" className="lp-nav__link">
+                Попробовать урок
+              </LocalLink>
             </nav>
 
             <div className="lp-header__actions">
@@ -171,6 +196,13 @@ export function LandingPage() {
                 >
                   Как начать
                 </a>
+                <LocalLink
+                  to="/try"
+                  className="lp-mobile-drawer__link"
+                  onAfterClick={() => setMenuOpen(false)}
+                >
+                  Попробовать урок
+                </LocalLink>
               </nav>
               <div className="lp-mobile-drawer__actions">
                 <AppLink
@@ -219,9 +251,9 @@ export function LandingPage() {
                     Открыть платформу
                     <ArrowRight size={17} aria-hidden="true" />
                   </AppLink>
-                  <AppLink path="/notes" className="btn btn--secondary lp-btn-step">
-                    Открыть уроки
-                  </AppLink>
+                  <LocalLink to="/try" className="btn btn--secondary lp-btn-step">
+                    Попробовать урок
+                  </LocalLink>
                 </div>
 
                 <div className="lp-hero__facts">
@@ -609,6 +641,9 @@ export function LandingPage() {
             </div>
 
             <nav className="lp-footer__links" aria-label="Ссылки платформы">
+              <LocalLink to="/try" className="lp-footer__link">
+                Попробовать урок
+              </LocalLink>
               <AppLink path="/" className="lp-footer__link">
                 Платформа
               </AppLink>
@@ -618,12 +653,15 @@ export function LandingPage() {
               <AppLink path="/login" className="lp-footer__link">
                 Вход
               </AppLink>
-              <AppLink path="/profile" className="lp-footer__link">
-                Профиль
-              </AppLink>
               <AppLink path="/teacher" className="lp-footer__link">
                 Преподавателю
               </AppLink>
+              <LocalLink to="/privacy" className="lp-footer__link">
+                Конфиденциальность
+              </LocalLink>
+              <LocalLink to="/terms" className="lp-footer__link">
+                Условия
+              </LocalLink>
             </nav>
           </div>
         </div>

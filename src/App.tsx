@@ -6,6 +6,18 @@ const LazyLandingPage = lazy(() =>
   import('./landing/LandingPage').then((module) => ({ default: module.LandingPage })),
 );
 
+const LazyTrySandboxPage = lazy(() =>
+  import('./landing/TrySandboxPage').then((module) => ({ default: module.TrySandboxPage })),
+);
+
+const LazyPrivacyPolicyPage = lazy(() =>
+  import('./landing/LegalPages').then((module) => ({ default: module.PrivacyPolicyPage })),
+);
+
+const LazyTermsOfUsePage = lazy(() =>
+  import('./landing/LegalPages').then((module) => ({ default: module.TermsOfUsePage })),
+);
+
 const LazyStudyWorkbench = lazy(() =>
   import('./workspace/StudyWorkbench').then((module) => ({ default: module.StudyWorkbench })),
 );
@@ -54,7 +66,51 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    const host = window.location.hostname.toLowerCase();
+    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    if (window.location.protocol !== 'https:' && !isLocal) return;
+
+    const registerSw = () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
+        // Ignore service worker registration errors in restricted contexts.
+      });
+    };
+
+    if (document.readyState === 'complete') {
+      registerSw();
+      return;
+    }
+    window.addEventListener('load', registerSw, { once: true });
+    return () => window.removeEventListener('load', registerSw);
+  }, []);
+
   const { pathname, search } = loc;
+
+  if (pathname === '/try' || pathname === '/try/') {
+    return (
+      <Suspense fallback={<RouteLoading label="Загружаем пробный урок…" />}>
+        <LazyTrySandboxPage />
+      </Suspense>
+    );
+  }
+
+  if (pathname === '/privacy' || pathname === '/privacy/') {
+    return (
+      <Suspense fallback={<RouteLoading label="Загружаем политику конфиденциальности…" />}>
+        <LazyPrivacyPolicyPage />
+      </Suspense>
+    );
+  }
+
+  if (pathname === '/terms' || pathname === '/terms/') {
+    return (
+      <Suspense fallback={<RouteLoading label="Загружаем условия использования…" />}>
+        <LazyTermsOfUsePage />
+      </Suspense>
+    );
+  }
 
   if (isLandingRoute(pathname, search)) {
     return (

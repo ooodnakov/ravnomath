@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
-import { ChevronRight, Search, Trash2, UserPlus } from 'lucide-react';
+import { ChevronRight, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { ApiError } from '../api';
 import { plural } from '../format';
+import { GroupsPanel } from './GroupsPanel';
 import { deleteTeacherStudent, fetchStudentMastery } from './teacherApi';
 import type { ReviewQueueItem, StudentSummary, TopicMasteryItem } from './teacherTypes';
 
@@ -29,6 +30,7 @@ export function StudentsView({
   onStudentDeleted,
 }: StudentsViewProps) {
   const toast = Toast.useToastManager();
+  const [subTab, setSubTab] = useState<'students' | 'groups'>('students');
   const [query, setQuery] = useState('');
   const [masteryByStudent, setMasteryByStudent] = useState<Record<string, TopicMasteryItem[]>>({});
   const [pendingDelete, setPendingDelete] = useState<StudentSummary | null>(null);
@@ -129,22 +131,29 @@ export function StudentsView({
   }
 
   return (
-    <section className="teacher-section" aria-label="Ученики">
+    <section className="teacher-section" aria-label="Ученики и группы">
       <div className="teacher-toolbar-row">
-        <div className="teacher-search-wrap">
-          <Search size={16} className="teacher-search-icon" aria-hidden="true" />
-          <label className="sr-only" htmlFor="students-search-input">
-            Поиск ученика
-          </label>
-          <input
-            id="students-search-input"
-            className="input teacher-search-input"
-            type="search"
-            autoComplete="off"
-            value={query}
-            placeholder="Поиск по имени или email…"
-            onChange={(event) => setQuery(event.target.value)}
-          />
+        <div className="teacher-segmented" role="tablist" aria-label="Режим раздела учеников">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'students'}
+            className={`teacher-segmented__btn${subTab === 'students' ? ' teacher-segmented__btn--active' : ''}`}
+            onClick={() => setSubTab('students')}
+          >
+            <span>Ученики</span>
+            <span className="teacher-segmented__count num">{students.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'groups'}
+            className={`teacher-segmented__btn${subTab === 'groups' ? ' teacher-segmented__btn--active' : ''}`}
+            onClick={() => setSubTab('groups')}
+          >
+            <Users size={15} aria-hidden="true" />
+            <span>Группы и классы</span>
+          </button>
         </div>
 
         <button
@@ -157,7 +166,33 @@ export function StudentsView({
         </button>
       </div>
 
-      {students.length === 0 ? (
+      {subTab === 'groups' ? (
+        <GroupsPanel
+          students={students}
+          onGoToInvites={onGoToInvites}
+          onAssigned={onRetry}
+        />
+      ) : (
+        <>
+          <div className="teacher-toolbar-row">
+            <div className="teacher-search-wrap">
+              <Search size={16} className="teacher-search-icon" aria-hidden="true" />
+              <label className="sr-only" htmlFor="students-search-input">
+                Поиск ученика
+              </label>
+              <input
+                id="students-search-input"
+                className="input teacher-search-input"
+                type="search"
+                autoComplete="off"
+                value={query}
+                placeholder="Поиск по имени или email…"
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+          </div>
+
+          {students.length === 0 ? (
         <div className="sheet teacher-empty-card">
           <p className="teacher-empty-card__title">Учеников пока нет</p>
           <p className="meta">
@@ -264,6 +299,8 @@ export function StudentsView({
             );
           })}
         </ul>
+      )}
+        </>
       )}
 
       <AlertDialog.Root

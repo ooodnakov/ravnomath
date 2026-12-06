@@ -9,7 +9,6 @@ import { getGuestGender, setGuestGender } from './genderPref';
 import { isLocalHostname } from './hosts';
 import {
   confirmPasswordReset,
-  fetchAuthMe,
   fetchTelegramAuthConfig,
   loginUser,
   logoutUser,
@@ -86,6 +85,7 @@ export function AuthView({
   );
   const [currentUser, setCurrentUser] = useState<PlatformUser | null>(null);
   const [hasUsers, setHasUsers] = useState(true);
+  const [publicSignupEnabled, setPublicSignupEnabled] = useState(true);
   const [checking, setChecking] = useState(true);
 
   const [email, setEmail] = useState('');
@@ -136,11 +136,25 @@ export function AuthView({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchAuthMe(controller.signal)
+    fetch('/api/auth/me', {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return (await response.json()) as {
+          user?: PlatformUser | null;
+          hasUsers?: boolean;
+          publicSignupEnabled?: boolean;
+        };
+      })
       .then((res) => {
-        setCurrentUser(res.user);
-        setHasUsers(res.hasUsers);
-        if (!res.hasUsers && !initialInviteCode && initialMode === 'login') {
+        if (!res || controller.signal.aborted) return;
+        setCurrentUser(res.user ?? null);
+        const nextHasUsers = Boolean(res.hasUsers);
+        setHasUsers(nextHasUsers);
+        setPublicSignupEnabled(res.publicSignupEnabled !== false);
+        if (!nextHasUsers && !initialInviteCode && initialMode === 'login') {
           setMode('register');
         }
       })
@@ -307,7 +321,7 @@ export function AuthView({
         setError('Укажите имя.');
         return;
       }
-      if (hasUsers && !inviteCode.trim()) {
+      if (hasUsers && !publicSignupEnabled && !inviteCode.trim()) {
         setError('Для регистрации нужен код приглашения от преподавателя.');
         return;
       }
@@ -676,7 +690,11 @@ export function AuthView({
                     ? 'Чтобы видеть учебный план, отправлять решения и получать комментарии преподавателя.'
                     : !hasUsers
                       ? 'Первый зарегистрированный аккаунт получит права администратора.'
-                      : 'Введите данные и код приглашения от преподавателя.'}
+                      : initialInviteCode
+                        ? 'Завершите регистрацию по приглашению преподавателя.'
+                        : publicSignupEnabled
+                          ? 'Создайте аккаунт ученика бесплатно. Если преподаватель прислал код приглашения, его можно указать ниже.'
+                          : 'Введите данные и код приглашения от преподавателя.'}
                 </p>
               </header>
 
@@ -799,7 +817,9 @@ export function AuthView({
                 {mode === 'register' && hasUsers ? (
                   <div className="field">
                     <label className="field__label" htmlFor={`${uid}-invite`}>
-                      Код приглашения
+                      {publicSignupEnabled && !initialInviteCode
+                        ? 'Код приглашения от преподавателя — необязательно'
+                        : 'Код приглашения'}
                     </label>
                     <input
                       id={`${uid}-invite`}
@@ -808,10 +828,14 @@ export function AuthView({
                       autoComplete="off"
                       spellCheck={false}
                       className="input"
-                      placeholder="Вставьте код из ссылки…"
+                      placeholder={
+                        publicSignupEnabled && !initialInviteCode
+                          ? 'Если есть ссылка от преподавателя…'
+                          : 'Вставьте код из ссылки…'
+                      }
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value)}
-                      required
+                      required={!publicSignupEnabled}
                     />
                   </div>
                 ) : null}
@@ -827,17 +851,30 @@ export function AuthView({
                 </button>
 
                 {mode === 'login' ? (
-                  <a
-                    href="/forgot-password"
-                    className="btn btn--quiet btn--block"
-                    onClick={(event) => {
-                      if (!isPlainLeftClick(event)) return;
-                      event.preventDefault();
-                      handleModeSwitch('forgot');
-                    }}
-                  >
-                    Забыли пароль?
-                  </a>
+                  <>
+                    <a
+                      href="/register"
+                      className="btn btn--secondary btn--block"
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        event.preventDefault();
+                        handleModeSwitch('register');
+                      }}
+                    >
+                      Создать аккаунт
+                    </a>
+                    <a
+                      href="/forgot-password"
+                      className="btn btn--quiet btn--block"
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        event.preventDefault();
+                        handleModeSwitch('forgot');
+                      }}
+                    >
+                      Забыли пароль?
+                    </a>
+                  </>
                 ) : null}
               </form>
 

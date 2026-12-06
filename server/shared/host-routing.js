@@ -135,10 +135,17 @@ export function resolveHostAction({
   }
 
   const isLandingPath = cleanPath === '/landing' || cleanPath === '/landing/';
+  const isPublicLandingSubpage =
+    cleanPath === '/try' ||
+    cleanPath === '/try/' ||
+    cleanPath === '/privacy' ||
+    cleanPath === '/privacy/' ||
+    cleanPath === '/terms' ||
+    cleanPath === '/terms/';
   const onLandingHost = Boolean(cleanHost) && landingHosts.has(cleanHost);
 
   if (onLandingHost) {
-    if (cleanPath === '/' || isLandingPath) {
+    if (cleanPath === '/' || isLandingPath || isPublicLandingSubpage) {
       return { kind: 'html', mode: 'landing' };
     }
     if (cleanAppUrl) {
