@@ -372,6 +372,25 @@
   color: var(--ink);
 }
 
+.split-question__parent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.split-question__parent-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .split-question__prompt {
   font-size: var(--text-md);
   line-height: 1.55;

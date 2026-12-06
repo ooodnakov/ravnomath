@@ -1,12 +1,21 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, Camera, LogIn } from 'lucide-react';
+import { ArrowLeft, Camera, ChevronDown, LogIn } from 'lucide-react';
+import { Collapsible } from '@base-ui/react/collapsible';
 import { Progress } from '@base-ui/react/progress';
 import { ApiError, fetchHomeworks, submitHomework } from '../api';
 import { AppHeader } from '../components/AppHeader';
 import { formatDate, plural } from '../format';
+import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { isPlainLeftClick, navigate } from '../navigation';
+import {
+  collectQuestionHintIds,
+  defaultSubNumber,
+  flattenQuestions,
+  formatFullQuestionNumber,
+  isQuestionGroup,
+} from '../questions';
 import { SolutionUploader } from '../platform/SolutionUploader';
 import { fetchDraftAttachments } from '../platform/mediaApi';
 import { saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
@@ -91,6 +100,44 @@ export interface ExerciseSheetProps {
   onOpenSubmission?: (submissionId: string) => void;
 }
 
+function GroupHint({
+  hint,
+  hintOpened,
+  onOpen,
+}: {
+  hint: string;
+  hintOpened: boolean;
+  onOpen: () => void;
+}) {
+  const [open, setOpen] = useState(hintOpened);
+  useEffect(() => {
+    if (hintOpened) setOpen(true);
+  }, [hintOpened]);
+
+  return (
+    <Collapsible.Root
+      className="question__footer"
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) onOpen();
+      }}
+    >
+      <div className="question__controls">
+        <Collapsible.Trigger type="button" className="question__hint-trigger">
+          Подсказка
+          <ChevronDown className="question__hint-icon" size={16} aria-hidden="true" />
+        </Collapsible.Trigger>
+      </div>
+      <Collapsible.Panel className="question__hint-panel">
+        <p className="question__hint-text">
+          <MathText text={hint} />
+        </p>
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}
+
 export function ExerciseSheet({
   homework,
   onBack,
@@ -148,6 +195,11 @@ export function ExerciseSheet({
     [revisionContext],
   );
 
+  const flatQuestions = useMemo(
+    () => flattenQuestions(homework.questions),
+    [homework.questions],
+  );
+
   const wholeWorkAttachmentCount = useMemo(
     () => attachments.filter((att) => !att.questionId).length,
     [attachments],
@@ -161,14 +213,14 @@ export function ExerciseSheet({
       }
     }
     if (wholeWorkAttachmentCount > 0) {
-      for (const q of homework.questions) {
+      for (const q of flatQuestions) {
         if (q.type === 'open') {
           map.set(q.id, (map.get(q.id) ?? 0) + wholeWorkAttachmentCount);
         }
       }
     }
     return map;
-  }, [attachments, wholeWorkAttachmentCount, homework.questions]);
+  }, [attachments, wholeWorkAttachmentCount, flatQuestions]);
 
   // Hydrate homework-scoped draft attachments when signed in on /homework/:id
   useEffect(() => {
@@ -190,12 +242,12 @@ export function ExerciseSheet({
     return () => controller.abort();
   }, [assignmentId, allowAttachments, homework.id, submitted]);
 
-  const total = homework.questions.length;
+  const total = flatQuestions.length;
   const skippedSet = new Set(draft.skipped);
-  const skippedCount = homework.questions.filter((question) =>
+  const skippedCount = flatQuestions.filter((question) =>
     skippedSet.has(question.id),
   ).length;
-  const answered = homework.questions.filter(
+  const answered = flatQuestions.filter(
     (question) =>
       !skippedSet.has(question.id) &&
       hasAnswer(question, draft.answers, attachmentsCountByQuestion),
@@ -368,6 +420,14 @@ export function ExerciseSheet({
     });
   };
 
+  const handleGroupHintOpen = (groupId: string) => {
+    userEditedRef.current = true;
+    setDraft((current) => {
+      if (current.hintsOpened.includes(groupId)) return current;
+      return { ...current, hintsOpened: [...current.hintsOpened, groupId] };
+    });
+  };
+
   const handleToggleSkip = (questionId: string) => {
     userEditedRef.current = true;
     setDraft((current) => {
@@ -381,7 +441,7 @@ export function ExerciseSheet({
   };
 
   const focusFirstInvalid = (nextErrors: Record<string, string>) => {
-    const first = homework.questions.find((question) => nextErrors[question.id]);
+    const first = flatQuestions.find((question) => nextErrors[question.id]);
     if (!first) return;
     requestAnimationFrame(() => {
       controlRefs.current[first.id]?.focus();
@@ -392,14 +452,15 @@ export function ExerciseSheet({
     event?.preventDefault();
     if (sending || attemptsExhausted) return;
 
-    const knownIds = new Set(homework.questions.map((question) => question.id));
+    const knownIds = new Set(flatQuestions.map((question) => question.id));
+    const knownHintIds = collectQuestionHintIds(homework.questions);
     const skipped = draft.skipped.filter((id) => knownIds.has(id));
     const skippedIds = new Set(skipped);
 
     const allSkipped =
-      homework.questions.length === 0 || skipped.length === homework.questions.length;
+      flatQuestions.length === 0 || skipped.length === flatQuestions.length;
     const canSubmitAttachmentsOnly =
-      !assignmentId && attachments.length > 0 && homework.questions.length > 0;
+      !assignmentId && attachments.length > 0 && flatQuestions.length > 0;
     if (allSkipped && !canSubmitAttachmentsOnly) {
       setErrors({});
       setFormMessage(NO_ANSWER_ERROR);
@@ -407,7 +468,7 @@ export function ExerciseSheet({
     }
 
     const result = validateAnswers(
-      homework.questions,
+      flatQuestions,
       draft.answers,
       skippedIds,
       attachmentsCountByQuestion,
@@ -423,7 +484,7 @@ export function ExerciseSheet({
     for (const [id, check] of Object.entries(draft.selfChecks)) {
       if (knownIds.has(id)) selfChecks[id] = check;
     }
-    const hintsOpened = draft.hintsOpened.filter((id) => knownIds.has(id));
+    const hintsOpened = draft.hintsOpened.filter((id) => knownHintIds.has(id));
 
     cancelPendingDraftSync();
     submittingRef.current = true;
@@ -634,37 +695,123 @@ export function ExerciseSheet({
         ) : null}
 
         <div className="sheet question-sheet">
-          {homework.questions.map((question, index) => (
-            <QuestionCard
-              key={question.id}
-              idPrefix={paneUid}
-              question={question}
-              number={index + 1}
-              value={draft.answers[question.id] ?? ''}
-              selfCheck={draft.selfChecks[question.id]}
-              grammaticalGender={grammaticalGender}
-              hintOpened={draft.hintsOpened.includes(question.id)}
-              skipped={skippedSet.has(question.id)}
-              needsRevision={revisionQuestionSet.has(question.id)}
-              error={errors[question.id]}
-              assignmentId={assignmentId}
-              homeworkId={assignmentId ? undefined : homework.id}
-              allowAttachments={allowAttachments}
-              attachments={attachments}
-              onAttachmentsChange={(updater) => {
-                setAttachments(updater);
-                clearQuestionError(question.id);
-              }}
-              onAnswerChange={handleAnswerChange}
-              onFractionChange={handleFractionChange}
-              onSelfCheckChange={handleSelfCheckChange}
-              onHintOpen={handleHintOpen}
-              onToggleSkip={handleToggleSkip}
-              registerControl={(element) => {
-                controlRefs.current[question.id] = element;
-              }}
-            />
-          ))}
+          {homework.questions.map((question, index) => {
+            const topNumber = question.number?.trim() || String(index + 1);
+
+            if (isQuestionGroup(question)) {
+              const hasDiagram = /```(?:plot|geometry)\b/i.test(question.prompt);
+              const groupHintOpen = draft.hintsOpened.includes(question.id);
+              return (
+                <section
+                  key={question.id}
+                  className="question-group"
+                  data-group-id={question.id}
+                >
+                  <div className="question-group__head">
+                    <div className="question__gutter question-group__gutter num" aria-hidden="true">
+                      {topNumber}
+                    </div>
+                    <div className="question-group__stem">
+                      {question.topic?.trim() ? (
+                        <span className="topic-tag question-group__topic">
+                          {question.topic.trim()}
+                        </span>
+                      ) : null}
+                      {hasDiagram ? (
+                        <div className="question__prompt question-group__prompt">
+                          <MathMarkdown content={question.prompt} className="question__prompt-md" />
+                        </div>
+                      ) : (
+                        <p className="question__prompt question-group__prompt">
+                          <MathText text={question.prompt} />
+                        </p>
+                      )}
+                      {question.hint ? (
+                        <GroupHint
+                          hint={question.hint}
+                          hintOpened={groupHintOpen}
+                          onOpen={() => handleGroupHintOpen(question.id)}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="question-group__items">
+                    {question.subquestions.map((sub, subIndex) => {
+                      const subNumber = sub.number?.trim() || defaultSubNumber(subIndex);
+                      const fullNumber = formatFullQuestionNumber(topNumber, subNumber);
+                      return (
+                        <QuestionCard
+                          key={sub.id}
+                          idPrefix={paneUid}
+                          question={sub}
+                          number={subNumber}
+                          displayNumber={fullNumber}
+                          isSubquestion
+                          value={draft.answers[sub.id] ?? ''}
+                          selfCheck={draft.selfChecks[sub.id]}
+                          grammaticalGender={grammaticalGender}
+                          hintOpened={draft.hintsOpened.includes(sub.id)}
+                          skipped={skippedSet.has(sub.id)}
+                          needsRevision={revisionQuestionSet.has(sub.id)}
+                          error={errors[sub.id]}
+                          assignmentId={assignmentId}
+                          homeworkId={assignmentId ? undefined : homework.id}
+                          allowAttachments={allowAttachments}
+                          attachments={attachments}
+                          onAttachmentsChange={(updater) => {
+                            setAttachments(updater);
+                            clearQuestionError(sub.id);
+                          }}
+                          onAnswerChange={handleAnswerChange}
+                          onFractionChange={handleFractionChange}
+                          onSelfCheckChange={handleSelfCheckChange}
+                          onHintOpen={handleHintOpen}
+                          onToggleSkip={handleToggleSkip}
+                          registerControl={(element) => {
+                            controlRefs.current[sub.id] = element;
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            }
+
+            return (
+              <QuestionCard
+                key={question.id}
+                idPrefix={paneUid}
+                question={question}
+                number={topNumber}
+                displayNumber={topNumber}
+                value={draft.answers[question.id] ?? ''}
+                selfCheck={draft.selfChecks[question.id]}
+                grammaticalGender={grammaticalGender}
+                hintOpened={draft.hintsOpened.includes(question.id)}
+                skipped={skippedSet.has(question.id)}
+                needsRevision={revisionQuestionSet.has(question.id)}
+                error={errors[question.id]}
+                assignmentId={assignmentId}
+                homeworkId={assignmentId ? undefined : homework.id}
+                allowAttachments={allowAttachments}
+                attachments={attachments}
+                onAttachmentsChange={(updater) => {
+                  setAttachments(updater);
+                  clearQuestionError(question.id);
+                }}
+                onAnswerChange={handleAnswerChange}
+                onFractionChange={handleFractionChange}
+                onSelfCheckChange={handleSelfCheckChange}
+                onHintOpen={handleHintOpen}
+                onToggleSkip={handleToggleSkip}
+                registerControl={(element) => {
+                  controlRefs.current[question.id] = element;
+                }}
+              />
+            );
+          })}
         </div>
 
         {allowAttachments ? (
@@ -705,7 +852,7 @@ export function ExerciseSheet({
                 setErrors((current) => {
                   const next = { ...current };
                   let changed = false;
-                  for (const q of homework.questions) {
+                  for (const q of flatQuestions) {
                     if (q.type === 'open' && next[q.id]) {
                       delete next[q.id];
                       changed = true;

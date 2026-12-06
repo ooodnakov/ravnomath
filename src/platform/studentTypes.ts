@@ -101,12 +101,28 @@ export interface OpenQuestion extends QuestionBase {
   maxPoints?: number;
 }
 
-export type PlatformQuestion =
+export type PlatformLeafQuestion =
   | (ChoiceQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (NumberQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (FractionQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (ExpressionQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (OpenQuestion & { answer?: AnswerValue });
+
+export interface PlatformQuestionGroup extends QuestionBase {
+  type?: 'group';
+  subquestions: PlatformLeafQuestion[];
+}
+
+export type PlatformQuestion = PlatformLeafQuestion | PlatformQuestionGroup;
+
+export type FlattenedPlatformQuestion = PlatformLeafQuestion & {
+  number: string;
+  displayNumber: string;
+  parentId?: string;
+  parentNumber?: string;
+  parentPrompt?: string;
+  parentHint?: string;
+};
 
 export interface PlatformHomework {
   id: string;

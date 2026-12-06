@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { validateHomework, validateNote, normalizeNote } from '../lib.js';
+import { flattenQuestions, validateHomework, validateNote, normalizeNote } from '../lib.js';
 import { noteContentHash } from './notes-sync.js';
 import { deleteStorageKeys } from './shared/http.js';
 
@@ -9,7 +9,7 @@ const NO_TOPIC = 'Без темы';
 function topicStats(data, row) {
   const results = row.results && typeof row.results === 'object' ? row.results : {};
   const skipped = new Set(Array.isArray(row.skipped) ? row.skipped : []);
-  const questions = Array.isArray(data?.questions) ? data.questions : [];
+  const questions = flattenQuestions(data);
   const topics = new Map();
   let correct = 0;
   let answered = 0;
@@ -108,7 +108,7 @@ export function registerCoreMcpTools(server, ctx) {
       const homeworks = rows.map((row) => ({
         id: row.id,
         title: row.title,
-        questions: Array.isArray(row.data?.questions) ? row.data.questions.length : 0,
+        questions: flattenQuestions(row.data).length,
         created_at: iso(row.created_at),
       }));
       const lines = homeworks.map((item) => `- ${item.title} (${item.id}): заданий ${item.questions}, ${item.created_at}`);
@@ -186,7 +186,7 @@ export function registerCoreMcpTools(server, ctx) {
       title: 'Опубликовать работу',
       description: 'Проверяет и публикует новую работу с заданиями. Используйте, когда нужно добавить готовую работу в каталог для учеников.',
       inputSchema: {
-        homework: z.record(z.string(), z.unknown()).describe('Работа целиком: title, description, questions с id, type, prompt, answer, topic'),
+        homework: z.record(z.string(), z.unknown()).describe('Работа целиком: title, description, questions с id, number (необяз.), type, prompt, answer, topic и необязательными subquestions (type: "group")'),
       },
       outputSchema: { id: z.string() },
       annotations: annotations.write,
@@ -195,8 +195,9 @@ export function registerCoreMcpTools(server, ctx) {
       const error = validateHomework(homework);
       if (error) return errResult(error);
       const id = randomUUID();
-      const hasOpen = homework.questions.some((q) => q.type === 'open');
-      const hasAuto = homework.questions.some((q) => q.type !== 'open');
+      const flatQuestions = flattenQuestions(homework);
+      const hasOpen = flatQuestions.some((q) => q.type === 'open');
+      const hasAuto = flatQuestions.some((q) => q.type !== 'open');
       const gradingMode = typeof homework.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(homework.gradingMode)
         ? homework.gradingMode
         : hasOpen && hasAuto

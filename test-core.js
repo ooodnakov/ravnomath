@@ -1354,3 +1354,168 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
     await env.cleanup();
   }
 });
+
+
+test('grouped subquestions and custom numbering work end-to-end across submit, assignment, review, mastery, and QR upload', async () => {
+  const env = await makeTestEnv({ isDev: false });
+  const { req } = env;
+  try {
+    // Bootstrap admin and invite a student
+    const admin = await req('POST', '/api/auth/bootstrap-admin', {
+      bearer: ADMIN_SECRET,
+      body: { email: 'admin-sub@test.ru', password: 'password123', fullName: 'Админ' },
+    });
+    assert.equal(admin.status, 201);
+
+    const invite = await req('POST', '/api/teacher/invites', {
+      cookie: admin.cookie,
+      body: { role: 'student' },
+    });
+    assert.equal(invite.status, 201);
+
+    const student = await req('POST', '/api/auth/register', {
+      body: {
+        email: 'student-sub@test.ru',
+        password: 'password123',
+        fullName: 'Софья',
+        inviteCode: invite.json.code,
+      },
+    });
+    assert.equal(student.status, 201);
+    const studentId = student.json.user.id;
+
+    // Publish grouped homework with custom numbering via tutor route
+    const hwBody = {
+      title: 'ДЗ с подзаданиями',
+      description: 'Проверка подзаданий',
+      questions: [
+        {
+          id: 'q1',
+          number: '1.1',
+          type: 'number',
+          topic: 'Пропорции',
+          prompt: 'Найди $x$: $\\frac{x}{4} = 5$.',
+          answer: 20,
+        },
+        {
+          id: 'g2',
+          number: '1.2',
+          type: 'group',
+          topic: 'Дроби и проценты',
+          prompt: 'Представь $\\frac{7}{20}$ в двух формах:',
+          hint: 'Умножь числитель и знаменатель на 5.',
+          subquestions: [
+            { id: 'g2_a', number: 'а', type: 'number', prompt: 'Десятичной дробью', answer: 0.35 },
+            { id: 'g2_b', number: 'б', type: 'open', prompt: 'Объясни перевод в проценты', answer: '35%', rubric: 'Пояснение', maxPoints: 2 },
+          ],
+        },
+      ],
+    };
+
+    const pub = await req('POST', '/api/tutor/homework', { bearer: TUTOR_SECRET, body: hwBody });
+    assert.equal(pub.status, 201);
+    const homeworkId = pub.json.id;
+
+    // Public catalog returns sanitized grouped structure with custom numbers
+    const pubList = await req('GET', '/api/homework');
+    const published = pubList.json.homeworks.find((h) => h.id === homeworkId);
+    assert.ok(published);
+    assert.equal(published.gradingMode, 'mixed');
+    assert.equal(published.questions[0].number, '1.1');
+    assert.equal(published.questions[1].type, 'group');
+    assert.equal(published.questions[1].number, '1.2');
+    assert.equal(published.questions[1].subquestions[0].number, 'а');
+    assert.equal(JSON.stringify(published).includes('"answer"'), false);
+    assert.equal(JSON.stringify(published).includes('"rubric"'), false);
+
+    // Public /api/submit accepts subquestion answers & parent group hint ID
+    const guestSub = await req('POST', '/api/submit', {
+      body: {
+        homeworkId,
+        answers: { q1: 20, g2_a: 0.35, g2_b: '35/100 = 35%' },
+        skipped: [],
+        selfChecks: { q1: 'alone', g2_a: 'alone', g2_b: 'hint' },
+        hintsOpened: ['g2', 'g2_b'],
+      },
+    });
+    assert.equal(guestSub.status, 201);
+
+    // Assign to student and verify leaf questionCount = 3 (not 2)
+    const asgn = await req('POST', '/api/teacher/assignments', {
+      cookie: admin.cookie,
+      body: { studentId, homeworkId, showAnswersAfterReview: true },
+    });
+    assert.equal(asgn.status, 201);
+    const assignmentId = asgn.json.assignment.id;
+
+    const myAsgns = await req('GET', '/api/me/assignments', { cookie: student.cookie });
+    const myAsgn = myAsgns.json.assignments.find((a) => a.id === assignmentId);
+    assert.equal(myAsgn.questionCount, 3);
+
+    // QR upload token targeting a subquestion ID works and returns parent+sub prompt
+    const qrRes = await req('POST', '/api/media/qr-token', {
+      cookie: student.cookie,
+      body: { assignmentId, questionId: 'g2_b' },
+    });
+    assert.equal(qrRes.status, 201);
+    const qrInfo = await req('GET', `/api/media/qr/${qrRes.json.token}`);
+    assert.equal(qrInfo.status, 200);
+    assert.equal(qrInfo.json.questionNumber, '1.2б');
+    assert.ok(qrInfo.json.questionPrompt.includes('Представь'));
+
+    // Submit assignment
+    const subRes = await req('POST', `/api/assignments/${assignmentId}/submit`, {
+      cookie: student.cookie,
+      body: {
+        answers: { q1: 20, g2_a: 0.35, g2_b: '7/20 = 35/100 = 35%' },
+        skipped: [],
+        selfChecks: { q1: 'alone', g2_a: 'alone', g2_b: 'alone' },
+        hintsOpened: ['g2'],
+        attachmentIds: [],
+      },
+    });
+    assert.equal(subRes.status, 201);
+    const submissionId = subRes.json.submission.id;
+
+    // Teacher detail view gets flattened questions with displayNumber and parentPrompt
+    const tDetail = await req('GET', `/api/teacher/submissions/${submissionId}`, { cookie: admin.cookie });
+    assert.equal(tDetail.status, 200);
+    assert.equal(tDetail.json.submission.questions.length, 3);
+    assert.equal(tDetail.json.submission.questions[1].displayNumber, '1.2а');
+    assert.equal(tDetail.json.submission.questions[2].displayNumber, '1.2б');
+    assert.equal(tDetail.json.submission.questions[2].parentNumber, '1.2');
+    assert.ok(tDetail.json.submission.questions[2].parentPrompt.includes('Представь'));
+
+    // Teacher reviews open subquestion and finalizes submission
+    const revRes = await req('POST', `/api/teacher/submissions/${submissionId}/review`, {
+      cookie: admin.cookie,
+      body: { questionId: 'g2_b', verdict: 'correct', points: 2, maxPoints: 2, commentMd: 'Отлично' },
+    });
+    assert.equal(revRes.status, 200);
+
+    const finRes = await req('POST', `/api/teacher/submissions/${submissionId}/finalize`, {
+      cookie: admin.cookie,
+      body: { status: 'reviewed', summaryComment: 'Всё верно' },
+    });
+    assert.equal(finRes.status, 200);
+    assert.equal(finRes.json.submission.manualScore, 4);
+    assert.equal(finRes.json.submission.maxScore, 4);
+
+    // Student sees answers inside subquestions once reviewed, with rubrics still stripped
+    const sView = await req('GET', `/api/submissions/${submissionId}`, { cookie: student.cookie });
+    assert.equal(sView.status, 200);
+    assert.equal(sView.json.submission.answersVisible, true);
+    assert.equal(sView.json.homework.questions[1].subquestions[0].answer, 0.35);
+    assert.equal(sView.json.homework.questions[1].subquestions[1].answer, '35%');
+    assert.equal(JSON.stringify(sView.json.homework).includes('"rubric"'), false);
+
+    // Mastery inherited parent topic "Дроби и проценты" for both g2_a (auto) and g2_b (manual)
+    const mastery = await req('GET', '/api/me/mastery', { cookie: student.cookie });
+    const fracTopic = mastery.json.topics.find((t) => t.topic === 'Дроби и проценты');
+    assert.ok(fracTopic);
+    assert.equal(fracTopic.attempts, 2);
+    assert.equal(fracTopic.correct, 2);
+  } finally {
+    await env.cleanup();
+  }
+});

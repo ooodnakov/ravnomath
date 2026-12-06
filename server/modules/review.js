@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { flattenQuestions } from '../../lib.js';
 import { readJsonBody, runInTx } from '../shared/http.js';
 import { canAccessStudent, writeAuditLog } from './auth.js';
 import { formatAttachment } from './media.js';
@@ -11,7 +12,7 @@ const VALID_FINAL_STATUSES = new Set(['reviewed', 'needs_revision']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 
 function extractTopics(homeworkData) {
-  const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+  const questions = flattenQuestions(homeworkData);
   const seen = new Set();
   for (const q of questions) {
     const label = typeof q?.topic === 'string' && q.topic.trim() ? q.topic.trim() : NO_TOPIC;
@@ -108,7 +109,7 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
     annotationsByAttachment.set(ann.attachment_id, list);
   }
 
-  const questions = Array.isArray(sub.homework_data?.questions) ? sub.homework_data.questions : [];
+  const questions = flattenQuestions(sub.homework_data);
 
   return {
     raw: sub,
@@ -357,7 +358,7 @@ export function registerReviewRoutes(app, deps) {
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
     const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
-    const questions = Array.isArray(sub.homework_data?.questions) ? sub.homework_data.questions : [];
+    const questions = flattenQuestions(sub.homework_data);
     const question = questions.find((q) => q.id === questionId);
     if (!questionId || (questions.length > 0 && !question)) {
       return c.json({ error: 'Задание не найдено в этой работе' }, 400);
@@ -471,7 +472,7 @@ export function registerReviewRoutes(app, deps) {
       const summaryComment = rawSummary !== undefined ? rawSummary : lockedSub.summary_comment || '';
       const reviewByQuestion = new Map(reviewRows.map((r) => [r.question_id, r]));
 
-      const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+      const questions = flattenQuestions(homeworkData);
       const autoResults = lockedSub.results && typeof lockedSub.results === 'object' ? lockedSub.results : {};
       const skippedSet = new Set(Array.isArray(lockedSub.skipped) ? lockedSub.skipped : []);
       const selfChecks = lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};

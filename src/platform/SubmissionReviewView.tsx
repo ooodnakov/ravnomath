@@ -11,10 +11,16 @@ import { ApiError } from '../api';
 import { formatAnswer, formatDateTime, plural, topicOf } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
+import {
+  defaultSubNumber,
+  flattenQuestions,
+  isQuestionGroup,
+} from '../questions';
 import { formatFileSize, isImageMime } from './SolutionUploader';
 import { fetchSubmissionDetail } from './studentApi';
 import type {
   AttachmentAnnotation,
+  PlatformLeafQuestion,
   QuestionReview,
   ReviewVerdict,
   RevisionDraftContext,
@@ -375,11 +381,16 @@ export function SubmissionReviewView({
     return map;
   }, [submission]);
 
+  const flatQuestions = useMemo(
+    () => (submission ? flattenQuestions(submission.questions) : []),
+    [submission],
+  );
+
   const { attachmentsByQuestion, wholeWorkAttachments } = useMemo(() => {
     const map = new Map<string, SubmissionAttachment[]>();
     const wholeWork: SubmissionAttachment[] = [];
     if (!submission) return { attachmentsByQuestion: map, wholeWorkAttachments: wholeWork };
-    const questionIdSet = new Set(submission.questions.map((q) => q.id));
+    const questionIdSet = new Set(flatQuestions.map((q) => q.id));
     for (const att of submission.attachments) {
       if (!att.questionId || !questionIdSet.has(att.questionId)) {
         wholeWork.push(att);
@@ -390,14 +401,14 @@ export function SubmissionReviewView({
       map.set(att.questionId, list);
     }
     return { attachmentsByQuestion: map, wholeWorkAttachments: wholeWork };
-  }, [submission]);
+  }, [submission, flatQuestions]);
 
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
 
   const handleReviseClick = () => {
     if (!submission || !submission.assignmentId || !onRevise) return;
     const revisionQuestionIds: string[] = [];
-    for (const q of submission.questions) {
+    for (const q of flatQuestions) {
       const rev = reviewByQuestion.get(q.id);
       if (rev && (rev.verdict === 'revision' || rev.verdict === 'incorrect')) {
         revisionQuestionIds.push(q.id);
@@ -514,124 +525,197 @@ export function SubmissionReviewView({
             ) : null}
 
             <div className="sheet question-sheet">
-              {submission.questions.map((question, index) => {
-                const review = reviewByQuestion.get(question.id);
-                const autoResult = submission.results?.[question.id];
-                const isSkipped = submission.skipped.includes(question.id);
-                const studentAnswer = submission.answers[question.id];
-                const qAttachments = attachmentsByQuestion.get(question.id) ?? [];
-                const commentText =
-                  review?.commentMd.trim() || submission.comments[question.id]?.trim() || '';
+              {submission.questions.map((item, index) => {
+                const topNumber = item.number?.trim() || String(index + 1);
 
-                let verdictBadge: {
-                  label: string;
-                  tone: 'success' | 'accent' | 'warn' | 'danger' | 'neutral';
-                } | null = null;
-                if (review) {
-                  verdictBadge = VERDICT_META[review.verdict];
-                } else if (isSkipped) {
-                  verdictBadge = { label: 'Пропущено', tone: 'neutral' };
-                } else if (autoResult === true) {
-                  verdictBadge = { label: 'Верно', tone: 'success' };
-                } else if (autoResult === false) {
-                  verdictBadge = { label: 'Неверно', tone: 'danger' };
-                } else if (submission.status === 'submitted' || submission.status === 'in_review') {
-                  verdictBadge = { label: 'Ожидает проверки', tone: 'neutral' };
-                }
+                const renderReviewLeaf = (
+                  question: PlatformLeafQuestion,
+                  gutterLabel: string,
+                  isSub: boolean,
+                  inheritedTopic?: string,
+                ) => {
+                  const review = reviewByQuestion.get(question.id);
+                  const autoResult = submission.results?.[question.id];
+                  const isSkipped = submission.skipped.includes(question.id);
+                  const studentAnswer = submission.answers[question.id];
+                  const qAttachments = attachmentsByQuestion.get(question.id) ?? [];
+                  const commentText =
+                    review?.commentMd.trim() || submission.comments[question.id]?.trim() || '';
+                  const effectiveTopic = question.topic?.trim() || inheritedTopic || '';
+                  const promptHasDiagram = /```(?:plot|geometry)\b/i.test(question.prompt);
 
-                const maxPts = review?.maxPoints ?? question.maxPoints ?? 1;
-                const earnedPts =
-                  review !== undefined
-                    ? review.points
-                    : autoResult === true
-                      ? maxPts
-                      : autoResult === false
-                        ? 0
-                        : null;
+                  let verdictBadge: {
+                    label: string;
+                    tone: 'success' | 'accent' | 'warn' | 'danger' | 'neutral';
+                  } | null = null;
+                  if (review) {
+                    verdictBadge = VERDICT_META[review.verdict];
+                  } else if (isSkipped) {
+                    verdictBadge = { label: 'Пропущено', tone: 'neutral' };
+                  } else if (autoResult === true) {
+                    verdictBadge = { label: 'Верно', tone: 'success' };
+                  } else if (autoResult === false) {
+                    verdictBadge = { label: 'Неверно', tone: 'danger' };
+                  } else if (submission.status === 'submitted' || submission.status === 'in_review') {
+                    verdictBadge = { label: 'Ожидает проверки', tone: 'neutral' };
+                  }
 
-                return (
-                  <div key={question.id} className="question">
-                    <div className="question__gutter num" aria-hidden="true">
-                      {index + 1}
-                    </div>
-                    <div className="question__content">
-                      <div className="review-q__top">
-                        <div className="review-q__prompt-wrap">
-                          {question.topic ? (
-                            <span className="topic-tag">{topicOf(question)}</span>
-                          ) : null}
-                          <p className="question__prompt">
-                            <MathText text={question.prompt} />
-                          </p>
-                        </div>
+                  const maxPts = review?.maxPoints ?? question.maxPoints ?? 1;
+                  const earnedPts =
+                    review !== undefined
+                      ? review.points
+                      : autoResult === true
+                        ? maxPts
+                        : autoResult === false
+                          ? 0
+                          : null;
 
-                        <div className="review-q__badges">
-                          {verdictBadge ? (
-                            <span className={`status-pill status-pill--${verdictBadge.tone}`}>
-                              {verdictBadge.label}
-                            </span>
-                          ) : null}
-                          {earnedPts !== null ? (
-                            <span className="meta num review-q__points">
-                              {earnedPts} / {maxPts} б.
-                            </span>
-                          ) : null}
-                        </div>
+                  return (
+                    <div
+                      key={question.id}
+                      className={isSub ? 'question question--sub' : 'question'}
+                    >
+                      <div className="question__gutter num" aria-hidden="true">
+                        {isSub ? (
+                          <span className="question__sub-num">{gutterLabel}</span>
+                        ) : (
+                          gutterLabel
+                        )}
                       </div>
-
-                      <div className="review-q__answers">
-                        <div className="review-answer-box">
-                          <span className="review-answer-box__label meta">Ваш ответ</span>
-                          <div className="review-answer-box__val">
-                            {isSkipped ? (
-                              <span className="meta">Пропущено</span>
-                            ) : question.type === 'open' ? (
-                              typeof studentAnswer === 'string' && studentAnswer.trim() ? (
-                                <MathText text={studentAnswer} />
-                              ) : qAttachments.length > 0 ? (
-                                <span className="meta">Решение приложено файлом ниже</span>
-                              ) : (
-                                <span className="meta">Нет ответа</span>
-                              )
-                            ) : question.type === 'choice' && typeof studentAnswer === 'string' ? (
-                              <MathText text={studentAnswer} />
+                      <div className="question__content">
+                        <div className="review-q__top">
+                          <div className="review-q__prompt-wrap">
+                            {!isSub && effectiveTopic ? (
+                              <span className="topic-tag">{topicOf({ topic: effectiveTopic })}</span>
+                            ) : isSub && question.topic?.trim() ? (
+                              <span className="topic-tag">{topicOf(question)}</span>
+                            ) : null}
+                            {promptHasDiagram ? (
+                              <div className="question__prompt">
+                                <MathMarkdown
+                                  content={question.prompt}
+                                  className="question__prompt-md"
+                                />
+                              </div>
                             ) : (
-                              <span className="num">{formatAnswer(studentAnswer)}</span>
+                              <p className="question__prompt">
+                                <MathText text={question.prompt} />
+                              </p>
                             )}
+                          </div>
+
+                          <div className="review-q__badges">
+                            {verdictBadge ? (
+                              <span className={`status-pill status-pill--${verdictBadge.tone}`}>
+                                {verdictBadge.label}
+                              </span>
+                            ) : null}
+                            {earnedPts !== null ? (
+                              <span className="meta num review-q__points">
+                                {earnedPts} / {maxPts} б.
+                              </span>
+                            ) : null}
                           </div>
                         </div>
 
-                        {submission.answersVisible && question.answer !== undefined ? (
-                          <div className="review-answer-box review-answer-box--ref">
-                            <span className="review-answer-box__label meta">Эталонный ответ</span>
+                        <div className="review-q__answers">
+                          <div className="review-answer-box">
+                            <span className="review-answer-box__label meta">Ваш ответ</span>
                             <div className="review-answer-box__val">
-                              {typeof question.answer === 'string' ? (
-                                <MathText text={question.answer} />
+                              {isSkipped ? (
+                                <span className="meta">Пропущено</span>
+                              ) : question.type === 'open' ? (
+                                typeof studentAnswer === 'string' && studentAnswer.trim() ? (
+                                  <MathText text={studentAnswer} />
+                                ) : qAttachments.length > 0 ? (
+                                  <span className="meta">Решение приложено файлом ниже</span>
+                                ) : (
+                                  <span className="meta">Нет ответа</span>
+                                )
+                              ) : question.type === 'choice' && typeof studentAnswer === 'string' ? (
+                                <MathText text={studentAnswer} />
                               ) : (
-                                <span className="num">{formatAnswer(question.answer)}</span>
+                                <span className="num">{formatAnswer(studentAnswer)}</span>
                               )}
                             </div>
                           </div>
+
+                          {submission.answersVisible && question.answer !== undefined ? (
+                            <div className="review-answer-box review-answer-box--ref">
+                              <span className="review-answer-box__label meta">Эталонный ответ</span>
+                              <div className="review-answer-box__val">
+                                {typeof question.answer === 'string' ? (
+                                  <MathText text={question.answer} />
+                                ) : (
+                                  <span className="num">{formatAnswer(question.answer)}</span>
+                                )}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        {commentText ? (
+                          <div className="review-comment-box">
+                            <span className="review-comment-box__label">Комментарий преподавателя</span>
+                            <MathMarkdown content={commentText} />
+                          </div>
+                        ) : null}
+
+                        {qAttachments.length > 0 ? (
+                          <div className="review-attachments">
+                            {qAttachments.map((att) => (
+                              <AnnotatedAttachmentBlock key={att.id} attachment={att} />
+                            ))}
+                          </div>
                         ) : null}
                       </div>
-
-                      {commentText ? (
-                        <div className="review-comment-box">
-                          <span className="review-comment-box__label">Комментарий преподавателя</span>
-                          <MathMarkdown content={commentText} />
-                        </div>
-                      ) : null}
-
-                      {qAttachments.length > 0 ? (
-                        <div className="review-attachments">
-                          {qAttachments.map((att) => (
-                            <AnnotatedAttachmentBlock key={att.id} attachment={att} />
-                          ))}
-                        </div>
-                      ) : null}
                     </div>
-                  </div>
-                );
+                  );
+                };
+
+                if (isQuestionGroup(item)) {
+                  const groupHasDiagram = /```(?:plot|geometry)\b/i.test(item.prompt);
+                  return (
+                    <section key={item.id} className="question-group">
+                      <div className="question-group__head">
+                        <div className="question__gutter question-group__gutter num" aria-hidden="true">
+                          {topNumber}
+                        </div>
+                        <div className="question-group__stem">
+                          {item.topic?.trim() ? (
+                            <span className="topic-tag question-group__topic">
+                              {item.topic.trim()}
+                            </span>
+                          ) : null}
+                          {groupHasDiagram ? (
+                            <div className="question__prompt question-group__prompt">
+                              <MathMarkdown
+                                content={item.prompt}
+                                className="question__prompt-md"
+                              />
+                            </div>
+                          ) : (
+                            <p className="question__prompt question-group__prompt">
+                              <MathText text={item.prompt} />
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="question-group__items">
+                        {item.subquestions.map((sub, subIdx) =>
+                          renderReviewLeaf(
+                            sub,
+                            sub.number?.trim() || defaultSubNumber(subIdx),
+                            true,
+                            item.topic?.trim(),
+                          ),
+                        )}
+                      </div>
+                    </section>
+                  );
+                }
+
+                return renderReviewLeaf(item, topNumber, false);
               })}
             </div>
           </div>

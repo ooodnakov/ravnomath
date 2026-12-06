@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { grade, normalizeNote, sanitizeHomework, validateHomework, validateNote } from '../../lib.js';
+import { flattenQuestions, grade, knownHintIds, knownQuestionIds, normalizeNote, sanitizeHomework, validateHomework, validateNote } from '../../lib.js';
 import initialHomework from '../../homework-01.json' with { type: 'json' };
 import { noteContentHash, syncRepoNotes } from '../notes-sync.js';
 import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
@@ -7,7 +7,7 @@ import { rateLimit } from '../shared/rate-limit.js';
 import { formatAttachment } from './media.js';
 
 function knownIds(hw) {
-  return new Set(Array.isArray(hw?.questions) ? hw.questions.map((q) => q.id) : []);
+  return knownQuestionIds(hw);
 }
 
 function noteRow(row) {
@@ -148,8 +148,9 @@ export function registerLegacyRoutes(app, deps) {
     const error = validateHomework(body);
     if (error) return { status: 400, data: { error } };
     const id = randomUUID();
-    const hasOpen = body.questions.some((q) => q.type === 'open');
-    const hasAuto = body.questions.some((q) => q.type !== 'open');
+    const flatQuestions = flattenQuestions(body);
+    const hasOpen = flatQuestions.some((q) => q.type === 'open');
+    const hasAuto = flatQuestions.some((q) => q.type !== 'open');
     const gradingMode = typeof body.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(body.gradingMode)
       ? body.gradingMode
       : hasOpen && hasAuto
@@ -236,10 +237,11 @@ export function registerLegacyRoutes(app, deps) {
       `;
       if (!rows.length) return { error: 'Задание не найдено', status: 404 };
       const hw = rows[0].data;
-      const questions = Array.isArray(hw?.questions) ? hw.questions : [];
+      const questions = flattenQuestions(hw);
       const ids = knownIds(hw);
+      const hintIds = knownHintIds(hw);
       const skipped = sanitizeIds(body.skipped, ids);
-      const hintsOpened = sanitizeIds(body.hintsOpened, ids);
+      const hintsOpened = sanitizeIds(body.hintsOpened, hintIds);
       const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
 
       let verifiedAttachments = [];
@@ -377,7 +379,7 @@ export function registerLegacyRoutes(app, deps) {
       WHERE s.id = ${body.submissionId}
     `;
     if (!rows.length) return c.json({ error: 'Работа не найдена' }, 404);
-    const questions = rows[0].data && Array.isArray(rows[0].data.questions) ? rows[0].data.questions : [];
+    const questions = flattenQuestions(rows[0].data);
     if (!questions.some((q) => q.id === body.questionId)) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }

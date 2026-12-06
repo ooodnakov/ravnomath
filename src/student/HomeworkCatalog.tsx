@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import { AppHeader } from '../components/AppHeader';
 import { formatDate, questionCountLabel } from '../format';
 import { isPlainLeftClick } from '../navigation';
+import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
 
 export interface HomeworkCatalogProps {
@@ -81,7 +82,7 @@ export function HomeworkCatalog({
                   <span className="hw-row__title">{homework.title}</span>
                   <span className="hw-row__meta meta num">
                     <span>
-                      {questionCountLabel(homework.questions.length)}
+                      {questionCountLabel(countGradableQuestions(homework.questions))}
                       {date ? `, ${date}` : ''}
                     </span>
                     {hasDraft ? (

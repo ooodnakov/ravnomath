@@ -9,7 +9,7 @@ import { expressionToLatex, parseExpression } from '../math/expression.js';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import { SolutionUploader } from '../platform/SolutionUploader';
-import type { PlatformQuestion, SubmissionAttachment } from '../platform/studentTypes';
+import type { PlatformLeafQuestion, SubmissionAttachment } from '../platform/studentTypes';
 import type { GrammaticalGender, SelfCheck } from '../types';
 import { isSelfCheck, splitFraction } from './draftStorage';
 import { MathKeypad } from './MathKeypad';
@@ -19,8 +19,10 @@ const DIAGRAM_FENCE_RE = /```(?:plot|geometry)\b/i;
 
 export interface QuestionCardProps {
   idPrefix: string;
-  question: PlatformQuestion;
-  number: number;
+  question: PlatformLeafQuestion;
+  number: string;
+  displayNumber?: string;
+  isSubquestion?: boolean;
   value: string;
   selfCheck: SelfCheck | undefined;
   grammaticalGender?: GrammaticalGender;
@@ -51,6 +53,8 @@ export function QuestionCard({
   idPrefix,
   question,
   number,
+  displayNumber,
+  isSubquestion = false,
   value,
   selfCheck,
   grammaticalGender = 'neutral',
@@ -124,15 +128,17 @@ export function QuestionCard({
     </RadioGroup>
   );
 
+  const labelText = displayNumber || number;
+
   return (
     <div
-      className="question"
+      className={isSubquestion ? 'question question--sub' : 'question'}
       data-question-id={question.id}
       data-skipped={skipped || undefined}
       data-revision={needsRevision || undefined}
     >
       <div className="question__gutter num" aria-hidden="true">
-        {number}
+        {isSubquestion ? <span className="question__sub-num">{number}</span> : number}
       </div>
       <div className="question__content">
         <div className="question__top">
@@ -163,7 +169,7 @@ export function QuestionCard({
               className="question__skip"
               aria-pressed={skipped}
               aria-label={
-                skipped ? `Вернуть задание ${number}` : `Пропустить задание ${number}`
+                skipped ? `Вернуть задание ${labelText}` : `Пропустить задание ${labelText}`
               }
               onClick={() => onToggleSkip(question.id)}
             >
@@ -420,7 +426,7 @@ export function QuestionCard({
                   <div className="question__attach-head">
                     <span className="question__attach-title">
                       <Paperclip size={14} aria-hidden="true" />
-                      <span>Фото или PDF к заданию {number}</span>
+                      <span>Фото или PDF к заданию {labelText}</span>
                       {ownAttachmentCount > 0 ? (
                         <span className="question__attach-badge num">{ownAttachmentCount}</span>
                       ) : null}

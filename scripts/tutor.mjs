@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { flattenQuestions } from '../lib.js';
 
 const DEFAULT_SITE = 'https://app.example.com';
 
@@ -85,7 +86,7 @@ function printResults(data) {
     return;
   }
   for (const submission of submissions) {
-    const questions = submission.data?.questions ?? [];
+    const questions = flattenQuestions(submission.data);
     const results = submission.results ?? {};
     const skipped = new Set(submission.skipped ?? []);
     let correct = 0;
@@ -145,7 +146,7 @@ function printHomeworks(data) {
     return;
   }
   for (const homework of homeworks) {
-    const questions = homework.data?.questions ?? [];
+    const questions = flattenQuestions(homework.data);
     console.log(
       `${homework.id}  ${homework.title}  (${questionCount(questions.length)}, ${formatDate(homework.created_at)})`,
     );

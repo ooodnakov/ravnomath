@@ -1,4 +1,4 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {validateHomework,grade,sanitizeHomework} from './lib.js';import initialHomework from './homework-01.json' with {type:'json'};
+import {test} from 'node:test';import assert from 'node:assert/strict';import {validateHomework,grade,sanitizeHomework,flattenQuestions,formatFullQuestionNumber,knownQuestionIds,knownHintIds} from './lib.js';import initialHomework from './homework-01.json' with {type:'json'};
 const h={title:'Проверка',questions:[{id:'a',type:'number',prompt:'2+2',answer:4},{id:'b',type:'choice',prompt:'Дробь',options:['1/2','1/3'],answer:'1/2'}]};
 const f={title:'Дроби',questions:[{id:'f',type:'fraction',prompt:'Сократи 2/4',answer:'1/2'}]};
 test('validates homework and hides correct answers',()=>{assert.equal(validateHomework(h),null);assert.equal(JSON.stringify(sanitizeHomework(h)).includes('"answer"'),false);assert.ok(validateHomework({...h,questions:[h.questions[0],h.questions[0]]}))});
@@ -268,4 +268,167 @@ test('markdown inline links reject unsafe schemes and keep raw HTML as plain tex
   const unsafe = parseInline('[клик](javascript:alert(1)) и <script>alert(1)</script>');
   assert.equal(unsafe.some(n => n.type === 'link'), false);
   assert.ok(unsafe.some(n => n.type === 'text' && n.value.includes('<script>alert(1)</script>')));
+});
+
+
+test('subquestions and custom numbering validate, flatten, sanitize, and grade cleanly', () => {
+  const hw = {
+    title: 'Работа с подзаданиями',
+    description: 'Проверка групп и номеров',
+    questions: [
+      {
+        id: 'q1',
+        number: '1.1',
+        type: 'choice',
+        topic: 'Дроби',
+        prompt: 'Сравни дроби.',
+        options: ['<', '>'],
+        answer: '<',
+      },
+      {
+        id: 'g2',
+        number: '1.3',
+        topic: 'Дроби и проценты',
+        prompt: 'Представь дробь $\\frac{7}{20}$ в двух формах:',
+        hint: 'Домножь числитель и знаменатель на 5.',
+        subquestions: [
+          {
+            id: 'g2a',
+            type: 'number',
+            prompt: 'Десятичной дробью',
+            answer: 0.35,
+          },
+          {
+            id: 'g2b',
+            number: 'б',
+            type: 'number',
+            prompt: 'В процентах',
+            answer: 35,
+          },
+        ],
+      },
+      {
+        id: 'g3',
+        number: '2.1',
+        type: 'group',
+        topic: 'Алгебра',
+        prompt: 'Упрости и реши:',
+        subquestions: [
+          {
+            id: 'g3_1',
+            number: '1',
+            type: 'expression',
+            prompt: '$3x + 5x$',
+            answer: '8x',
+            variables: ['x'],
+          },
+          {
+            id: 'g3_2',
+            number: '2.1.2*',
+            type: 'open',
+            topic: 'Особая тема',
+            prompt: 'Обоснуй ответ.',
+            answer: 'Эталон',
+            rubric: 'Секретные критерии',
+            maxPoints: 2,
+          },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(validateHomework(hw), null);
+
+  // Flattening inherits parent topic, applies default Russian letters and custom displayNumber
+  const flat = flattenQuestions(hw);
+  assert.equal(flat.length, 5);
+  assert.deepEqual(
+    flat.map((q) => ({ id: q.id, number: q.number, displayNumber: q.displayNumber, topic: q.topic })),
+    [
+      { id: 'q1', number: '1.1', displayNumber: '1.1', topic: 'Дроби' },
+      { id: 'g2a', number: 'а', displayNumber: '1.3а', topic: 'Дроби и проценты' },
+      { id: 'g2b', number: 'б', displayNumber: '1.3б', topic: 'Дроби и проценты' },
+      { id: 'g3_1', number: '1', displayNumber: '2.1.1', topic: 'Алгебра' },
+      { id: 'g3_2', number: '2.1.2*', displayNumber: '2.1.2*', topic: 'Особая тема' },
+    ],
+  );
+  // Idempotent on already-flattened output
+  assert.deepEqual(
+    flattenQuestions(flat).map((q) => q.displayNumber),
+    ['1.1', '1.3а', '1.3б', '2.1.1', '2.1.2*'],
+  );
+  assert.equal(formatFullQuestionNumber('4', '2'), '4.2');
+  assert.equal(formatFullQuestionNumber('4', 'б)'), '4б)');
+  assert.equal(formatFullQuestionNumber('4.1', '4.1а'), '4.1а');
+
+  assert.deepEqual([...knownQuestionIds(hw)], ['q1', 'g2a', 'g2b', 'g3_1', 'g3_2']);
+  assert.equal(knownHintIds(hw).has('g2'), true);
+  assert.equal(knownHintIds(hw).has('g2a'), true);
+
+  // Sanitization strips answers and rubrics inside subquestions, preserves number & structure
+  const clean = sanitizeHomework(hw);
+  assert.equal(JSON.stringify(clean).includes('"answer"'), false);
+  assert.equal(JSON.stringify(clean).includes('"rubric"'), false);
+  assert.equal(clean.questions[0].number, '1.1');
+  assert.equal(clean.questions[1].type, 'group');
+  assert.equal(clean.questions[1].number, '1.3');
+  assert.equal(clean.questions[1].subquestions.length, 2);
+  assert.equal(clean.questions[1].subquestions[1].number, 'б');
+
+  const withAnswers = sanitizeHomework(hw, { includeAnswers: true });
+  assert.equal(withAnswers.questions[1].subquestions[0].answer, 0.35);
+  assert.equal(withAnswers.questions[2].subquestions[1].answer, 'Эталон');
+  assert.equal(JSON.stringify(withAnswers).includes('"rubric"'), false);
+
+  // Grading handles mixed standalone + subquestions and skipped subquestions
+  const graded = grade(
+    hw,
+    { q1: '<', g2a: 0.35, g3_1: '8х', g3_2: 'Решение' },
+    ['g2b'],
+  );
+  assert.equal(graded.error, undefined);
+  assert.deepEqual(graded.results, {
+    q1: true,
+    g2a: true,
+    g2b: null,
+    g3_1: true,
+    g3_2: null,
+  });
+  assert.deepEqual(graded.skipped, ['g2b']);
+
+  // Missing unskipped subquestion fails grading
+  assert.ok(grade(hw, { q1: '<', g2a: 0.35, g3_1: '8x' }, []).error);
+});
+
+test('validateHomework rejects malformed groups, nested groups, duplicate IDs, and oversized numbers', () => {
+  const leaf = { id: 'a1', type: 'number', prompt: '2+2', answer: 4 };
+  assert.ok(validateHomework({ title: 'T', questions: [{ ...leaf, number: 'x'.repeat(25) }] }));
+  assert.ok(validateHomework({ title: 'T', questions: [{ id: 'g1', type: 'group', prompt: 'Группа', subquestions: [] }] }));
+  assert.ok(validateHomework({ title: 'T', questions: [{ id: 'g1', type: 'number', prompt: 'Группа', subquestions: [leaf] }] }));
+  assert.ok(
+    validateHomework({
+      title: 'T',
+      questions: [
+        {
+          id: 'g1',
+          type: 'group',
+          prompt: 'Группа',
+          subquestions: [{ id: 'g1', type: 'number', prompt: 'Дубль id родителя', answer: 1 }],
+        },
+      ],
+    }),
+  );
+  assert.ok(
+    validateHomework({
+      title: 'T',
+      questions: [
+        {
+          id: 'g1',
+          type: 'group',
+          prompt: 'Группа',
+          subquestions: [{ id: 'g2', type: 'group', prompt: 'Вложенная', subquestions: [leaf] }],
+        },
+      ],
+    }),
+  );
 });

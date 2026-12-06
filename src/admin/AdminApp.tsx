@@ -15,6 +15,7 @@ import {
   fetchAdminResults,
 } from '../api';
 import { formatDate, questionCountLabel } from '../format';
+import { countGradableQuestions, flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, AdminSubmission, Note } from '../types';
 import { ResultsView } from './ResultsView';
 import { ProgressView } from './ProgressView';
@@ -331,7 +332,7 @@ function AdminWorkspace({
   const topics = Array.from(
     new Set([
       ...(homeworks ?? []).flatMap((homework) =>
-        (homework.data.questions ?? [])
+        flattenQuestions(homework.data.questions)
           .map((question) => question.topic?.trim())
           .filter((topic): topic is string => Boolean(topic)),
       ),
@@ -483,7 +484,7 @@ function AdminWorkspace({
                   <li className="admin-homework" key={homework.id}>
                     <span className="admin-homework__title">{homework.title}</span>
                     <span className="admin-homework__meta meta">
-                      {questionCountLabel(homework.data.questions.length)},{' '}
+                      {questionCountLabel(countGradableQuestions(homework.data.questions))},{' '}
                       {formatDate(homework.created_at)}
                     </span>
                   </li>

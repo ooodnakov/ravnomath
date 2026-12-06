@@ -5,6 +5,7 @@ import { Toast } from '@base-ui/react/toast';
 import { Check, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { ApiError } from '../api';
 import { plural, questionCountLabel } from '../format';
+import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
 import {
   addGroupMembers,
@@ -642,7 +643,7 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
                           >
                             {homeworks.map((hw) => (
                               <option key={hw.id} value={hw.id}>
-                                {hw.title} ({questionCountLabel(hw.questions.length)})
+                                {hw.title} ({questionCountLabel(countGradableQuestions(hw.questions))})
                               </option>
                             ))}
                           </select>

@@ -1,4 +1,5 @@
 import { ApiError } from '../api';
+import { flattenQuestions } from '../questions';
 import type { Homework, Note } from '../types';
 import type {
   AdminUsersResponse,
@@ -32,6 +33,7 @@ import type {
   SubmissionAttachment,
   SubmissionStatus,
   TeacherAssignment,
+  TeacherHomeworkQuestion,
   TeacherQuestion,
   TeacherSubmissionDetail,
   TopicMasteryItem,
@@ -319,7 +321,7 @@ function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSub
     summaryComment: asString(sub.summaryComment ?? sub.summary_comment),
     submittedAt: asString(sub.submittedAt ?? sub.createdAt ?? sub.created_at),
     reviewedAt: (sub.reviewedAt ?? sub.reviewed_at ?? null) as string | null,
-    questions: rawQuestions as TeacherQuestion[],
+    questions: flattenQuestions(rawQuestions as TeacherHomeworkQuestion[]) as TeacherQuestion[],
     reviews: rawReviews
       .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
       .map(normalizeReview),

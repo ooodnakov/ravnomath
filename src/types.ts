@@ -3,6 +3,7 @@ export type QuestionType = 'choice' | 'number' | 'fraction';
 export interface QuestionBase {
   id: string;
   prompt: string;
+  number?: string;
   hint?: string;
   topic?: string;
 }
@@ -26,11 +27,28 @@ export interface ExpressionQuestion extends QuestionBase {
   variables?: string[];
 }
 
-export type Question =
+export interface OpenQuestionBase extends QuestionBase {
+  type: 'open';
+  maxPoints?: number;
+}
+
+export type LeafQuestion =
   | ChoiceQuestion
   | NumberQuestion
   | FractionQuestion
-  | ExpressionQuestion;
+  | ExpressionQuestion
+  | OpenQuestionBase;
+
+export interface QuestionGroup<TSub extends QuestionBase = LeafQuestion> extends QuestionBase {
+  type?: 'group';
+  subquestions: TSub[];
+}
+
+export type Question = LeafQuestion | QuestionGroup<LeafQuestion>;
+
+export type AdminQuestion =
+  | (LeafQuestion & { answer?: AnswerValue; rubric?: string; maxPoints?: number })
+  | QuestionGroup<LeafQuestion & { answer?: AnswerValue; rubric?: string; maxPoints?: number }>;
 
 export interface FractionAnswer {
   numerator: number;
@@ -79,7 +97,7 @@ export interface AdminHomeworkRow {
   data: {
     title: string;
     description?: string;
-    questions: Array<Question & { answer?: AnswerValue }>;
+    questions: AdminQuestion[];
   };
   created_at: string;
 }
@@ -112,7 +130,7 @@ export interface AdminSubmission {
   data: {
     title: string;
     description?: string;
-    questions: Array<Question & { answer?: AnswerValue }>;
+    questions: AdminQuestion[];
   };
 }
 

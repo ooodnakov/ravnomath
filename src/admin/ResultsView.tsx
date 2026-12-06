@@ -6,12 +6,16 @@ import { Check, ChevronDown, Clock, Minus, Trash2, X } from 'lucide-react';
 import { ApiError, deleteSubmission, saveComment } from '../api';
 import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, topicOf } from '../format';
 import { MathText } from '../math/MathText';
-import type { AdminSubmission } from '../types';
+import { flattenQuestions } from '../questions';
+import type { FlattenedQuestion } from '../questions';
+import type { AdminSubmission, LeafQuestion } from '../types';
 import './results.css';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
 
-type SubmissionQuestion = AdminSubmission['data']['questions'][number];
+type SubmissionQuestion = FlattenedQuestion<
+  LeafQuestion & { answer?: AdminSubmission['answers'][string]; rubric?: string; maxPoints?: number }
+>;
 type CommentMap = Record<string, string>;
 type SavingMap = Record<string, boolean>;
 
@@ -40,7 +44,7 @@ function scoreOf(submission: AdminSubmission): { correct: number; answered: numb
   let correct = 0;
   let answered = 0;
 
-  for (const question of submission.data.questions ?? []) {
+  for (const question of flattenQuestions(submission.data.questions)) {
     const result = submission.results?.[question.id];
     if (typeof result !== 'boolean') continue;
     answered += 1;
@@ -173,7 +177,7 @@ export function ResultsView({
     <>
       <ul className="results-list">
       {submissions.map((submission) => {
-        const questions = submission.data.questions ?? [];
+        const questions = flattenQuestions(submission.data.questions);
         const { correct, answered } = scoreOf(submission);
         const skipped = submission.skipped?.length ?? 0;
         const topics = topicStatsOf(questions, submission);
@@ -247,8 +251,15 @@ export function ResultsView({
 
                     return (
                       <div className="results-question" key={question.id}>
-                        <span className="results-question__index num">{index + 1}.</span>
+                        <span className="results-question__index num">
+                          {question.displayNumber || index + 1}.
+                        </span>
                         <div className="results-question__body">
+                          {question.parentPrompt ? (
+                            <p className="results-question__parent meta">
+                              <MathText text={question.parentPrompt} />
+                            </p>
+                          ) : null}
                           <p className="results-question__prompt">
                             <MathText text={question.prompt} />
                           </p>

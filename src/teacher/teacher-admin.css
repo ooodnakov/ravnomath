@@ -678,6 +678,7 @@
   justify-content: center;
   min-width: 28px;
   height: 28px;
+  padding: 0 8px;
   margin-top: 2px;
   border-radius: 999px;
   background: var(--surface-2);
@@ -685,6 +686,15 @@
   color: var(--ink-2);
   font-size: 13px;
   font-weight: 600;
+}
+
+.hw-builder__order-input {
+  flex: none;
+  width: 64px;
+  min-height: 44px;
+  padding: 6px 8px;
+  text-align: center;
+  font-size: var(--text-sm);
 }
 
 .hw-builder__selected-main {

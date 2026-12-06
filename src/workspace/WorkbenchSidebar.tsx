@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { isPlainLeftClick } from '../navigation';
+import { flattenQuestions } from '../questions';
 import type { StudentRoute } from '../navigation';
 import type { NoteTopicGroup } from '../notes/NotesApp';
 import { NotificationsPopover } from '../platform/NotificationsPopover';
@@ -123,7 +124,7 @@ export function WorkbenchSidebar({
       (hw) =>
         hw.title.toLowerCase().includes(normalizedSidebarQuery) ||
         hw.description.toLowerCase().includes(normalizedSidebarQuery) ||
-        hw.questions.some((question) =>
+        flattenQuestions(hw.questions).some((question) =>
           (question.topic ?? '').toLowerCase().includes(normalizedSidebarQuery),
         ),
     );

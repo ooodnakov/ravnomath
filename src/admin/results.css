@@ -194,8 +194,8 @@
 
 .results-question {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  gap: 2px;
+  grid-template-columns: minmax(28px, auto) minmax(0, 1fr);
+  gap: 8px;
   padding: 14px 0;
 }
 
@@ -219,6 +219,13 @@
 
 .results-question__body {
   min-width: 0;
+}
+
+.results-question__parent {
+  margin-bottom: 4px;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .results-question__prompt {

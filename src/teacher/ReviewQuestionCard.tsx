@@ -1,5 +1,6 @@
 import { ChevronLeft, ChevronRight, Paperclip } from 'lucide-react';
 import { formatAnswer, topicOf } from '../format';
+import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { questionMaxPoints } from './ReviewGradingPanel';
 import { formatStudentSelfCheck } from './teacherFormat';
@@ -84,7 +85,7 @@ export function ReviewQuestionCard({
                 className={`question-rail__btn num${idx === selectedIndex ? ' question-rail__btn--active' : ''}`}
                 onClick={() => onSelectQuestion(idx)}
               >
-                <span>{idx + 1}</span>
+                <span>{q.displayNumber || q.number || idx + 1}</span>
                 <span
                   className={`question-rail__dot question-rail__dot--${dotTone}`}
                   aria-hidden="true"
@@ -135,15 +136,34 @@ export function ReviewQuestionCard({
       {currentQuestion ? (
         <div className="split-question">
           <div className="split-question__meta">
-            <span className="split-question__index num">Задание {selectedIndex + 1}</span>
+            <span className="split-question__index num">
+              Задание {currentQuestion.displayNumber || currentQuestion.number || selectedIndex + 1}
+            </span>
             <span className="topic-tag">{topicOf(currentQuestion)}</span>
             <span className="meta">
               {QUESTION_TYPE_LABELS[currentQuestion.type]} · до {currentMax} б.
             </span>
           </div>
 
+          {currentQuestion.parentPrompt ? (
+            <div className="split-question__parent">
+              <span className="split-question__parent-label meta num">
+                Общее условие {currentQuestion.parentNumber ? `(${currentQuestion.parentNumber})` : ''}
+              </span>
+              {/```(?:plot|geometry)\b/i.test(currentQuestion.parentPrompt) ? (
+                <MathMarkdown content={currentQuestion.parentPrompt} />
+              ) : (
+                <MathText text={currentQuestion.parentPrompt} />
+              )}
+            </div>
+          ) : null}
+
           <div className="split-question__prompt">
-            <MathText text={currentQuestion.prompt} />
+            {/```(?:plot|geometry)\b/i.test(currentQuestion.prompt) ? (
+              <MathMarkdown content={currentQuestion.prompt} />
+            ) : (
+              <MathText text={currentQuestion.prompt} />
+            )}
           </div>
 
           <div className="split-answer-box">

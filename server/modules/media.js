@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { flattenQuestions } from '../../lib.js';
 import { sha256Hex } from '../shared/crypto.js';
 import { readJsonBody } from '../shared/http.js';
 import { rateLimit } from '../shared/rate-limit.js';
@@ -318,7 +319,7 @@ export function registerMediaRoutes(app, deps) {
     }
 
     if (questionId) {
-      const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+      const questions = flattenQuestions(homeworkData);
       if (questions.length && !questions.some((q) => q.id === questionId)) {
         return c.json({ error: 'Задание не найдено в работе' }, 400);
       }
@@ -577,7 +578,7 @@ export function registerMediaRoutes(app, deps) {
     }
 
     if (questionId) {
-      const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+      const questions = flattenQuestions(homeworkData);
       if (questions.length && !questions.some((q) => q.id === questionId)) {
         return c.json({ error: 'Задание не найдено в работе' }, 400);
       }
@@ -631,7 +632,7 @@ export function registerMediaRoutes(app, deps) {
     }
 
     const tokenRow = rows[0];
-    const questions = Array.isArray(tokenRow.homework_data?.questions) ? tokenRow.homework_data.questions : [];
+    const questions = flattenQuestions(tokenRow.homework_data);
     const matchedQuestion = tokenRow.question_id ? questions.find((q) => q.id === tokenRow.question_id) : null;
 
     const attRows = tokenRow.assignment_id
@@ -657,7 +658,12 @@ export function registerMediaRoutes(app, deps) {
       homeworkId: tokenRow.homework_id || tokenRow.resolved_homework_id || null,
       assignmentTitle: tokenRow.title_override || tokenRow.homework_title || '',
       questionId: tokenRow.question_id || '',
-      questionPrompt: matchedQuestion?.prompt || '',
+      questionNumber: matchedQuestion?.displayNumber || '',
+      questionPrompt: matchedQuestion
+        ? matchedQuestion.parentPrompt
+          ? `${matchedQuestion.parentPrompt} — ${matchedQuestion.prompt}`
+          : matchedQuestion.prompt
+        : '',
       expiresAt: tokenRow.expires_at,
       attachments: attRows.map((row) => formatAttachment(row, storage, [])),
     });

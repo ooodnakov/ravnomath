@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { sanitizeHomework } from '../../lib.js';
+import { flattenQuestions, sanitizeHomework } from '../../lib.js';
 import { deleteStorageKeys, readJsonBody } from '../shared/http.js';
 import { canAccessStudent, writeAuditLog } from './auth.js';
 import { createNotification } from './notifications.js';
@@ -59,7 +59,7 @@ export function registerAssignmentRoutes(app, deps) {
     return c.json({
       assignments: rows.map((row) => ({
         ...formatAssignment(row),
-        questionCount: Array.isArray(row.homework_data?.questions) ? row.homework_data.questions.length : 0,
+        questionCount: flattenQuestions(row.homework_data).length,
         description: typeof row.homework_data?.description === 'string' ? row.homework_data.description : '',
         lastSubmissionId: row.last_submission_id || null,
         lastSubmissionStatus: row.last_submission_status || null,

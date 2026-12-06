@@ -4,6 +4,7 @@ import { Toast } from '@base-ui/react/toast';
 import { ListPlus, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, questionCountLabel } from '../format';
+import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
 import { HomeworkFromBankDialog } from './HomeworkFromBankDialog';
 import { createPlanItem, createTeacherAssignment } from './teacherApi';
@@ -144,7 +145,7 @@ export function StudentAssignPanel({
             >
               {homeworks.map((hw) => (
                 <option key={hw.id} value={hw.id}>
-                  {hw.title} ({questionCountLabel(hw.questions.length)})
+                  {hw.title} ({questionCountLabel(countGradableQuestions(hw.questions))})
                 </option>
               ))}
             </select>

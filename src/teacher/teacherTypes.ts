@@ -30,6 +30,12 @@ export interface TeacherQuestion {
   id: string;
   type: ExtendedQuestionType;
   prompt: string;
+  number?: string;
+  displayNumber?: string;
+  parentId?: string;
+  parentNumber?: string;
+  parentPrompt?: string;
+  parentHint?: string;
   topic?: string;
   hint?: string;
   options?: string[];
@@ -39,6 +45,18 @@ export interface TeacherQuestion {
   placeholder?: string;
   variables?: string[];
 }
+
+export interface TeacherQuestionGroup {
+  id: string;
+  type?: 'group';
+  number?: string;
+  prompt: string;
+  topic?: string;
+  hint?: string;
+  subquestions: TeacherQuestion[];
+}
+
+export type TeacherHomeworkQuestion = TeacherQuestion | TeacherQuestionGroup;
 
 export type SubmissionStatus = 'submitted' | 'in_review' | 'needs_revision' | 'reviewed';
 export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';

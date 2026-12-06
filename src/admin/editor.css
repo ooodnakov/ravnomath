@@ -77,6 +77,10 @@
   min-width: 0;
 }
 
+.editor-grid--meta {
+  grid-template-columns: 112px minmax(0, 1fr) minmax(0, 1fr);
+}
+
 .editor-textarea {
   min-height: 78px;
   padding: 10px 12px;
@@ -266,6 +270,48 @@
   line-height: 1;
 }
 
+/* Subquestions inside group questions */
+
+.editor-subquestions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.editor-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editor-subcard {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.editor-subcard__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.editor-subcard__title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
 /* Actions */
 
 .editor-add {
@@ -301,7 +347,8 @@
 }
 
 @media (max-width: 560px) {
-  .editor-grid {
+  .editor-grid,
+  .editor-grid--meta {
     grid-template-columns: minmax(0, 1fr);
   }
 

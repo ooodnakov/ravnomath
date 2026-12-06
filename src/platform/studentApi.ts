@@ -25,6 +25,7 @@ import type {
   NotificationsResponse,
   PersonalMcpToken,
   PlatformHomework,
+  PlatformLeafQuestion,
   PlatformQuestion,
   PlatformUser,
   ProfileUpdateInput,
@@ -185,15 +186,17 @@ function normalizeAttachment(raw: unknown): SubmissionAttachment {
   };
 }
 
-function normalizeQuestion(raw: unknown): PlatformQuestion | null {
+function normalizeLeafQuestion(raw: unknown): PlatformLeafQuestion | null {
   const r = asRecord(raw);
   const id = asString(r.id);
   const prompt = asString(r.prompt);
   if (!id || !prompt) return null;
 
+  const number = typeof r.number === 'string' && r.number.trim() ? r.number.trim() : undefined;
   const base = {
     id,
     prompt,
+    ...(number ? { number } : {}),
     ...(typeof r.hint === 'string' && r.hint ? { hint: r.hint } : {}),
     ...(typeof r.topic === 'string' && r.topic ? { topic: r.topic } : {}),
     ...(r.maxPoints !== undefined ? { maxPoints: asNumber(r.maxPoints, 1) } : {}),
@@ -230,6 +233,34 @@ function normalizeQuestion(raw: unknown): PlatformQuestion | null {
     };
   }
   return { ...base, type: 'number' };
+}
+
+function normalizeQuestion(raw: unknown): PlatformQuestion | null {
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  const prompt = asString(r.prompt);
+  if (!id || !prompt) return null;
+
+  if (r.type === 'group' || Array.isArray(r.subquestions)) {
+    const subs = Array.isArray(r.subquestions)
+      ? r.subquestions
+          .map(normalizeLeafQuestion)
+          .filter((q): q is PlatformLeafQuestion => q !== null)
+      : [];
+    if (subs.length === 0) return null;
+    const number = typeof r.number === 'string' && r.number.trim() ? r.number.trim() : undefined;
+    return {
+      id,
+      type: 'group',
+      prompt,
+      ...(number ? { number } : {}),
+      ...(typeof r.hint === 'string' && r.hint ? { hint: r.hint } : {}),
+      ...(typeof r.topic === 'string' && r.topic ? { topic: r.topic } : {}),
+      subquestions: subs,
+    };
+  }
+
+  return normalizeLeafQuestion(raw);
 }
 
 function normalizeAssignment(raw: unknown): StudentAssignment {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { sanitizeHomework } from '../lib.js';
+import { flattenQuestions, sanitizeHomework } from '../lib.js';
 import { formatMasteryRow } from './modules/mastery.js';
 import { checkAccess } from './shared/entitlements.js';
 
@@ -269,7 +269,7 @@ export function registerStudentMcpTools(server, ctx) {
           due_at: row.due_at ? iso(row.due_at) : null,
           max_attempts: Number(row.max_attempts || 1),
           attempts_used: Number(row.attempts_used || 0),
-          question_count: Array.isArray(row.homework_data?.questions) ? row.homework_data.questions.length : 0,
+          question_count: flattenQuestions(row.homework_data).length,
           last_submission_id: row.last_submission_id || null,
           last_submission_status: row.last_submission_status || null,
           created_at: iso(row.created_at),
@@ -389,8 +389,8 @@ export function registerStudentMcpTools(server, ctx) {
         };
       });
 
-      const qLines = homework.questions.map(
-        (q, idx) => `${idx + 1}. [${q.type}${q.topic ? `, ${q.topic}` : ''}] (${q.id}) ${q.prompt}`,
+      const qLines = flattenQuestions(homework).map(
+        (q) => `${q.displayNumber}. [${q.type}${q.topic ? `, ${q.topic}` : ''}] (${q.id}) ${q.parentPrompt ? `${q.parentPrompt} — ` : ''}${q.prompt}`,
       );
       return okResult(`Задание «${assignment.title}» (${assignment.status}):\n${qLines.join('\n')}`, {
         assignment,
@@ -602,17 +602,9 @@ export function registerStudentMcpTools(server, ctx) {
       const canSeeAnswers = isReviewed && sub.show_answers_after_review !== false;
 
       const hwData = sub.homework_data || { title: sub.homework_title, questions: [] };
-      const sanitizedHw = sanitizeHomework(hwData);
       const homework = canSeeAnswers
-        ? {
-            ...sanitizedHw,
-            id: sub.homework_id,
-            questions: (hwData.questions || []).map((q, idx) => ({
-              ...(sanitizedHw.questions[idx] || {}),
-              ...(q.answer !== undefined ? { answer: q.answer } : {}),
-            })),
-          }
-        : { ...sanitizedHw, id: sub.homework_id };
+        ? { ...sanitizeHomework(hwData, { includeAnswers: true }), id: sub.homework_id }
+        : { ...sanitizeHomework(hwData), id: sub.homework_id };
 
       const submission = {
         id: sub.id,

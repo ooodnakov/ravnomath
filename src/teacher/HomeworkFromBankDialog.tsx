@@ -79,16 +79,22 @@ function questionMaxPoints(q: TeacherQuestion): number {
   return q.type === 'open' ? 2 : 1;
 }
 
-function buildHomeworkQuestion(item: QuestionBankItem, index: number): TeacherQuestion {
+function buildHomeworkQuestion(
+  item: QuestionBankItem,
+  index: number,
+  customNumber?: string,
+): TeacherQuestion {
   const q = item.question;
   const topic = (q.topic || item.topic || '').trim().slice(0, 60);
   const maxPoints = questionMaxPoints(q);
+  const cleanNum = typeof customNumber === 'string' ? customNumber.trim().slice(0, 24) : '';
 
   const base: TeacherQuestion = {
     id: `q${index + 1}`,
     type: q.type,
     prompt: q.prompt.trim(),
     maxPoints,
+    ...(cleanNum ? { number: cleanNum } : {}),
     ...(topic ? { topic } : {}),
     ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
   };
@@ -216,6 +222,7 @@ export function HomeworkFromBankDialog({
   const toast = Toast.useToastManager();
 
   const [selectedItems, setSelectedItems] = useState<QuestionBankItem[]>([]);
+  const [customNumbers, setCustomNumbers] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [gradingMode, setGradingMode] = useState<BuilderGradingMode>('auto');
@@ -262,6 +269,7 @@ export function HomeworkFromBankDialog({
 
     const initial = initialItems ? [...initialItems] : [];
     setSelectedItems(initial);
+    setCustomNumbers({});
     setTitle('');
     setDescription('');
     setGradingMode(defaultGradingMode(initial));
@@ -464,7 +472,9 @@ export function HomeworkFromBankDialog({
       let homeworkId = createdHomeworkId;
       if (!homeworkId) {
         setProgressText('Создаём шаблон домашней работы…');
-        const questions = selectedItems.map((item, idx) => buildHomeworkQuestion(item, idx));
+        const questions = selectedItems.map((item, idx) =>
+          buildHomeworkQuestion(item, idx, customNumbers[item.id]),
+        );
         const trimmedDescription = description.trim();
         const created = await createTeacherHomework({
           title: trimmedTitle,
@@ -737,9 +747,25 @@ export function HomeworkFromBankDialog({
                     const topic = (item.topic || q.topic || '').trim();
                     return (
                       <li key={item.id} className="hw-builder__selected-row">
-                        <span className="hw-builder__order num" aria-hidden="true">
-                          {idx + 1}
-                        </span>
+                        {createdHomeworkId === null ? (
+                          <input
+                            type="text"
+                            className="input num hw-builder__order-input"
+                            maxLength={24}
+                            placeholder={String(idx + 1)}
+                            aria-label={`Номер задания ${idx + 1}`}
+                            disabled={submitting}
+                            value={customNumbers[item.id] ?? ''}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              setCustomNumbers((prev) => ({ ...prev, [item.id]: val }));
+                            }}
+                          />
+                        ) : (
+                          <span className="hw-builder__order num" aria-hidden="true">
+                            {customNumbers[item.id]?.trim() || idx + 1}
+                          </span>
+                        )}
                         <div className="hw-builder__selected-main">
                           <div className="hw-builder__selected-tags">
                             <span className="teacher-pill">

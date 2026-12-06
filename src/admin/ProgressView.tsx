@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { formatDateTime, topicOf } from '../format';
+import { flattenQuestions } from '../questions';
 import type { AdminSubmission } from '../types';
 import './results.css';
 
@@ -54,7 +55,7 @@ function collectProgress(submissions: AdminSubmission[]): TopicProgress[] {
   for (const submission of [...submissions].sort(oldestFirst)) {
     const perTopic = new Map<string, { correct: number; answered: number }>();
 
-    for (const question of submission.data.questions ?? []) {
+    for (const question of flattenQuestions(submission.data.questions)) {
       const topic = topicOf(question);
       const stat = perTopic.get(topic) ?? { correct: 0, answered: 0 };
       const result = submission.results?.[question.id];

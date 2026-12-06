@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { grade, sanitizeHomework } from '../../lib.js';
+import { flattenQuestions, grade, knownHintIds, sanitizeHomework } from '../../lib.js';
 import { readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
 import { canAccessStudent } from './auth.js';
 import { updateTopicMastery } from './mastery.js';
@@ -46,11 +46,12 @@ export function registerSubmissionRoutes(app, deps) {
       }
 
       const hw = assignment.homework_data;
-      const questions = Array.isArray(hw?.questions) ? hw.questions : [];
+      const questions = flattenQuestions(hw);
       const ids = new Set(questions.map((q) => q.id));
+      const hintIds = knownHintIds(hw);
 
       const skipped = sanitizeIds(body.skipped, ids);
-      const hintsOpened = sanitizeIds(body.hintsOpened, ids);
+      const hintsOpened = sanitizeIds(body.hintsOpened, hintIds);
       const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
 
       // Resolve optional draft attachments linked to this submission
@@ -304,12 +305,8 @@ export function registerSubmissionRoutes(app, deps) {
       homeworkPayload = { ...hwData, id: sub.homework_id };
     } else if (canSeeAnswers) {
       homeworkPayload = {
-        ...sanitizeHomework(hwData),
+        ...sanitizeHomework(hwData, { includeAnswers: true }),
         id: sub.homework_id,
-        questions: (hwData.questions || []).map((q) => ({
-          ...sanitizeHomework({ title: hwData.title, questions: [q] }).questions[0],
-          ...(q.answer !== undefined ? { answer: q.answer } : {}),
-        })),
       };
     } else {
       homeworkPayload = { ...sanitizeHomework(hwData), id: sub.homework_id };

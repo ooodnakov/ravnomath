@@ -4,6 +4,7 @@ import { ArrowLeftRight, ChevronDown, X } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNotes } from '../api';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { StudentRoute } from '../navigation';
+import { flattenQuestions } from '../questions';
 import { NoteReader, NotesCatalog, groupNotesByTopic } from '../notes/NotesApp';
 import { MasteryView } from '../platform/MasteryView';
 import { ProfileView } from '../platform/ProfileView';
@@ -706,7 +707,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         const hw = homeworkMap.get(route.id);
         if (hw && notes.length > 0) {
           const questionTopics = new Set(
-            hw.questions
+            flattenQuestions(hw.questions)
               .map((question) => question.topic?.trim().toLowerCase() ?? '')
               .filter(Boolean),
           );

@@ -2,7 +2,7 @@ import { parseExpression } from '../math/expression.js';
 import type { Answers, SelfCheck } from '../types';
 import type {
   DraftPayload,
-  PlatformQuestion,
+  PlatformLeafQuestion,
   RevisionDraftContext,
 } from '../platform/studentTypes';
 
@@ -249,7 +249,7 @@ export function joinFraction(numerator: string, denominator: string): string {
 }
 
 export function hasAnswer(
-  question: PlatformQuestion,
+  question: PlatformLeafQuestion,
   answers: Record<string, string>,
   attachmentsCountByQuestion: ReadonlyMap<string, number>,
 ): boolean {
@@ -268,7 +268,7 @@ export function hasAnswer(
 }
 
 export function validateAnswers(
-  questions: PlatformQuestion[],
+  questions: PlatformLeafQuestion[],
   values: Record<string, string>,
   skipped: Set<string>,
   attachmentsCountByQuestion: ReadonlyMap<string, number>,
