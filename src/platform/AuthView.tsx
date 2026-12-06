@@ -6,6 +6,7 @@ import { selfCheckLabels } from '../format';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { GrammaticalGender } from '../types';
 import { getGuestGender, setGuestGender } from './genderPref';
+import { isLocalHostname } from './hosts';
 import { fetchAuthMe, loginUser, logoutUser, registerUser } from './studentApi';
 import type { PlatformUser } from './studentTypes';
 import './platform.css';
@@ -36,8 +37,7 @@ const DEV_ACCOUNTS = [
 
 function isLocalhost(): boolean {
   if (typeof window === 'undefined') return false;
-  const host = window.location.hostname;
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  return isLocalHostname(window.location.hostname);
 }
 
 function safeNextTarget(): string | null {
@@ -120,10 +120,11 @@ export function AuthView({
   const handleModeSwitch = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
     setError(null);
+    const search = typeof window !== 'undefined' ? window.location.search : '';
     if (nextMode === 'login') {
-      navigate('/login', { replace: true });
+      navigate(`/login${search}`, { replace: true });
     } else if (!initialInviteCode) {
-      navigate('/register', { replace: true });
+      navigate(`/register${search}`, { replace: true });
     }
   };
 

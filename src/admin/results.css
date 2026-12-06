@@ -318,8 +318,8 @@
 }
 
 .admin-comment__save {
-  min-height: 36px;
-  padding: 7px 14px;
+  min-height: 44px;
+  padding: 10px 14px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-control);
   background: var(--surface);

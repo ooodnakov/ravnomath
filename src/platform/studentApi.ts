@@ -537,12 +537,14 @@ export async function fetchAssignmentDraft(
 export async function saveAssignmentDraft(
   assignmentId: string,
   payload: DraftPayload,
+  signal?: AbortSignal,
 ): Promise<ServerDraft> {
   const data = await platformRequest<Record<string, unknown>>(
     `/api/assignments/${encodeURIComponent(assignmentId)}/draft`,
     {
       method: 'PUT',
       body: payload,
+      signal,
     },
   );
   return normalizeDraft(data.draft ?? data);
@@ -729,10 +731,12 @@ export function deleteAttachment(attachmentId: string): Promise<{ ok: true }> {
 export function createQrUploadToken(
   assignmentId: string,
   questionId: string,
+  signal?: AbortSignal,
 ): Promise<QrTokenResponse> {
   return platformRequest<QrTokenResponse>('/api/media/qr-token', {
     method: 'POST',
     body: { assignmentId, questionId },
+    signal,
   });
 }
 

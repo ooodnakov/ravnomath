@@ -87,7 +87,10 @@ export function formatAnswer(value: AnswerValue | undefined): string {
   if (typeof value === 'object') {
     return `${value.numerator}/${value.denominator}`;
   }
-  return String(value).replace('.', ',');
+  if (typeof value === 'number') {
+    return String(value).replace('.', ',');
+  }
+  return String(value);
 }
 
 export function topicOf(question: { topic?: string }): string {

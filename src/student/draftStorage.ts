@@ -62,13 +62,27 @@ export function isDraftEmpty(draft: Draft): boolean {
   return true;
 }
 
-export function readDraft(storageId: string): Draft {
+export interface StoredDraftMeta {
+  draft: Draft;
+  updatedAt: string | null;
+}
+
+export function serializeDraftContent(draft: Draft): string {
+  return JSON.stringify({
+    answers: draft.answers,
+    selfChecks: draft.selfChecks,
+    hintsOpened: draft.hintsOpened,
+    skipped: draft.skipped,
+  });
+}
+
+export function readDraftWithMeta(storageId: string): StoredDraftMeta {
   try {
     const raw = localStorage.getItem(draftKey(storageId));
-    if (!raw) return emptyDraft();
+    if (!raw) return { draft: emptyDraft(), updatedAt: null };
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return emptyDraft();
+      return { draft: emptyDraft(), updatedAt: null };
     }
     const record = parsed as Record<string, unknown>;
     const nested = record.answers;
@@ -79,6 +93,7 @@ export function readDraft(storageId: string): Draft {
       Array.isArray(nested);
     const draft = emptyDraft();
     draft.answers = stringRecord(legacy ? record : nested);
+    let updatedAt: string | null = null;
     if (!legacy) {
       const checks = record.selfChecks;
       if (checks && typeof checks === 'object' && !Array.isArray(checks)) {
@@ -88,11 +103,18 @@ export function readDraft(storageId: string): Draft {
       }
       draft.hintsOpened = stringList(record.hintsOpened);
       draft.skipped = stringList(record.skipped);
+      if (typeof record.updatedAt === 'string' && record.updatedAt.trim()) {
+        updatedAt = record.updatedAt;
+      }
     }
-    return draft;
+    return { draft, updatedAt };
   } catch {
-    return emptyDraft();
+    return { draft: emptyDraft(), updatedAt: null };
   }
+}
+
+export function readDraft(storageId: string): Draft {
+  return readDraftWithMeta(storageId).draft;
 }
 
 function answersToDraftStrings(answers: Answers): Record<string, string> {
@@ -126,26 +148,45 @@ function normalizeServerDraftPayload(payload: DraftPayload | null | undefined): 
   };
 }
 
+function pickNewerDraft(
+  local: Draft,
+  localUpdatedAt: string | null,
+  server: Draft,
+  serverUpdatedAt: string | null,
+): Draft {
+  const localEmpty = isDraftEmpty(local);
+  const serverEmpty = isDraftEmpty(server);
+  if (localEmpty && serverEmpty) return emptyDraft();
+  if (localEmpty) return server;
+  if (serverEmpty) return local;
+
+  const localTs = localUpdatedAt ? Date.parse(localUpdatedAt) : Number.NaN;
+  const serverTs = serverUpdatedAt ? Date.parse(serverUpdatedAt) : Number.NaN;
+  if (Number.isFinite(serverTs) && (!Number.isFinite(localTs) || serverTs >= localTs)) {
+    return server;
+  }
+  return local;
+}
+
 export function buildInitialDraft(
   storageId: string,
   initialDraft?: DraftPayload | null,
   revisionContext?: RevisionDraftContext | null,
+  serverDraftUpdatedAt?: string | null,
 ): Draft {
-  const local = readDraft(storageId);
+  const { draft: local, updatedAt: localUpdatedAt } = readDraftWithMeta(storageId);
   const server = normalizeServerDraftPayload(initialDraft);
+  const chosen = pickNewerDraft(local, localUpdatedAt, server, serverDraftUpdatedAt ?? null);
 
   if (revisionContext) {
     const prevAnswers = answersToDraftStrings(revisionContext.previousAnswers);
-    const base = !isDraftEmpty(local) ? local : !isDraftEmpty(server) ? server : emptyDraft();
     return {
-      ...base,
-      answers: { ...prevAnswers, ...base.answers },
+      ...chosen,
+      answers: { ...prevAnswers, ...chosen.answers },
     };
   }
 
-  if (!isDraftEmpty(local)) return local;
-  if (!isDraftEmpty(server)) return server;
-  return emptyDraft();
+  return chosen;
 }
 
 export function hasHomeworkDraft(homeworkId: string): boolean {
@@ -163,11 +204,21 @@ function notifyDraftChange(storageId: string): void {
 export function saveDraft(storageId: string, draft: Draft): string | null {
   try {
     const key = draftKey(storageId);
-    const serialized = JSON.stringify(draft);
-    if (localStorage.getItem(key) === serialized) return serialized;
-    localStorage.setItem(key, serialized);
+    const contentSig = serializeDraftContent(draft);
+    const existing = readDraftWithMeta(storageId);
+    if (serializeDraftContent(existing.draft) === contentSig && existing.updatedAt) {
+      return contentSig;
+    }
+    const envelope = JSON.stringify({
+      answers: draft.answers,
+      selfChecks: draft.selfChecks,
+      hintsOpened: draft.hintsOpened,
+      skipped: draft.skipped,
+      updatedAt: new Date().toISOString(),
+    });
+    localStorage.setItem(key, envelope);
     notifyDraftChange(storageId);
-    return serialized;
+    return contentSig;
   } catch {
     return null;
   }

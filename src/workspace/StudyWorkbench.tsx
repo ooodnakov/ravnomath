@@ -148,6 +148,7 @@ function AssignmentPane({
       assignmentId={detail.assignment.id}
       assignment={detail.assignment}
       initialDraft={detail.draft.payload}
+      initialDraftUpdatedAt={detail.draft.updatedAt}
       initialAttachments={detail.attachments}
       submissions={detail.submissions}
       revisionContext={revisionContext}

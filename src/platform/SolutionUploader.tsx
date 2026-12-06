@@ -106,6 +106,9 @@ export function SolutionUploader({
   const [qrData, setQrData] = useState<QrTokenResponse | null>(null);
   const [copied, setCopied] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const qrAbortRef = useRef<AbortController | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
 
   const questionAttachments = useMemo(
     () => attachments.filter((att) => att.questionId === questionId),
@@ -166,11 +169,13 @@ export function SolutionUploader({
     if (disabled || deletingId) return;
     setDeletingId(attachmentId);
     setError(null);
+    deletedIdsRef.current.add(attachmentId);
     try {
       await deleteAttachment(attachmentId);
       onAttachmentsChange((prev) => prev.filter((a) => a.id !== attachmentId));
       if (zoomAttachment?.id === attachmentId) setZoomAttachment(null);
     } catch (err: unknown) {
+      deletedIdsRef.current.delete(attachmentId);
       setError(
         err instanceof ApiError
           ? err.message
@@ -207,28 +212,49 @@ export function SolutionUploader({
   };
 
   const requestQrToken = useCallback(async () => {
+    qrAbortRef.current?.abort();
+    const controller = new AbortController();
+    qrAbortRef.current = controller;
+
     setQrLoading(true);
     setQrError(null);
     setCopied(false);
     try {
-      const res = await createQrUploadToken(assignmentId, questionId);
+      const res = await createQrUploadToken(assignmentId, questionId, controller.signal);
+      if (controller.signal.aborted) return;
       setQrData(res);
       setNowMs(Date.now());
     } catch (err: unknown) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setQrError(
         err instanceof ApiError
           ? err.message
           : 'Не получилось создать QR-код. Попробуйте ещё раз.',
       );
     } finally {
-      setQrLoading(false);
+      if (!controller.signal.aborted) {
+        setQrLoading(false);
+      }
     }
   }, [assignmentId, questionId]);
 
-  // Fetch QR token on open
+  // Fetch QR token on open and abort on close/unmount
   useEffect(() => {
-    if (!qrOpen) return;
+    if (!qrOpen) {
+      qrAbortRef.current?.abort();
+      qrAbortRef.current = null;
+      return;
+    }
     void requestQrToken();
+    return () => {
+      qrAbortRef.current?.abort();
+      qrAbortRef.current = null;
+    };
   }, [qrOpen, requestQrToken]);
 
   // Live 3s polling for phone uploads + 1s timer tick while modal is open
@@ -240,28 +266,37 @@ export function SolutionUploader({
     }, 1000);
 
     const poll = window.setInterval(() => {
-      fetchDraftAttachments(assignmentId)
+      pollAbortRef.current?.abort();
+      const controller = new AbortController();
+      pollAbortRef.current = controller;
+
+      fetchDraftAttachments(assignmentId, controller.signal)
         .then((latest) => {
+          if (controller.signal.aborted) return;
           onAttachmentsChange((prev) => {
             const otherQuestions = prev.filter((a) => a.questionId !== questionId);
-            const forThis = latest.filter((a) => a.questionId === questionId);
-            const prevIds = prev
+            const forThis = latest.filter(
+              (a) => a.questionId === questionId && !deletedIdsRef.current.has(a.id),
+            );
+            const prevSig = prev
               .filter((a) => a.questionId === questionId)
-              .map((a) => a.id)
-              .join(',');
-            const nextIds = forThis.map((a) => a.id).join(',');
-            if (prevIds === nextIds) return prev;
+              .map((a) => `${a.id}:${a.url}`)
+              .join('|');
+            const nextSig = forThis.map((a) => `${a.id}:${a.url}`).join('|');
+            if (prevSig === nextSig) return prev;
             return [...otherQuestions, ...forThis];
           });
         })
         .catch(() => {
-          // Quietly ignore transient polling failures.
+          // Quietly ignore aborted or transient polling failures.
         });
     }, QR_POLL_INTERVAL_MS);
 
     return () => {
       window.clearInterval(tick);
       window.clearInterval(poll);
+      pollAbortRef.current?.abort();
+      pollAbortRef.current = null;
     };
   }, [qrOpen, assignmentId, questionId, onAttachmentsChange]);
 

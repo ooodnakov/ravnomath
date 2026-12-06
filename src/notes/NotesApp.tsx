@@ -94,12 +94,19 @@ export function NoteReader({
   const headings = useMemo(() => extractHeadings(blocks), [blocks]);
   const [completed, setCompleted] = useState(Boolean(lessonCompleted));
   const [progressSaving, setProgressSaving] = useState(false);
+  const [progressError, setProgressError] = useState<string | null>(null);
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
 
   const notesSectionId = `${uid}-lesson-notes`;
+  const headingIdPrefix = useMemo(() => {
+    const cleanUid = uid.replace(/[^a-zA-Z0-9_-]/g, '');
+    const cleanNote = (note?.id ?? 'lesson').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `${cleanUid}-${cleanNote}`;
+  }, [uid, note?.id]);
 
   useEffect(() => {
     setCompleted(Boolean(lessonCompleted));
+    setProgressError(null);
   }, [lessonCompleted, note?.id]);
 
   useEffect(() => {
@@ -125,6 +132,7 @@ export function NoteReader({
     if (!isAuthenticated || !note || progressSaving) return;
     const nextStatus = completed ? 'reading' : 'completed';
     setProgressSaving(true);
+    setProgressError(null);
     try {
       await updateLessonProgress(note.id, {
         status: nextStatus,
@@ -132,8 +140,12 @@ export function NoteReader({
       });
       setCompleted(nextStatus === 'completed');
       onLessonStatusChange?.(note.id, nextStatus);
-    } catch {
-      // Keep previous state on transient network failure.
+    } catch (err: unknown) {
+      setProgressError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось сохранить отметку об изучении. Попробуйте ещё раз.',
+      );
     } finally {
       setProgressSaving(false);
     }
@@ -319,6 +331,11 @@ export function NoteReader({
                   </span>
                 </button>
               </div>
+              {progressError ? (
+                <p className="field__error" role="alert" aria-live="polite">
+                  {progressError}
+                </p>
+              ) : null}
             </header>
 
             <hr className="divider note-head__rule" />
@@ -333,15 +350,16 @@ export function NoteReader({
                   {headings.map((heading) => {
                     const isSub = heading.level >= 3;
                     if (!isSub) majorIndex += 1;
+                    const scopedId = `${headingIdPrefix}-${heading.id}`;
                     return (
                       <li
-                        key={heading.id}
+                        key={scopedId}
                         className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
                       >
                         <a
                           className="note-toc__link"
-                          href={`#${heading.id}`}
-                          onClick={handleJumpHeading(heading.id)}
+                          href={`#${scopedId}`}
+                          onClick={handleJumpHeading(scopedId)}
                         >
                           <span className="note-toc__marker num" aria-hidden="true">
                             {isSub ? '—' : majorIndex}
@@ -358,7 +376,11 @@ export function NoteReader({
             ) : null}
 
             <div className="note-body">
-              <MathMarkdown content={note.content} blocks={blocks} />
+              <MathMarkdown
+                content={note.content}
+                blocks={blocks}
+                headingIdPrefix={headingIdPrefix}
+              />
             </div>
           </div>
 

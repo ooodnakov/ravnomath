@@ -30,6 +30,7 @@ import {
   joinFraction,
   readDraft,
   saveDraft,
+  serializeDraftContent,
   splitFraction,
   validateAnswers,
 } from './draftStorage';
@@ -77,6 +78,7 @@ export interface ExerciseSheetProps {
   assignmentId?: string;
   assignment?: StudentAssignment;
   initialDraft?: DraftPayload | null;
+  initialDraftUpdatedAt?: string | null;
   initialAttachments?: SubmissionAttachment[];
   submissions?: AssignmentSubmissionSummary[];
   revisionContext?: RevisionDraftContext | null;
@@ -94,6 +96,7 @@ export function ExerciseSheet({
   assignmentId,
   assignment,
   initialDraft,
+  initialDraftUpdatedAt,
   initialAttachments,
   submissions,
   revisionContext,
@@ -105,7 +108,7 @@ export function ExerciseSheet({
   const allowAttachments = Boolean(assignmentId) && assignment?.allowAttachments !== false;
 
   const [draft, setDraft] = useState<Draft>(() =>
-    buildInitialDraft(storageId, initialDraft, revisionContext),
+    buildInitialDraft(storageId, initialDraft, revisionContext, initialDraftUpdatedAt),
   );
   const [attachments, setAttachments] = useState<SubmissionAttachment[]>(
     () => initialAttachments ?? [],
@@ -119,8 +122,13 @@ export function ExerciseSheet({
   const [submittedId, setSubmittedId] = useState<string | null>(null);
 
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
-  const lastSerializedRef = useRef<string | null>(null);
-  const didMountRef = useRef(false);
+  const lastSerializedRef = useRef<string | null>(
+    isDraftEmpty(draft) ? null : serializeDraftContent(draft),
+  );
+  const userEditedRef = useRef(false);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const draftSaveAbortRef = useRef<AbortController | null>(null);
+  const submittingRef = useRef(false);
 
   const revisionQuestionSet = useMemo(
     () => new Set(revisionContext?.revisionQuestionIds ?? []),
@@ -158,31 +166,63 @@ export function ExerciseSheet({
     };
   }, [embedded, homework.title]);
 
-  // Save draft to localStorage + debounced server sync (1500ms) for assignments
+  const cancelPendingDraftSync = () => {
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    if (draftSaveAbortRef.current) {
+      draftSaveAbortRef.current.abort();
+      draftSaveAbortRef.current = null;
+    }
+  };
+
+  // Save draft to localStorage + debounced server sync (1500ms) for assignments.
+  // Gated by userEditedRef + content equality so React StrictMode remounts never fire PUT /draft.
   useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      lastSerializedRef.current = isDraftEmpty(draft) ? null : JSON.stringify(draft);
-      return;
+    const contentSig = isDraftEmpty(draft) ? null : serializeDraftContent(draft);
+    if (!userEditedRef.current || contentSig === lastSerializedRef.current) {
+      return () => cancelPendingDraftSync();
     }
 
-    if (isDraftEmpty(draft)) {
+    if (contentSig === null) {
       lastSerializedRef.current = null;
       clearDraft(storageId);
     } else {
       lastSerializedRef.current = saveDraft(storageId, draft);
     }
 
-    if (!assignmentId || submitted || attemptsExhausted) return;
+    if (!assignmentId || submitted || attemptsExhausted || submittingRef.current) {
+      return () => cancelPendingDraftSync();
+    }
 
+    cancelPendingDraftSync();
     setSyncState('saving');
-    const timer = window.setTimeout(() => {
-      saveAssignmentDraft(assignmentId, draft)
-        .then(() => setSyncState('saved'))
-        .catch(() => setSyncState('error'));
+    const controller = new AbortController();
+    draftSaveAbortRef.current = controller;
+
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      if (controller.signal.aborted || submittingRef.current) return;
+      saveAssignmentDraft(assignmentId, draft, controller.signal)
+        .then(() => {
+          if (!controller.signal.aborted && !submittingRef.current) {
+            setSyncState('saved');
+          }
+        })
+        .catch((err: unknown) => {
+          if (
+            controller.signal.aborted ||
+            submittingRef.current ||
+            (err instanceof DOMException && err.name === 'AbortError')
+          ) {
+            return;
+          }
+          setSyncState('error');
+        });
     }, SERVER_DRAFT_DEBOUNCE_MS);
 
-    return () => window.clearTimeout(timer);
+    return () => cancelPendingDraftSync();
   }, [storageId, assignmentId, draft, submitted, attemptsExhausted]);
 
   useEffect(() => {
@@ -190,10 +230,12 @@ export function ExerciseSheet({
       if (event instanceof CustomEvent && event.detail !== storageId) return;
       if (event instanceof StorageEvent && event.key !== draftKey(storageId)) return;
       try {
-        const raw = localStorage.getItem(draftKey(storageId));
-        if (raw === lastSerializedRef.current) return;
-        lastSerializedRef.current = raw;
-        setDraft(readDraft(storageId));
+        const nextDraft = readDraft(storageId);
+        const nextSig = isDraftEmpty(nextDraft) ? null : serializeDraftContent(nextDraft);
+        if (nextSig === lastSerializedRef.current) return;
+        lastSerializedRef.current = nextSig;
+        userEditedRef.current = false;
+        setDraft(nextDraft);
       } catch {
         // Ignore storage read failures.
       }
@@ -216,6 +258,7 @@ export function ExerciseSheet({
   };
 
   const handleAnswerChange = (questionId: string, value: string) => {
+    userEditedRef.current = true;
     setDraft((current) => {
       const answers = { ...current.answers };
       if (value === '') {
@@ -234,6 +277,7 @@ export function ExerciseSheet({
     part: 'numerator' | 'denominator',
     raw: string,
   ) => {
+    userEditedRef.current = true;
     const value = raw.replace(/\//g, '');
     setDraft((current) => {
       const [numerator, denominator] = splitFraction(current.answers[questionId] ?? '');
@@ -256,6 +300,7 @@ export function ExerciseSheet({
   };
 
   const handleSelfCheckChange = (questionId: string, check: SelfCheck) => {
+    userEditedRef.current = true;
     setDraft((current) => ({
       ...current,
       selfChecks: { ...current.selfChecks, [questionId]: check },
@@ -263,6 +308,7 @@ export function ExerciseSheet({
   };
 
   const handleHintOpen = (questionId: string) => {
+    userEditedRef.current = true;
     setDraft((current) => {
       const hintsOpened = current.hintsOpened.includes(questionId)
         ? current.hintsOpened
@@ -276,6 +322,7 @@ export function ExerciseSheet({
   };
 
   const handleToggleSkip = (questionId: string) => {
+    userEditedRef.current = true;
     setDraft((current) => {
       const skipped = current.skipped.includes(questionId)
         ? current.skipped.filter((id) => id !== questionId)
@@ -327,6 +374,8 @@ export function ExerciseSheet({
     }
     const hintsOpened = draft.hintsOpened.filter((id) => knownIds.has(id));
 
+    cancelPendingDraftSync();
+    submittingRef.current = true;
     setErrors({});
     setFormMessage(null);
     setSubmitError(null);
@@ -340,6 +389,7 @@ export function ExerciseSheet({
           hintsOpened,
           attachmentIds: attachments.map((att) => att.id),
         });
+        userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId);
         setDraft(emptyDraft());
@@ -355,6 +405,7 @@ export function ExerciseSheet({
           selfChecks,
           hintsOpened,
         });
+        userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId);
         setDraft(emptyDraft());
@@ -362,6 +413,7 @@ export function ExerciseSheet({
         onSubmitted?.(homework.id);
       }
     } catch (error: unknown) {
+      submittingRef.current = false;
       setSubmitError(error instanceof ApiError ? error.message : SUBMIT_ERROR);
     } finally {
       setSending(false);
