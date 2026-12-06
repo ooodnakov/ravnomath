@@ -421,6 +421,8 @@ def write_readme() -> None:
         if gpu.exists():
             pages = len(re.findall(r"^## Страница", gpu.read_text(encoding="utf-8"), re.M))
             status = f"GPU-OCR, страниц {pages}"
+        elif not md.exists():
+            status = "нужен GPU-OCR"
         err = OUT / f"{book['slug']}.ocr-error.txt"
         pending = OUT / f"{book['slug']}.ocr-pending.txt"
         if not md.exists() and err.exists():
