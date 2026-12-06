@@ -46,8 +46,8 @@ export async function seedDevPlatform(sql, { logger = null } = {}) {
 
   for (const u of demoUsers) {
     await sql`
-      INSERT INTO users (id, email, password_hash, full_name, role, grammatical_gender, grade)
-      VALUES (${u.id}, ${u.email}, ${demoPasswordHash}, ${u.fullName}, ${u.role}, ${u.grammaticalGender}, ${u.grade})
+      INSERT INTO users (id, email, password_hash, full_name, role, grammatical_gender, grade, email_verified_at)
+      VALUES (${u.id}, ${u.email}, ${demoPasswordHash}, ${u.fullName}, ${u.role}, ${u.grammaticalGender}, ${u.grade}, now())
       ON CONFLICT (id) DO NOTHING
     `;
   }

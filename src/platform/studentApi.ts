@@ -287,6 +287,8 @@ function normalizePlatformUser(raw: unknown): PlatformUser {
     grade: asString(r.grade, ''),
     telegramId: asNullableString(r.telegramId ?? r.telegram_id),
     telegramUsername: asString(r.telegramUsername ?? r.telegram_username, ''),
+    emailVerified: Boolean(r.emailVerified ?? r.email_verified ?? r.emailVerifiedAt ?? r.email_verified_at),
+    emailVerifiedAt: asNullableString(r.emailVerifiedAt ?? r.email_verified_at),
     timezone: asString(r.timezone, 'Europe/Moscow'),
     ...(typeof r.active === 'boolean' ? { active: r.active } : {}),
     ...(typeof r.createdAt === 'string' && r.createdAt ? { createdAt: r.createdAt } : {}),
@@ -323,11 +325,13 @@ export async function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse>
     user: unknown;
     unreadNotifications?: number;
     hasUsers?: boolean;
+    emailVerificationEnabled?: boolean;
   }>('/api/auth/me', { signal });
   return {
     user: data.user ? normalizePlatformUser(data.user) : null,
     unreadNotifications: asNumber(data.unreadNotifications, 0),
     hasUsers: Boolean(data.hasUsers),
+    emailVerificationEnabled: Boolean(data.emailVerificationEnabled),
   };
 }
 
@@ -407,8 +411,20 @@ export function sendTelegramTestMessage(): Promise<{ ok: true }> {
 }
 
 export async function fetchMyProfile(signal?: AbortSignal): Promise<AuthUserResponse> {
-  const data = await platformRequest<{ user: unknown }>('/api/me/profile', { signal });
-  return { user: normalizePlatformUser(data.user) };
+  const data = await platformRequest<{ user: unknown; emailVerificationEnabled?: boolean }>(
+    '/api/me/profile',
+    { signal },
+  );
+  return {
+    user: normalizePlatformUser(data.user),
+    emailVerificationEnabled: Boolean(data.emailVerificationEnabled),
+  };
+}
+
+export function resendVerificationEmail(): Promise<{ ok: true; sent: boolean }> {
+  return platformRequest<{ ok: true; sent: boolean }>('/api/auth/email/resend', {
+    method: 'POST',
+  });
 }
 
 export async function updateMyProfile(input: ProfileUpdateInput): Promise<AuthUserResponse> {

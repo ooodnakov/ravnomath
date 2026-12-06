@@ -10,6 +10,7 @@ import {
   GraduationCap,
   LogIn,
   LogOut,
+  Mail,
   NotebookPen,
   RefreshCw,
   Shield,
@@ -31,6 +32,7 @@ import {
   fetchMyLessonNotes,
   fetchMyProfile,
   fetchTelegramAuthConfig,
+  resendVerificationEmail,
   sendTelegramTestMessage,
   startTelegramAuth,
   unlinkTelegram,
@@ -147,6 +149,8 @@ export function ProfileView({
   } | null>(null);
   const [tgConfig, setTgConfig] = useState({ enabled: false, botNotificationsEnabled: false });
   const [tgBusy, setTgBusy] = useState<'link' | 'unlink' | 'test' | null>(null);
+  const [emailVerifyEnabled, setEmailVerifyEnabled] = useState(false);
+  const [resendingEmail, setResendingEmail] = useState(false);
 
   // Password form state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -202,6 +206,7 @@ export function ProfileView({
         setGender(res.user.grammaticalGender ?? 'neutral');
         setTelegramId(res.user.telegramId ?? '');
         setTimezone(res.user.timezone || 'Europe/Moscow');
+        setEmailVerifyEnabled(Boolean(res.emailVerificationEnabled));
         onUserUpdated(res.user);
       })
       .catch(() => {
@@ -229,6 +234,8 @@ export function ProfileView({
       const params = new URLSearchParams(window.location.search);
       const linked = params.get('tg_linked');
       const tgErr = params.get('tg_error');
+      const emailVerified = params.get('email_verified');
+      const emailErr = params.get('email_error');
       if (linked === '1') {
         setProfileNotice({
           tone: 'ok',
@@ -241,6 +248,18 @@ export function ProfileView({
           text: telegramErrorMessage(tgErr) || 'Не получилось подключить Telegram.',
         });
         params.delete('tg_error');
+      } else if (emailVerified === '1') {
+        setProfileNotice({
+          tone: 'ok',
+          text: 'Электронная почта подтверждена.',
+        });
+        params.delete('email_verified');
+      } else if (emailErr) {
+        setProfileNotice({
+          tone: 'error',
+          text: 'Ссылка подтверждения почты устарела или уже использована. Запросите новое письмо ниже.',
+        });
+        params.delete('email_error');
       } else {
         return;
       }
@@ -382,6 +401,29 @@ export function ProfileView({
     }
   };
 
+  const handleResendVerificationEmail = async () => {
+    if (!user || resendingEmail) return;
+    setResendingEmail(true);
+    setProfileNotice(null);
+    try {
+      await resendVerificationEmail();
+      setProfileNotice({
+        tone: 'ok',
+        text: `Письмо подтверждения отправлено на ${user.email}. Проверьте входящие и папку «Спам».`,
+      });
+    } catch (err: unknown) {
+      setProfileNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось отправить письмо подтверждения. Попробуйте позже.',
+      });
+    } finally {
+      setResendingEmail(false);
+    }
+  };
+
   const handleTestTelegram = async () => {
     if (!user || tgBusy) return;
     setTgBusy('test');
@@ -520,9 +562,38 @@ export function ProfileView({
                           : user.email}
                       </span>
                       {user.grade ? <span>· {user.grade}</span> : null}
+                      {!isSyntheticTelegramEmail(user.email) && user.emailVerified ? (
+                        <span className="status-pill status-pill--success">Почта подтверждена</span>
+                      ) : null}
                     </div>
                   </div>
                 </div>
+
+                {!isSyntheticTelegramEmail(user.email) && !user.emailVerified && emailVerifyEnabled ? (
+                  <div className="profile-telegram-box">
+                    <div className="profile-telegram-box__info">
+                      <div className="profile-telegram-box__title-row">
+                        <Mail size={16} aria-hidden="true" />
+                        <span className="profile-telegram-box__title">Подтверждение почты</span>
+                        <span className="status-pill status-pill--warn">Не подтверждена</span>
+                      </div>
+                      <p className="meta">
+                        Мы отправили ссылку на <span translate="no">{user.email}</span> с адреса{' '}
+                        <span translate="no">noreply@example.com</span>.
+                      </p>
+                    </div>
+                    <div className="profile-telegram-box__actions">
+                      <button
+                        type="button"
+                        className="btn btn--secondary profile-tg-btn"
+                        disabled={resendingEmail}
+                        onClick={() => void handleResendVerificationEmail()}
+                      >
+                        {resendingEmail ? 'Отправляем…' : 'Отправить письмо ещё раз'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
 
                 {profileNotice ? (
                   <p

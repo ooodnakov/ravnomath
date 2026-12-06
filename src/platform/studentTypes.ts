@@ -21,6 +21,8 @@ export interface PlatformUser {
   grade: string;
   telegramId?: string | null;
   telegramUsername?: string;
+  emailVerified?: boolean;
+  emailVerifiedAt?: string | null;
   timezone: string;
   active?: boolean;
   createdAt?: string;
@@ -62,10 +64,13 @@ export interface AuthMeResponse {
   user: PlatformUser | null;
   unreadNotifications: number;
   hasUsers: boolean;
+  emailVerificationEnabled?: boolean;
 }
 
 export interface AuthUserResponse {
   user: PlatformUser;
+  emailVerificationEnabled?: boolean;
+  verificationEmailSent?: boolean;
 }
 
 export interface OpenQuestion extends QuestionBase {

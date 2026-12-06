@@ -6,6 +6,7 @@ import { hashPassword, verifyPassword } from '../shared/password.js';
 import { rateLimit } from '../shared/rate-limit.js';
 import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.js';
 import { seedDevPlatform } from './auth-dev-seed.js';
+import { issueEmailVerification, resolveAppOrigin } from './email-verification.js';
 
 export { deleteUserCompletely, seedDevPlatform };
 
@@ -27,6 +28,8 @@ export function publicUser(row) {
     grade: typeof row.grade === 'string' ? row.grade : '',
     telegramId: row.telegram_id || null,
     telegramUsername: typeof row.telegram_username === 'string' ? row.telegram_username : '',
+    emailVerified: Boolean(row.email_verified_at),
+    emailVerifiedAt: row.email_verified_at || null,
     timezone: row.timezone || 'Europe/Moscow',
     active: row.active !== false,
     createdAt: row.created_at,
@@ -187,7 +190,7 @@ export function createAuthHelpers({ sql, adminSecret, tutorSecret }) {
 }
 
 export function registerAuthRoutes(app, deps) {
-  const { sql, isDev, auth } = deps;
+  const { sql, isDev, auth, mailer, jobs, logger, appUrl = process.env.APP_URL || '' } = deps;
   const { requireUser } = auth;
 
   const loginLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
@@ -205,7 +208,12 @@ export function registerAuthRoutes(app, deps) {
       const notifRows = await sql`SELECT COUNT(*)::int AS cnt FROM notifications WHERE user_id = ${user.id} AND read_at IS NULL`;
       unreadNotifications = Number(notifRows[0]?.cnt || 0);
     }
-    return c.json({ user: publicUser(user), unreadNotifications, hasUsers });
+    return c.json({
+      user: publicUser(user),
+      unreadNotifications,
+      hasUsers,
+      emailVerificationEnabled: Boolean(mailer?.enabled),
+    });
   });
 
   // POST /api/auth/login
@@ -331,11 +339,29 @@ export function registerAuthRoutes(app, deps) {
     if (result.error) return c.json({ error: result.error }, result.status);
 
     await createSession(sql, c, result.user.id, isDev);
+    let verificationEmailSent = false;
+    if (mailer?.enabled) {
+      try {
+        const issued = await issueEmailVerification({
+          sql,
+          mailer,
+          jobs,
+          logger,
+          userId: result.user.id,
+          email: result.user.email,
+          fullName: result.user.full_name,
+          appOrigin: resolveAppOrigin(c, { isDev, appUrl }),
+        });
+        verificationEmailSent = Boolean(issued.sent);
+      } catch (err) {
+        logger?.warn?.('register_verification_email_failed', { error: err instanceof Error ? err.message : String(err) });
+      }
+    }
     await writeAuditLog(sql, {
       actorId: result.user.id, action: 'auth.register', entityType: 'user',
-      entityId: result.user.id, meta: { role: result.role, viaInvite: result.viaInvite, isFirstUser: result.isFirstUser },
+      entityId: result.user.id, meta: { role: result.role, viaInvite: result.viaInvite, isFirstUser: result.isFirstUser, verificationEmailSent },
     });
-    return c.json({ user: publicUser(result.user) }, 201);
+    return c.json({ user: publicUser(result.user), verificationEmailSent }, 201);
   });
 
   // POST /api/auth/bootstrap-admin
@@ -379,7 +405,10 @@ export function registerAuthRoutes(app, deps) {
     const user = c.get('user');
     const rows = await sql`SELECT * FROM users WHERE id = ${user.id} LIMIT 1`;
     if (!rows.length) return c.json({ error: 'Пользователь не найден' }, 404);
-    return c.json({ user: publicUser(rows[0]) });
+    return c.json({
+      user: publicUser(rows[0]),
+      emailVerificationEnabled: Boolean(mailer?.enabled),
+    });
   });
 
   // PATCH /api/me/profile

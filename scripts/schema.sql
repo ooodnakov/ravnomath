@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS users (
   role text NOT NULL CHECK (role IN ('student', 'teacher', 'admin')),
   telegram_id text,
   telegram_username text NOT NULL DEFAULT '',
+  email_verified_at timestamptz,
   timezone text NOT NULL DEFAULT 'Europe/Moscow',
   active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -369,3 +370,18 @@ CREATE TABLE IF NOT EXISTS telegram_oidc_states (
 
 CREATE INDEX IF NOT EXISTS idx_telegram_oidc_states_expires_at
   ON telegram_oidc_states (expires_at);
+
+-- 0009_email_verification
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at timestamptz;
+
+CREATE TABLE IF NOT EXISTS email_verification_tokens (
+  token_hash text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_verification_tokens_user_id
+  ON email_verification_tokens (user_id, created_at DESC);

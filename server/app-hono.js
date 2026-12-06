@@ -5,9 +5,11 @@ import { runMigrations } from './migrate.js';
 import { createLogger } from './shared/logger.js';
 import { createStorage } from './shared/storage.js';
 import { createJobQueue } from './shared/jobs.js';
+import { createMailer } from './shared/mailer.js';
 import { checkAccess } from './shared/entitlements.js';
 import { rateLimit } from './shared/rate-limit.js';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
+import { registerEmailVerificationRoutes } from './modules/email-verification.js';
 import { registerTelegramAuthRoutes } from './modules/telegram-auth.js';
 import { registerCurriculumRoutes } from './modules/curriculum.js';
 import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
@@ -42,6 +44,12 @@ export function createApp({
   storage = null,
   uploadDir = undefined,
   jobs = null,
+  mailer = null,
+  smtpPass = process.env.SMTP_PASS || process.env.MAIL_PASSWORD,
+  smtpHost = process.env.SMTP_HOST,
+  smtpPort = process.env.SMTP_PORT,
+  smtpUser = process.env.SMTP_USER,
+  smtpFrom = process.env.SMTP_FROM,
   logger = createLogger({ service: 'anymath' }),
   isDev = false,
   notesDir = undefined,
@@ -58,7 +66,17 @@ export function createApp({
       isDev,
       signingSecret: process.env.MEDIA_SIGNING_SECRET || adminSecret || tutorSecret,
     });
-  const resolvedJobs = jobs || createJobQueue({ sql, logger, telegramBotToken });
+  const resolvedMailer =
+    mailer ||
+    createMailer({
+      host: smtpHost,
+      port: smtpPort ? Number(smtpPort) : undefined,
+      user: smtpUser,
+      pass: smtpPass,
+      from: smtpFrom,
+      logger,
+    });
+  const resolvedJobs = jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
   let initPromise = null;
@@ -86,6 +104,7 @@ export function createApp({
     sql,
     storage: resolvedStorage,
     jobs: resolvedJobs,
+    mailer: resolvedMailer,
     logger,
     adminSecret,
     tutorSecret,
@@ -192,6 +211,7 @@ export function createApp({
 
   // Register core domain modules
   registerAuthRoutes(app, deps);
+  registerEmailVerificationRoutes(app, deps);
   registerTelegramAuthRoutes(app, deps);
   registerCurriculumRoutes(app, deps);
   registerLegacyRoutes(app, deps);

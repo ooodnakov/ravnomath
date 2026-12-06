@@ -8,6 +8,7 @@ import { PGlite } from '@electric-sql/pglite';
 
 import { createPgliteSql } from './server/db.js';
 import { createApp } from './server/app-hono.js';
+import { createMailer } from './server/shared/mailer.js';
 import { detectAllowedMedia } from './server/modules/media.js';
 
 process.env.NODE_ENV = 'test';
@@ -1769,6 +1770,104 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     // Pure Telegram account cannot unlink (would lose access)
     const blockUnlink = await env.req('POST', '/api/auth/telegram/unlink', { cookie: regSessionCookie });
     assert.equal(blockUnlink.status, 400);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('SMTP email confirmation: register dispatches verification email, cooldown, verify link, replay block, and resend', async () => {
+  const sentEmails = [];
+  const mockMailer = createMailer({
+    user: 'noreply@example.com',
+    from: 'Математика <noreply@example.com>',
+    sendRaw: async (msg) => {
+      sentEmails.push(msg);
+    },
+  });
+
+  const env = await makeEnv({
+    mailer: mockMailer,
+    appUrl: 'https://app.example.com',
+  });
+
+  try {
+    const { teacher1 } = await env.bootstrapUsers();
+    while (await env.app.deps.jobs.processNext()) {
+      // drain bootstrap registration emails
+    }
+    sentEmails.length = 0;
+
+    // Teacher creates an invite for a new email student
+    const invRes = await env.req('POST', '/api/teacher/invites', {
+      cookie: teacher1.cookie,
+      body: { role: 'student', maxUses: 1 },
+    });
+    assert.equal(invRes.status, 201);
+
+    const reg = await env.req('POST', '/api/auth/register', {
+      body: {
+        email: 'newstudent@example.ru',
+        password: 'password123',
+        fullName: 'Ольга Смирнова',
+        inviteCode: invRes.json.code,
+      },
+    });
+    assert.equal(reg.status, 201);
+    assert.equal(reg.json.user.emailVerified, false);
+    assert.equal(reg.json.verificationEmailSent, true);
+
+    // Drain any queued send_email job (also kicked automatically)
+    await env.app.deps.jobs.processNext();
+    assert.equal(sentEmails.length, 1);
+    assert.equal(sentEmails[0].from, 'noreply@example.com');
+    assert.equal(sentEmails[0].to, 'newstudent@example.ru');
+    assert.ok(sentEmails[0].rawMessage.includes('Content-Type: multipart/alternative'));
+
+    const tokenMatch = /https:\/\/app\.anymath\.ru\/api\/auth\/verify-email\?token=([A-Za-z0-9_-]+)/.exec(
+      sentEmails[0].text,
+    );
+    assert.ok(tokenMatch, 'Verification email must include verify-email link');
+    const firstToken = decodeURIComponent(tokenMatch[1]);
+
+    // Immediate resend hits 60s cooldown (429)
+    const cooldownRes = await env.req('POST', '/api/auth/email/resend', { cookie: reg.cookie });
+    assert.equal(cooldownRes.status, 429);
+
+    // Backdate token creation to test explicit resend invalidating old token
+    await env.sql`UPDATE email_verification_tokens SET created_at = now() - interval '2 minutes'`;
+    const resendRes = await env.req('POST', '/api/auth/email/resend', { cookie: reg.cookie });
+    assert.equal(resendRes.status, 200);
+    assert.equal(sentEmails.length, 2);
+
+    const token2Match = /token=([A-Za-z0-9_-]+)/.exec(sentEmails[1].text);
+    const secondToken = decodeURIComponent(token2Match[1]);
+    assert.notEqual(secondToken, firstToken);
+
+    // Old invalidated token fails
+    const oldVerify = await env.req('GET', `/api/auth/verify-email?token=${encodeURIComponent(firstToken)}`, {
+      cookie: reg.cookie,
+    });
+    assert.equal(oldVerify.status, 302);
+    assert.equal(oldVerify.headers.get('location'), '/profile?email_error=invalid');
+
+    // Fresh token verifies email and redirects signed-in user to /profile?email_verified=1
+    const okVerify = await env.req('GET', `/api/auth/verify-email?token=${encodeURIComponent(secondToken)}`, {
+      cookie: reg.cookie,
+    });
+    assert.equal(okVerify.status, 302);
+    assert.equal(okVerify.headers.get('location'), '/profile?email_verified=1');
+
+    const profAfter = await env.req('GET', '/api/me/profile', { cookie: reg.cookie });
+    assert.equal(profAfter.json.user.emailVerified, true);
+    assert.equal(profAfter.json.emailVerificationEnabled, true);
+
+    // Replay of consumed token fails cleanly
+    const replayVerify = await env.req('POST', '/api/auth/verify-email', { body: { token: secondToken } });
+    assert.equal(replayVerify.status, 400);
+
+    // Resend after already verified returns 400
+    const resendAfter = await env.req('POST', '/api/auth/email/resend', { cookie: reg.cookie });
+    assert.equal(resendAfter.status, 400);
   } finally {
     await env.cleanup();
   }

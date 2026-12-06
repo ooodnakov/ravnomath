@@ -94,6 +94,7 @@ export function AuthView({
   const [submitting, setSubmitting] = useState(false);
   const [tgEnabled, setTgEnabled] = useState(false);
   const [tgStarting, setTgStarting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -148,9 +149,24 @@ export function AuthView({
     try {
       const params = new URLSearchParams(window.location.search);
       const tgErr = params.get('tg_error');
+      const emailVerified = params.get('email_verified');
+      const emailErr = params.get('email_error');
+      let changed = false;
       if (tgErr) {
         setError(telegramErrorMessage(tgErr));
         params.delete('tg_error');
+        changed = true;
+      }
+      if (emailVerified === '1') {
+        setNotice('Почта подтверждена. Теперь вы можете войти в аккаунт.');
+        params.delete('email_verified');
+        changed = true;
+      } else if (emailErr) {
+        setError('Ссылка подтверждения почты устарела или уже использована. Войдите и запросите новое письмо в профиле.');
+        params.delete('email_error');
+        changed = true;
+      }
+      if (changed) {
         const nextQuery = params.toString();
         const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
         window.history.replaceState(null, '', cleanUrl);
@@ -368,6 +384,12 @@ export function AuthView({
                       : 'Введите данные и код приглашения от преподавателя.'}
                 </p>
               </header>
+
+              {notice ? (
+                <p className="notice" role="status" aria-live="polite">
+                  {notice}
+                </p>
+              ) : null}
 
               {error ? (
                 <p className="notice notice--error" role="alert" aria-live="polite">

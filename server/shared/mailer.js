@@ -1,0 +1,319 @@
+import { randomUUID } from 'node:crypto';
+import tls from 'node:tls';
+
+const DEFAULT_SMTP_HOST = 'smtp.example.com';
+const DEFAULT_SMTP_PORT = 465;
+const DEFAULT_SMTP_USER = 'noreply@example.com';
+const DEFAULT_FROM_NAME = 'Математика';
+const SMTP_TIMEOUT_MS = 15_000;
+
+function sanitizeHeaderValue(value) {
+  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function encodeMimeWord(text) {
+  const clean = sanitizeHeaderValue(text);
+  if (/^[\x20-\x7e]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
+}
+
+function extractAddress(raw) {
+  const clean = sanitizeHeaderValue(raw);
+  const angle = /<([^<>\s]+@[^<>\s]+)>/.exec(clean);
+  if (angle) return angle[1];
+  return clean;
+}
+
+function formatFromHeader(fromRaw, fallbackUser) {
+  const clean = sanitizeHeaderValue(fromRaw);
+  if (!clean) {
+    return `${encodeMimeWord(DEFAULT_FROM_NAME)} <${fallbackUser}>`;
+  }
+  const match = /^(.*?)<([^<>\s]+@[^<>\s]+)>$/.exec(clean);
+  if (match) {
+    const display = match[1].trim().replace(/^"|"$/g, '');
+    const addr = match[2].trim();
+    return display ? `${encodeMimeWord(display)} <${addr}>` : `<${addr}>`;
+  }
+  return `${encodeMimeWord(DEFAULT_FROM_NAME)} <${clean}>`;
+}
+
+function chunkBase64(text) {
+  const b64 = Buffer.from(String(text || ''), 'utf8').toString('base64');
+  return b64.replace(/.{1,76}/g, '$&\r\n').replace(/\r\n$/, '');
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function buildMimeMessage({ from, to, subject, text, html, messageDomain = 'mail.example.com' }) {
+  const boundary = `anymath_${randomUUID().replace(/-/g, '')}`;
+  const date = new Date().toUTCString();
+  const messageId = `<${randomUUID()}@${messageDomain}>`;
+  const cleanTo = extractAddress(to);
+
+  const headers = [
+    `From: ${from}`,
+    `To: <${cleanTo}>`,
+    `Subject: ${encodeMimeWord(subject)}`,
+    `Date: ${date}`,
+    `Message-ID: ${messageId}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+
+  const parts = [
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    chunkBase64(text),
+    `--${boundary}`,
+    'Content-Type: text/html; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    chunkBase64(html || `<pre>${escapeHtml(text)}</pre>`),
+    `--${boundary}--`,
+  ];
+
+  const raw = `${headers.join('\r\n')}\r\n\r\n${parts.join('\r\n')}\r\n`;
+  // RFC 5321 dot-stuffing for DATA body safety
+  return raw.replace(/(^|\r\n)\./g, '$1..');
+}
+
+export function buildVerificationEmail({ fullName = '', verifyUrl }) {
+  const safeName = sanitizeHeaderValue(fullName);
+  const greeting = safeName ? `Здравствуйте, ${safeName}.` : 'Здравствуйте.';
+  const subject = 'Подтвердите почту — Математика';
+
+  const text = [
+    greeting,
+    '',
+    'Чтобы подтвердить электронную почту для вашего аккаунта на платформе «Математика», перейдите по ссылке:',
+    verifyUrl,
+    '',
+    'Ссылка действует 24 часа. Если вы не регистрировались на платформе, просто проигнорируйте это письмо.',
+  ].join('\n');
+
+  const html = `<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:24px 16px;background:#eef1f3;color:#151b20;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #d5dbe1;border-radius:14px;">
+    <tr>
+      <td style="padding:28px 30px 10px;">
+        <div style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:7px;background:#1f4fd8;color:#ffffff;font-weight:700;font-size:16px;vertical-align:middle;">=</div>
+        <span style="margin-left:10px;font-family:Georgia,'Times New Roman',serif;font-size:19px;font-weight:600;color:#151b20;vertical-align:middle;">Математика</span>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:14px 30px 28px;font-size:15px;line-height:1.6;color:#151b20;">
+        <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
+        <p style="margin:0 0 22px;color:#46515c;">Подтвердите электронную почту, чтобы завершить настройку аккаунта на платформе «Математика».</p>
+        <p style="margin:0 0 22px;">
+          <a href="${escapeHtml(verifyUrl)}" style="display:inline-block;padding:12px 22px;border-radius:10px;background:#1f4fd8;color:#ffffff;text-decoration:none;font-weight:500;font-size:15px;">Подтвердить почту</a>
+        </p>
+        <p style="margin:0 0 8px;font-size:13px;color:#6c7782;">Если кнопка не открывается, скопируйте ссылку в браузер:</p>
+        <p style="margin:0 0 18px;font-size:13px;word-break:break-all;color:#1a44be;">${escapeHtml(verifyUrl)}</p>
+        <hr style="border:0;border-top:1px solid #e4e8ec;margin:18px 0 14px;" />
+        <p style="margin:0;font-size:12px;color:#6c7782;">Ссылка действует 24 часа. Если вы не запрашивали это письмо, просто проигнорируйте его.</p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, text, html };
+}
+
+function sendViaImplicitTlsSmtp({ host, port, user, pass, envelopeFrom, to, rawMessage, timeoutMs = SMTP_TIMEOUT_MS }) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buffer = '';
+    let waiting = null;
+
+    const sock = tls.connect({
+      host,
+      port,
+      servername: host,
+      minVersion: 'TLSv1.2',
+    });
+
+    const timer = setTimeout(() => {
+      finish(new Error('SMTP connection timeout'));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    function finish(err, value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        sock.destroy();
+      } catch {
+        // ignore socket close error
+      }
+      if (err) reject(err);
+      else resolve(value);
+    }
+
+    function drainResponse() {
+      if (!waiting) return;
+      const lines = buffer.split(/\r?\n/);
+      // Check if we have a complete final SMTP line (`XYZ ...` followed by CRLF)
+      let completeIdx = -1;
+      for (let i = 0; i < lines.length - 1; i++) {
+        if (/^\d{3} /.test(lines[i])) {
+          completeIdx = i;
+          break;
+        }
+      }
+      if (completeIdx === -1) return;
+      const responseLines = lines.slice(0, completeIdx + 1);
+      buffer = lines.slice(completeIdx + 1).join('\r\n');
+      const lastLine = responseLines[responseLines.length - 1];
+      const code = Number(lastLine.slice(0, 3));
+      const { resolve: res } = waiting;
+      waiting = null;
+      res({ code, text: responseLines.join('\n') });
+    }
+
+    function readResponse() {
+      return new Promise((res, rej) => {
+        waiting = { resolve: res, reject: rej };
+        drainResponse();
+      });
+    }
+
+    async function command(line, expectedCodes) {
+      if (line !== null) {
+        sock.write(`${line}\r\n`);
+      }
+      const resp = await readResponse();
+      if (!expectedCodes.includes(resp.code)) {
+        throw new Error(`SMTP ${resp.code}: ${resp.text.slice(0, 200)}`);
+      }
+      return resp;
+    }
+
+    sock.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      drainResponse();
+    });
+
+    sock.once('error', (err) => finish(err));
+    sock.once('close', () => {
+      if (!settled) finish(new Error('SMTP connection closed unexpectedly'));
+    });
+
+    sock.once('secureConnect', async () => {
+      try {
+        const ehloDomain = envelopeFrom.split('@')[1] || 'mail.example.com';
+        await command(null, [220]);
+        await command(`EHLO ${ehloDomain}`, [250]);
+        const authToken = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
+        await command(`AUTH PLAIN ${authToken}`, [235]);
+        if (rawMessage) {
+          await command(`MAIL FROM:<${envelopeFrom}>`, [250]);
+          await command(`RCPT TO:<${to}>`, [250, 251]);
+          await command('DATA', [354]);
+          sock.write(`${rawMessage}\r\n.\r\n`);
+          const dataResp = await readResponse();
+          if (dataResp.code !== 250) {
+            throw new Error(`SMTP DATA ${dataResp.code}: ${dataResp.text.slice(0, 200)}`);
+          }
+        }
+        try {
+          await command('QUIT', [221]);
+        } catch {
+          // QUIT failure after accepted DATA does not invalidate delivery
+        }
+        finish(null, { ok: true });
+      } catch (err) {
+        finish(err);
+      }
+    });
+  });
+}
+
+export function createMailer({
+  host = process.env.SMTP_HOST || DEFAULT_SMTP_HOST,
+  port = Number(process.env.SMTP_PORT || DEFAULT_SMTP_PORT),
+  user = process.env.SMTP_USER || DEFAULT_SMTP_USER,
+  pass = process.env.SMTP_PASS || process.env.MAIL_PASSWORD || '',
+  from = process.env.SMTP_FROM || '',
+  logger = null,
+  sendRaw = null,
+} = {}) {
+  const cleanHost = String(host || DEFAULT_SMTP_HOST).trim();
+  const cleanPort = Number.isFinite(port) && port > 0 ? port : DEFAULT_SMTP_PORT;
+  const cleanUser = String(user || DEFAULT_SMTP_USER).trim();
+  const cleanPass = String(pass || '').trim();
+  const fromHeader = formatFromHeader(from, cleanUser);
+  const envelopeFrom = extractAddress(from || cleanUser);
+  const enabled = Boolean(sendRaw || (cleanHost && cleanUser && cleanPass));
+
+  async function sendMail({ to, subject, text, html }) {
+    if (!enabled) {
+      throw new Error('SMTP mailer is not configured');
+    }
+    const cleanTo = extractAddress(to);
+    if (!cleanTo || !cleanTo.includes('@')) {
+      throw new Error('Invalid recipient email');
+    }
+    const messageDomain = envelopeFrom.split('@')[1] || 'mail.example.com';
+    const rawMessage = buildMimeMessage({
+      from: fromHeader,
+      to: cleanTo,
+      subject,
+      text,
+      html,
+      messageDomain,
+    });
+
+    if (typeof sendRaw === 'function') {
+      await sendRaw({ from: envelopeFrom, fromHeader, to: cleanTo, subject, text, html, rawMessage });
+    } else {
+      await sendViaImplicitTlsSmtp({
+        host: cleanHost,
+        port: cleanPort,
+        user: cleanUser,
+        pass: cleanPass,
+        envelopeFrom,
+        to: cleanTo,
+        rawMessage,
+      });
+    }
+
+    logger?.info?.('email_sent', { to: cleanTo, from: envelopeFrom });
+    return { ok: true };
+  }
+
+  async function verifyConnection() {
+    if (!enabled) return { ok: false, configured: false };
+    if (typeof sendRaw === 'function') return { ok: true, configured: true };
+    await sendViaImplicitTlsSmtp({
+      host: cleanHost,
+      port: cleanPort,
+      user: cleanUser,
+      pass: cleanPass,
+      envelopeFrom,
+      to: null,
+      rawMessage: null,
+    });
+    return { ok: true, configured: true };
+  }
+
+  return {
+    enabled,
+    from: envelopeFrom,
+    sendMail,
+    verifyConnection,
+    buildVerificationEmail,
+  };
+}

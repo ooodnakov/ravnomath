@@ -33,6 +33,11 @@ export function devApiPlugin(env) {
               telegramBotToken: env.TELEGRAM_BOT_TOKEN,
               telegramLoginClientId: env.TELEGRAM_LOGIN_CLIENT_ID,
               telegramLoginClientSecret: env.TELEGRAM_LOGIN_CLIENT_SECRET,
+              smtpHost: env.SMTP_HOST,
+              smtpPort: env.SMTP_PORT,
+              smtpUser: env.SMTP_USER,
+              smtpPass: env.SMTP_PASS || env.MAIL_PASSWORD,
+              smtpFrom: env.SMTP_FROM,
               uploadDir,
               isDev: true,
             });

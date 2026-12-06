@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
-export function createJobQueue({ sql, logger = null, telegramBotToken = process.env.TELEGRAM_BOT_TOKEN } = {}) {
+export function createJobQueue({
+  sql,
+  logger = null,
+  telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
+  mailer = null,
+} = {}) {
   async function enqueueJob({ queue, payload = {}, runAt = null, maxAttempts = 5 }) {
     const id = randomUUID();
     const runAtIso = runAt ? new Date(runAt).toISOString() : new Date().toISOString();
@@ -114,8 +119,20 @@ export function createJobQueue({ sql, logger = null, telegramBotToken = process.
     }
   }
 
+  async function handleSendEmail(payload) {
+    if (!mailer?.enabled) return;
+    if (!payload?.to || !payload?.subject || !payload?.text) return;
+    await mailer.sendMail({
+      to: payload.to,
+      subject: payload.subject,
+      text: payload.text,
+      html: payload.html || undefined,
+    });
+  }
+
   const defaultHandlers = {
     telegram_notify: handleTelegramNotify,
+    send_email: handleSendEmail,
   };
 
   async function processNext(customHandlers = {}) {
