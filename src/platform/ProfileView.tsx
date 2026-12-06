@@ -31,6 +31,8 @@ import {
 } from '../notes/lessonNotesStorage';
 import type { GrammaticalGender, Note } from '../types';
 import { setGuestGender } from './genderPref';
+import { OAuthConnectionsPanel } from './OAuthConnectionsPanel';
+import { PushSettingsCard } from './PushSettingsCard';
 import {
   changePassword,
   createMyMcpToken,
@@ -1195,6 +1197,9 @@ export function ProfileView({
             </section>
           ) : null}
 
+          {/* Section 2b: Browser/PWA Web Push & notification categories */}
+          {user ? <PushSettingsCard user={user} /> : null}
+
           {/* Section 3: Personal MCP keys for all signed-in roles */}
           {user ? (
             <section className="sheet profile-card" aria-labelledby={`${uid}-mcp-heading`}>
@@ -1415,6 +1420,8 @@ export function ProfileView({
                   })}
                 </div>
               )}
+
+              <OAuthConnectionsPanel endpoint={mcpEndpoint} />
             </section>
           ) : null}
 

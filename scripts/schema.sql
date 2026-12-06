@@ -502,3 +502,79 @@ CREATE TABLE IF NOT EXISTS student_group_members (
 
 CREATE INDEX IF NOT EXISTS student_group_members_student_idx
   ON student_group_members (student_id);
+
+-- 0015_mcp_oauth
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id text PRIMARY KEY,
+  client_secret_hash text,
+  client_name text NOT NULL,
+  redirect_uris jsonb NOT NULL DEFAULT '[]'::jsonb,
+  grant_types jsonb NOT NULL DEFAULT '["authorization_code","refresh_token"]'::jsonb,
+  response_types jsonb NOT NULL DEFAULT '["code"]'::jsonb,
+  token_endpoint_auth_method text NOT NULL DEFAULT 'none',
+  scope text NOT NULL DEFAULT 'mcp',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash text PRIMARY KEY,
+  client_id text NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redirect_uri text NOT NULL,
+  scope text NOT NULL DEFAULT 'mcp',
+  resource text NOT NULL DEFAULT '',
+  code_challenge text NOT NULL,
+  code_challenge_method text NOT NULL DEFAULT 'S256',
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS oauth_codes_client_user_idx
+  ON oauth_codes (client_id, user_id);
+
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  id text PRIMARY KEY,
+  access_token_hash text NOT NULL UNIQUE,
+  refresh_token_hash text UNIQUE,
+  client_id text NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope text NOT NULL DEFAULT 'mcp',
+  resource text NOT NULL DEFAULT '',
+  expires_at timestamptz NOT NULL,
+  refresh_expires_at timestamptz,
+  revoked_at timestamptz,
+  last_used_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS oauth_tokens_user_idx
+  ON oauth_tokens (user_id);
+
+CREATE INDEX IF NOT EXISTS oauth_tokens_client_idx
+  ON oauth_tokens (client_id);
+
+-- 0016_web_push_and_prefs
+CREATE TABLE IF NOT EXISTS app_settings (
+  key text PRIMARY KEY,
+  value_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint text NOT NULL UNIQUE,
+  p256dh text NOT NULL,
+  auth text NOT NULL,
+  user_agent text NOT NULL DEFAULT '',
+  last_used_at timestamptz,
+  failed_count int NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id
+  ON push_subscriptions (user_id);
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS notification_prefs jsonb NOT NULL DEFAULT '{"review":true,"assignments":true,"reminders":true,"submissions":true,"students":true}'::jsonb;

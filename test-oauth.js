@@ -8,7 +8,6 @@ import { PGlite } from '@electric-sql/pglite';
 
 import { createPgliteSql } from './server/db.js';
 import { createApp } from './server/app-hono.js';
-import { registerOAuthRoutes } from './server/modules/oauth.js';
 import { resolveHostAction } from './server/shared/host-routing.js';
 
 process.env.NODE_ENV = 'test';
@@ -35,7 +34,6 @@ async function makeEnv(appOptions = {}) {
     isDev: false,
     ...appOptions,
   });
-  app.registerModule(registerOAuthRoutes);
 
   async function req(
     method,

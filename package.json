@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test.js test-core.js test-features.js test-uploads.js test-math-engine.js test-practice.js test-telegram-bot.js test-groups-signup.js",
+    "test": "node --test test.js test-core.js test-features.js test-uploads.js test-math-engine.js test-practice.js test-telegram-bot.js test-groups-signup.js test-oauth.js test-push.js",
     "mcp:smoke": "bun scripts/mcp-smoke.mjs",
     "s3:smoke": "bun scripts/s3-smoke.mjs"
   },

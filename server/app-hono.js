@@ -21,6 +21,8 @@ import { registerMasteryRoutes } from './modules/mastery.js';
 import { registerNotificationRoutes } from './modules/notifications.js';
 import { registerBankRoutes } from './modules/bank.js';
 import { registerLessonNotesRoutes } from './modules/lesson-notes.js';
+import { registerOAuthRoutes } from './modules/oauth.js';
+import { registerPushRoutes } from './modules/push.js';
 import { handleMcpWebRequest } from './mcp.js';
 
 export function registerModule(app, registerFn, customDeps = null) {
@@ -79,7 +81,8 @@ export function createApp({
       from: smtpFrom,
       logger,
     });
-  const resolvedJobs = jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer });
+  const resolvedJobs =
+    jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, fetchImpl });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
   let initPromise = null;
@@ -210,6 +213,7 @@ export function createApp({
       sql,
       key: tutorSecret,
       storage: resolvedStorage,
+      appUrl,
     });
   });
 
@@ -227,6 +231,8 @@ export function createApp({
   registerLessonNotesRoutes(app, deps);
   registerTelegramBotRoutes(app, deps);
   registerGroupRoutes(app, deps);
+  registerOAuthRoutes(app, deps);
+  registerPushRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {

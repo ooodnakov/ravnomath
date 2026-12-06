@@ -3,14 +3,14 @@
 Платформа для занятий и домашних работ по математике: учебные планы, 14 уроков в Markdown + KaTeX с SVG-графиками и чертежами и личными заметками, профиль ученика и самооценка с учётом рода, задания с автопроверкой (включая алгебраические выражения с `MathKeypad` и предпросмотром KaTeX) и развёрнутыми ответами с фото/PDF (загрузка с телефона по QR или прямо в чат `@anymath_bot`), кабинет преподавателя с очередью проверки, аннотациями на фото и группами учеников, стартовый банк заданий, FSRS-освоение тем с тренировкой слабых тем в 1 клик, песочница `/try`, PWA и MCP-интеграция для ИИ-ассистентов.
 
 Фронтенд: React 19 + TypeScript + Base UI + Vite 8.
-Бэкенд: Hono (`server/app-hono.js`), Bun 1.4 (`oven/bun:1-alpine`, совместимость с Node.js 22 через `@hono/node-server`), PostgreSQL 16 и версионированные SQL-миграции (`server/migrations/0001..0014`).
+Бэкенд: Hono (`server/app-hono.js`), Bun 1.4 (`oven/bun:1-alpine`, совместимость с Node.js 22 через `@hono/node-server`), PostgreSQL 16 и версионированные SQL-миграции (`server/migrations/0001..0016`).
 Локально: та же серверная логика работает на встроенном Postgres (PGlite) в `.dev/pgdata` с локальными файлами в `.dev/uploads`, боевая база не затрагивается.
 
 ## Возможности
 
 - **Учётные записи, открытая регистрация, профиль и роли (RBAC)**: роли `student`, `teacher`, `admin`, cookie-сессии, открытая саморегистрация учеников на `/register` (отключается через `PUBLIC_SIGNUP_ENABLED=false`), регистрация по инвайтам (`/invite/:code`), вход через Telegram OIDC, подтверждение почты и восстановление пароля через SMTP (`/forgot-password`, `/reset-password`), первичная настройка администратора через `/api/auth/bootstrap-admin`. На странице `/profile` настраиваются имя, класс, предпочтение грамматического рода, часовой пояс, привязка/смена email (`POST /api/me/email`), переключение email-уведомлений (`emailNotifications`) и напоминаний в Telegram (`telegramReminders`), привязка Telegram, смена пароля (`POST /api/auth/change-password`), персональные MCP-ключи (`/api/me/mcp-tokens` для всех ролей) и обзор личных заметок к урокам. Преподаватели видят только привязанных к ним учеников.
 - **Лендинг, песочница `/try`, правовые страницы и PWA**: на `example.com` доступны лендинг, интерактивная песочница `/try` без регистрации, страницы `/privacy` и `/terms`, а также установка приложения как PWA (`public/manifest.webmanifest`, `public/sw.js` с `Cache-Control: no-cache` и обходом `/api/*`, иконки 192/512).
-- **Рабочее место ученика**: сворачиваемое боковое меню, вкладки, режим «Рядом» на десктопе, учебный план (`/plan`), освоение тем (`/mastery`) с кнопкой 1-клик тренировки слабых тем, профиль (`/profile`), уведомления в колокольчике (с дублированием в Telegram и на подтверждённый email при включённой настройке).
+- **Рабочее место ученика и мультиканальные пуши**: сворачиваемое боковое меню, вкладки, режим «Рядом» на десктопе, учебный план (`/plan`), освоение тем (`/mastery`) с кнопкой 1-клик тренировки слабых тем, профиль (`/profile`), уведомления в колокольчике и **нативные Web Push-уведомления** в браузере/PWA (VAPID `ES256` + RFC 8291 `aes128gcm` через `public/sw.js`) с дублированием в Telegram и на подтверждённый email и гибкими категориями событий (проверка и доработка, новые задания и учебный план, напоминания о сроках и FSRS, сдача/пересдача работ учениками, регистрация новых учеников по приглашению) + кнопка тестового пуша в `/profile`.
 - **Типы заданий, алгебраический движок и самооценка**: `choice`, `number`, `fraction` (сравнение дробей по перекрёстному умножению: `2/4 = 1/2`), `expression` (проверка алгебраической эквивалентности без `eval` в `src/math/expression.js`, математическая клавиатура `MathKeypad` и живой предпросмотр KaTeX) и `open` (развёрнутый ответ с `MathKeypad`, предпросмотром KaTeX, критериями оценки и прикреплением фото/PDF). В каждом вопросе справа выводится переключатель самооценки с учётом выбранного рода (`Сама` / `Не поняла`, `Сам` / `Не понял` или `Самостоятельно` / `Не получилось`; для гостей сохраняется в `localStorage`).
 - **Фото, вставка `Ctrl+V`, QR-загрузка и Telegram-бот `@anymath_bot`**: загрузка JPEG, PNG, WebP и PDF с проверкой magic bytes и HMAC-подписанными ссылками (локальный диск или S3/RustFS) поддерживается для назначений (`assignmentId`) и обычных домашних работ (`homeworkId`), для отдельных вопросов и целиком ко всей работе. Перед отправкой изображения оптимизируются на клиенте (`src/platform/imageOptimize.ts`: очистка EXIF/GPS, масштабирование и сжатие в WebP); поддерживается вставка по `Ctrl+V` и QR-загрузка с телефона через `/upload/:token`. Через интерактивный вебхук `@anymath_bot` (`POST /api/telegram/webhook`) ученик может выполнять команды `/plan`, `/due`, `/help`, отправлять фото или PDF тетради прямо в чат (файл прикрепится к активной работе), а также получать автоматические напоминания о дедлайне за 24 часа и еженедельные напоминания FSRS.
 - **Кабинет преподавателя (`/teacher`)**:
@@ -31,7 +31,7 @@ bun install
 bun run dev
 ```
 
-Откройте http://localhost:5173. API обслуживается тем же процессом Vite: `dev/dev-api.mjs` поднимает PGlite, запускает миграции `0001..0014`, синхронизирует уроки и стартовый банк заданий и монтирует Hono-приложение на `/api/*`.
+Откройте http://localhost:5173. API обслуживается тем же процессом Vite: `dev/dev-api.mjs` поднимает PGlite, запускает миграции `0001..0016`, синхронизирует уроки и стартовый банк заданий и монтирует Hono-приложение на `/api/*` и `/.well-known/*`.
 
 - Локальная база лежит в `.dev/pgdata`, загрузки — в `.dev/uploads` (обе папки в `.gitignore`). Сбросить локальные данные: `rm -rf .dev`.
 - В dev-режиме при пустой таблице `users` создаются демо-аккаунты (пароль `demo1234`):
@@ -45,7 +45,7 @@ bun run dev
 
 ```sh
 bun run typecheck  # tsc --noEmit
-bun run test       # node --test test.js test-core.js test-features.js test-uploads.js test-math-engine.js test-practice.js test-telegram-bot.js test-groups-signup.js
+bun run test       # node --test test.js test-core.js test-features.js test-uploads.js test-math-engine.js test-practice.js test-telegram-bot.js test-groups-signup.js test-oauth.js test-push.js
 bun run build      # typecheck + production-сборка в dist/
 bun run mcp:smoke  # проверка MCP-сервера (BASE=http://localhost:5173/api/mcp)
 ```
@@ -124,7 +124,7 @@ bun scripts/import-library.mjs       # импорт задач из локаль
 bun scripts/s3-smoke.mjs             # проверка подключения к RustFS S3 (или локальному хранилищу)
 ```
 
-Удалённый MCP-сервер доступен по адресу `https://app.example.com/api/mcp` и принимает универсальный персональный токен любого пользователя (`student`, `teacher`, `admin` — создаётся в `/profile` или через `/api/me/mcp-tokens`, а для преподавателей также в `/teacher` → «Инвайты и MCP») либо глобальный `TUTOR_SECRET` через заголовок `Authorization: Bearer <TOKEN>` или параметр `?key=<TOKEN>`.
+Удалённый MCP-сервер доступен по адресу `https://app.example.com/api/mcp` и поддерживает **OAuth 2.1 + PKCE (`S256`) + Dynamic Client Registration** (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/authorize`, `/api/oauth/*` — для подключения в 2 клика через `Authentication: OAuth` в ChatGPT Web и Claude.ai, с отзывом подключений в `/profile`), а также универсальные персональные ключи любого пользователя (`student`, `teacher`, `admin` — создаются в `/profile` или через `/api/me/mcp-tokens`, для преподавателей также в `/teacher` → «Инвайты и MCP») и глобальный `TUTOR_SECRET` через заголовок `Authorization: Bearer <TOKEN>` или параметр `?key=<TOKEN>`.
 
 Набор инструментов зависит от роли ключа:
 
@@ -149,11 +149,11 @@ bun scripts/s3-smoke.mjs             # проверка подключения �
 | `src/admin/` | Классическая админка (`/admin`) |
 | `src/math/` | Парсеры LaTeX, Markdown AST, YAML frontmatter, алгебраический движок `expression.js`, SVG-диаграммы (`plot`/`geometry`) и рендер через KaTeX |
 | `server/app.js`, `server/app-hono.js` | Сервер Bun/Node, статика SPA/PWA, воркер фоновых задач, планировщик напоминаний и сборка Hono-модулей |
-| `server/modules/` | Доменные модули: `auth*`, `email-verification`, `telegram-auth`, `telegram-bot`, `reminders`, `groups`, `curriculum`/`courses`/`plans`/`assignments`/`submissions`, `lesson-notes`, `media`, `review`, `mastery`, `notifications`, `bank`/`bank-seed`, `legacy` |
-| `server/shared/` | Пароли (Argon2id/scrypt), хранилище (Local/S3), маршрутизация доменов (`301`/`302`), SMTP SMTP, HTTP-утилиты, очередь `SKIP LOCKED`, `entitlements`, rate-limit, логирование |
-| `server/migrations/`, `server/migrate.js` | Версионированные SQL-миграции `0001..0014` и раннер |
-| `server/mcp*.js`, `server/notes-sync.js` | MCP-сервер (17 инструментов для преподавателя/админа и 11 личных инструментов для ученика) и синхронизация `content/notes/**/*.md` |
+| `server/modules/` | Доменные модули: `auth*`, `email-verification`, `telegram-auth`, `telegram-bot`, `reminders`, `groups`, `oauth`, `push`, `curriculum`/`courses`/`plans`/`assignments`/`submissions`, `lesson-notes`, `media`, `review`, `mastery`, `notifications`, `bank`/`bank-seed`, `legacy` |
+| `server/shared/` | Пароли (Argon2id/scrypt), хранилище (Local/S3), маршрутизация доменов (`301`/`302`), SMTP SMTP, Web Push (`web-push.js`), HTTP-утилиты, очередь `SKIP LOCKED`, `entitlements`, rate-limit, логирование |
+| `server/migrations/`, `server/migrate.js` | Версионированные SQL-миграции `0001..0016` и раннер |
+| `server/mcp*.js`, `server/notes-sync.js` | MCP-сервер (OAuth 2.1 + личные ключи; 17 инструментов для преподавателя/админа и 11 личных инструментов для ученика) и синхронизация `content/notes/**/*.md` |
 | `dev/dev-api.mjs` | Локальный API на PGlite и вотчер уроков для `vite dev` |
-| `lib.js`, `test*.js` | Валидация/оценивание и 8 наборов тестов (`node --test`) |
+| `lib.js`, `test*.js` | Валидация/оценивание и 10 наборов тестов (`node --test`) |
 | `content/notes/`, `content/bank/`, `homework-01.json` | 14 репозиторных уроков, стартовый банк из 63 заданий и стартовая работа |
 | `.github/workflows/ci.yml`, `scripts/`, `plugins/anymath/`, `deploy/` | GitHub Actions CI, скрипты, схема БД, ChatGPT-плагин, резервное копирование, health-check и деплой |

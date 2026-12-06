@@ -187,7 +187,6 @@ async function makePushEnv() {
     fetchImpl,
     isDev: false,
   });
-  app.registerModule(registerPushRoutes);
 
   async function req(method, urlPath, { body = undefined, cookie = '', bearer = '', userAgent = '' } = {}) {
     const headers = new Headers();
