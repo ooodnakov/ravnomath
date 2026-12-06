@@ -1,6 +1,6 @@
 import { TOPIC_FALLBACK } from '../format';
-import { formatNoteMarkdown, slugifyFilename } from '../math/frontmatter.js';
-import { extractHeadings, parseMarkdown } from '../math/markdown.js';
+import { formatNoteMarkdown, slugifyFilename } from '../math/frontmatter';
+import { extractHeadings, parseMarkdown } from '../math/markdown';
 import type { Note, NoteInput } from '../types';
 
 export interface SnippetAction {

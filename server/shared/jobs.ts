@@ -1,5 +1,27 @@
 import { randomUUID } from 'node:crypto';
-import { ensureVapidConfig, sendWebPushNotification } from './web-push.js';
+import { ensureVapidConfig, sendWebPushNotification } from './web-push.ts';
+import type {
+  AppLogger,
+  DbRow,
+  EnqueueJobInput,
+  FailJobOptions,
+  FetchLike,
+  JobHandler,
+  JobQueue,
+  JobRecord,
+  JobWorkerHandle,
+  Mailer,
+  SqlClient,
+  StartWorkerOptions,
+} from '../types.ts';
+
+export interface CreateJobQueueOptions {
+  sql: SqlClient;
+  logger?: AppLogger | null;
+  telegramBotToken?: string;
+  mailer?: Mailer | null;
+  fetchImpl?: FetchLike;
+}
 
 export function createJobQueue({
   sql,
@@ -7,11 +29,16 @@ export function createJobQueue({
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
   mailer = null,
   fetchImpl = globalThis.fetch,
-} = {}) {
-  async function enqueueJob({ queue, payload = {}, runAt = null, maxAttempts = 5 }) {
+}: CreateJobQueueOptions): JobQueue {
+  async function enqueueJob({
+    queue,
+    payload = {},
+    runAt = null,
+    maxAttempts = 5,
+  }: EnqueueJobInput): Promise<JobRecord> {
     const id = randomUUID();
     const runAtIso = runAt ? new Date(runAt).toISOString() : new Date().toISOString();
-    const rows = await sql`
+    const rows = await sql<JobRecord>`
       INSERT INTO jobs (id, queue, payload, status, attempts, max_attempts, run_at)
       VALUES (${id}, ${queue}, ${JSON.stringify(payload)}::jsonb, 'pending', 0, ${maxAttempts}, ${runAtIso}::timestamptz)
       RETURNING *
@@ -19,7 +46,7 @@ export function createJobQueue({
     return rows[0];
   }
 
-  async function recoverStaleLocks() {
+  async function recoverStaleLocks(): Promise<void> {
     await sql`
       UPDATE jobs
       SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
@@ -31,10 +58,10 @@ export function createJobQueue({
     `;
   }
 
-  async function claimNextJob(queue = null) {
+  async function claimNextJob(queue: string | null = null): Promise<JobRecord | null> {
     await recoverStaleLocks();
     const rows = queue
-      ? await sql`
+      ? await sql<JobRecord>`
           UPDATE jobs
           SET status = 'running', locked_at = now(), attempts = attempts + 1
           WHERE id = (
@@ -49,7 +76,7 @@ export function createJobQueue({
           )
           RETURNING *
         `
-      : await sql`
+      : await sql<JobRecord>`
           UPDATE jobs
           SET status = 'running', locked_at = now(), attempts = attempts + 1
           WHERE id = (
@@ -66,8 +93,8 @@ export function createJobQueue({
     return rows[0] || null;
   }
 
-  async function completeJob(id) {
-    const rows = await sql`
+  async function completeJob(id: string): Promise<JobRecord | null> {
+    const rows = await sql<JobRecord>`
       UPDATE jobs
       SET status = 'done', locked_at = NULL, last_error = NULL
       WHERE id = ${id}
@@ -76,15 +103,21 @@ export function createJobQueue({
     return rows[0] || null;
   }
 
-  async function failJob(id, errorMessage, { retryDelaySec = null } = {}) {
-    const existing = await sql`SELECT attempts, max_attempts FROM jobs WHERE id = ${id}`;
+  async function failJob(
+    id: string,
+    errorMessage: unknown,
+    { retryDelaySec = null }: FailJobOptions = {},
+  ): Promise<JobRecord | null> {
+    const existing = await sql<{ attempts: number; max_attempts: number }>`
+      SELECT attempts, max_attempts FROM jobs WHERE id = ${id}
+    `;
     if (!existing.length) return null;
     const { attempts, max_attempts: maxAttempts } = existing[0];
     const message = String(errorMessage || 'Unknown error').slice(0, 2000);
     if (attempts < maxAttempts) {
       const delaySec = retryDelaySec ?? Math.min(3600, 15 * 2 ** Math.max(0, attempts - 1));
       const nextRunAt = new Date(Date.now() + delaySec * 1000).toISOString();
-      const rows = await sql`
+      const rows = await sql<JobRecord>`
         UPDATE jobs
         SET status = 'pending', locked_at = NULL, last_error = ${message}, run_at = ${nextRunAt}::timestamptz
         WHERE id = ${id}
@@ -92,7 +125,7 @@ export function createJobQueue({
       `;
       return rows[0] || null;
     }
-    const rows = await sql`
+    const rows = await sql<JobRecord>`
       UPDATE jobs
       SET status = 'failed', locked_at = NULL, last_error = ${message}
       WHERE id = ${id}
@@ -101,11 +134,11 @@ export function createJobQueue({
     return rows[0] || null;
   }
 
-  async function handleTelegramNotify(payload) {
+  async function handleTelegramNotify(payload: DbRow): Promise<void> {
     if (!telegramBotToken) return;
-    let chatId = payload?.telegramId || null;
+    let chatId: string | null = payload?.telegramId || null;
     if (!chatId && payload?.userId) {
-      const rows = await sql`
+      const rows = await sql<{ telegram_id: string | null; active: boolean }>`
         SELECT telegram_id, active
         FROM users
         WHERE id = ${payload.userId}
@@ -140,22 +173,28 @@ export function createJobQueue({
     }
   }
 
-  async function handleSendEmail(payload) {
+  async function handleSendEmail(payload: DbRow): Promise<void> {
     if (!mailer?.enabled) return;
     if (!payload?.to || !payload?.subject || !payload?.text) return;
     await mailer.sendMail({
-      to: payload.to,
-      subject: payload.subject,
-      text: payload.text,
-      html: payload.html || undefined,
+      to: String(payload.to),
+      subject: String(payload.subject),
+      text: String(payload.text),
+      html: payload.html ? String(payload.html) : undefined,
     });
   }
 
-  async function handleWebPush(payload) {
+  async function handleWebPush(payload: DbRow): Promise<void> {
     const userId = typeof payload?.userId === 'string' ? payload.userId.trim() : '';
     if (!userId) return;
 
-    const subs = await sql`
+    const subs = await sql<{
+      id: string;
+      endpoint: string;
+      p256dh: string;
+      auth: string;
+      failed_count: number;
+    }>`
       SELECT ps.id, ps.endpoint, ps.p256dh, ps.auth, ps.failed_count
       FROM push_subscriptions ps
       JOIN users u ON u.id = ps.user_id
@@ -178,7 +217,7 @@ export function createJobQueue({
 
     let sent = 0;
     let gone = 0;
-    const errors = [];
+    const errors: string[] = [];
 
     for (const sub of subs) {
       const result = await sendWebPushNotification({
@@ -224,16 +263,16 @@ export function createJobQueue({
     }
   }
 
-  const defaultHandlers = {
+  const defaultHandlers: Record<string, JobHandler> = {
     telegram_notify: handleTelegramNotify,
     send_email: handleSendEmail,
     web_push: handleWebPush,
   };
 
-  async function processNext(customHandlers = {}) {
+  async function processNext(customHandlers: Record<string, JobHandler> = {}): Promise<JobRecord | null> {
     const job = await claimNextJob();
     if (!job) return null;
-    const handlers = { ...defaultHandlers, ...customHandlers };
+    const handlers: Record<string, JobHandler> = { ...defaultHandlers, ...customHandlers };
     const handler = handlers[job.queue];
     if (!handler) {
       return failJob(job.id, `Unknown job queue: ${job.queue}`);
@@ -242,25 +281,30 @@ export function createJobQueue({
       await handler(job.payload, job);
       return await completeJob(job.id);
     } catch (error) {
-      logger?.warn?.('job_failed', { jobId: job.id, queue: job.queue, error: error.message });
-      return failJob(job.id, error.message);
+      const msg = error instanceof Error ? error.message : String(error);
+      logger?.warn?.('job_failed', { jobId: job.id, queue: job.queue, error: msg });
+      return failJob(job.id, msg);
     }
   }
 
-  function startWorker({ intervalMs = 5000, handlers = {} } = {}) {
+  function startWorker({ intervalMs = 5000, handlers = {} }: StartWorkerOptions = {}): JobWorkerHandle {
     let busy = false;
-    const timer = setInterval(async () => {
+    const timer = setInterval(() => {
       if (busy) return;
       busy = true;
-      try {
-        while (await processNext(handlers)) {
-          // drain due jobs
+      void (async () => {
+        try {
+          while (await processNext(handlers)) {
+            // drain due jobs
+          }
+        } catch (error) {
+          logger?.error?.('job_worker_error', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } finally {
+          busy = false;
         }
-      } catch (error) {
-        logger?.error?.('job_worker_error', { error: error.message });
-      } finally {
-        busy = false;
-      }
+      })();
     }, intervalMs);
     if (typeof timer.unref === 'function') timer.unref();
     return {

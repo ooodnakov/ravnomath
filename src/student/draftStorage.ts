@@ -1,4 +1,4 @@
-import { parseExpression } from '../math/expression.js';
+import { parseExpression } from '../math/expression';
 import type { Answers, SelfCheck } from '../types';
 import type {
   DraftPayload,

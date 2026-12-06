@@ -1,10 +1,51 @@
 /**
  * Zero-dependency recursive-descent algebraic expression parser, evaluator,
  * equivalence checker, and LaTeX formatter.
- *
- * Plain JS with sibling `.d.ts` so `lib.js` and `node --test` can import it
- * directly without a TypeScript build step. NEVER uses `eval` or `new Function`.
+ * NEVER uses `eval` or `new Function`.
  */
+
+export type ExpressionBinaryOp = '+' | '-' | '*' | '/' | '^';
+export type ExpressionFunctionName = 'sqrt' | 'abs' | 'sin' | 'cos' | 'tan' | 'ln' | 'log';
+
+export type ExpressionAst =
+  | { type: 'number'; value: number; raw: string }
+  | { type: 'const'; name: 'pi'; value: number }
+  | { type: 'var'; name: string }
+  | { type: 'unary'; op: '-'; operand: ExpressionAst }
+  | {
+      type: 'binary';
+      op: ExpressionBinaryOp;
+      left: ExpressionAst;
+      right: ExpressionAst;
+      implicit?: boolean;
+    }
+  | {
+      type: 'call';
+      name: ExpressionFunctionName;
+      arg: ExpressionAst;
+    };
+
+export type ParseExpressionResult =
+  | { ok: true; ast: ExpressionAst; variables: string[]; error: null }
+  | { ok: false; ast: null; variables: string[]; error: string };
+
+type NormalizeResult =
+  | { ok: true; value: string; error: null }
+  | { ok: false; value: string; error: string };
+
+type Token =
+  | { type: 'number'; value: number; raw: string }
+  | { type: 'const'; name: 'pi'; value: number }
+  | { type: 'var'; name: string }
+  | { type: 'func'; name: ExpressionFunctionName }
+  | { type: 'op'; value: ExpressionBinaryOp }
+  | { type: 'lparen' }
+  | { type: 'rparen' }
+  | { type: 'pipe' };
+
+type TokenizeResult =
+  | { ok: true; tokens: Token[]; error: null }
+  | { ok: false; tokens: Token[]; error: string };
 
 const MAX_INPUT_LENGTH = 500;
 const MAX_AST_NODES = 256;
@@ -12,10 +53,30 @@ const MAX_RECURSION_DEPTH = 64;
 const EQUIVALENCE_TOLERANCE = 1e-7;
 const MIN_VALID_SAMPLES = 6;
 
-const FUNCTIONS = new Set(['sqrt', 'abs', 'sin', 'cos', 'tan', 'ln', 'log']);
-const FUNC_NAMES_DESC = ['sqrt', 'abs', 'sin', 'cos', 'tan', 'log', 'ln'];
+const FUNCTIONS: ReadonlySet<string> = new Set<ExpressionFunctionName>([
+  'sqrt',
+  'abs',
+  'sin',
+  'cos',
+  'tan',
+  'ln',
+  'log',
+]);
+const FUNC_NAMES_DESC: readonly ExpressionFunctionName[] = [
+  'sqrt',
+  'abs',
+  'sin',
+  'cos',
+  'tan',
+  'log',
+  'ln',
+];
 
-const CYRILLIC_LOOKALIKES = {
+function isFunctionName(name: string): name is ExpressionFunctionName {
+  return FUNCTIONS.has(name);
+}
+
+const CYRILLIC_LOOKALIKES: Record<string, string> = {
   а: 'a',
   А: 'A',
   е: 'e',
@@ -36,7 +97,7 @@ const CYRILLIC_LOOKALIKES = {
   Х: 'X',
 };
 
-const SUPERSCRIPT_MAP = {
+const SUPERSCRIPT_MAP: Record<string, string> = {
   '⁰': '0',
   '¹': '1',
   '²': '2',
@@ -52,7 +113,7 @@ const SUPERSCRIPT_MAP = {
 };
 
 // 12 deterministic irrational sample values (6 negative, 6 positive)
-const BASE_SAMPLES_12 = [
+const BASE_SAMPLES_12: readonly number[] = [
   -4.3172849123,
   -2.7182818285,
   -1.6180339887,
@@ -68,7 +129,7 @@ const BASE_SAMPLES_12 = [
 ];
 
 // Extended shifted samples for domain-restricted expressions like sqrt(x - 5) or ln(x - 10)
-const EXTENDED_SAMPLES_12 = [
+const EXTENDED_SAMPLES_12: readonly number[] = [
   -37.7320508076,
   -25.4142135624,
   -18.2360679775,
@@ -84,7 +145,7 @@ const EXTENDED_SAMPLES_12 = [
 ];
 
 // Irrational steps per variable index so multi-variable points stay linearly independent
-const VAR_STEPS = [
+const VAR_STEPS: readonly number[] = [
   0.6180339887498949,
   0.4142135623730951,
   0.7320508075688772,
@@ -95,7 +156,7 @@ const VAR_STEPS = [
   0.1231056256176605,
 ];
 
-function readLatexArg(str, startIndex) {
+function readLatexArg(str: string, startIndex: number): { content: string; nextIndex: number } | null {
   let i = startIndex;
   while (i < str.length && /\s/.test(str[i])) i += 1;
   if (i >= str.length) return null;
@@ -128,7 +189,7 @@ function readLatexArg(str, startIndex) {
   return { content: str[i], nextIndex: i + 1 };
 }
 
-function expandLatex(input, depth = 0) {
+function expandLatex(input: string, depth = 0): NormalizeResult {
   if (depth > 16) return { ok: false, value: '', error: 'Слишком глубокая вложенность формулы' };
 
   let out = '';
@@ -179,7 +240,7 @@ function expandLatex(input, depth = 0) {
     if (cmd === 'sqrt') {
       let cursor = j;
       while (cursor < input.length && /\s/.test(input[cursor])) cursor += 1;
-      let rootDegree = null;
+      let rootDegree: string | null = null;
       if (input[cursor] === '[') {
         const closeBracket = input.indexOf(']', cursor + 1);
         if (closeBracket === -1) {
@@ -253,7 +314,7 @@ function expandLatex(input, depth = 0) {
       continue;
     }
 
-    if (FUNCTIONS.has(cmd)) {
+    if (isFunctionName(cmd)) {
       out += ` ${cmd}`;
       i = j;
       continue;
@@ -265,7 +326,7 @@ function expandLatex(input, depth = 0) {
   return { ok: true, value: out, error: null };
 }
 
-function normalizeInput(raw) {
+function normalizeInput(raw: unknown): NormalizeResult {
   if (typeof raw !== 'string') {
     return { ok: false, value: '', error: 'Введите математическое выражение' };
   }
@@ -345,8 +406,8 @@ function normalizeInput(raw) {
   return { ok: true, value: s, error: null };
 }
 
-function tokenize(source) {
-  const tokens = [];
+function tokenize(source: string): TokenizeResult {
+  const tokens: Token[] = [];
   let i = 0;
 
   while (i < source.length) {
@@ -396,7 +457,7 @@ function tokenize(source) {
 
       // Exact function name match (e.g. sqrt, sin, cos, tan, abs, ln, log)
       const lowerWord = word.toLowerCase();
-      if (FUNCTIONS.has(lowerWord)) {
+      if (isFunctionName(lowerWord)) {
         tokens.push({ type: 'func', name: lowerWord });
         i = j;
         continue;
@@ -410,7 +471,7 @@ function tokenize(source) {
 
         // Check if remaining suffix is a function name followed by '(' (e.g. `xsin(x)`)
         if (followedByParen) {
-          let matchedFunc = null;
+          let matchedFunc: ExpressionFunctionName | null = null;
           for (const fn of FUNC_NAMES_DESC) {
             if (lowerRest === fn) {
               matchedFunc = fn;
@@ -472,10 +533,8 @@ function tokenize(source) {
 
 /**
  * Parses an algebraic expression string into an AST without `eval`/`new Function`.
- * @param {string} input
- * @returns {{ ok: true, ast: object, variables: string[], error: null } | { ok: false, ast: null, variables: string[], error: string }}
  */
-export function parseExpression(input) {
+export function parseExpression(input: string): ParseExpressionResult {
   const norm = normalizeInput(input);
   if (!norm.ok) {
     return { ok: false, ast: null, variables: [], error: norm.error };
@@ -494,9 +553,9 @@ export function parseExpression(input) {
   let pos = 0;
   let nodeCount = 0;
   let absDepth = 0;
-  const variableSet = new Set();
+  const variableSet = new Set<string>();
 
-  function makeNode(node) {
+  function makeNode<T extends ExpressionAst>(node: T): T {
     nodeCount += 1;
     if (nodeCount > MAX_AST_NODES) {
       throw new Error('Выражение слишком сложное');
@@ -504,21 +563,21 @@ export function parseExpression(input) {
     return node;
   }
 
-  function peek() {
+  function peek(): Token | null {
     return tokens[pos] ?? null;
   }
 
-  function prev() {
+  function prev(): Token | null {
     return pos > 0 ? tokens[pos - 1] : null;
   }
 
-  function consume() {
+  function consume(): Token | null {
     const tok = tokens[pos] ?? null;
     pos += 1;
     return tok;
   }
 
-  function canStartImplicitMul(nextTok) {
+  function canStartImplicitMul(nextTok: Token | null): boolean {
     if (!nextTok) return false;
     const prevTok = prev();
     // Reject two adjacent number literals like `2 3`
@@ -541,7 +600,7 @@ export function parseExpression(input) {
     return false;
   }
 
-  function parseExpr(depth) {
+  function parseExpr(depth: number): ExpressionAst {
     if (depth > MAX_RECURSION_DEPTH) {
       throw new Error('Слишком глубокая вложенность скобок');
     }
@@ -559,7 +618,7 @@ export function parseExpression(input) {
     return left;
   }
 
-  function parseTerm(depth) {
+  function parseTerm(depth: number): ExpressionAst {
     if (depth > MAX_RECURSION_DEPTH) {
       throw new Error('Слишком глубокая вложенность скобок');
     }
@@ -580,7 +639,7 @@ export function parseExpression(input) {
     return left;
   }
 
-  function parseUnary(depth) {
+  function parseUnary(depth: number): ExpressionAst {
     if (depth > MAX_RECURSION_DEPTH) {
       throw new Error('Слишком глубокая вложенность скобок');
     }
@@ -594,7 +653,7 @@ export function parseExpression(input) {
     return parsePower(depth + 1);
   }
 
-  function parsePower(depth) {
+  function parsePower(depth: number): ExpressionAst {
     if (depth > MAX_RECURSION_DEPTH) {
       throw new Error('Слишком глубокая вложенность скобок');
     }
@@ -609,7 +668,7 @@ export function parseExpression(input) {
     return base;
   }
 
-  function parsePrimary(depth) {
+  function parsePrimary(depth: number): ExpressionAst {
     if (depth > MAX_RECURSION_DEPTH) {
       throw new Error('Слишком глубокая вложенность скобок');
     }
@@ -714,11 +773,11 @@ export function parseExpression(input) {
 /**
  * Evaluates a parsed expression AST with a variable scope.
  * Returns a finite number or `NaN` on domain/pole/overflow errors. Never throws.
- * @param {object | null | undefined} ast
- * @param {Record<string, number>} [scope]
- * @returns {number}
  */
-export function evaluateExpression(ast, scope = {}) {
+export function evaluateExpression(
+  ast: ExpressionAst | null | undefined,
+  scope: Record<string, number> = {},
+): number {
   if (!ast || typeof ast !== 'object') return Number.NaN;
 
   switch (ast.type) {
@@ -729,9 +788,10 @@ export function evaluateExpression(ast, scope = {}) {
       return Number.isFinite(ast.value) ? ast.value : Number.NaN;
 
     case 'var': {
-      const val = scope && Object.prototype.hasOwnProperty.call(scope, ast.name)
-        ? scope[ast.name]
-        : Number.NaN;
+      const val =
+        scope && Object.prototype.hasOwnProperty.call(scope, ast.name)
+          ? scope[ast.name]
+          : Number.NaN;
       return typeof val === 'number' && Number.isFinite(val) ? val : Number.NaN;
     }
 
@@ -746,7 +806,7 @@ export function evaluateExpression(ast, scope = {}) {
       const right = evaluateExpression(ast.right, scope);
       if (!Number.isFinite(left) || !Number.isFinite(right)) return Number.NaN;
 
-      let res;
+      let res: number;
       if (ast.op === '+') {
         res = left + right;
       } else if (ast.op === '-') {
@@ -769,7 +829,7 @@ export function evaluateExpression(ast, scope = {}) {
       const arg = evaluateExpression(ast.arg, scope);
       if (!Number.isFinite(arg)) return Number.NaN;
 
-      let res;
+      let res: number;
       switch (ast.name) {
         case 'sqrt':
           if (arg < 0) return Number.NaN;
@@ -807,22 +867,25 @@ export function evaluateExpression(ast, scope = {}) {
   }
 }
 
-function numbersClose(a, b) {
+function numbersClose(a: number, b: number): boolean {
   if (!Number.isFinite(a) || !Number.isFinite(b)) return false;
   const scale = Math.max(1, Math.abs(a), Math.abs(b));
   return Math.abs(a - b) <= EQUIVALENCE_TOLERANCE * scale;
 }
 
-function buildSampleScopes(variables, baseSamples) {
-  const scopes = [];
+function buildSampleScopes(
+  variables: readonly string[],
+  baseSamples: readonly number[],
+): Array<Record<string, number>> {
+  const scopes: Array<Record<string, number>> = [];
   for (let k = 0; k < baseSamples.length; k += 1) {
-    const scope = {};
+    const scope: Record<string, number> = {};
     for (let j = 0; j < variables.length; j += 1) {
       if (j === 0) {
         scope[variables[j]] = baseSamples[k];
       } else {
         const step = VAR_STEPS[(j - 1) % VAR_STEPS.length];
-        const frac = (((k + 1) * step + (j + 1) * 0.3712913) % 1 + 1) % 1;
+        const frac = ((((k + 1) * step + (j + 1) * 0.3712913) % 1) + 1) % 1;
         // Spread across both negative and positive ranges independently of j=0
         const sign = (k + j * 3) % 2 === 0 ? 1 : -1;
         const mag = Math.abs(baseSamples[k]) > 5
@@ -840,12 +903,8 @@ function buildSampleScopes(variables, baseSamples) {
  * Checks whether two algebraic expressions are numerically equivalent over their
  * shared variable union using deterministic irrational point sampling.
  * Never throws; returns `false` on syntax error.
- *
- * @param {string} a
- * @param {string} b
- * @returns {boolean}
  */
-export function expressionsEquivalent(a, b) {
+export function expressionsEquivalent(a: string, b: string): boolean {
   const pa = parseExpression(a);
   if (!pa.ok) return false;
   const pb = parseExpression(b);
@@ -863,7 +922,7 @@ export function expressionsEquivalent(a, b) {
   let validCount = 0;
   let domainMismatchCount = 0;
 
-  const runBatch = (baseSamples) => {
+  const runBatch = (baseSamples: readonly number[]): boolean => {
     const scopes = buildSampleScopes(variables, baseSamples);
     for (const scope of scopes) {
       const va = evaluateExpression(pa.ast, scope);
@@ -897,7 +956,7 @@ export function expressionsEquivalent(a, b) {
   return validCount >= MIN_VALID_SAMPLES;
 }
 
-function precedenceOf(node) {
+function precedenceOf(node: ExpressionAst | null | undefined): number {
   if (!node) return 10;
   if (node.type === 'binary') {
     if (node.op === '+' || node.op === '-') return 1;
@@ -909,7 +968,7 @@ function precedenceOf(node) {
   return 5;
 }
 
-function hasTallLatex(node) {
+function hasTallLatex(node: ExpressionAst | null | undefined): boolean {
   if (!node) return false;
   if (node.type === 'binary') {
     if (node.op === '/') return true;
@@ -920,11 +979,11 @@ function hasTallLatex(node) {
   return false;
 }
 
-function wrapParens(latex, tall) {
+function wrapParens(latex: string, tall: boolean): string {
   return tall ? `\\left(${latex}\\right)` : `(${latex})`;
 }
 
-function needsMulDot(left, right) {
+function needsMulDot(left: ExpressionAst, right: ExpressionAst): boolean {
   if (right.type === 'number') return true;
   if (right.type === 'unary') return true;
   if (right.type === 'binary' && right.op === '^' && right.left.type === 'number') return true;
@@ -933,13 +992,15 @@ function needsMulDot(left, right) {
   return false;
 }
 
-function astToLatex(node) {
+function astToLatex(node: ExpressionAst): string {
   switch (node.type) {
     case 'number':
       return String(node.raw ?? node.value).replace(',', '{,}');
 
-    case 'const':
-      return node.name === 'pi' ? '\\pi' : node.name;
+    case 'const': {
+      const constName: string = node.name;
+      return constName === 'pi' ? '\\pi' : constName;
+    }
 
     case 'var':
       return node.name;
@@ -1009,11 +1070,8 @@ function astToLatex(node) {
 /**
  * Converts a student expression into crisp LaTeX for live KaTeX preview.
  * Falls back gracefully while the student is still typing.
- *
- * @param {string} raw
- * @returns {string}
  */
-export function expressionToLatex(raw) {
+export function expressionToLatex(raw: string): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';

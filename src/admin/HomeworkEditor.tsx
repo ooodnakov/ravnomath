@@ -4,7 +4,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
 import { Plus, X } from 'lucide-react';
 import { ApiError, publishHomework } from '../api';
-import { parseExpression } from '../math/expression.js';
+import { parseExpression } from '../math/expression';
 import { MathText } from '../math/MathText';
 import { defaultSubNumber } from '../questions';
 import './editor.css';

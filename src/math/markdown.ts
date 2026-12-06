@@ -1,10 +1,51 @@
 /**
  * Math-first Markdown AST parser for study notes.
- * Plain JS with a sibling `.d.ts` so `node --test` can import it directly.
  * Produces a structured AST (never raw HTML); inline and display LaTeX are
  * parsed before emphasis/tables so `_`, `*`, `\\`, and `|` inside formulas
  * are never corrupted.
  */
+
+export type InlineNode =
+  | { type: 'text'; value: string }
+  | { type: 'break' }
+  | { type: 'math'; value: string; display: boolean }
+  | { type: 'code'; value: string }
+  | { type: 'strong'; children: InlineNode[] }
+  | { type: 'em'; children: InlineNode[] }
+  | { type: 'del'; children: InlineNode[] }
+  | { type: 'link'; href: string; children: InlineNode[] };
+
+export interface ListItemNode {
+  children: InlineNode[];
+  blocks: BlockNode[];
+}
+
+export type TableAlign = 'left' | 'center' | 'right' | null;
+export type QuoteVariant = 'default' | 'rule' | 'example' | 'important';
+export type DiagramKind = 'plot' | 'geometry';
+export type HeadingLevel = 1 | 2 | 3 | 4;
+
+export type BlockNode =
+  | { type: 'heading'; level: HeadingLevel; id: string; text: string; children: InlineNode[] }
+  | { type: 'paragraph'; children: InlineNode[] }
+  | { type: 'math_block'; value: string }
+  | { type: 'blockquote'; variant: QuoteVariant; blocks: BlockNode[] }
+  | { type: 'list'; ordered: boolean; start: number; items: ListItemNode[] }
+  | { type: 'table'; alignments: TableAlign[]; header: InlineNode[][]; rows: InlineNode[][][] }
+  | { type: 'code_block'; lang: string; value: string }
+  | { type: 'diagram'; kind: DiagramKind; source: string }
+  | { type: 'hr' };
+
+export interface HeadingSummary {
+  id: string;
+  level: HeadingLevel;
+  text: string;
+  children: InlineNode[];
+}
+
+interface ParseState {
+  headingCount: number;
+}
 
 const HEADING_RE = /^(#{1,4})\s+(.+?)\s*#*\s*$/;
 const HR_RE = /^(?:[-*_]\s*){3,}$/;
@@ -19,7 +60,7 @@ const RULE_PREFIX_RE = /^(?:правило|определение|теорема
 const EXAMPLE_PREFIX_RE = /^(?:пример|разбор|решение)(?=$|[\s.:,—–-])/i;
 const IMPORTANT_PREFIX_RE = /^(?:важно|внимание|запомни|осторожно)(?=$|[\s.:,—–-])/i;
 
-function isSafeHref(raw) {
+function isSafeHref(raw: string): boolean {
   const href = raw.trim();
   if (!href) return false;
   if (href.startsWith('/') && !href.startsWith('//')) return true;
@@ -32,7 +73,7 @@ function isSafeHref(raw) {
   }
 }
 
-function findUnescaped(input, needle, from) {
+function findUnescaped(input: string, needle: string, from: number): number {
   let index = from;
   while (index < input.length) {
     if (input[index] === '\\') {
@@ -45,7 +86,7 @@ function findUnescaped(input, needle, from) {
   return -1;
 }
 
-function findClosingInlineDelimiter(input, delimiter, from) {
+function findClosingInlineDelimiter(input: string, delimiter: string, from: number): number {
   let index = from;
   while (index < input.length) {
     const ch = input[index];
@@ -85,12 +126,12 @@ function findClosingInlineDelimiter(input, delimiter, from) {
   return -1;
 }
 
-export function parseInline(input) {
-  const nodes = [];
+export function parseInline(input: string): InlineNode[] {
+  const nodes: InlineNode[] = [];
   let buffer = '';
   let index = 0;
 
-  const flush = () => {
+  const flush = (): void => {
     if (buffer) {
       nodes.push({ type: 'text', value: buffer });
       buffer = '';
@@ -218,15 +259,15 @@ export function parseInline(input) {
   return nodes;
 }
 
-function splitTableCells(line) {
+function splitTableCells(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
   if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
 
-  const cells = [];
+  const cells: string[] = [];
   let current = '';
   let inCode = false;
-  let mathDelimiter = null;
+  let mathDelimiter: '$' | '$$' | null = null;
 
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed[i];
@@ -246,7 +287,7 @@ function splitTableCells(line) {
     }
     if (!inCode && ch === '$') {
       const isDouble = trimmed[i + 1] === '$';
-      const token = isDouble ? '$$' : '$';
+      const token: '$' | '$$' = isDouble ? '$$' : '$';
       if (!mathDelimiter) {
         mathDelimiter = token;
       } else if (mathDelimiter === token) {
@@ -268,11 +309,11 @@ function splitTableCells(line) {
   return cells;
 }
 
-function parseTableAlignments(line) {
+function parseTableAlignments(line: string): TableAlign[] | null {
   if (!line || !line.includes('-')) return null;
   const cells = splitTableCells(line);
   if (!cells.length) return null;
-  const alignments = [];
+  const alignments: TableAlign[] = [];
   for (const cell of cells) {
     const cleaned = cell.replace(/\s+/g, '');
     if (!TABLE_ALIGN_RE.test(cleaned)) return null;
@@ -286,7 +327,7 @@ function parseTableAlignments(line) {
   return alignments;
 }
 
-function isTableStart(lines, index) {
+function isTableStart(lines: string[], index: number): boolean {
   if (index + 1 >= lines.length) return false;
   const header = lines[index];
   if (!header.includes('|')) return false;
@@ -296,18 +337,21 @@ function isTableStart(lines, index) {
   return headerCells.length >= 1 && headerCells.length === alignments.length;
 }
 
-function plainTextOfInline(nodes) {
+function plainTextOfInline(nodes: InlineNode[]): string {
   let out = '';
   for (const node of nodes) {
-    if (node.type === 'text' || node.type === 'code') out += node.value;
-    else if (node.type === 'math') out += node.value;
-    else if (node.type === 'break') out += ' ';
-    else if (node.children) out += plainTextOfInline(node.children);
+    if (node.type === 'text' || node.type === 'code' || node.type === 'math') {
+      out += node.value;
+    } else if (node.type === 'break') {
+      out += ' ';
+    } else {
+      out += plainTextOfInline(node.children);
+    }
   }
   return out.trim();
 }
 
-function detectQuoteVariant(blocks, explicitTag) {
+function detectQuoteVariant(blocks: BlockNode[], explicitTag: string | null): QuoteVariant {
   if (explicitTag) {
     const tag = explicitTag.toLowerCase();
     if (tag === 'rule' || tag === 'example' || tag === 'important') return tag;
@@ -322,7 +366,7 @@ function detectQuoteVariant(blocks, explicitTag) {
   return 'default';
 }
 
-function isBlockStarter(lines, index) {
+function isBlockStarter(lines: string[], index: number): boolean {
   const line = lines[index];
   const trimmed = line.trim();
   if (!trimmed) return true;
@@ -336,7 +380,7 @@ function isBlockStarter(lines, index) {
   return false;
 }
 
-function joinParagraphLines(rawLines) {
+function joinParagraphLines(rawLines: string[]): string {
   let result = '';
   for (let i = 0; i < rawLines.length; i += 1) {
     const clean = rawLines[i].trim();
@@ -350,8 +394,14 @@ function joinParagraphLines(rawLines) {
   return result;
 }
 
-function parseList(lines, startIndex, baseIndent, ordered, state) {
-  const items = [];
+function parseList(
+  lines: string[],
+  startIndex: number,
+  baseIndent: number,
+  ordered: boolean,
+  state: ParseState,
+): { block: Extract<BlockNode, { type: 'list' }>; nextIndex: number } {
+  const items: ListItemNode[] = [];
   let index = startIndex;
   let startNumber = 1;
 
@@ -380,8 +430,8 @@ function parseList(lines, startIndex, baseIndent, ordered, state) {
       startNumber = Number(match[2]) || 1;
     }
 
-    const textLines = [ordered ? match[3] : match[2]];
-    const nestedLines = [];
+    const textLines: string[] = [ordered ? match[3] : match[2]];
+    const nestedLines: string[] = [];
     index += 1;
 
     while (index < lines.length) {
@@ -394,7 +444,7 @@ function parseList(lines, startIndex, baseIndent, ordered, state) {
 
       const subU = UNORDERED_RE.exec(sub);
       const subO = ORDERED_RE.exec(sub);
-      const subIndent = sub.match(/^(\s*)/)[1].length;
+      const subIndent = (sub.match(/^(\s*)/)?.[1] ?? '').length;
 
       if ((subU && subU[1].length <= baseIndent) || (subO && subO[1].length <= baseIndent)) {
         break;
@@ -432,8 +482,8 @@ function parseList(lines, startIndex, baseIndent, ordered, state) {
   };
 }
 
-function parseBlocks(lines, state) {
-  const blocks = [];
+function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
+  const blocks: BlockNode[] = [];
   let index = 0;
 
   while (index < lines.length) {
@@ -450,7 +500,7 @@ function parseBlocks(lines, state) {
     if (fence) {
       const lang = fence[1] || '';
       const lowerLang = lang.toLowerCase();
-      const body = [];
+      const body: string[] = [];
       index += 1;
       while (index < lines.length && !lines[index].trim().startsWith('```')) {
         body.push(lines[index]);
@@ -479,7 +529,7 @@ function parseBlocks(lines, state) {
       }
       let end = index + 1;
       let foundClose = false;
-      const body = rest.trim() ? [rest] : [];
+      const body: string[] = rest.trim() ? [rest] : [];
       while (end < lines.length) {
         const candidate = lines[end].trim();
         if (candidate === '$$') {
@@ -506,7 +556,7 @@ function parseBlocks(lines, state) {
     const heading = HEADING_RE.exec(trimmed);
     if (heading) {
       state.headingCount += 1;
-      const level = heading[1].length;
+      const level = heading[1].length as HeadingLevel;
       const rawText = heading[2].trim();
       const children = parseInline(rawText);
       blocks.push({
@@ -529,7 +579,7 @@ function parseBlocks(lines, state) {
 
     // Blockquote / callout
     if (trimmed.startsWith('>')) {
-      const quoteLines = [];
+      const quoteLines: string[] = [];
       while (index < lines.length) {
         const qTrim = lines[index].trim();
         if (!qTrim.startsWith('>')) break;
@@ -537,9 +587,10 @@ function parseBlocks(lines, state) {
         quoteLines.push(stripped.startsWith(' ') ? stripped.slice(1) : stripped);
         index += 1;
       }
-      let explicitTag = null;
-      if (quoteLines.length && CALLOUT_TAG_RE.test(quoteLines[0].trim())) {
-        explicitTag = CALLOUT_TAG_RE.exec(quoteLines[0].trim())[1];
+      let explicitTag: string | null = null;
+      const tagMatch = quoteLines.length ? CALLOUT_TAG_RE.exec(quoteLines[0].trim()) : null;
+      if (tagMatch) {
+        explicitTag = tagMatch[1];
         quoteLines.shift();
       }
       const inner = parseBlocks(quoteLines, state);
@@ -556,8 +607,8 @@ function parseBlocks(lines, state) {
     // Table
     if (isTableStart(lines, index)) {
       const headerCells = splitTableCells(lines[index]);
-      const alignments = parseTableAlignments(lines[index + 1]);
-      const rows = [];
+      const alignments = parseTableAlignments(lines[index + 1])!;
+      const rows: InlineNode[][][] = [];
       index += 2;
       while (index < lines.length) {
         const rowLine = lines[index];
@@ -593,7 +644,7 @@ function parseBlocks(lines, state) {
     }
 
     // Paragraph
-    const paragraphLines = [line];
+    const paragraphLines: string[] = [line];
     index += 1;
     while (index < lines.length && !isBlockStarter(lines, index)) {
       paragraphLines.push(lines[index]);
@@ -608,14 +659,14 @@ function parseBlocks(lines, state) {
   return blocks;
 }
 
-export function parseMarkdown(input) {
+export function parseMarkdown(input: string): BlockNode[] {
   if (typeof input !== 'string' || !input.trim()) return [];
   const lines = input.replace(/\r\n?/g, '\n').split('\n');
   return parseBlocks(lines, { headingCount: 0 });
 }
 
-export function extractHeadings(blocks) {
-  const headings = [];
+export function extractHeadings(blocks: BlockNode[]): HeadingSummary[] {
+  const headings: HeadingSummary[] = [];
   for (const block of blocks) {
     if (block.type === 'heading' && block.level <= 3) {
       headings.push({

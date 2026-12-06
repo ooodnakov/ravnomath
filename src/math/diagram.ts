@@ -1,5 +1,5 @@
-import { evaluateExpression, parseExpression } from './expression.js';
-import type { ExpressionAst } from './expression.js';
+import { evaluateExpression, parseExpression } from './expression';
+import type { ExpressionAst } from './expression';
 
 export type DiagramKind = 'plot' | 'geometry';
 

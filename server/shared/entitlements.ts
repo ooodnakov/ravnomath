@@ -1,14 +1,25 @@
+import type { CheckAccessInput } from '../types.ts';
+
 /**
  * Single access-control entry point for future monetization and course/content gating.
  * - Admins and teachers always have access.
  * - Students check active `entitlements` when defined for the scope, otherwise fall back
  *   to enrollments / assignment ownership.
  */
-export async function checkAccess({ sql, user, scopeType, scopeId = '' }) {
+export async function checkAccess({
+  sql,
+  user,
+  scopeType,
+  scopeId = '',
+}: CheckAccessInput): Promise<boolean> {
   if (!user || user.active === false) return false;
   if (user.role === 'admin' || user.role === 'teacher') return true;
 
-  const entRows = await sql`
+  const entRows = await sql<{
+    status: string;
+    starts_at: string | Date | null;
+    ends_at: string | Date | null;
+  }>`
     SELECT status, starts_at, ends_at
     FROM entitlements
     WHERE user_id = ${user.id}
@@ -27,7 +38,7 @@ export async function checkAccess({ sql, user, scopeType, scopeId = '' }) {
   }
 
   if (scopeType === 'course' && scopeId) {
-    const enrolled = await sql`
+    const enrolled = await sql<{ id: string }>`
       SELECT id FROM enrollments
       WHERE user_id = ${user.id} AND course_id = ${scopeId} AND status = 'active'
       LIMIT 1
@@ -36,7 +47,7 @@ export async function checkAccess({ sql, user, scopeType, scopeId = '' }) {
   }
 
   if (scopeType === 'assignment' && scopeId) {
-    const assigned = await sql`
+    const assigned = await sql<{ id: string }>`
       SELECT id FROM assignments
       WHERE id = ${scopeId} AND student_id = ${user.id}
       LIMIT 1
@@ -45,7 +56,7 @@ export async function checkAccess({ sql, user, scopeType, scopeId = '' }) {
   }
 
   if (scopeType === 'lesson' && scopeId) {
-    const rows = await sql`
+    const rows = await sql<{ id: string; module_id: string | null; course_id: string | null }>`
       SELECT n.id, n.module_id, m.course_id
       FROM notes n
       LEFT JOIN modules m ON m.id = n.module_id
@@ -54,13 +65,13 @@ export async function checkAccess({ sql, user, scopeType, scopeId = '' }) {
     `;
     if (!rows.length) return false;
     if (!rows[0].course_id) return true;
-    const enrolled = await sql`
+    const enrolled = await sql<{ id: string }>`
       SELECT id FROM enrollments
       WHERE user_id = ${user.id} AND course_id = ${rows[0].course_id} AND status = 'active'
       LIMIT 1
     `;
     if (enrolled.length > 0) return true;
-    const inPlan = await sql`
+    const inPlan = await sql<{ id: string }>`
       SELECT pi.id FROM plan_items pi
       JOIN study_plans sp ON sp.id = pi.plan_id
       WHERE sp.student_id = ${user.id} AND pi.lesson_id = ${scopeId}

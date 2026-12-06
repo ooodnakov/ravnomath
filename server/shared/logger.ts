@@ -1,16 +1,30 @@
-const LEVELS = { debug: 10, info: 20, warn: 30, error: 40, silent: 99 };
+import type { AppLogger } from '../types.ts';
 
-function resolveMinLevel() {
+type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
+
+const LEVELS: Record<LogLevel, number> = {
+  debug: 10,
+  info: 20,
+  warn: 30,
+  error: 40,
+  silent: 99,
+};
+
+function isLogLevel(value: string): value is LogLevel {
+  return value in LEVELS;
+}
+
+function resolveMinLevel(): number {
   const envLevel = (process.env.LOG_LEVEL || '').toLowerCase();
-  if (envLevel && envLevel in LEVELS) return LEVELS[envLevel];
+  if (envLevel && isLogLevel(envLevel)) return LEVELS[envLevel];
   if (process.env.NODE_ENV === 'test') return LEVELS.error;
   return LEVELS.info;
 }
 
-export function createLogger(baseMeta = {}) {
+export function createLogger(baseMeta: Record<string, unknown> = {}): AppLogger {
   const minLevel = resolveMinLevel();
 
-  function emit(level, event, meta = {}) {
+  function emit(level: Exclude<LogLevel, 'silent'>, event: string, meta: Record<string, unknown> = {}): void {
     if (LEVELS[level] < minLevel) return;
     const record = {
       ts: new Date().toISOString(),
@@ -33,4 +47,4 @@ export function createLogger(baseMeta = {}) {
   };
 }
 
-export const logger = createLogger({ service: 'anymath' });
+export const logger: AppLogger = createLogger({ service: 'anymath' });

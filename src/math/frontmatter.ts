@@ -1,17 +1,47 @@
 /**
  * Minimal YAML frontmatter parser and serializer for study note `.md` files.
- * Plain JS with a sibling `.d.ts` so both browser code and `node --test` / Node
- * server scripts can import it directly without extra dependencies.
  */
+
+export interface ParsedNoteMarkdown {
+  id: string;
+  title: string;
+  topic: string;
+  summary: string;
+  order: number | null;
+  content: string;
+}
+
+export interface ParseNoteMarkdownOptions {
+  fallbackTitle?: string;
+  fallbackTopic?: string;
+  fallbackOrder?: number | null;
+}
+
+export interface FormatNoteMarkdownInput {
+  id?: string;
+  title: string;
+  topic?: string;
+  summary?: string;
+  order?: number | null;
+  content: string;
+}
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const LEADING_H1_RE = /^#\s+(.+?)\s*#*\s*(?:\r?\n|$)/;
 
-function unquote(value) {
+const TRANSLIT_MAP: Record<string, string> = {
+  а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh',
+  з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
+  п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts',
+  ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
+};
+
+function unquote(value: string): string {
   const trimmed = value.trim();
   if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
     try {
-      return JSON.parse(trimmed);
+      const parsed: unknown = JSON.parse(trimmed);
+      return typeof parsed === 'string' ? parsed : trimmed.slice(1, -1);
     } catch {
       return trimmed.slice(1, -1);
     }
@@ -22,7 +52,7 @@ function unquote(value) {
   return trimmed;
 }
 
-function formatYamlValue(value) {
+function formatYamlValue(value: unknown): string {
   const clean = String(value).replace(/\r?\n/g, ' ').trim();
   if (!clean) return '""';
   if (/[:#[\]{}&*!|>'"%@`]|^\s|\s$/.test(clean)) {
@@ -31,35 +61,29 @@ function formatYamlValue(value) {
   return clean;
 }
 
-export function stripNumericPrefix(name) {
+export function stripNumericPrefix(name: string): string {
   return name.replace(/^\d+[-_.\s]+/, '').trim();
 }
 
-export function numericPrefixOf(name) {
+export function numericPrefixOf(name: string): number | null {
   const match = /^(\d+)[-_.\s]+/.exec(name);
   if (!match) return null;
   const num = Number(match[1]);
   return Number.isSafeInteger(num) ? num : null;
 }
 
-export function humanizeSlug(name) {
+export function humanizeSlug(name: string): string {
   const base = stripNumericPrefix(name.replace(/\.md$/i, ''));
   if (!base) return '';
   const words = base.replace(/[-_]+/g, ' ').trim();
   return words ? words[0].toUpperCase() + words.slice(1) : '';
 }
 
-export function slugifyFilename(title, fallback = 'note') {
-  const translitMap = {
-    а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'e', ж: 'zh',
-    з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o',
-    п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'ts',
-    ч: 'ch', ш: 'sh', щ: 'sch', ъ: '', ы: 'y', ь: '', э: 'e', ю: 'yu', я: 'ya',
-  };
+export function slugifyFilename(title: string, fallback = 'note'): string {
   const lower = String(title || '').toLowerCase();
   let out = '';
   for (const ch of lower) {
-    if (ch in translitMap) out += translitMap[ch];
+    if (ch in TRANSLIT_MAP) out += TRANSLIT_MAP[ch];
     else if (/[a-z0-9]/.test(ch)) out += ch;
     else if (/[\s\-_/.]/.test(ch)) out += '-';
   }
@@ -71,9 +95,12 @@ export function slugifyFilename(title, fallback = 'note') {
  * Parses a Markdown study note with optional YAML frontmatter.
  * Supported frontmatter fields: `id`, `title`, `topic`, `summary`, `order`.
  */
-export function parseNoteMarkdown(raw, options = {}) {
+export function parseNoteMarkdown(
+  raw: string,
+  options: ParseNoteMarkdownOptions = {},
+): ParsedNoteMarkdown {
   const normalized = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const meta = {};
+  const meta: Record<string, string> = {};
   let body = normalized;
 
   const fmMatch = FRONTMATTER_RE.exec(normalized);
@@ -113,7 +140,7 @@ export function parseNoteMarkdown(raw, options = {}) {
   const summary = typeof meta.summary === 'string' ? meta.summary.trim() : '';
   const id = typeof meta.id === 'string' ? meta.id.trim() : '';
 
-  let order = null;
+  let order: number | null = null;
   if (meta.order !== undefined && meta.order !== '') {
     const parsed = Number(meta.order);
     if (Number.isFinite(parsed)) order = Math.trunc(parsed);
@@ -135,7 +162,7 @@ export function parseNoteMarkdown(raw, options = {}) {
 /**
  * Serializes a study note into a clean `.md` document with YAML frontmatter.
  */
-export function formatNoteMarkdown(note) {
+export function formatNoteMarkdown(note: FormatNoteMarkdownInput): string {
   const lines = ['---'];
   if (note.id && String(note.id).trim()) {
     lines.push(`id: ${formatYamlValue(note.id)}`);

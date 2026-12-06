@@ -2,8 +2,31 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type {
+  SignDownloadUrlOptions,
+  StorageGetResult,
+  StorageHealthResult,
+  StorageProvider,
+  StoragePutOptions,
+  StoragePutResult,
+} from '../types.ts';
 
-export function normalizeStorageKey(rawKey) {
+export interface CreateStorageOptions {
+  uploadDir?: string;
+  isDev?: boolean;
+  s3Endpoint?: string;
+  s3Bucket?: string;
+  s3AccessKeyId?: string;
+  s3SecretAccessKey?: string;
+  s3Region?: string;
+  s3Prefix?: string;
+  s3VirtualHostedStyle?: boolean;
+  signingSecret?: string;
+  requireSigningSecret?: boolean;
+  forceFetchClient?: boolean;
+}
+
+export function normalizeStorageKey(rawKey: unknown): string {
   if (typeof rawKey !== 'string') throw new Error('Invalid storage key');
   const cleaned = rawKey.replace(/\\/g, '/').replace(/^\/+/, '');
   if (!cleaned || cleaned.includes('\0') || cleaned.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
@@ -12,39 +35,52 @@ export function normalizeStorageKey(rawKey) {
   return cleaned;
 }
 
-function normalizePrefix(rawPrefix) {
+function normalizePrefix(rawPrefix: unknown): string {
   if (typeof rawPrefix !== 'string' || !rawPrefix.trim()) return '';
   const cleaned = rawPrefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   if (!cleaned) return '';
   return `${normalizeStorageKey(cleaned)}/`;
 }
 
-function resolveContentType(optionsOrType) {
+function resolveContentType(optionsOrType: StoragePutOptions | string | undefined): string {
   if (typeof optionsOrType === 'string' && optionsOrType.trim()) return optionsOrType.trim();
-  if (optionsOrType && typeof optionsOrType.contentType === 'string' && optionsOrType.contentType.trim()) {
+  if (optionsOrType && typeof optionsOrType === 'object' && typeof optionsOrType.contentType === 'string' && optionsOrType.contentType.trim()) {
     return optionsOrType.contentType.trim();
   }
   return 'application/octet-stream';
 }
 
-function createSigner(signingSecret, { requireSigningSecret = false } = {}) {
+function toBuffer(data: Uint8Array | ArrayBuffer | string): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (typeof data === 'string') return Buffer.from(data);
+  if (data instanceof Uint8Array) return Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  return Buffer.from(new Uint8Array(data));
+}
+
+function createSigner(
+  signingSecret: string | undefined,
+  { requireSigningSecret = false }: { requireSigningSecret?: boolean } = {},
+) {
   const normalized = typeof signingSecret === 'string' ? signingSecret.trim() : '';
   if (!normalized && requireSigningSecret) {
     throw new Error('MEDIA_SIGNING_SECRET, ADMIN_SECRET, or TUTOR_SECRET must be set in production');
   }
   const secret = normalized || 'dev-media-signing-secret-change-in-production';
 
-  function sign(attachmentId, exp) {
+  function sign(attachmentId: string, exp: number): string {
     return createHmac('sha256', secret).update(`${attachmentId}:${exp}`).digest('hex');
   }
 
-  function signDownloadUrl(attachmentId, { expiresInSec = 900, basePath = '/api/media' } = {}) {
+  function signDownloadUrl(
+    attachmentId: string,
+    { expiresInSec = 900, basePath = '/api/media' }: SignDownloadUrlOptions = {},
+  ): string {
     const exp = Math.floor(Date.now() / 1000) + expiresInSec;
     const sig = sign(attachmentId, exp);
     return `${basePath}/${encodeURIComponent(attachmentId)}/file?exp=${exp}&sig=${sig}`;
   }
 
-  function verifyDownloadSignature(attachmentId, expRaw, sigRaw) {
+  function verifyDownloadSignature(attachmentId: string, expRaw: unknown, sigRaw: unknown): boolean {
     const exp = Number(expRaw);
     if (!Number.isSafeInteger(exp) || exp < Math.floor(Date.now() / 1000)) return false;
     if (typeof sigRaw !== 'string' || !/^[0-9a-f]{64}$/i.test(sigRaw)) return false;
@@ -57,34 +93,57 @@ function createSigner(signingSecret, { requireSigningSecret = false } = {}) {
   return { signDownloadUrl, verifyDownloadSignature };
 }
 
-function sha256Hex(data) {
+function sha256Hex(data: Buffer | string): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
-function hmacBuf(key, data) {
+function hmacBuf(key: Buffer | string, data: string): Buffer {
   return createHmac('sha256', key).update(data).digest();
 }
 
-function encodeS3UriSegment(segment) {
+function encodeS3UriSegment(segment: string): string {
   return encodeURIComponent(segment).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
-function encodeS3Path(rawPath) {
+function encodeS3Path(rawPath: string): string {
   return rawPath
     .split('/')
     .map((seg) => encodeS3UriSegment(seg))
     .join('/');
 }
 
+interface SigV4ClientConfig {
+  endpoint: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  region: string;
+  virtualHostedStyle?: boolean;
+}
+
+interface SigV4RequestOptions {
+  body?: Uint8Array | ArrayBuffer | string | null;
+  contentType?: string | null;
+  query?: Record<string, string>;
+  timeoutMs?: number;
+}
+
 /**
  * Minimal zero-dependency AWS Signature V4 client over `fetch` (path-style by
  * default for RustFS / MinIO / self-hosted S3) used when `Bun.S3Client` is
- * unavailable (e.g. Node 22 in `vite dev` or `node --test`).
+ * unavailable or explicitly bypassed in tests.
  */
-function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey, region, virtualHostedStyle = false }) {
+function createSigV4FetchClient({
+  endpoint,
+  bucket,
+  accessKeyId,
+  secretAccessKey,
+  region,
+  virtualHostedStyle = false,
+}: SigV4ClientConfig) {
   const baseUrl = new URL(endpoint.replace(/\/+$/, ''));
 
-  function buildUrl(key, query = {}) {
+  function buildUrl(key: string, query: Record<string, string> = {}): URL {
     const url = new URL(baseUrl.toString());
     const basePath = url.pathname.replace(/\/+$/, '');
     const keyPart = key ? `/${encodeS3Path(key)}` : '';
@@ -101,22 +160,26 @@ function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey
     return url;
   }
 
-  async function request(method, key, { body = null, contentType = null, query = {}, timeoutMs = 15000 } = {}) {
+  async function request(
+    method: string,
+    key: string,
+    { body = null, contentType = null, query = {}, timeoutMs = 15000 }: SigV4RequestOptions = {},
+  ): Promise<Response> {
     const url = buildUrl(key, query);
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
-    const payload = body ? (Buffer.isBuffer(body) ? body : Buffer.from(body)) : Buffer.alloc(0);
+    const payload = body ? toBuffer(body) : Buffer.alloc(0);
     const payloadHash = sha256Hex(payload);
 
-    const headers = {
+    const headers: Record<string, string> = {
       host: url.host,
       'x-amz-content-sha256': payloadHash,
       'x-amz-date': amzDate,
     };
     if (contentType) headers['content-type'] = contentType;
 
-    const cmpAscii = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    const cmpAscii = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
     const canonicalQuery = [...url.searchParams.entries()]
       .sort(([aKey, aVal], [bKey, bVal]) => (aKey === bKey ? cmpAscii(aVal, bVal) : cmpAscii(aKey, bKey)))
       .map(([k, v]) => `${encodeS3UriSegment(k)}=${encodeS3UriSegment(v)}`)
@@ -144,7 +207,7 @@ function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey
     const kSigning = hmacBuf(kService, 'aws4_request');
     const signature = createHmac('sha256', kSigning).update(stringToSign).digest('hex');
 
-    const fetchHeaders = {
+    const fetchHeaders: Record<string, string> = {
       'x-amz-content-sha256': payloadHash,
       'x-amz-date': amzDate,
       Authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
@@ -154,7 +217,7 @@ function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey
     return fetch(url.toString(), {
       method,
       headers: fetchHeaders,
-      body: body ? payload : undefined,
+      body: body ? new Uint8Array(payload) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
   }
@@ -162,11 +225,19 @@ function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey
   return { request };
 }
 
-function createLocalStorage({ uploadDir, signingSecret, requireSigningSecret = false }) {
+function createLocalStorage({
+  uploadDir,
+  signingSecret,
+  requireSigningSecret = false,
+}: {
+  uploadDir?: string;
+  signingSecret?: string;
+  requireSigningSecret?: boolean;
+}): StorageProvider {
   const rootDir = path.resolve(uploadDir || path.join(process.cwd(), '.dev/uploads'));
   const signer = createSigner(signingSecret, { requireSigningSecret });
 
-  function resolvePath(key) {
+  function resolvePath(key: string): { safeKey: string; full: string } {
     const safeKey = normalizeStorageKey(key);
     const full = path.resolve(rootDir, safeKey);
     const rel = path.relative(rootDir, full);
@@ -181,29 +252,29 @@ function createLocalStorage({ uploadDir, signingSecret, requireSigningSecret = f
     rootDir,
     ...signer,
 
-    async put(key, data) {
+    async put(key: string, data: Uint8Array | ArrayBuffer | string): Promise<StoragePutResult> {
       const { safeKey, full } = resolvePath(key);
       mkdirSync(path.dirname(full), { recursive: true });
-      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+      const buf = toBuffer(data);
       await writeFile(full, buf);
       return { key: safeKey, size: buf.length };
     },
 
-    async get(key) {
+    async get(key: string): Promise<StorageGetResult | null> {
       const { full } = resolvePath(key);
       if (!existsSync(full)) return null;
       const buf = await readFile(full);
       return { buffer: buf, size: buf.length };
     },
 
-    async delete(key) {
+    async delete(key: string): Promise<boolean> {
       const { full } = resolvePath(key);
       if (!existsSync(full)) return false;
       await unlink(full);
       return true;
     },
 
-    async exists(key) {
+    async exists(key: string): Promise<boolean> {
       const { full } = resolvePath(key);
       try {
         const s = await stat(full);
@@ -213,7 +284,7 @@ function createLocalStorage({ uploadDir, signingSecret, requireSigningSecret = f
       }
     },
 
-    async checkHealth() {
+    async checkHealth(): Promise<StorageHealthResult> {
       try {
         mkdirSync(rootDir, { recursive: true });
         const probe = path.join(rootDir, `.health-${process.pid}-${Date.now()}`);
@@ -225,10 +296,27 @@ function createLocalStorage({ uploadDir, signingSecret, requireSigningSecret = f
         }
         return { ok: true, driver: 'local' };
       } catch (error) {
-        return { ok: false, driver: 'local', error: error.message };
+        return {
+          ok: false,
+          driver: 'local',
+          error: error instanceof Error ? error.message : String(error),
+        };
       }
     },
   };
+}
+
+interface CreateS3StorageConfig {
+  endpoint: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  region?: string;
+  prefix?: string;
+  virtualHostedStyle?: boolean;
+  signingSecret?: string;
+  requireSigningSecret?: boolean;
+  forceFetchClient?: boolean;
 }
 
 function createS3Storage({
@@ -242,13 +330,13 @@ function createS3Storage({
   signingSecret,
   requireSigningSecret = false,
   forceFetchClient = false,
-}) {
+}: CreateS3StorageConfig): StorageProvider {
   const cleanEndpoint = String(endpoint).replace(/\/+$/, '');
   const cleanPrefix = normalizePrefix(prefix);
   const signer = createSigner(signingSecret, { requireSigningSecret });
 
   const bunClient =
-    !forceFetchClient && globalThis.Bun?.S3Client
+    !forceFetchClient && typeof globalThis.Bun?.S3Client === 'function'
       ? new globalThis.Bun.S3Client({
           endpoint: cleanEndpoint,
           bucket,
@@ -268,7 +356,7 @@ function createS3Storage({
     virtualHostedStyle,
   });
 
-  function fullKey(rawKey) {
+  function fullKey(rawKey: string): { safeKey: string; remoteKey: string } {
     const safeKey = normalizeStorageKey(rawKey);
     return { safeKey, remoteKey: `${cleanPrefix}${safeKey}` };
   }
@@ -281,10 +369,14 @@ function createS3Storage({
     prefix: cleanPrefix,
     ...signer,
 
-    async put(key, data, optionsOrType = {}) {
+    async put(
+      key: string,
+      data: Uint8Array | ArrayBuffer | string,
+      optionsOrType: StoragePutOptions | string = {},
+    ): Promise<StoragePutResult> {
       const { safeKey, remoteKey } = fullKey(key);
       const contentType = resolveContentType(optionsOrType);
-      const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+      const buf = toBuffer(data);
 
       if (bunClient) {
         await bunClient.file(remoteKey).write(buf, { type: contentType });
@@ -299,7 +391,7 @@ function createS3Storage({
       return { key: safeKey, size: buf.length };
     },
 
-    async get(key) {
+    async get(key: string): Promise<StorageGetResult | null> {
       const { remoteKey } = fullKey(key);
 
       if (bunClient) {
@@ -320,7 +412,7 @@ function createS3Storage({
       return { buffer, size: buffer.length };
     },
 
-    async delete(key) {
+    async delete(key: string): Promise<boolean> {
       const { remoteKey } = fullKey(key);
 
       if (bunClient) {
@@ -341,7 +433,7 @@ function createS3Storage({
       return true;
     },
 
-    async exists(key) {
+    async exists(key: string): Promise<boolean> {
       const { remoteKey } = fullKey(key);
 
       if (bunClient) {
@@ -356,16 +448,16 @@ function createS3Storage({
       return true;
     },
 
-    async checkHealth() {
+    async checkHealth(): Promise<StorageHealthResult> {
       try {
         if (bunClient && typeof bunClient.list === 'function') {
           const listPromise = bunClient.list({ maxKeys: 1, prefix: cleanPrefix || undefined });
           listPromise.catch(() => {});
-          let timer;
+          let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             await Promise.race([
               listPromise,
-              new Promise((_, reject) => {
+              new Promise<never>((_, reject) => {
                 timer = setTimeout(() => reject(new Error('S3 health check timeout (3000ms)')), 3000);
               }),
             ]);
@@ -374,7 +466,7 @@ function createS3Storage({
           }
           return { ok: true, driver: 's3', engine: 'bun-s3', bucket, endpoint: cleanEndpoint };
         }
-        const query = { 'list-type': '2', 'max-keys': '1' };
+        const query: Record<string, string> = { 'list-type': '2', 'max-keys': '1' };
         if (cleanPrefix) query.prefix = cleanPrefix;
         const res = await fetchClient.request('GET', '', { query, timeoutMs: 3000 });
         if (!res.ok) {
@@ -402,7 +494,7 @@ function createS3Storage({
   };
 }
 
-export function createStorage(options = {}) {
+export function createStorage(options: CreateStorageOptions = {}): StorageProvider {
   const endpoint = options.s3Endpoint ?? process.env.S3_ENDPOINT;
   const bucket = options.s3Bucket ?? process.env.S3_BUCKET;
   const accessKeyId = options.s3AccessKeyId ?? process.env.S3_ACCESS_KEY_ID;

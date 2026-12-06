@@ -5,7 +5,7 @@ import { Field } from '@base-ui/react/field';
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
 import { plural, selfCheckLabels } from '../format';
-import { expressionToLatex, parseExpression } from '../math/expression.js';
+import { expressionToLatex, parseExpression } from '../math/expression';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import { SolutionUploader } from '../platform/SolutionUploader';

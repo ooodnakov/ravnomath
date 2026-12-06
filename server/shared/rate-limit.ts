@@ -1,9 +1,22 @@
+import type { Context } from 'hono';
+import type { AppEnv, RateLimitMiddleware } from '../types.ts';
+
+export interface RateLimitOptions {
+  windowMs?: number;
+  max?: number;
+  maxKeys?: number;
+  keyGenerator?: (c: Context<AppEnv>) => string;
+  message?: string;
+  force?: boolean;
+}
+
 /**
  * Extracts client IP preferring `x-real-ip` (set by Nginx Proxy Manager) or the
  * rightmost hop in `x-forwarded-for` (appended by the trusted reverse proxy,
  * preventing client-spoofed leftmost entries).
  */
-export function extractClientIp(c) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function extractClientIp(c: Context<any>): string {
   const realIp = c.req.header('x-real-ip')?.trim();
   if (realIp) return realIp.slice(0, 100);
 
@@ -21,7 +34,7 @@ export function extractClientIp(c) {
   return 'local';
 }
 
-function defaultKeyGenerator(c) {
+function defaultKeyGenerator(c: Context<AppEnv>): string {
   return `${extractClientIp(c)}:${c.req.path}`;
 }
 
@@ -36,11 +49,11 @@ export function rateLimit({
   keyGenerator = defaultKeyGenerator,
   message = 'Слишком много запросов. Попробуйте позже.',
   force = false,
-} = {}) {
-  const hits = new Map();
+}: RateLimitOptions = {}): RateLimitMiddleware {
+  const hits = new Map<string, number[]>();
   let lastPrune = Date.now();
 
-  function prune(now, forcePrune = false) {
+  function prune(now: number, forcePrune = false): void {
     if (!forcePrune && now - lastPrune < windowMs) return;
     lastPrune = now;
     const cutoff = now - windowMs;
@@ -51,7 +64,7 @@ export function rateLimit({
     }
   }
 
-  function evictIfFull(now) {
+  function evictIfFull(now: number): void {
     if (hits.size < maxKeys) return;
     prune(now, true);
     while (hits.size >= maxKeys) {

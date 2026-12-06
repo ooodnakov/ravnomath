@@ -1,31 +1,150 @@
-import { expressionsEquivalent, parseExpression } from './src/math/expression.js';
+import { expressionsEquivalent, parseExpression } from './src/math/expression.ts';
 
-const text = (x, max = 1000) => typeof x === 'string' && x.trim().length > 0 && x.length <= max;
+export type QuestionType = 'choice' | 'number' | 'fraction' | 'open' | 'expression';
+
+export interface FractionAnswer {
+  numerator: number;
+  denominator: number;
+}
+
+export type AnswerValue = string | number | FractionAnswer;
+
+export interface LeafQuestion {
+  id: string;
+  type: QuestionType;
+  prompt: string;
+  number?: string;
+  topic?: string;
+  hint?: string;
+  maxPoints?: number;
+  options?: string[];
+  answer?: string | number;
+  correct?: string;
+  rubric?: string;
+  modelAnswer?: string;
+  placeholder?: string;
+  variables?: string[];
+}
+
+export interface QuestionGroup {
+  id: string;
+  type?: 'group';
+  prompt: string;
+  number?: string;
+  topic?: string;
+  hint?: string;
+  subquestions: LeafQuestion[];
+}
+
+export type HomeworkQuestion = LeafQuestion | QuestionGroup;
+
+export interface FlattenedQuestion extends LeafQuestion {
+  number: string;
+  displayNumber: string;
+  parentId?: string;
+  parentNumber?: string;
+  parentPrompt?: string;
+  parentHint?: string;
+}
+
+export interface HomeworkData {
+  title: string;
+  description?: string;
+  questions: HomeworkQuestion[];
+}
+
+export interface HomeworkLike {
+  title?: string;
+  description?: string;
+  questions?: ReadonlyArray<HomeworkQuestion | FlattenedQuestion>;
+}
+
+export interface SanitizeHomeworkOptions {
+  includeAnswers?: boolean;
+}
+
+export interface SanitizedHomeworkData {
+  title: string;
+  description: string;
+  questions: HomeworkQuestion[];
+}
+
+export interface GradeSuccess {
+  error?: undefined;
+  answers: Record<string, AnswerValue>;
+  results: Record<string, boolean | null>;
+  skipped: string[];
+}
+
+export interface GradeFailure {
+  error: string;
+  answers?: undefined;
+  results?: undefined;
+  skipped?: undefined;
+}
+
+export type GradeResult = GradeSuccess | GradeFailure;
+
+export interface NoteInput {
+  id?: string;
+  title: string;
+  topic?: string;
+  summary?: string;
+  order?: number | null;
+  content: string;
+}
+
+export interface NormalizedNote {
+  title: string;
+  topic: string;
+  summary: string;
+  order: number | null;
+  content: string;
+}
+
+const text = (x: unknown, max = 1000): x is string =>
+  typeof x === 'string' && x.trim().length > 0 && x.length <= max;
+
 const FRACTION_RE = /^(-?\d+)\s*\/\s*(-?\d+)$/;
-const LEAF_TYPES = new Set(['choice', 'number', 'fraction', 'open', 'expression']);
+const LEAF_TYPES: ReadonlySet<string> = new Set<QuestionType>([
+  'choice',
+  'number',
+  'fraction',
+  'open',
+  'expression',
+]);
 const MAX_NUMBER_LEN = 24;
 const MAX_PROMPT_LEN = 2000;
 const MAX_TOP_QUESTIONS = 100;
 const MAX_SUBQUESTIONS = 50;
 const MAX_TOTAL_LEAVES = 200;
-const SUB_LETTERS = [
+const SUB_LETTERS: readonly string[] = [
   'а', 'б', 'в', 'г', 'д', 'е', 'ж', 'з', 'и', 'к',
   'л', 'м', 'н', 'о', 'п', 'р', 'с', 'т', 'у', 'ф',
 ];
 
-function cleanNumber(value) {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function cleanNumber(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-export function defaultSubNumber(index) {
+export function defaultSubNumber(index: number): string {
   return SUB_LETTERS[index] ?? String(index + 1);
 }
 
-export function isQuestionGroup(q) {
-  return Boolean(q && typeof q === 'object' && (q.type === 'group' || Array.isArray(q.subquestions)));
+export function isQuestionGroup(q: unknown): q is QuestionGroup {
+  if (!q || typeof q !== 'object') return false;
+  const rec = q as Record<string, unknown>;
+  return rec.type === 'group' || Array.isArray(rec.subquestions);
 }
 
-export function formatFullQuestionNumber(parentNumber, subNumber) {
+export function formatFullQuestionNumber(
+  parentNumber: string | null | undefined,
+  subNumber: string | null | undefined,
+): string {
   const parent = cleanNumber(parentNumber);
   const sub = cleanNumber(subNumber);
   if (!parent) return sub;
@@ -36,13 +155,19 @@ export function formatFullQuestionNumber(parentNumber, subNumber) {
   return `${parent} ${sub}`;
 }
 
-export function flattenQuestions(homeworkOrQuestions) {
-  const list = Array.isArray(homeworkOrQuestions)
+export function flattenQuestions(
+  homeworkOrQuestions:
+    | HomeworkLike
+    | ReadonlyArray<HomeworkQuestion | FlattenedQuestion>
+    | null
+    | undefined,
+): FlattenedQuestion[] {
+  const list: ReadonlyArray<HomeworkQuestion | FlattenedQuestion> = Array.isArray(homeworkOrQuestions)
     ? homeworkOrQuestions
-    : Array.isArray(homeworkOrQuestions?.questions)
+    : homeworkOrQuestions && 'questions' in homeworkOrQuestions && Array.isArray(homeworkOrQuestions.questions)
       ? homeworkOrQuestions.questions
       : [];
-  const out = [];
+  const out: FlattenedQuestion[] = [];
   for (let i = 0; i < list.length; i += 1) {
     const q = list[i];
     if (!q || typeof q !== 'object') continue;
@@ -69,24 +194,25 @@ export function flattenQuestions(homeworkOrQuestions) {
         });
       }
     } else {
-      const existingDisplay = cleanNumber(q.displayNumber);
+      const maybeFlat = q as FlattenedQuestion;
+      const existingDisplay = cleanNumber(maybeFlat.displayNumber);
       out.push({
         ...q,
         number: topNum,
-        displayNumber: q.parentId && existingDisplay ? existingDisplay : topNum,
+        displayNumber: maybeFlat.parentId && existingDisplay ? existingDisplay : topNum,
       });
     }
   }
   return out;
 }
 
-export function knownQuestionIds(hw) {
+export function knownQuestionIds(hw: HomeworkLike | null | undefined): Set<string> {
   return new Set(flattenQuestions(hw).map((q) => q.id));
 }
 
-export function knownHintIds(hw) {
+export function knownHintIds(hw: HomeworkLike | null | undefined): Set<string> {
   const list = Array.isArray(hw?.questions) ? hw.questions : [];
-  const ids = new Set();
+  const ids = new Set<string>();
   for (const q of list) {
     if (!q || typeof q !== 'object') continue;
     if (typeof q.id === 'string') ids.add(q.id);
@@ -99,7 +225,7 @@ export function knownHintIds(hw) {
   return ids;
 }
 
-function parseFraction(value) {
+function parseFraction(value: unknown): FractionAnswer | null {
   const m = typeof value === 'string' ? FRACTION_RE.exec(value) : null;
   if (!m) return null;
   const numerator = Number(m[1]);
@@ -108,11 +234,15 @@ function parseFraction(value) {
   return { numerator, denominator };
 }
 
-function validateLeafQuestion(q, ids) {
-  if (!q || !text(q.id, 80) || ids.has(q.id) || !text(q.prompt, MAX_PROMPT_LEN) || !LEAF_TYPES.has(q.type)) {
+function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
+  if (!isRecord(q)) return 'Проверьте id, условие и тип задания';
+  const id = q.id;
+  const prompt = q.prompt;
+  const type = q.type;
+  if (!text(id, 80) || ids.has(id) || !text(prompt, MAX_PROMPT_LEN) || typeof type !== 'string' || !LEAF_TYPES.has(type)) {
     return 'Проверьте id, условие и тип задания';
   }
-  ids.add(q.id);
+  ids.add(id);
   if (q.number !== undefined && (typeof q.number !== 'string' || q.number.trim().length > MAX_NUMBER_LEN)) {
     return 'Номер задания должен быть строкой до 24 символов';
   }
@@ -122,29 +252,33 @@ function validateLeafQuestion(q, ids) {
   if (q.hint !== undefined && typeof q.hint !== 'string') {
     return 'Подсказка должна быть текстом';
   }
-  if (q.maxPoints !== undefined && (!Number.isInteger(q.maxPoints) || q.maxPoints < 1 || q.maxPoints > 100)) {
+  if (
+    q.maxPoints !== undefined &&
+    (typeof q.maxPoints !== 'number' || !Number.isInteger(q.maxPoints) || q.maxPoints < 1 || q.maxPoints > 100)
+  ) {
     return 'Максимум баллов должен быть целым числом от 1 до 100';
   }
-  if (q.type === 'number' && (typeof q.answer !== 'number' || !Number.isFinite(q.answer))) {
+  if (type === 'number' && (typeof q.answer !== 'number' || !Number.isFinite(q.answer))) {
     return 'Для числового задания укажите правильный ответ числом';
   }
-  if (q.type === 'fraction' && !parseFraction(q.answer)) {
+  if (type === 'fraction' && !parseFraction(q.answer)) {
     return 'Для дробного задания укажите ответ вида 1/2';
   }
   if (
-    q.type === 'choice' &&
+    type === 'choice' &&
     (
       !Array.isArray(q.options) ||
       q.options.length < 2 ||
       q.options.length > 10 ||
-      q.options.some(x => !text(x, 300)) ||
+      q.options.some((x) => !text(x, 300)) ||
       new Set(q.options).size !== q.options.length ||
+      typeof q.answer !== 'string' ||
       !q.options.includes(q.answer)
     )
   ) {
     return 'У выбора должны быть разные варианты и ответ из списка';
   }
-  if (q.type === 'open') {
+  if (type === 'open') {
     if (q.answer !== undefined && (typeof q.answer !== 'string' || q.answer.length > 4000)) {
       return 'Для развёрнутого задания эталонный ответ должен быть текстом до 4000 символов';
     }
@@ -152,7 +286,7 @@ function validateLeafQuestion(q, ids) {
       return 'Критерии проверки должны быть текстом до 2000 символов';
     }
   }
-  if (q.type === 'expression') {
+  if (type === 'expression') {
     const expected = typeof q.answer === 'string' ? q.answer : q.correct;
     if (
       typeof expected !== 'string' ||
@@ -180,34 +314,51 @@ function validateLeafQuestion(q, ids) {
   return null;
 }
 
-export function validateHomework(h) {
-  if (!h || !text(h.title, 160) || !Array.isArray(h.questions) || h.questions.length < 1 || h.questions.length > MAX_TOP_QUESTIONS) {
+export function validateHomework(h: unknown): string | null {
+  if (
+    !isRecord(h) ||
+    !text(h.title, 160) ||
+    !Array.isArray(h.questions) ||
+    h.questions.length < 1 ||
+    h.questions.length > MAX_TOP_QUESTIONS
+  ) {
     return 'Нужны название и от 1 до 100 заданий';
   }
-  const ids = new Set();
+  const ids = new Set<string>();
   let totalLeaves = 0;
   for (const q of h.questions) {
     if (isQuestionGroup(q)) {
-      if (q.type !== undefined && q.type !== 'group') {
+      const groupRec = q as unknown as Record<string, unknown>;
+      if (groupRec.type !== undefined && groupRec.type !== 'group') {
         return 'Группа с подзаданиями должна иметь тип group или не указывать тип';
       }
-      if (!text(q.id, 80) || ids.has(q.id) || !text(q.prompt, MAX_PROMPT_LEN)) {
+      if (!text(groupRec.id, 80) || ids.has(groupRec.id) || !text(groupRec.prompt, MAX_PROMPT_LEN)) {
         return 'Проверьте id и общее условие группы заданий';
       }
-      ids.add(q.id);
-      if (q.number !== undefined && (typeof q.number !== 'string' || q.number.trim().length > MAX_NUMBER_LEN)) {
+      ids.add(groupRec.id);
+      if (
+        groupRec.number !== undefined &&
+        (typeof groupRec.number !== 'string' || groupRec.number.trim().length > MAX_NUMBER_LEN)
+      ) {
         return 'Номер задания должен быть строкой до 24 символов';
       }
-      if (q.topic !== undefined && (typeof q.topic !== 'string' || q.topic.trim().length > 60)) {
+      if (
+        groupRec.topic !== undefined &&
+        (typeof groupRec.topic !== 'string' || groupRec.topic.trim().length > 60)
+      ) {
         return 'Проверьте тему задания';
       }
-      if (q.hint !== undefined && typeof q.hint !== 'string') {
+      if (groupRec.hint !== undefined && typeof groupRec.hint !== 'string') {
         return 'Подсказка должна быть текстом';
       }
-      if (!Array.isArray(q.subquestions) || q.subquestions.length < 1 || q.subquestions.length > MAX_SUBQUESTIONS) {
+      if (
+        !Array.isArray(groupRec.subquestions) ||
+        groupRec.subquestions.length < 1 ||
+        groupRec.subquestions.length > MAX_SUBQUESTIONS
+      ) {
         return 'В группе должно быть от 1 до 50 подзаданий';
       }
-      for (const sub of q.subquestions) {
+      for (const sub of groupRec.subquestions) {
         if (isQuestionGroup(sub)) {
           return 'Вложенные группы подзаданий не поддерживаются';
         }
@@ -227,12 +378,12 @@ export function validateHomework(h) {
   return null;
 }
 
-function sanitizeLeaf(q, includeAnswers) {
+function sanitizeLeaf(q: LeafQuestion, includeAnswers: boolean): LeafQuestion {
   const { id, type, prompt, options, topic, hint, maxPoints, placeholder, variables, number, answer } = q;
   const cleanNum = cleanNumber(number);
   const cleanVariables = Array.isArray(variables)
     ? variables
-        .filter((v) => typeof v === 'string' && v.trim())
+        .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
         .map((v) => v.trim())
     : [];
   return {
@@ -243,18 +394,21 @@ function sanitizeLeaf(q, includeAnswers) {
     ...(options ? { options } : {}),
     ...(typeof topic === 'string' && topic.trim() ? { topic: topic.trim() } : {}),
     ...(hint ? { hint } : {}),
-    ...(Number.isInteger(maxPoints) ? { maxPoints } : {}),
+    ...(typeof maxPoints === 'number' && Number.isInteger(maxPoints) ? { maxPoints } : {}),
     ...(typeof placeholder === 'string' && placeholder.trim() ? { placeholder: placeholder.trim() } : {}),
     ...(cleanVariables.length > 0 ? { variables: cleanVariables } : {}),
     ...(includeAnswers && answer !== undefined ? { answer } : {}),
   };
 }
 
-export function sanitizeHomework(h, { includeAnswers = false } = {}) {
+export function sanitizeHomework(
+  h: HomeworkData,
+  { includeAnswers = false }: SanitizeHomeworkOptions = {},
+): SanitizedHomeworkData {
   return {
     title: h.title,
     description: typeof h.description === 'string' ? h.description : '',
-    questions: (Array.isArray(h.questions) ? h.questions : []).map((q) => {
+    questions: (Array.isArray(h.questions) ? h.questions : []).map((q): HomeworkQuestion => {
       if (isQuestionGroup(q)) {
         const cleanNum = cleanNumber(q.number);
         const topic = typeof q.topic === 'string' && q.topic.trim() ? q.topic.trim() : '';
@@ -275,14 +429,20 @@ export function sanitizeHomework(h, { includeAnswers = false } = {}) {
   };
 }
 
-export function grade(h, answers, skipped = []) {
+export function grade(
+  h: HomeworkLike | ReadonlyArray<HomeworkQuestion | FlattenedQuestion>,
+  answers: Record<string, unknown> | null | undefined,
+  skipped: unknown = [],
+): GradeResult {
   if (!Array.isArray(skipped)) return { error: 'Некорректные данные' };
   const questions = flattenQuestions(h);
-  const known = new Set(questions.map(q => q.id));
-  const skip = [...new Set(skipped.filter(id => typeof id === 'string' && known.has(id)))];
+  const known = new Set(questions.map((q) => q.id));
+  const skip = [
+    ...new Set(skipped.filter((id): id is string => typeof id === 'string' && known.has(id))),
+  ];
   const skipSet = new Set(skip);
-  const clean = {};
-  const results = {};
+  const clean: Record<string, AnswerValue> = {};
+  const results: Record<string, boolean | null> = {};
 
   for (const q of questions) {
     if (skipSet.has(q.id)) {
@@ -315,7 +475,7 @@ export function grade(h, answers, skipped = []) {
         return { error: 'Введите число в каждом числовом задании' };
       }
       clean[q.id] = value;
-      results[q.id] = Math.abs(value - q.answer) <= 1e-8;
+      results[q.id] = typeof q.answer === 'number' && Math.abs(value - q.answer) <= 1e-8;
     } else if (q.type === 'expression') {
       if (typeof value !== 'string' || value.length > 500) {
         return { error: 'Введите математическое выражение до 500 символов' };
@@ -329,11 +489,13 @@ export function grade(h, answers, skipped = []) {
       results[q.id] =
         typeof expected === 'string' ? expressionsEquivalent(trimmed, expected) : false;
     } else {
-      const numerator = value && typeof value === 'object' ? value.numerator : undefined;
-      const denominator = value && typeof value === 'object' ? value.denominator : undefined;
+      const fracObj = isRecord(value) ? value : null;
+      const numerator = fracObj ? fracObj.numerator : undefined;
+      const denominator = fracObj ? fracObj.denominator : undefined;
       if (
-        typeof value !== 'object' ||
-        Array.isArray(value) ||
+        !fracObj ||
+        typeof numerator !== 'number' ||
+        typeof denominator !== 'number' ||
         !Number.isSafeInteger(numerator) ||
         !Number.isSafeInteger(denominator) ||
         denominator === 0
@@ -343,14 +505,15 @@ export function grade(h, answers, skipped = []) {
       const correct = parseFraction(q.answer);
       if (!correct) return { error: 'Для дробного задания укажите ответ вида 1/2' };
       clean[q.id] = { numerator, denominator };
-      results[q.id] = BigInt(numerator) * BigInt(correct.denominator) === BigInt(correct.numerator) * BigInt(denominator);
+      results[q.id] =
+        BigInt(numerator) * BigInt(correct.denominator) === BigInt(correct.numerator) * BigInt(denominator);
     }
   }
   return { answers: clean, results, skipped: skip };
 }
 
-export function validateNote(n) {
-  if (!n || typeof n !== 'object' || Array.isArray(n)) return 'Некорректные данные';
+export function validateNote(n: unknown): string | null {
+  if (!isRecord(n)) return 'Некорректные данные';
   if (typeof n.title !== 'string' || !n.title.trim() || n.title.trim().length > 160) {
     return 'Укажите название конспекта до 160 символов';
   }
@@ -360,7 +523,11 @@ export function validateNote(n) {
   if (n.summary !== undefined && (typeof n.summary !== 'string' || n.summary.trim().length > 300)) {
     return 'Краткое описание должно быть до 300 символов';
   }
-  if (n.order !== undefined && n.order !== null && (typeof n.order !== 'number' || !Number.isFinite(n.order) || Math.abs(n.order) > 100000)) {
+  if (
+    n.order !== undefined &&
+    n.order !== null &&
+    (typeof n.order !== 'number' || !Number.isFinite(n.order) || Math.abs(n.order) > 100000)
+  ) {
     return 'Порядок должен быть числом от -100000 до 100000';
   }
   if (typeof n.content !== 'string' || !n.content.trim()) return 'Добавьте текст конспекта';
@@ -368,7 +535,7 @@ export function validateNote(n) {
   return null;
 }
 
-export function normalizeNote(n) {
+export function normalizeNote(n: NoteInput): NormalizedNote {
   return {
     title: n.title.trim(),
     topic: typeof n.topic === 'string' ? n.topic.trim() : '',

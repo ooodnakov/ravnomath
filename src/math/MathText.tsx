@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import katex from 'katex';
-import { splitMath } from './parse.js';
+import { splitMath } from './parse';
 
 const KATEX_OPTIONS = {
   throwOnError: false,

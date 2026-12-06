@@ -1,4 +1,4 @@
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt as scryptCb, timingSafeEqual, type ScryptOptions } from 'node:crypto';
 
 const SCRYPT_N = 32768;
 const SCRYPT_R = 8;
@@ -6,7 +6,12 @@ const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
 
-function scryptAsync(password, salt, keylen, options) {
+function scryptAsync(
+  password: string,
+  salt: string,
+  keylen: number,
+  options: ScryptOptions,
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scryptCb(password, salt, keylen, options, (err, derivedKey) => {
       if (err) reject(err);
@@ -15,7 +20,7 @@ function scryptAsync(password, salt, keylen, options) {
   });
 }
 
-export async function hashPasswordScrypt(plain) {
+export async function hashPasswordScrypt(plain: string): Promise<string> {
   if (typeof plain !== 'string' || plain.length === 0) {
     throw new Error('Password must be a non-empty string');
   }
@@ -29,11 +34,11 @@ export async function hashPasswordScrypt(plain) {
   return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${key.toString('hex')}`;
 }
 
-export async function hashPassword(plain) {
+export async function hashPassword(plain: string): Promise<string> {
   if (typeof plain !== 'string' || plain.length === 0) {
     throw new Error('Password must be a non-empty string');
   }
-  if (globalThis.Bun?.password?.hash) {
+  if (typeof globalThis.Bun?.password?.hash === 'function') {
     return globalThis.Bun.password.hash(plain, {
       algorithm: 'argon2id',
       memoryCost: 19456,
@@ -43,13 +48,13 @@ export async function hashPassword(plain) {
   return hashPasswordScrypt(plain);
 }
 
-export async function verifyPassword(plain, stored) {
+export async function verifyPassword(plain: unknown, stored: unknown): Promise<boolean> {
   if (typeof plain !== 'string' || typeof stored !== 'string' || !plain || !stored) {
     return false;
   }
 
   if (stored.startsWith('$argon2')) {
-    if (globalThis.Bun?.password?.verify) {
+    if (typeof globalThis.Bun?.password?.verify === 'function') {
       try {
         return await globalThis.Bun.password.verify(plain, stored);
       } catch {

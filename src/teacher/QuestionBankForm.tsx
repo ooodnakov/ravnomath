@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
-import { expressionToLatex, parseExpression } from '../math/expression.js';
+import { expressionToLatex, parseExpression } from '../math/expression';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import type { ExtendedQuestionType, QuestionBankItem, TeacherQuestion } from './teacherTypes';

@@ -1,13 +1,19 @@
+export interface MathPart {
+  type: 'text' | 'math';
+  value: string;
+  display: boolean;
+}
+
 /**
  * Splits authored text into literal segments and `$…$` / `$$…$$` math segments.
  * Backslash escapes a dollar sign. Unclosed delimiters stay literal text.
  */
-export function splitMath(input) {
-  const parts = [];
+export function splitMath(input: string): MathPart[] {
+  const parts: MathPart[] = [];
   let buffer = '';
   let index = 0;
 
-  const flushText = () => {
+  const flushText = (): void => {
     if (buffer) {
       parts.push({ type: 'text', value: buffer, display: false });
       buffer = '';
@@ -47,6 +53,6 @@ export function splitMath(input) {
   return parts.length ? parts : [{ type: 'text', value: '', display: false }];
 }
 
-export function hasMath(input) {
+export function hasMath(input: string): boolean {
   return splitMath(input).some((part) => part.type === 'math');
 }

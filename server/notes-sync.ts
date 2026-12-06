@@ -1,19 +1,46 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { validateNote, normalizeNote } from '../lib.js';
+import { validateNote, normalizeNote } from '../lib.ts';
 import {
   humanizeSlug,
   numericPrefixOf,
   parseNoteMarkdown,
-} from '../src/math/frontmatter.js';
+} from '../src/math/frontmatter.ts';
+import type { SqlClient } from './types.ts';
 
-function walkMarkdownFiles(dir, baseDir = dir) {
+export interface NoteHashInput {
+  title: string;
+  topic: string;
+  summary: string;
+  content: string;
+  order: number | null;
+}
+
+export interface LoadedMarkdownNote extends NoteHashInput {
+  id: string;
+  rel: string;
+  order: number;
+  hash: string;
+}
+
+export interface SyncRepoNotesInput {
+  sql: SqlClient;
+  notesDir?: string;
+}
+
+export interface SyncRepoNotesResult {
+  scanned: number;
+  inserted: number;
+  updated: number;
+}
+
+function walkMarkdownFiles(dir: string, baseDir = dir): Array<{ full: string; rel: string }> {
   if (!existsSync(dir)) return [];
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name, 'en'),
   );
-  const files = [];
+  const files: Array<{ full: string; rel: string }> = [];
   for (const entry of entries) {
     if (entry.name.startsWith('.') || entry.name.startsWith('_')) continue;
     const full = path.join(dir, entry.name);
@@ -29,7 +56,7 @@ function walkMarkdownFiles(dir, baseDir = dir) {
   return files;
 }
 
-export function noteContentHash(note) {
+export function noteContentHash(note: NoteHashInput): string {
   return createHash('sha256')
     .update(
       JSON.stringify({
@@ -43,7 +70,7 @@ export function noteContentHash(note) {
     .digest('hex');
 }
 
-function readTopicOverride(dir) {
+function readTopicOverride(dir: string): string {
   const metaPath = path.join(dir, '_topic.txt');
   if (!existsSync(metaPath)) return '';
   try {
@@ -56,9 +83,9 @@ function readTopicOverride(dir) {
 /**
  * Loads and validates all Markdown study notes from `notesDir` (default `content/notes`).
  */
-export function loadMarkdownNotes(notesDir) {
+export function loadMarkdownNotes(notesDir: string): LoadedMarkdownNote[] {
   const files = walkMarkdownFiles(notesDir);
-  const loaded = [];
+  const loaded: LoadedMarkdownNote[] = [];
 
   for (const { full, rel } of files) {
     const raw = readFileSync(full, 'utf8');
@@ -115,18 +142,27 @@ export function loadMarkdownNotes(notesDir) {
  * - Updates existing `source = 'repo'` rows when `content_hash` changes.
  * - Never overwrites rows manually edited (`source = 'db'`).
  */
-export async function syncRepoNotes({ sql, notesDir = path.resolve(process.cwd(), 'content/notes') }) {
+export async function syncRepoNotes({
+  sql,
+  notesDir = path.resolve(process.cwd(), 'content/notes'),
+}: SyncRepoNotesInput): Promise<SyncRepoNotesResult> {
   const files = loadMarkdownNotes(notesDir);
   let inserted = 0;
   let updated = 0;
 
   for (const note of files) {
-    const existing = await sql`SELECT id, source, content_hash FROM notes WHERE id=${note.id}`;
+    const existing = await sql<{ id: string; source: string; content_hash: string | null }>`
+      SELECT id, source, content_hash FROM notes WHERE id=${note.id}
+    `;
     if (!existing.length) {
       const deletedKey = `deleted_repo_note:${note.id}`;
-      const deleted = await sql`SELECT value FROM app_meta WHERE key=${deletedKey}`;
+      const deleted = await sql<{ value: string }>`SELECT value FROM app_meta WHERE key=${deletedKey}`;
       if (deleted.length && deleted[0].value === note.hash) continue;
-      await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${note.id}, ${note.title}, ${note.topic}, ${note.summary}, ${note.content}, ${note.order}, 'repo', ${note.hash}) ON CONFLICT (id) DO NOTHING`;
+      await sql`
+        INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash)
+        VALUES (${note.id}, ${note.title}, ${note.topic}, ${note.summary}, ${note.content}, ${note.order}, 'repo', ${note.hash})
+        ON CONFLICT (id) DO NOTHING
+      `;
       if (deleted.length) {
         await sql`DELETE FROM app_meta WHERE key=${deletedKey}`;
       }
@@ -136,7 +172,11 @@ export async function syncRepoNotes({ sql, notesDir = path.resolve(process.cwd()
 
     const row = existing[0];
     if (row.source === 'repo' && row.content_hash !== note.hash) {
-      await sql`UPDATE notes SET title=${note.title}, topic=${note.topic}, summary=${note.summary}, content=${note.content}, sort_order=${note.order}, content_hash=${note.hash}, updated_at=now() WHERE id=${note.id} AND source='repo'`;
+      await sql`
+        UPDATE notes
+        SET title=${note.title}, topic=${note.topic}, summary=${note.summary}, content=${note.content}, sort_order=${note.order}, content_hash=${note.hash}, updated_at=now()
+        WHERE id=${note.id} AND source='repo'
+      `;
       updated += 1;
     }
   }

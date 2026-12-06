@@ -1,6 +1,12 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { RunMigrationsOptions, RunMigrationsResult, SqlClient } from './types.ts';
+
+export interface AppliedMigrationRow {
+  version: string;
+  applied_at: string | Date;
+}
 
 const DEFAULT_MIGRATIONS_DIR = fileURLToPath(new URL('./migrations', import.meta.url));
 
@@ -8,8 +14,8 @@ const DEFAULT_MIGRATIONS_DIR = fileURLToPath(new URL('./migrations', import.meta
  * Splits a SQL script into individual statements, ignoring semicolons inside
  * single-quoted strings, dollar-quoted blocks, line comments, and block comments.
  */
-export function splitSqlStatements(sqlText) {
-  const statements = [];
+export function splitSqlStatements(sqlText: string): string[] {
+  const statements: string[] = [];
   let current = '';
   let i = 0;
   const len = sqlText.length;
@@ -105,16 +111,17 @@ export function splitSqlStatements(sqlText) {
   return statements;
 }
 
-async function execRaw(sql, statement) {
+async function execRaw(sql: SqlClient, statement: string): Promise<unknown> {
   if (typeof sql.query === 'function') {
     return sql.query(statement, []);
   }
-  return sql([statement]);
+  const strings = Object.assign([statement], { raw: [statement] }) as unknown as TemplateStringsArray;
+  return sql(strings);
 }
 
-export async function getAppliedMigrations(sql) {
+export async function getAppliedMigrations(sql: SqlClient): Promise<AppliedMigrationRow[]> {
   await sql`CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  const rows = await sql`SELECT version, applied_at FROM schema_migrations ORDER BY version ASC`;
+  const rows = await sql<AppliedMigrationRow>`SELECT version, applied_at FROM schema_migrations ORDER BY version ASC`;
   return rows;
 }
 
@@ -122,16 +129,19 @@ export async function getAppliedMigrations(sql) {
  * Runs all unapplied `.sql` migrations in `migrationsDir` in lexicographic order.
  * Compatible with both `pg` Pool (`createSql`) and `PGlite` (`createPgliteSql` or raw tagged template).
  */
-export async function runMigrations(sql, { migrationsDir = DEFAULT_MIGRATIONS_DIR, logger = null } = {}) {
+export async function runMigrations(
+  sql: SqlClient,
+  { migrationsDir = DEFAULT_MIGRATIONS_DIR, logger = null }: RunMigrationsOptions = {},
+): Promise<RunMigrationsResult> {
   await sql`CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`;
-  const appliedRows = await sql`SELECT version FROM schema_migrations`;
+  const appliedRows = await sql<{ version: string }>`SELECT version FROM schema_migrations`;
   const applied = new Set(appliedRows.map((row) => row.version));
 
   const files = readdirSync(migrationsDir)
     .filter((file) => /^\d+_.*\.sql$/i.test(file))
     .sort((a, b) => a.localeCompare(b, 'en'));
 
-  const newlyApplied = [];
+  const newlyApplied: string[] = [];
 
   for (const file of files) {
     const version = file.replace(/\.sql$/i, '');
@@ -141,7 +151,7 @@ export async function runMigrations(sql, { migrationsDir = DEFAULT_MIGRATIONS_DI
     const content = readFileSync(fullPath, 'utf8');
     const statements = splitSqlStatements(content);
 
-    const applyInTx = async (txSql) => {
+    const applyInTx = async (txSql: SqlClient): Promise<void> => {
       for (const stmt of statements) {
         await execRaw(txSql, stmt);
       }

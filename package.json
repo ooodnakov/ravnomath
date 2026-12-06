@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "node --test test.js test-core.js test-features.js test-uploads.js test-math-engine.js test-practice.js test-telegram-bot.js test-groups-signup.js test-oauth.js test-push.js",
     "mcp:smoke": "bun scripts/mcp-smoke.mjs",
     "s3:smoke": "bun scripts/s3-smoke.mjs"
@@ -29,7 +29,10 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
+    "@types/bun": "^1.4.5",
     "@types/katex": "^0.16.8",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

@@ -6,7 +6,7 @@ import { AppHeader } from '../components/AppHeader';
 import { TOPIC_FALLBACK } from '../format';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
-import { extractHeadings, parseMarkdown } from '../math/markdown.js';
+import { extractHeadings, parseMarkdown } from '../math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
 import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
 import type { Note } from '../types';

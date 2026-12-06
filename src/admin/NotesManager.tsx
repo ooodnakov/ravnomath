@@ -5,7 +5,7 @@ import { Toast } from '@base-ui/react/toast';
 import { Download, ExternalLink, FileText, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { ApiError, createNote, deleteNote } from '../api';
 import { TOPIC_FALLBACK, formatDate, noteCountLabel, sectionCountLabel } from '../format';
-import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter.js';
+import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
 import { MathText } from '../math/MathText';
 import type { Note, NoteInput } from '../types';
 import { LessonEditorForm } from './LessonEditorForm';

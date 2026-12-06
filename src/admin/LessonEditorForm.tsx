@@ -5,11 +5,11 @@ import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, Download, Upload } from 'lucide-react';
 import { ApiError, createNote, updateNote } from '../api';
 import { sectionCountLabel } from '../format';
-import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter.js';
+import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
-import { extractHeadings, parseMarkdown } from '../math/markdown.js';
-import { hasMath } from '../math/parse.js';
+import { extractHeadings, parseMarkdown } from '../math/markdown';
+import { hasMath } from '../math/parse';
 import type { Note, NoteInput } from '../types';
 import {
   BOLD_SNIPPET,

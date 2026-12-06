@@ -1,8 +1,8 @@
 import { Fragment, useMemo } from 'react';
 import { MathDiagram } from './MathDiagram';
 import { MathFormula } from './MathText';
-import { parseMarkdown } from './markdown.js';
-import type { BlockNode, InlineNode } from './markdown.js';
+import { parseMarkdown } from './markdown';
+import type { BlockNode, InlineNode } from './markdown';
 import './markdown.css';
 
 function isExternalHref(href: string): boolean {

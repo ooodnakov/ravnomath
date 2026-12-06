@@ -6,22 +6,87 @@ import {
   randomBytes,
   sign,
 } from 'node:crypto';
+import type { FetchLike, SqlClient } from '../types.ts';
+
+export interface VapidKeyPair {
+  publicKey: string;
+  privateKey: string;
+}
+
+export interface VapidConfig extends VapidKeyPair {
+  subject: string;
+  source: 'env' | 'db';
+}
+
+export interface EnsureVapidConfigOptions {
+  sql?: SqlClient;
+  env?: Record<string, string | undefined>;
+}
+
+export interface CreateVapidAuthHeaderInput {
+  audience: string;
+  subject?: string;
+  publicKey: string;
+  privateKey: string;
+  ttlSec?: number;
+  nowSec?: number;
+}
+
+export interface EncryptWebPushPayloadInput {
+  payload: unknown;
+  userPublicKey: string;
+  userAuthSecret: string;
+}
+
+export interface PushSubscriptionInput {
+  endpoint?: string | null;
+  p256dh?: string | null;
+  auth?: string | null;
+  keys?: {
+    p256dh?: string | null;
+    auth?: string | null;
+  } | null;
+}
+
+export type PushUrgency = 'very-low' | 'low' | 'normal' | 'high';
+
+export interface SendWebPushInput {
+  subscription: PushSubscriptionInput | null | undefined;
+  payload: unknown;
+  vapid: {
+    publicKey?: string;
+    privateKey?: string;
+    subject?: string;
+  } | null | undefined;
+  ttl?: number;
+  urgency?: PushUrgency | string;
+  fetchImpl?: FetchLike;
+  allowInsecureTestEndpoint?: boolean;
+}
+
+export interface SendWebPushResult {
+  ok: boolean;
+  gone: boolean;
+  status: number;
+  error?: string;
+}
 
 const DEFAULT_VAPID_SUBJECT = 'mailto:noreply@example.com';
 const VAPID_SETTINGS_KEY = 'vapid_keys';
 const BASE64_URL_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const RECORD_SIZE = 4096;
 const MAX_PLAINTEXT_BYTES = 3993;
-const VALID_URGENCIES = new Set(['very-low', 'low', 'normal', 'high']);
+const VALID_URGENCIES: ReadonlySet<string> = new Set<PushUrgency>(['very-low', 'low', 'normal', 'high']);
 
-const vapidCacheBySql = new WeakMap();
-const vapidPendingBySql = new WeakMap();
+const vapidCacheBySql = new WeakMap<SqlClient, VapidKeyPair>();
+const vapidPendingBySql = new WeakMap<SqlClient, Promise<VapidKeyPair>>();
 
-export function toBase64Url(input) {
-  return Buffer.from(input).toString('base64url');
+export function toBase64Url(input: Buffer | Uint8Array | string): string {
+  const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : Buffer.from(input);
+  return buf.toString('base64url');
 }
 
-export function fromBase64Url(str) {
+export function fromBase64Url(str: unknown): Buffer | null {
   if (typeof str !== 'string') return null;
   const trimmed = str.trim();
   if (!trimmed || !BASE64_URL_RE.test(trimmed)) return null;
@@ -34,7 +99,7 @@ export function fromBase64Url(str) {
   }
 }
 
-function pad32(buf) {
+function pad32(buf: Buffer): Buffer {
   if (buf.length === 32) return buf;
   if (buf.length < 32) {
     return Buffer.concat([Buffer.alloc(32 - buf.length), buf]);
@@ -42,18 +107,18 @@ function pad32(buf) {
   throw new Error('Unexpected P-256 scalar length');
 }
 
-export function isValidP256PublicKey(value) {
+export function isValidP256PublicKey(value: unknown): boolean {
   const buf = fromBase64Url(value);
   return Boolean(buf && buf.length === 65 && buf[0] === 0x04);
 }
 
-export function isValidP256PrivateKey(value) {
+export function isValidP256PrivateKey(value: unknown): boolean {
   const buf = fromBase64Url(value);
   if (!buf || buf.length !== 32) return false;
   return buf.some((b) => b !== 0);
 }
 
-export function isValidAuthSecret(value) {
+export function isValidAuthSecret(value: unknown): boolean {
   const buf = fromBase64Url(value);
   return Boolean(buf && buf.length === 16);
 }
@@ -63,7 +128,7 @@ export function isValidAuthSecret(value) {
  * - publicKey: 65-byte uncompressed point (0x04 || x || y)
  * - privateKey: 32-byte raw scalar d
  */
-export function generateVapidKeys() {
+export function generateVapidKeys(): VapidKeyPair {
   const ecdh = createECDH('prime256v1');
   ecdh.generateKeys();
   const publicKeyBuf = ecdh.getPublicKey();
@@ -81,7 +146,10 @@ export function generateVapidKeys() {
  * Resolves VAPID configuration from env vars or atomically loads/persists a
  * generated keypair in `app_settings` (key = 'vapid_keys'), cached per `sql`.
  */
-export async function ensureVapidConfig({ sql, env = process.env } = {}) {
+export async function ensureVapidConfig({
+  sql,
+  env = process.env,
+}: EnsureVapidConfigOptions = {}): Promise<VapidConfig> {
   const subject =
     typeof env?.VAPID_SUBJECT === 'string' && env.VAPID_SUBJECT.trim()
       ? env.VAPID_SUBJECT.trim()
@@ -118,8 +186,8 @@ export async function ensureVapidConfig({ sql, env = process.env } = {}) {
 
   let pending = vapidPendingBySql.get(sql);
   if (!pending) {
-    pending = (async () => {
-      const existingRows = await sql`
+    pending = (async (): Promise<VapidKeyPair> => {
+      const existingRows = await sql<{ value_json: Partial<VapidKeyPair> | null }>`
         SELECT value_json
         FROM app_settings
         WHERE key = ${VAPID_SETTINGS_KEY}
@@ -138,7 +206,7 @@ export async function ensureVapidConfig({ sql, env = process.env } = {}) {
           VALUES (${VAPID_SETTINGS_KEY}, ${JSON.stringify(generated)}::jsonb, now())
           ON CONFLICT (key) DO NOTHING
         `;
-        const reloaded = await sql`
+        const reloaded = await sql<{ value_json: Partial<VapidKeyPair> | null }>`
           SELECT value_json
           FROM app_settings
           WHERE key = ${VAPID_SETTINGS_KEY}
@@ -159,7 +227,7 @@ export async function ensureVapidConfig({ sql, env = process.env } = {}) {
           stored = generated;
         }
       }
-      const pair = {
+      const pair: VapidKeyPair = {
         publicKey: String(stored.publicKey).trim(),
         privateKey: String(stored.privateKey).trim(),
       };
@@ -191,7 +259,7 @@ export function createVapidAuthorizationHeader({
   privateKey,
   ttlSec = 43200,
   nowSec = Math.floor(Date.now() / 1000),
-}) {
+}: CreateVapidAuthHeaderInput): string {
   if (typeof audience !== 'string' || !audience.trim()) {
     throw new Error('VAPID audience is required');
   }
@@ -243,7 +311,11 @@ export function createVapidAuthorizationHeader({
  * Encrypts a push message body according to RFC 8291 (`aes128gcm`) and RFC 8188.
  * Returns a Buffer: header(86 bytes) || ciphertext || authTag(16 bytes).
  */
-export function encryptWebPushPayload({ payload, userPublicKey, userAuthSecret }) {
+export function encryptWebPushPayload({
+  payload,
+  userPublicKey,
+  userAuthSecret,
+}: EncryptWebPushPayloadInput): Buffer {
   const uaPublic = fromBase64Url(userPublicKey);
   if (!uaPublic || uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
     throw new Error('Invalid subscriber p256dh public key');
@@ -253,7 +325,7 @@ export function encryptWebPushPayload({ payload, userPublicKey, userAuthSecret }
     throw new Error('Invalid subscriber auth secret');
   }
 
-  let payloadBuf;
+  let payloadBuf: Buffer;
   if (Buffer.isBuffer(payload)) {
     payloadBuf = payload;
   } else if (payload instanceof Uint8Array) {
@@ -303,11 +375,14 @@ export function encryptWebPushPayload({ payload, userPublicKey, userAuthSecret }
   return Buffer.concat([header, ciphertext, authTag]);
 }
 
-function validateEndpointUrl(endpoint, { allowInsecureTestEndpoint = false } = {}) {
+function validateEndpointUrl(
+  endpoint: unknown,
+  { allowInsecureTestEndpoint = false }: { allowInsecureTestEndpoint?: boolean } = {},
+): URL | null {
   if (typeof endpoint !== 'string') return null;
   const trimmed = endpoint.trim();
   if (!trimmed || trimmed.length > 2000) return null;
-  let parsed;
+  let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
@@ -326,7 +401,7 @@ function validateEndpointUrl(endpoint, { allowInsecureTestEndpoint = false } = {
   return null;
 }
 
-function serializePushPayload(payload) {
+function serializePushPayload(payload: unknown): Buffer {
   if (typeof payload === 'string') {
     const buf = Buffer.from(payload, 'utf8');
     if (buf.length <= MAX_PLAINTEXT_BYTES) return buf;
@@ -336,12 +411,13 @@ function serializePushPayload(payload) {
   if (Buffer.byteLength(raw, 'utf8') <= MAX_PLAINTEXT_BYTES) {
     return Buffer.from(raw, 'utf8');
   }
+  const rec = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
   const safe = {
-    title: String(payload?.title || 'Математика').slice(0, 140),
-    body: String(payload?.body || '').slice(0, 400),
-    url: String(payload?.url || '/').slice(0, 500),
-    kind: String(payload?.kind || 'notification').slice(0, 80),
-    tag: String(payload?.tag || payload?.kind || 'anymath').slice(0, 80),
+    title: String(rec.title || 'Математика').slice(0, 140),
+    body: String(rec.body || '').slice(0, 400),
+    url: String(rec.url || '/').slice(0, 500),
+    kind: String(rec.kind || 'notification').slice(0, 80),
+    tag: String(rec.tag || rec.kind || 'anymath').slice(0, 80),
   };
   return Buffer.from(JSON.stringify(safe), 'utf8');
 }
@@ -360,7 +436,7 @@ export async function sendWebPushNotification({
   urgency = 'normal',
   fetchImpl = globalThis.fetch,
   allowInsecureTestEndpoint = false,
-}) {
+}: SendWebPushInput): Promise<SendWebPushResult> {
   const endpoint = subscription?.endpoint;
   const userPublicKey = subscription?.p256dh ?? subscription?.keys?.p256dh;
   const userAuthSecret = subscription?.auth ?? subscription?.keys?.auth;
@@ -369,7 +445,12 @@ export async function sendWebPushNotification({
   if (!parsedUrl) {
     return { ok: false, gone: false, status: 0, error: 'Invalid push endpoint URL' };
   }
-  if (!isValidP256PublicKey(userPublicKey) || !isValidAuthSecret(userAuthSecret)) {
+  if (
+    typeof userPublicKey !== 'string' ||
+    typeof userAuthSecret !== 'string' ||
+    !isValidP256PublicKey(userPublicKey) ||
+    !isValidAuthSecret(userAuthSecret)
+  ) {
     return { ok: false, gone: false, status: 0, error: 'Invalid push subscription keys' };
   }
   if (!vapid || !vapid.publicKey || !vapid.privateKey) {
@@ -379,8 +460,8 @@ export async function sendWebPushNotification({
     return { ok: false, gone: false, status: 0, error: 'Fetch implementation unavailable' };
   }
 
-  let encryptedBody;
-  let authorization;
+  let encryptedBody: Buffer;
+  let authorization: string;
   try {
     const payloadBuf = serializePushPayload(payload);
     encryptedBody = encryptWebPushPayload({
@@ -417,7 +498,7 @@ export async function sendWebPushNotification({
         Urgency: safeUrgency,
         Authorization: authorization,
       },
-      body: encryptedBody,
+      body: new Uint8Array(encryptedBody),
       signal: AbortSignal.timeout(10_000),
     });
 

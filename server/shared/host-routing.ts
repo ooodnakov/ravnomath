@@ -1,4 +1,5 @@
 import { extname } from 'node:path';
+import type { AppMiddleware } from '../types.ts';
 
 export const DEFAULT_LANDING_HOST = 'example.com';
 export const DEFAULT_APP_URL = 'https://app.example.com';
@@ -6,20 +7,47 @@ export const DEFAULT_LANDING_URL = 'https://example.com';
 export const DEFAULT_LEGACY_LANDING_HOSTS = 'legacy.example.com';
 export const DEFAULT_LEGACY_APP_HOSTS = 'app.legacy.example.com';
 
+export interface HostRoutingConfig {
+  landingHost?: string | string[];
+  appUrl?: string;
+  landingUrl?: string;
+  legacyLandingHosts?: string | string[];
+  legacyAppHosts?: string | string[];
+}
+
+export interface ResolveHostActionInput extends HostRoutingConfig {
+  host?: string;
+  pathname?: string;
+  search?: string;
+}
+
+export type HostAction =
+  | { kind: 'api' }
+  | { kind: 'asset' }
+  | { kind: 'html'; mode: 'landing' | 'app' }
+  | { kind: 'redirect'; status: 301 | 302; location: string };
+
+export interface RenderHtmlForModeOptions {
+  mode?: 'landing' | 'app';
+  appUrl?: string;
+  landingUrl?: string;
+  landingHost?: string;
+}
+
 const STATIC_ASSET_EXTS = new Set([
   '.js', '.mjs', '.css', '.map', '.json', '.svg', '.png', '.jpg', '.jpeg',
   '.webp', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.eot', '.txt', '.xml',
   '.webmanifest', '.pdf',
 ]);
 
-export function isStaticAssetPath(pathname) {
+export function isStaticAssetPath(pathname: unknown): boolean {
   if (typeof pathname !== 'string') return false;
   if (pathname.startsWith('/assets/')) return true;
   const ext = extname(pathname).toLowerCase();
   return Boolean(ext && STATIC_ASSET_EXTS.has(ext));
 }
 
-export function normalizeHost(rawHost) {
+export function normalizeHost(rawHost: unknown): string {
   if (typeof rawHost !== 'string') return '';
   return rawHost
     .split(',')[0]
@@ -28,17 +56,17 @@ export function normalizeHost(rawHost) {
     .replace(/:\d+$/, '');
 }
 
-function parseHostList(raw) {
+function parseHostList(raw: unknown): Set<string> {
   const entries = Array.isArray(raw) ? raw : String(raw || '').split(',');
   return new Set(entries.map((entry) => normalizeHost(String(entry))).filter(Boolean));
 }
 
-function trimTrailingSlash(url) {
+function trimTrailingSlash(url: unknown): string {
   if (typeof url !== 'string') return '';
   return url.trim().replace(/\/+$/, '');
 }
 
-function extractHostFromUrl(url) {
+function extractHostFromUrl(url: string): string {
   if (!url) return '';
   try {
     return normalizeHost(new URL(url).host);
@@ -47,12 +75,12 @@ function extractHostFromUrl(url) {
   }
 }
 
-export function isLocalHost(host) {
+export function isLocalHost(host: unknown): boolean {
   const clean = normalizeHost(host);
   return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1' || clean === '[::1]';
 }
 
-function escapeHtmlAttr(value) {
+function escapeHtmlAttr(value: unknown): string {
   return String(value)
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
@@ -75,7 +103,7 @@ export function resolveHostAction({
   landingUrl = undefined,
   legacyLandingHosts = undefined,
   legacyAppHosts = undefined,
-} = {}) {
+}: ResolveHostActionInput = {}): HostAction {
   const cleanHost = normalizeHost(host);
   const cleanPath =
     typeof pathname === 'string' && pathname
@@ -188,7 +216,7 @@ export function createHostRoutingMiddleware({
   landingUrl = undefined,
   legacyLandingHosts = undefined,
   legacyAppHosts = undefined,
-} = {}) {
+}: HostRoutingConfig = {}): AppMiddleware {
   return async (c, next) => {
     if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
       return next();
@@ -217,9 +245,9 @@ const LANDING_DESCRIPTION =
   'Платформа для занятий математикой с преподавателем: задания с автопроверкой, загрузка фото тетради по QR-коду, пометки на снимках, уроки в KaTeX и повторение тем по FSRS.';
 
 export function renderHtmlForMode(
-  indexHtml,
-  { mode = 'app', appUrl = '', landingUrl = '', landingHost = '' } = {},
-) {
+  indexHtml: string,
+  { mode = 'app', appUrl = '', landingUrl = '', landingHost = '' }: RenderHtmlForModeOptions = {},
+): string {
   const cleanAppUrl = trimTrailingSlash(appUrl || process.env.APP_URL || DEFAULT_APP_URL);
   const cleanLandingUrl = trimTrailingSlash(
     landingUrl || process.env.LANDING_URL || DEFAULT_LANDING_URL,
