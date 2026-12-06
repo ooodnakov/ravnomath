@@ -10,7 +10,7 @@ import { grade, validateHomework, validateNote, type AnswerValue, type LeafQuest
 import { createPgliteSql } from './server/db.ts';
 import { createApp } from './server/app-hono.ts';
 import { runMigrations, splitSqlStatements } from './server/migrate.ts';
-import { loadStarterBank, seedStarterBankIfEmpty } from './server/modules/bank-seed.ts';
+import { loadStarterBank, seedStarterBankIfEmpty, type StarterBankItem } from './server/modules/bank-seed.ts';
 import { loadMarkdownNotes } from './server/notes-sync.ts';
 import { parseNoteMarkdown } from './src/math/frontmatter.ts';
 import { parseMarkdown } from './src/math/markdown.ts';
@@ -64,12 +64,6 @@ interface ReqResult {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   json: any;
   cookie: string;
-}
-
-interface StarterBankItem {
-  id: string;
-  topic: string;
-  question: LeafQuestion;
 }
 
 async function makeEnv() {
@@ -544,7 +538,7 @@ test('import-library parser extracts clean draft lessons and validated question 
   assert.equal(extracted[0].question.type, 'number');
   assert.equal(extracted[0].question.answer, 8);
   assert.equal(extracted[0].topic, 'Дроби и проценты');
-  assert.ok(extracted[0].question.hint.includes('120 рублей'));
+  assert.ok(extracted[0].question.hint?.includes('120 рублей'));
 
   assert.equal(extracted[1].question.type, 'number');
   assert.equal(extracted[1].question.answer, -500);

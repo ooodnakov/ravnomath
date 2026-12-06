@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { validateHomework, type HomeworkQuestion } from '../../lib.ts';
+import { isQuestionGroup, validateHomework, type LeafQuestion } from '../../lib.ts';
 import type { SqlClient } from '../types.ts';
 
 const STARTER_BANK_URL = new URL('../../content/bank/starter-bank.json', import.meta.url);
@@ -8,7 +8,7 @@ export interface StarterBankItem {
   id: string;
   topic: string;
   difficulty: number;
-  question: HomeworkQuestion;
+  question: LeafQuestion;
 }
 
 export interface SeedStarterBankOptions {
@@ -48,11 +48,14 @@ function validateStarterItem(entry: unknown, index: number): StarterBankItem {
   }
 
   const rawQuestion = rec.question as Record<string, unknown>;
+  if (isQuestionGroup(rawQuestion)) {
+    throw new Error(`Starter bank item ${id} must be a leaf question, not a group`);
+  }
   const question = {
     ...rawQuestion,
     id: typeof rawQuestion.id === 'string' && rawQuestion.id.trim() ? rawQuestion.id.trim() : id,
     topic,
-  } as HomeworkQuestion;
+  } as LeafQuestion;
 
   const err = validateHomework({ title: 'starter-bank', questions: [question] });
   if (err) {

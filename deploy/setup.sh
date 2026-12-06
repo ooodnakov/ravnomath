@@ -55,4 +55,4 @@ echo
 docker compose ps anymath
 echo
 echo "Дальше: в Nginx Proxy Manager проксируйте домен на anymath:8095 (сеть proxy)."
-echo "Для хранения фото решений в RustFS (s3) создайте бакет 'anymath', задайте S3_BUCKET / S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY в .env и проверьте: docker exec anymath bun scripts/s3-smoke.mjs"
+echo "Для хранения фото решений в RustFS (s3) создайте бакет 'anymath', задайте S3_BUCKET / S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY в .env и проверьте: docker exec anymath bun scripts/s3-smoke.ts"

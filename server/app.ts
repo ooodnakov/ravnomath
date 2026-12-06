@@ -203,7 +203,7 @@ async function runRemindersTick(): Promise<void> {
       logger,
     });
     if (summary.deadlineCount > 0 || summary.fsrsCount > 0) {
-      logger.info('reminders_enqueued', summary);
+      logger.info('reminders_enqueued', { ...summary });
     }
   } catch (error) {
     logger.error('reminders_tick_failed', {
