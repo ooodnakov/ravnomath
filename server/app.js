@@ -114,7 +114,18 @@ async function handleFetch(request) {
 
 const port = Number(process.env.PORT || 8095);
 const host = process.env.HOST || '0.0.0.0';
-const jobWorker = app.deps.jobs.startWorker({ intervalMs: 10_000 });
+let jobWorker = null;
+let shuttingDown = false;
+void app
+  .ensureInitialized()
+  .catch((error) => {
+    logger.error('startup_init_failed', { error: error instanceof Error ? error.message : String(error) });
+  })
+  .finally(() => {
+    if (!shuttingDown) {
+      jobWorker = app.deps.jobs.startWorker({ intervalMs: 10_000 });
+    }
+  });
 
 let stopServer;
 if (typeof globalThis.Bun !== 'undefined') {
@@ -144,8 +155,9 @@ if (typeof globalThis.Bun !== 'undefined') {
 
 for (const signal of ['SIGTERM', 'SIGINT']) {
   process.on(signal, async () => {
+    shuttingDown = true;
     logger.info('server_stopping', { signal });
-    jobWorker.stop();
+    jobWorker?.stop();
     try {
       await stopServer();
     } finally {

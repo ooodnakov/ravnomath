@@ -40,7 +40,12 @@ export function createApp({
 
   const app = new Hono();
   const startedAt = Date.now();
-  const resolvedStorage = storage || createStorage({ uploadDir, signingSecret: adminSecret || tutorSecret });
+  const resolvedStorage =
+    storage ||
+    createStorage({
+      uploadDir,
+      signingSecret: process.env.MEDIA_SIGNING_SECRET || adminSecret || tutorSecret,
+    });
   const resolvedJobs = jobs || createJobQueue({ sql, logger });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
