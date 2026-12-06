@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown, Paperclip } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
@@ -76,6 +76,10 @@ export function QuestionCard({
   const [uploaderOpen, setUploaderOpen] = useState(
     () => question.type === 'open' || ownAttachmentCount > 0,
   );
+  const [hintOpen, setHintOpen] = useState(hintOpened);
+  useEffect(() => {
+    if (hintOpened) setHintOpen(true);
+  }, [hintOpened]);
   const showUploader =
     allowAttachments &&
     Boolean(assignmentId) &&
@@ -147,8 +151,7 @@ export function QuestionCard({
         </div>
 
         <div className="question__body">
-          <div className="question__main">
-            {question.type === 'open' ? (
+          {question.type === 'open' ? (
             <div className="question__open-field">
               <label className="field__label question__label" htmlFor={openId}>
                 Развёрнутое решение
@@ -322,9 +325,10 @@ export function QuestionCard({
           {question.hint ? (
             <Collapsible.Root
               className="question__footer"
-              defaultOpen={hintOpened}
+              open={hintOpen}
               disabled={skipped}
               onOpenChange={(open) => {
+                setHintOpen(open);
                 if (open) onHintOpen(question.id);
               }}
             >
@@ -341,11 +345,9 @@ export function QuestionCard({
               </Collapsible.Panel>
             </Collapsible.Root>
           ) : null}
-          </div>
-
-          <div className="question__selfcheck-col">{selfCheckGroup}</div>
         </div>
       </div>
+      <div className="question__rail">{selfCheckGroup}</div>
     </div>
   );
 }

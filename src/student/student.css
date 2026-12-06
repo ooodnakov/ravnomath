@@ -218,7 +218,11 @@
   margin-bottom: 16px;
 }
 
-/* Notebook sheet */
+/* Notebook sheet with symmetrical left number gutter and right self-check margin rail */
+
+.wrap--exercise {
+  max-width: 940px;
+}
 
 .question-sheet {
   overflow: hidden;
@@ -227,7 +231,7 @@
 
 .question {
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
+  grid-template-columns: 64px minmax(0, 1fr) 204px;
 }
 
 .question + .question {
@@ -312,32 +316,29 @@
 }
 
 .question__body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 12px 24px;
-  min-width: 0;
-  transition: opacity 160ms var(--ease-out);
-}
-
-.question__main {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  transition: opacity 160ms var(--ease-out);
 }
 
-.question__selfcheck-col {
+.question__rail {
   display: flex;
-  justify-content: flex-end;
-  align-self: start;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 18px 10px;
+  border-left: 1px solid var(--line);
+  background: var(--surface-2);
+  transition: opacity 160ms var(--ease-out);
 }
 
 .question[data-skipped] .question__prompt {
   color: var(--ink-3);
 }
 
-.question[data-skipped] .question__body {
+.question[data-skipped] .question__body,
+.question[data-skipped] .question__rail {
   opacity: 0.5;
 }
 
@@ -484,18 +485,14 @@
   width: 100%;
 }
 
-/* Self-check (vertical column on the right) */
+/* Self-check (symmetrical right notebook margin rail) */
 
 .self-check {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
-  min-width: 174px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface-2);
+  gap: 3px;
+  width: 100%;
 }
 
 .self-check__option {
@@ -503,23 +500,28 @@
   align-items: center;
   gap: 8px;
   min-height: 44px;
-  padding: 8px 12px;
-  border-radius: calc(var(--radius-control) - 3px);
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   color: var(--ink-2);
   font-size: var(--text-sm);
   cursor: pointer;
   transition:
     background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
     color 160ms var(--ease-out);
 }
 
 .self-check__option:hover {
-  background: rgba(21, 27, 32, 0.05);
+  background: rgba(21, 27, 32, 0.045);
+  color: var(--ink);
 }
 
 .self-check__option:has(.self-check__control[data-checked]) {
   background: var(--accent-soft);
+  border-color: rgba(31, 79, 216, 0.25);
   color: var(--accent-strong);
+  font-weight: 500;
 }
 
 .self-check__option:has(.self-check__control:focus-visible) {
@@ -811,6 +813,44 @@
   color: var(--ink-3);
 }
 
+@media (max-width: 720px) {
+  .question {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .question__rail {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 10px 16px;
+  }
+
+  .self-check {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+
+@container wb-pane (max-width: 720px) {
+  .question {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .question__rail {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    padding: 10px 16px;
+  }
+
+  .self-check {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+
 @media (max-width: 560px) {
   .hw-row {
     padding: 16px;
@@ -842,13 +882,8 @@
     gap: 6px;
   }
 
-  .question__body {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  .question__selfcheck-col {
-    width: 100%;
+  .question__rail {
+    padding: 10px 12px;
   }
 
   .question__controls {
@@ -856,9 +891,8 @@
   }
 
   .self-check {
-    width: 100%;
-    min-width: 0;
-    padding: 3px;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .self-check__option {
@@ -934,13 +968,8 @@
     gap: 6px;
   }
 
-  .question__body {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  .question__selfcheck-col {
-    width: 100%;
+  .question__rail {
+    padding: 10px 12px;
   }
 
   .question__controls {
@@ -948,9 +977,8 @@
   }
 
   .self-check {
-    width: 100%;
-    min-width: 0;
-    padding: 3px;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .self-check__option {

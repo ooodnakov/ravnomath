@@ -476,7 +476,7 @@ export function ExerciseSheet({
 
   const formContent = (
     <form className="student-form" onSubmit={handleSubmit} noValidate>
-      <div className="wrap student-exercise__body page-enter">
+      <div className="wrap wrap--exercise student-exercise__body page-enter">
         {!isSecondaryPane ? (
           <button type="button" className="btn btn--quiet student-back" onClick={onBack}>
             <ArrowLeft size={18} aria-hidden="true" />
@@ -607,7 +607,7 @@ export function ExerciseSheet({
       </div>
 
       {submitError ? (
-        <div className="wrap">
+        <div className="wrap wrap--exercise">
           <div className="notice notice--error student-error student-submit-error" aria-live="polite">
             <span>{submitError}</span>
             <button
@@ -625,7 +625,7 @@ export function ExerciseSheet({
       ) : null}
 
       <div className="submit-bar">
-        <div className="wrap submit-bar__inner">
+        <div className="wrap wrap--exercise submit-bar__inner">
           <div className="submit-bar__status">
             <span className="meta num">
               Отвечено {answered} из {total}
