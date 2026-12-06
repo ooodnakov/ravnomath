@@ -8,17 +8,21 @@
 1. Качает PDF по списку BOOKS (таймаут, 3 попытки, уже скачанные файлы пропускает).
 2. Проверяет текстовый слой через pypdf: суммарная длина текста первых 20 страниц.
 3. Текст есть -> рядом сохраняет .md с извлечённым текстом и пометкой в шапке.
-4. Текста нет (скан) -> OCR первых 30 страниц: rapidocr-onnxruntime + модель
-   cyrillic PP-OCRv5 (скачивается автоматически в library/01-uchebniki/_ocr/).
+4. Текста нет (скан) -> README помечает страницу как «нужен GPU-OCR»; само
+   распознавание делает scripts/library/gpu_ocr.py в WSL на NVIDIA GPU.
 5. Пересобирает README.md с таблицей фактических статусов.
 
 library/ в .gitignore: это локальная копия чужих материалов, не для репозитория.
 
-Источники — школьные библиотеки на домене gosuslugi.ru, edu.yar.ru и archive.org:
-они отдают PDF напрямую, без Referer и антибот-проверок. Основной каталог
-so.11klasov.net в декабре 2026 закрыл скачивания по IP («слишком много
-учебников с вашего адреса», бан на трое суток), поэтому он больше не используется.
-Если текстового слоя нет, OCR-модель (~8 МБ) скачивается в _ocr/ при первом запуске.
+Источники — школьные библиотеки на домене gosuslugi.ru, школьные сайты
+(eftneu.am, samschool27.ru, matematika38.ru), личный сайт автора vasmirnov.ru
+и archive.org: они отдают PDF напрямую, без Referer и антибот-проверок.
+Основной каталог so.11klasov.net в декабре 2026 закрыл скачивания по IP
+(«слишком много учебников с вашего адреса», бан на трое суток), поэтому он
+больше не используется.
+OCR на CPU здесь намеренно не делается: RapidOCR в Windows-сборке жжёт часы
+процессора и не подхватывает CUDA. Сканы распознаёт scripts/library/gpu_ocr.py
+в WSL2 с нативным CUDA (PaddleOCR-VL-1.6, ≈15 с на страницу).
 """
 
 from __future__ import annotations
@@ -35,7 +39,6 @@ import urllib3
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "library" / "01-uchebniki"
-OCR_DIR = OUT / "_ocr"
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -50,19 +53,8 @@ TIMEOUT = (15, 180)  # connect, read
 ATTEMPTS = 3
 MIN_PDF_BYTES = 5 * 1024 * 1024  # меньше 5 МБ считаем битой загрузкой
 TEXT_PAGES = 20  # на скольких первых страницах меряем текстовый слой
-OCR_PAGES = 30  # сколько страниц распознаём для скана
 TEXT_MIN_CHARS = 300
 
-OCR_MODEL_URL = (
-    "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/"
-    "onnx/PP-OCRv5/rec/cyrillic_PP-OCRv5_rec_mobile.onnx"
-)
-OCR_KEYS_URL = (
-    "https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/main/"
-    "ppocr/utils/dict/ppocrv5_cyrillic_dict.txt"
-)
-OCR_MODEL_FILE = "cyrillic_PP-OCRv5_rec_mobile.onnx"
-OCR_KEYS_FILE = "ppocrv5_cyrillic_dict.txt"
 
 LICENSE_NOTE = "локальная копия для личного использования, в git не попадает"
 
@@ -183,6 +175,73 @@ BOOKS = [
         "geometriya-10-11-klass-atanasyan-2013/"
         "10-11_kl._geometriya._atanasyan_l.s._i_dr_2013_-255s.pdf",
     },
+    # Вторые варианты: другой автор той же параллели.
+    {
+        "slug": "nikolsky-7",
+        "file": "nikolsky-7.pdf",
+        "author": "Никольский С.М., Потапов М.К., Решетников Н.Н., Шевкин А.В.",
+        "title": "Алгебра. 7 класс. Учебник",
+        "grade": "7 класс",
+        "year": "2013",
+        "url": "https://eftneu.am/files_list/62baaf627710e/"
+        "%D0%90%D0%BB%D0%B3%D0%B5%D0%B1%D1%80%D0%B07%D0%BA%D0%BB%D0%B0%D1%81%D1%81.pdf",
+        "page": "https://eftneu.am/files_list/62baaf627710e/"
+        "%D0%90%D0%BB%D0%B3%D0%B5%D0%B1%D1%80%D0%B07%D0%BA%D0%BB%D0%B0%D1%81%D1%81.pdf",
+    },
+    {
+        "slug": "merzlyak-8",
+        "file": "merzlyak-8.pdf",
+        "author": "Мерзляк А.Г., Поляков В.М. (под ред. Подольского В.Е.)",
+        "title": "Алгебра. 8 класс. Углублённый уровень. Учебник",
+        "grade": "8 класс",
+        "year": "2022",
+        "url": "http://matematika38.ru/wp-content/uploads/2026/02/"
+        "uchebnik-algebra-uglublennyj-uroven-merzlyak_8_2023.pdf",
+        "page": "http://matematika38.ru/?page_id=861",
+    },
+    {
+        "slug": "nikolsky-9",
+        "file": "nikolsky-9.pdf",
+        "author": "Никольский С.М., Потапов М.К., Решетников Н.Н., Шевкин А.В.",
+        "title": "Алгебра. 9 класс. Учебник",
+        "grade": "9 класс",
+        "year": "2014",
+        "url": "https://samschool27.ru/files/student/distance_learining/algebra_9_klass.pdf",
+        "page": "https://samschool27.ru/files/student/distance_learining/algebra_9_klass.pdf",
+    },
+    {
+        "slug": "pogorelov-7-9",
+        "file": "pogorelov-7-9.pdf",
+        "author": "Погорелов А.В.",
+        "title": "Геометрия. 7-9 классы. Учебник",
+        "grade": "7-9 класс",
+        "year": "2022",
+        "url": "https://archive.org/download/79-klassy-pogorelov-a-v-2022/"
+        "_79_klassy_pogorelov_a_v_2022.pdf",
+        "page": "https://archive.org/details/79-klassy-pogorelov-a-v-2022",
+    },
+    {
+        "slug": "nikolsky-10-11",
+        "file": "nikolsky-10-11.pdf",
+        "author": "Никольский С.М., Потапов М.К., Решетников Н.Н., Шевкин А.В.",
+        "title": "Алгебра и начала математического анализа. 10-11 классы. "
+        "Базовый и профильный уровни. Учебник",
+        "grade": "10-11 класс",
+        "year": "2009",
+        "url": "https://archive.org/download/algebra-nachala-matanaliza-10_11-2009/"
+        "algebra10_11.pdf",
+        "page": "https://archive.org/details/algebra-nachala-matanaliza-10_11-2009",
+    },
+    {
+        "slug": "smirnov-10-11",
+        "file": "smirnov-10-11.pdf",
+        "author": "Смирнова И.М., Смирнов В.А.",
+        "title": "Геометрия. 10-11 классы. Базовый и профильный уровни. Учебник",
+        "grade": "10-11 класс",
+        "year": "2008",
+        "url": "http://www.vasmirnov.ru/Lessons/10-11/Geometry10-11.pdf",
+        "page": "http://www.vasmirnov.ru/Books.htm",
+    },
 ]
 
 urllib3.disable_warnings()
@@ -301,72 +360,6 @@ def write_text_md(book: dict, chars: int, total_pages: int, text: str) -> Path:
     return md
 
 
-def ensure_ocr_models() -> tuple[Path, Path]:
-    """Скачивает ONNX-модель распознавания кириллицы и её словарь."""
-    OCR_DIR.mkdir(parents=True, exist_ok=True)
-    model = OCR_DIR / OCR_MODEL_FILE
-    keys = OCR_DIR / OCR_KEYS_FILE
-    s = session()
-    for url, dest in ((OCR_MODEL_URL, model), (OCR_KEYS_URL, keys)):
-        if dest.exists() and dest.stat().st_size > 1000:
-            continue
-        say(f"  модель OCR: качаю {url}")
-        resp = s.get(url, timeout=TIMEOUT, allow_redirects=True)
-        resp.raise_for_status()
-        dest.write_bytes(resp.content)
-    return model, keys
-
-
-def ocr_available() -> tuple[bool, str]:
-    try:
-        import pymupdf  # noqa: F401
-        import rapidocr_onnxruntime  # noqa: F401
-    except ImportError as exc:
-        return False, f"нет пакета ({exc.name}). Установка: uv pip install rapidocr-onnxruntime pymupdf"
-    return True, ""
-
-
-def ocr_pdf(book: dict, path: Path, total_pages: int) -> Path:
-    """Распознаёт первые OCR_PAGES страниц и сохраняет .md."""
-    import numpy as np
-    import pymupdf
-    from rapidocr_onnxruntime import RapidOCR
-
-    model, keys = ensure_ocr_models()
-    say("  OCR: инициализация rapidocr (кириллица, PP-OCRv5)...")
-    engine = RapidOCR(rec_model_path=str(model), rec_keys_path=str(keys))
-
-    doc = pymupdf.open(str(path))
-    limit = min(OCR_PAGES, total_pages)
-    chunks = []
-    started = time.time()
-    for index in range(limit):
-        pix = doc[index].get_pixmap(dpi=200)
-        image = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
-            pix.height, pix.width, pix.n
-        )
-        result, _ = engine(image)
-        lines = [item[1] for item in result] if result else []
-        chunks.append(f"## Страница {index + 1}\n\n" + "\n".join(lines))
-        say(f"    страница {index + 1}/{limit}")
-    doc.close()
-    say(f"  OCR готов: {time.time() - started:.0f} с")
-
-    md = OUT / book["file"].replace(".pdf", ".md")
-    header = (
-        f"# {book['title']}\n\n"
-        f"{book['author']} — {book['grade']}, {book['year']}\n\n"
-        f"**Текстовый слой: OCR, страницы 1–{limit}.** "
-        f"Текстового слоя в PDF нет (скан), текст распознан нейросетевым OCR "
-        f"(модель cyrillic PP-OCRv5); возможны ошибки распознавания. "
-        f"Всего страниц в PDF: {total_pages}.\n\n"
-        f"Источник: {book['url']}\n\n"
-        f"{LICENSE_NOTE}.\n\n---\n\n"
-    )
-    md.write_text(header + "\n\n".join(chunks) + "\n", encoding="utf-8")
-    return md
-
-
 def md_status(md: Path) -> str:
     """Достаёт короткий статус текста из шапки готового .md."""
     try:
@@ -394,22 +387,14 @@ def process(s: requests.Session, book: dict) -> None:
         say(f"  сохранено: {md.name} (весь текст)")
         return
 
-    ok, reason = ocr_available()
-    if not ok:
-        (OUT / f"{book['slug']}.ocr-error.txt").write_text(
-            f"OCR недоступен: {reason}\n", encoding="utf-8"
-        )
-        say(f"  OCR недоступен: {reason}")
-        return
-
-    try:
-        ocr_pdf(book, pdf, total_pages)
-        say(f"  сохранено: {md.name} (OCR, страницы 1–{min(OCR_PAGES, total_pages)})")
-    except Exception as exc:  # noqa: BLE001 - причину пишем честно
-        (OUT / f"{book['slug']}.ocr-error.txt").write_text(
-            f"OCR не удался: {type(exc).__name__}: {exc}\n", encoding="utf-8"
-        )
-        say(f"  OCR не удался: {type(exc).__name__}: {exc}")
+    pending = OUT / f"{book['slug']}.ocr-pending.txt"
+    pending.write_text(
+        "Текстового слоя в PDF нет (скан). Распознавание делает "
+        "scripts/library/gpu_ocr.py в WSL на GPU: "
+        f"gpu_ocr.py --pdf {book['file']}\n",
+        encoding="utf-8",
+    )
+    say("  текста нет, нужен GPU-OCR (scripts/library/gpu_ocr.py)")
 
 
 def write_readme() -> None:
@@ -419,8 +404,10 @@ def write_readme() -> None:
         "Локальные PDF-копии для подготовки заданий: "
         f"{LICENSE_NOTE}.",
         "Файлы качает `scripts/library/textbooks.py`, повторный запуск уже скачанное пропускает.",
-        "Текстовый слой проверяется через pypdf по первым 20 страницам; у сканов "
-        "распознаются первые 30 страниц (rapidocr-onnxruntime, модель cyrillic PP-OCRv5).",
+        "Текстовый слой проверяется через pypdf по первым 20 страницам.",
+        "У сканов текста нет: распознавание делает `scripts/library/gpu_ocr.py` "
+        "в WSL на GPU (PaddleOCR-VL-1.6), результат кладётся рядом как "
+        "`<slug>-gpu-ocr.md`.",
         "",
         "| Файл | Автор / класс | Размер | Текстовый слой | Источник | Лицензия |",
         "|---|---|---|---|---|---|",
@@ -429,10 +416,17 @@ def write_readme() -> None:
         pdf = OUT / book["file"]
         md = OUT / book["file"].replace(".pdf", ".md")
         size = human_size(pdf.stat().st_size) if pdf.exists() else "нет файла"
+        gpu = OUT / f"{book['file'].replace('.pdf', '')}-gpu-ocr.md"
         status = md_status(md) if md.exists() else "—"
+        if gpu.exists():
+            pages = len(re.findall(r"^## Страница", gpu.read_text(encoding="utf-8"), re.M))
+            status = f"GPU-OCR, страниц {pages}"
         err = OUT / f"{book['slug']}.ocr-error.txt"
+        pending = OUT / f"{book['slug']}.ocr-pending.txt"
         if not md.exists() and err.exists():
             status = f"нет ({err.read_text(encoding='utf-8').strip()})"
+        elif not md.exists() and pending.exists():
+            status = "нужен GPU-OCR"
         author = f"{book['author']} — {book['grade']}, {book['year']}"
         host = book["page"].split("/")[2]
         lines.append(
@@ -467,9 +461,15 @@ def write_readme() -> None:
         "библиотек на gosuslugi.ru, edu.yar.ru и archive.org.",
         "- Алгебра 10 и 11 класса — один общий учебник (Алимов и др., "
         "10–11 классы), отдельной книги на 11 класс не потребовалось.",
-        "- Геометрия 10–11 класса — издание 2013 года: единственный вариант, "
-        "который отдался полным PDF (35 МБ, 259 страниц). PDF 2019 года на "
-        "media.siteedu.ru весит 2.9 МБ и отбрасывается порогом в 5 МБ.",
+        "- Геометрия 10–11 класса: основной учебник Атанасяна (2013, 259 страниц) "
+        "и второй вариант Смирновой и Смирнова (2008) с личного сайта автора "
+        "vasmirnov.ru — он отдаёт PDF напрямую, без Referer.",
+        "- Вторые варианты учебников брались у другого автора: алгебра 7 и 9 — "
+        "Никольский (плюс алгебра 8 Мерзляка углублённого уровня), геометрия "
+        "7–9 — Погорелов, алгебра 10–11 — Никольский.",
+        "- Никольский 7/9/10–11, Мерзляк 8 и Смирнов 10–11 отдаются сканами "
+        "без текстового слоя: у них стоит статус «нужен GPU-OCR», распознавание "
+        "делает `scripts/library/gpu_ocr.py` в WSL.",
         "",
     ]
     (OUT / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

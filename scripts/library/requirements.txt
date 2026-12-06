@@ -3,5 +3,4 @@ beautifulsoup4
 lxml
 pypdf
 fonttools
-rapidocr-onnxruntime
 pymupdf
