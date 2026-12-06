@@ -63,7 +63,8 @@ cd ~/Projects/anymath
 - Контейнер: `anymath` (образ `anymath:local`), порт `8095`, сеть `proxy`, том загрузок `anymath_uploads:/data/uploads` (fallback).
 - База: `postgres:5432`, база и роль `anymath`.
 - Объектное хранилище: `s3:9000` (RustFS в `~/Documents/shared-infra`, сеть `proxy`, консоль `:9001`, бакет `anymath`; без ключей `S3_*` используется локальный том).
-- Nginx Proxy Manager: forward hostname `anymath`, port `8095`, схема `http`.
+- Nginx Proxy Manager: оба домена проксируются на `anymath:8095` (схема `http`) — `https://legacy.example.com` отдаёт лендинг (а старые ссылки приложения перенаправляет `302` на `app.legacy.example.com`), `https://app.legacy.example.com` открывает основную платформу; `/api/*` и `/api/mcp` работают на обоих доменах.
+- Локальный просмотр лендинга в dev: http://localhost:5173/landing.
 
 Переменные окружения (`~/Projects/anymath/.env`, не коммитится):
 

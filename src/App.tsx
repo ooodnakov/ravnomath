@@ -2,8 +2,13 @@ import { Suspense, lazy, useEffect, useState } from 'react';
 import { AdminApp } from './admin/AdminApp';
 import { decodeRouteSegment, navigate, parseStudentRoute } from './navigation';
 import { AuthView } from './platform/AuthView';
+import { isLandingRoute } from './platform/hosts';
 import { QrUploadPage } from './platform/QrUploadPage';
 import { StudyWorkbench } from './workspace/StudyWorkbench';
+
+const LazyLandingPage = lazy(() =>
+  import('./landing/LandingPage').then((module) => ({ default: module.LandingPage })),
+);
 
 const LazyTeacherApp = lazy(() =>
   import('./teacher/TeacherApp').then((module) => ({ default: module.TeacherApp })),
@@ -25,7 +30,25 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const { pathname } = loc;
+  const { pathname, search } = loc;
+
+  if (isLandingRoute(pathname, search)) {
+    return (
+      <Suspense
+        fallback={
+          <div className="page">
+            <div className="wrap">
+              <p className="notice" role="status" aria-live="polite">
+                Загружаем страницу…
+              </p>
+            </div>
+          </div>
+        }
+      >
+        <LazyLandingPage />
+      </Suspense>
+    );
+  }
 
   const uploadMatch = /^\/upload\/([^/]+)\/?$/.exec(pathname);
   if (uploadMatch) {

@@ -11,6 +11,7 @@ import { createPgliteSql } from './server/db.js';
 import { runMigrations, getAppliedMigrations } from './server/migrate.js';
 import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/shared/password.js';
 import { createStorage, normalizeStorageKey } from './server/shared/storage.js';
+import { renderHtmlForMode, resolveHostAction } from './server/shared/host-routing.js';
 import { createJobQueue } from './server/shared/jobs.js';
 import { createApp } from './server/app-hono.js';
 
@@ -815,4 +816,65 @@ test('bootstrap-admin, admin user/teacher-student management, teacher isolation,
   } finally {
     await env.cleanup();
   }
+});
+
+test('host routing separates legacy.example.com landing from app.legacy.example.com while preserving API and assets', () => {
+  const cfg = {
+    landingHost: 'legacy.example.com',
+    appUrl: 'https://app.legacy.example.com',
+    landingUrl: 'https://legacy.example.com',
+  };
+
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/' }), {
+    kind: 'html',
+    mode: 'landing',
+  });
+  assert.deepEqual(
+    resolveHostAction({ ...cfg, host: 'legacy.example.com:443', pathname: '/login', search: '?next=/plan' }),
+    {
+      kind: 'redirect',
+      status: 302,
+      location: 'https://app.legacy.example.com/login?next=/plan',
+    },
+  );
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/notes/drobi' }), {
+    kind: 'redirect',
+    status: 302,
+    location: 'https://app.legacy.example.com/notes/drobi',
+  });
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/api/mcp' }), {
+    kind: 'api',
+  });
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'legacy.example.com', pathname: '/assets/index.js' }), {
+    kind: 'asset',
+  });
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.legacy.example.com', pathname: '/' }), {
+    kind: 'html',
+    mode: 'app',
+  });
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.legacy.example.com', pathname: '/teacher' }), {
+    kind: 'html',
+    mode: 'app',
+  });
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'app.legacy.example.com', pathname: '/landing' }), {
+    kind: 'redirect',
+    status: 302,
+    location: 'https://legacy.example.com/',
+  });
+  assert.deepEqual(resolveHostAction({ ...cfg, host: 'localhost:5173', pathname: '/landing' }), {
+    kind: 'html',
+    mode: 'landing',
+  });
+
+  const baseHtml =
+    '<!doctype html><html><head><title>Математика</title><meta name="description" content="old" /></head><body></body></html>';
+  const landingHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'landing' });
+  assert.ok(landingHtml.includes('<meta name="anymath-mode" content="landing" />'));
+  assert.ok(landingHtml.includes('https://app.legacy.example.com'));
+  assert.ok(landingHtml.includes('property="og:title"'));
+  assert.ok(landingHtml.includes('rel="canonical" href="https://legacy.example.com/"'));
+
+  const appHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'app' });
+  assert.ok(appHtml.includes('<meta name="anymath-mode" content="app" />'));
+  assert.ok(!appHtml.includes('property="og:title"'));
 });

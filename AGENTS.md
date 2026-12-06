@@ -8,7 +8,7 @@ A multi-user math tutoring and learning platform (`Математика`). Teach
 
 One codebase, two runtimes:
 
-- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container, uploaded media in shared RustFS S3 (`s3:9000` on `proxy` via `S3_*`, with local fallback volume `anymath_uploads` at `/data/uploads`). Runtime image is `oven/bun:1-alpine` running `bun server/app.js` (`Bun.serve`), with Node.js 22 (`@hono/node-server`) compatibility preserved. Public URL `https://legacy.example.com` via Nginx Proxy Manager. Vercel and Neon were removed on purpose; do not reintroduce either.
+- **Production** — Docker Compose on the home server `production-host`, container `anymath`, port `8095`, on the external `proxy` network, database in the shared `postgres` Postgres 16 container, uploaded media in shared RustFS S3 (`s3:9000` on `proxy` via `S3_*`, with local fallback volume `anymath_uploads` at `/data/uploads`). Runtime image is `oven/bun:1-alpine` running `bun server/app.js` (`Bun.serve`), with Node.js 22 (`@hono/node-server`) compatibility preserved. Dual public host routing via Nginx Proxy Manager (both pointing to `anymath:8095`): landing page on `https://legacy.example.com` and main platform app on `https://app.legacy.example.com` (app routes on `legacy.example.com/*` redirect `302` to `app.legacy.example.com/*`; `/api/*` works on both hosts for backward compatibility). Vercel and Neon were removed on purpose; do not reintroduce either.
 - **Local** — `bun run dev` runs Vite with `dev/dev-api.mjs`, which mounts the real Hono app (`server/app-hono.js`) on PGlite stored in `.dev/pgdata` and local uploads in `.dev/uploads`, and seeds demo accounts/content when `users` is empty. Production data is never touched.
 
 Frontend: React 19 + TypeScript (strict) + Base UI 1.9 + Vite 8 + Lucide icons, KaTeX for math, Literata and Golos Text (self-hosted via `@fontsource-variable`). Backend: Hono modular monolith (`server/app-hono.js`, `server/modules/*`, `server/shared/*`), `pg`, `zod`, and the MCP TypeScript SDK (`@modelcontextprotocol/sdk`).
@@ -51,7 +51,8 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 
 | Path | Purpose |
 |---|---|
-| `src/main.tsx`, `src/App.tsx` | Entry; routes `/upload/:token`, `/login`, `/register`, `/invite/:code`, `/teacher*` (lazy), `/admin*`, and student routes to `StudyWorkbench` |
+| `src/main.tsx`, `src/App.tsx` | Entry; host-aware routing to `LandingPage` (lazy, `legacy.example.com/` or `/landing`), `/upload/:token`, `/login`, `/register`, `/invite/:code`, `/teacher*` (lazy), `/admin*`, and student routes to `StudyWorkbench` |
+| `src/landing/LandingPage.tsx`, `landing.css`, `src/platform/hosts.ts` | Public landing page (`legacy.example.com`) with interactive notebook/KaTeX/QR/photo-annotation previews and cross-subdomain link helper |
 | `src/navigation.ts` | Client-side SPA router (`pushState`/`popstate`) for `/plan`, `/mastery`, `/`, `/homework/:id`, `/assignment/:id`, `/submission/:id`, `/notes`, `/notes/:id` |
 | `src/workspace/StudyWorkbench.tsx`, `workbench.css` | Collapsible left sidebar (plan, mastery, homeworks, topic tree, auth/notifications), top tabs, desktop split view |
 | `src/platform/AuthView.tsx`, `platform.css` | Login, invite registration, dev quick-fill accounts, shared platform styles |
@@ -83,7 +84,7 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 | `server/modules/notifications.js` | In-app notifications and Telegram job enqueue helper |
 | `server/modules/bank.js` | Question bank CRUD and personal teacher `mcp_tokens` management |
 | `server/modules/legacy.js` | Backward-compatible `/api/homework`, `/api/notes`, `/api/submit`, `/api/admin/*`, `/api/tutor/*`, seed bootstrap |
-| `server/shared/*` | `crypto.js`, `password.js`, `storage.js`, `jobs.js`, `entitlements.js`, `rate-limit.js`, `logger.js` |
+| `server/shared/*` | `crypto.js`, `password.js`, `storage.js`, `host-routing.js`, `jobs.js`, `entitlements.js`, `rate-limit.js`, `logger.js` |
 | `server/mcp.js` | Streamable HTTP Web-Standard MCP server (17 tools, scoped via personal `mcp_tokens` or global `TUTOR_SECRET`) |
 | `server/notes-sync.js` | Scans `content/notes/**/*.md` and syncs into `notes` by `content_hash` |
 | `dev/dev-api.mjs` | Vite dev plugin: PGlite, Hono app (`isDev: true`), `.dev/uploads`, and `content/notes/` file watcher |
@@ -162,7 +163,7 @@ Production (`~/Projects/anymath/.env`, never committed):
 - `ADMIN_SECRET` — admin API & bootstrap key (≥ 32 chars).
 - `TUTOR_SECRET` — global assistant, CLI, and MCP key (≥ 32 chars).
 - Optional:
-  - `PORT` (`8095`), `HOST` (`0.0.0.0`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`).
+  - `PORT` (`8095`), `HOST` (`0.0.0.0`), `PG_POOL_MAX` (`10`), `STATIC_DIR` (`/app/dist`), `LANDING_HOST` (`legacy.example.com`), `APP_URL` (`https://app.legacy.example.com`), `LANDING_URL` (`https://legacy.example.com`).
   - `UPLOAD_DIR` (`/data/uploads` in Docker, `.dev/uploads` locally — fallback when `S3_*` are unset), `MEDIA_SIGNING_SECRET` (defaults to `ADMIN_SECRET` / `TUTOR_SECRET`).
   - Shared **RustFS** S3 on `production-host` (`shared-infra/docker-compose.yaml`: container `s3`, image `rustfs/rustfs:1.0.7`, aliases `s3` / `s3` on `proxy`, API `:9000`, console `:9001`; path-style by default; dual `Bun.S3Client` on Bun + pure-Node SigV4 fetch fallback): `S3_ENDPOINT` (defaults to `http://s3:9000` in `docker-compose.yml`), `S3_BUCKET` (e.g. `anymath`), `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, optional `S3_REGION` (`us-east-1`), `S3_PREFIX`, `S3_VIRTUAL_HOSTED_STYLE` (`false`). Verify connectivity with `bun scripts/s3-smoke.mjs` (or `docker exec anymath bun scripts/s3-smoke.mjs`).
   - `TELEGRAM_BOT_TOKEN` — enables Telegram delivery in the `jobs` queue worker.
