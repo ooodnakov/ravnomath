@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readJsonBody, runInTx } from '../shared/http.js';
 import { buildNotificationEmail } from '../shared/mailer.js';
 import { writeAuditLog } from './auth.js';
+import { normalizeNotificationPrefs } from './push.js';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
 
@@ -394,7 +395,17 @@ export function registerGroupRoutes(app, ctx) {
     const isAdmin = isAdminActor(c);
     const members = isAdmin
       ? await sql`
-          SELECT u.id, u.email, u.full_name, u.email_verified_at, u.email_notifications, u.active
+          SELECT
+            u.id,
+            u.email,
+            u.full_name,
+            u.email_verified_at,
+            u.email_notifications,
+            u.notification_prefs,
+            u.active,
+            EXISTS (
+              SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id
+            ) AS has_push_subscriptions
           FROM student_group_members m
           JOIN users u ON u.id = m.student_id
           WHERE m.group_id = ${id}
@@ -403,7 +414,17 @@ export function registerGroupRoutes(app, ctx) {
           ORDER BY u.full_name ASC, m.added_at ASC
         `
       : await sql`
-          SELECT u.id, u.email, u.full_name, u.email_verified_at, u.email_notifications, u.active
+          SELECT
+            u.id,
+            u.email,
+            u.full_name,
+            u.email_verified_at,
+            u.email_notifications,
+            u.notification_prefs,
+            u.active,
+            EXISTS (
+              SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id
+            ) AS has_push_subscriptions
           FROM student_group_members m
           JOIN users u ON u.id = m.student_id
           JOIN teacher_students ts ON ts.student_id = u.id AND ts.teacher_id = ${user.id}
@@ -452,7 +473,35 @@ export function registerGroupRoutes(app, ctx) {
     });
 
     if (jobs && typeof jobs.enqueueJob === 'function') {
+      let jobsToKick = 0;
+      let shouldKick = false;
+
       for (const item of created) {
+        const prefs = normalizeNotificationPrefs(item.member.notification_prefs);
+        if (prefs.assignments === false) continue;
+
+        if (item.member.has_push_subscriptions) {
+          await jobs
+            .enqueueJob({
+              queue: 'web_push',
+              payload: {
+                userId: item.member.id,
+                notificationId: item.notificationId,
+                kind: 'assignment_assigned',
+                title: 'Новое задание',
+                body: displayTitle,
+                link: item.link,
+                url: item.link,
+                tag: 'assignment_assigned',
+              },
+            })
+            .then(() => {
+              jobsToKick += 1;
+              shouldKick = true;
+            })
+            .catch(() => {});
+        }
+
         await jobs
           .enqueueJob({
             queue: 'telegram_notify',
@@ -467,6 +516,9 @@ export function registerGroupRoutes(app, ctx) {
               homeworkId,
               groupId: id,
             },
+          })
+          .then(() => {
+            jobsToKick += 1;
           })
           .catch(() => {});
 
@@ -503,12 +555,27 @@ export function registerGroupRoutes(app, ctx) {
                 kind: 'assignment_assigned',
               },
             });
+            jobsToKick += 1;
+            shouldKick = true;
           } catch (err) {
             logger?.warn?.('group_assign_email_enqueue_failed', {
               error: err instanceof Error ? err.message : String(err),
             });
           }
         }
+      }
+
+      if (shouldKick && jobsToKick > 0 && typeof jobs.processNext === 'function') {
+        const maxKicks = Math.min(jobsToKick, 50);
+        void (async () => {
+          for (let i = 0; i < maxKicks; i += 1) {
+            if (!(await jobs.processNext())) break;
+          }
+        })().catch((err) => {
+          logger?.warn?.('group_assign_dispatch_kick_failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       }
     }
 

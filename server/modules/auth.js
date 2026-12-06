@@ -7,6 +7,7 @@ import { rateLimit } from '../shared/rate-limit.js';
 import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.js';
 import { seedDevPlatform } from './auth-dev-seed.js';
 import { issueEmailVerification, resolveAppOrigin } from './email-verification.js';
+import { createNotification } from './notifications.js';
 
 export { deleteUserCompletely, seedDevPlatform };
 
@@ -356,7 +357,9 @@ export function registerAuthRoutes(app, deps) {
           `;
         }
       }
-      return { user: inserted[0], role, viaInvite: Boolean(invite), isFirstUser };
+      const invitedTeacherId =
+        invite && role === 'student' && invite.teacher_id ? invite.teacher_id : null;
+      return { user: inserted[0], role, viaInvite: Boolean(invite), isFirstUser, invitedTeacherId };
     });
 
     if (result.error) return c.json({ error: result.error }, result.status);
@@ -379,6 +382,32 @@ export function registerAuthRoutes(app, deps) {
       } catch (err) {
         logger?.warn?.('register_verification_email_failed', { error: err instanceof Error ? err.message : String(err) });
       }
+    }
+    if (result.invitedTeacherId) {
+      const studentLabel = result.user.grade
+        ? `${result.user.full_name} (${result.user.grade})`
+        : result.user.full_name;
+      await createNotification({
+        sql,
+        jobs,
+        mailer,
+        appUrl: resolveAppOrigin(c, { isDev, appUrl }),
+        logger,
+        userId: result.invitedTeacherId,
+        kind: 'student_joined',
+        title: 'Новый ученик по приглашению',
+        body: studentLabel,
+        link: `/teacher/students/${result.user.id}`,
+        payload: {
+          studentId: result.user.id,
+          studentName: result.user.full_name,
+        },
+        enqueueTelegram: true,
+      }).catch((err) => {
+        logger?.warn?.('student_joined_notification_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
     }
     await writeAuditLog(sql, {
       actorId: result.user.id, action: 'auth.register', entityType: 'user',

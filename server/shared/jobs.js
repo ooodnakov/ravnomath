@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ensureVapidConfig, sendWebPushNotification } from './web-push.js';
 
 export function createJobQueue({
   sql,
@@ -150,9 +151,83 @@ export function createJobQueue({
     });
   }
 
+  async function handleWebPush(payload) {
+    const userId = typeof payload?.userId === 'string' ? payload.userId.trim() : '';
+    if (!userId) return;
+
+    const subs = await sql`
+      SELECT ps.id, ps.endpoint, ps.p256dh, ps.auth, ps.failed_count
+      FROM push_subscriptions ps
+      JOIN users u ON u.id = ps.user_id
+      WHERE ps.user_id = ${userId}
+        AND u.active = true
+      ORDER BY ps.created_at DESC
+      LIMIT 10
+    `;
+    if (!subs.length) return;
+
+    const vapid = await ensureVapidConfig({ sql });
+    const pushPayload = {
+      title: String(payload.title || 'Математика').slice(0, 140),
+      body: String(payload.body || '').slice(0, 400),
+      url: String(payload.url || payload.link || '/').slice(0, 500),
+      kind: String(payload.kind || 'notification').slice(0, 80),
+      tag: String(payload.tag || payload.kind || 'anymath').slice(0, 80),
+      ...(payload.notificationId ? { notificationId: payload.notificationId } : {}),
+    };
+
+    let sent = 0;
+    let gone = 0;
+    const errors = [];
+
+    for (const sub of subs) {
+      const result = await sendWebPushNotification({
+        subscription: sub,
+        payload: pushPayload,
+        vapid,
+        fetchImpl,
+      });
+
+      if (result.ok) {
+        sent += 1;
+        await sql`
+          UPDATE push_subscriptions
+          SET last_used_at = now(), failed_count = 0
+          WHERE id = ${sub.id}
+        `;
+      } else if (result.gone) {
+        gone += 1;
+        await sql`DELETE FROM push_subscriptions WHERE id = ${sub.id}`;
+      } else {
+        const nextFail = Number(sub.failed_count || 0) + 1;
+        if (nextFail >= 5) {
+          await sql`DELETE FROM push_subscriptions WHERE id = ${sub.id}`;
+        } else {
+          await sql`
+            UPDATE push_subscriptions
+            SET failed_count = ${nextFail}
+            WHERE id = ${sub.id}
+          `;
+        }
+        errors.push(result.error || `HTTP ${result.status}`);
+        logger?.warn?.('web_push_delivery_failed', {
+          userId,
+          subscriptionId: sub.id,
+          status: result.status,
+          error: result.error,
+        });
+      }
+    }
+
+    if (sent === 0 && gone === 0 && errors.length > 0) {
+      throw new Error(`Web Push delivery failed: ${errors[0]}`);
+    }
+  }
+
   const defaultHandlers = {
     telegram_notify: handleTelegramNotify,
     send_email: handleSendEmail,
+    web_push: handleWebPush,
   };
 
   async function processNext(customHandlers = {}) {

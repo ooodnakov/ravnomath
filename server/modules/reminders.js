@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { buildNotificationEmail } from '../shared/mailer.js';
+import { normalizeNotificationPrefs } from './push.js';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -91,8 +92,39 @@ async function dispatchReminderChannels({
     )
   `;
 
+  let pushEnqueued = false;
   let telegramEnqueued = false;
   let emailEnqueued = false;
+
+  const prefs = normalizeNotificationPrefs(row.notification_prefs);
+  if (prefs.reminders === false) {
+    return { notificationId, pushEnqueued, telegramEnqueued, emailEnqueued };
+  }
+
+  if (row.has_push_subscriptions && jobs && typeof jobs.enqueueJob === 'function') {
+    try {
+      await jobs.enqueueJob({
+        queue: 'web_push',
+        payload: {
+          userId: row.user_id,
+          notificationId,
+          kind,
+          title,
+          body,
+          link,
+          url: link || '/',
+          tag: kind,
+        },
+      });
+      pushEnqueued = true;
+    } catch (error) {
+      logger?.warn?.('reminder_web_push_enqueue_failed', {
+        userId: row.user_id,
+        kind,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   const telegramId = typeof row.telegram_id === 'string' ? row.telegram_id.trim() : '';
   if (
@@ -167,7 +199,7 @@ async function dispatchReminderChannels({
     }
   }
 
-  return { notificationId, telegramEnqueued, emailEnqueued };
+  return { notificationId, pushEnqueued, telegramEnqueued, emailEnqueued };
 }
 
 /**
@@ -193,6 +225,7 @@ export async function enqueueDueReminders({
 
   let deadlineCount = 0;
   let fsrsCount = 0;
+  let pushEnqueued = 0;
   let telegramEnqueued = 0;
   let emailEnqueued = 0;
 
@@ -209,9 +242,13 @@ export async function enqueueDueReminders({
       u.email,
       u.email_verified_at,
       u.email_notifications,
+      u.notification_prefs,
       u.telegram_id,
       u.telegram_reminders,
-      u.timezone
+      u.timezone,
+      EXISTS (
+        SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id
+      ) AS has_push_subscriptions
     FROM assignments a
     JOIN homework h ON h.id = a.homework_id
     JOIN users u ON u.id = a.student_id
@@ -270,6 +307,7 @@ export async function enqueueDueReminders({
     });
 
     deadlineCount += 1;
+    if (dispatched.pushEnqueued) pushEnqueued += 1;
     if (dispatched.telegramEnqueued) telegramEnqueued += 1;
     if (dispatched.emailEnqueued) emailEnqueued += 1;
   }
@@ -282,13 +320,18 @@ export async function enqueueDueReminders({
       u.email,
       u.email_verified_at,
       u.email_notifications,
+      u.notification_prefs,
       u.telegram_id,
       u.telegram_reminders,
       u.timezone,
+      (ps.user_id IS NOT NULL) AS has_push_subscriptions,
       COUNT(tm.topic)::int AS due_count,
       json_agg(tm.topic ORDER BY tm.mastery_score ASC, tm.topic ASC) AS due_topics
     FROM topic_mastery tm
     JOIN users u ON u.id = tm.user_id
+    LEFT JOIN (
+      SELECT DISTINCT user_id FROM push_subscriptions
+    ) ps ON ps.user_id = u.id
     LEFT JOIN reminder_log rl
       ON rl.user_id = u.id
       AND rl.kind = 'fsrs_weekly'
@@ -304,9 +347,11 @@ export async function enqueueDueReminders({
       u.email,
       u.email_verified_at,
       u.email_notifications,
+      u.notification_prefs,
       u.telegram_id,
       u.telegram_reminders,
-      u.timezone
+      u.timezone,
+      ps.user_id
     HAVING COUNT(tm.topic) >= 2
     ORDER BY COUNT(tm.topic) DESC, u.id ASC
     LIMIT 200
@@ -352,6 +397,7 @@ export async function enqueueDueReminders({
     });
 
     fsrsCount += 1;
+    if (dispatched.pushEnqueued) pushEnqueued += 1;
     if (dispatched.telegramEnqueued) telegramEnqueued += 1;
     if (dispatched.emailEnqueued) emailEnqueued += 1;
   }
@@ -359,6 +405,7 @@ export async function enqueueDueReminders({
   return {
     deadlineCount,
     fsrsCount,
+    pushEnqueued,
     telegramEnqueued,
     emailEnqueued,
     weekRef,

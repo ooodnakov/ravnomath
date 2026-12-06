@@ -169,13 +169,18 @@ export function registerSubmissionRoutes(app, deps) {
       for (const row of linked) notifyTeachers.add(row.teacher_id);
     }
     const title = assignment.title_override || assignment.homework_title;
+    const isResubmission = submission.attemptNo > 1;
+    const notifKind = isResubmission ? 'submission_resubmitted' : 'submission_created';
+    const notifTitle = isResubmission
+      ? 'Работа отправлена на повторную проверку'
+      : 'Новая работа на проверку';
     for (const teacherId of notifyTeachers) {
       await createNotification({
         sql,
         jobs,
         userId: teacherId,
-        kind: 'submission_created',
-        title: 'Новая работа на проверку',
+        kind: notifKind,
+        title: notifTitle,
         body: `${user.full_name}: «${title}» (попытка ${submission.attemptNo})`,
         link: `/teacher/submissions/${submission.id}`,
         payload: { submissionId: submission.id, assignmentId, studentId: user.id, attemptNo: submission.attemptNo },

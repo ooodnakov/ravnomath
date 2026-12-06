@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readJsonBody } from '../shared/http.js';
 import { buildNotificationEmail } from '../shared/mailer.js';
+import { normalizeNotificationPrefs, notificationCategoryForKind } from './push.js';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
 const EMAIL_NOTIFICATION_KINDS = new Set([
@@ -9,6 +10,11 @@ const EMAIL_NOTIFICATION_KINDS = new Set([
   'needs_revision',
   'assignment_assigned',
   'assignment_created',
+  'plan_updated',
+  'submission_created',
+  'submission_submitted',
+  'submission_resubmitted',
+  'student_joined',
 ]);
 
 const notificationContextBySql = new WeakMap();
@@ -18,6 +24,11 @@ function notificationCtaLabel(kind) {
   if (kind === 'submission_reviewed') return 'Посмотреть проверку';
   if (kind === 'submission_needs_revision' || kind === 'needs_revision') return 'Открыть замечания';
   if (kind === 'assignment_assigned' || kind === 'assignment_created') return 'Открыть задание';
+  if (kind === 'submission_created' || kind === 'submission_submitted' || kind === 'submission_resubmitted') {
+    return 'Открыть на проверку';
+  }
+  if (kind === 'plan_updated') return 'Открыть учебный план';
+  if (kind === 'student_joined') return 'Открыть учеников';
   return 'Открыть в кабинете';
 }
 
@@ -72,25 +83,6 @@ export async function createNotification({
     RETURNING *
   `;
 
-  if (enqueueTelegram && jobs && typeof jobs.enqueueJob === 'function') {
-    await jobs
-      .enqueueJob({
-        queue: 'telegram_notify',
-        payload: {
-          userId,
-          notificationId: id,
-          kind,
-          title,
-          body,
-          link,
-          ...payload,
-        },
-      })
-      .catch(() => {
-        // Notification delivery via job queue must not break primary flow
-      });
-  }
-
   const ctx =
     (jobs && notificationContextByJobs.get(jobs)) ||
     (sql && notificationContextBySql.get(sql)) ||
@@ -99,68 +91,136 @@ export async function createNotification({
   const resolvedAppUrl = appUrl || ctx?.appUrl || process.env.APP_URL || DEFAULT_APP_URL;
   const resolvedLogger = logger || ctx?.logger || null;
 
-  if (
-    EMAIL_NOTIFICATION_KINDS.has(kind) &&
-    resolvedMailer?.enabled &&
-    jobs &&
-    typeof jobs.enqueueJob === 'function'
-  ) {
+  if (jobs && typeof jobs.enqueueJob === 'function') {
     try {
       const userRows = await sql`
-        SELECT email, full_name, email_verified_at, email_notifications, active
-        FROM users
-        WHERE id = ${userId}
+        SELECT
+          u.email,
+          u.full_name,
+          u.email_verified_at,
+          u.email_notifications,
+          u.telegram_id,
+          u.telegram_reminders,
+          u.notification_prefs,
+          u.active,
+          EXISTS (
+            SELECT 1 FROM push_subscriptions ps WHERE ps.user_id = u.id
+          ) AS has_push_subscriptions
+        FROM users u
+        WHERE u.id = ${userId}
         LIMIT 1
       `;
       const recipient = userRows[0];
-      const recipientEmail =
-        typeof recipient?.email === 'string' ? recipient.email.trim().toLowerCase() : '';
-      if (
-        recipient &&
-        recipient.active !== false &&
-        recipientEmail &&
-        !recipientEmail.endsWith('@telegram.local') &&
-        recipient.email_verified_at &&
-        recipient.email_notifications !== false
-      ) {
-        const buildEmail =
-          typeof resolvedMailer.buildNotificationEmail === 'function'
-            ? resolvedMailer.buildNotificationEmail
-            : buildNotificationEmail;
-        const emailContent = buildEmail({
-          fullName: recipient.full_name || '',
-          title,
-          body,
-          ctaLabel: notificationCtaLabel(kind),
-          ctaUrl: buildNotificationCtaUrl(resolvedAppUrl, link),
-        });
-        await jobs.enqueueJob({
-          queue: 'send_email',
-          payload: {
-            to: recipientEmail,
-            subject: emailContent.subject,
-            text: emailContent.text,
-            html: emailContent.html,
-            userId,
-            notificationId: id,
-            kind,
-          },
-        });
-        if (typeof jobs.processNext === 'function') {
-          const maxKicks = enqueueTelegram ? 2 : 1;
+      const category = notificationCategoryForKind(kind);
+      const prefs = normalizeNotificationPrefs(recipient?.notification_prefs);
+      const categoryEnabled = !category || prefs[category] !== false;
+
+      if (recipient && recipient.active !== false && categoryEnabled) {
+        let jobsEnqueued = 0;
+        let shouldKick = false;
+
+        if (recipient.has_push_subscriptions) {
+          await jobs
+            .enqueueJob({
+              queue: 'web_push',
+              payload: {
+                userId,
+                notificationId: id,
+                kind,
+                title,
+                body,
+                link,
+                url: link || '/',
+                tag: kind,
+              },
+            })
+            .then(() => {
+              jobsEnqueued += 1;
+              shouldKick = true;
+            })
+            .catch((err) => {
+              resolvedLogger?.warn?.('notification_web_push_enqueue_failed', {
+                error: err?.message || String(err),
+              });
+            });
+        }
+
+        const allowTelegram =
+          enqueueTelegram && !(category === 'reminders' && recipient.telegram_reminders === false);
+        if (allowTelegram) {
+          await jobs
+            .enqueueJob({
+              queue: 'telegram_notify',
+              payload: {
+                userId,
+                notificationId: id,
+                kind,
+                title,
+                body,
+                link,
+                ...payload,
+              },
+            })
+            .then(() => {
+              jobsEnqueued += 1;
+            })
+            .catch(() => {
+              // Notification delivery via job queue must not break primary flow
+            });
+        }
+
+        const recipientEmail =
+          typeof recipient.email === 'string' ? recipient.email.trim().toLowerCase() : '';
+        if (
+          EMAIL_NOTIFICATION_KINDS.has(kind) &&
+          resolvedMailer?.enabled &&
+          recipientEmail &&
+          !recipientEmail.endsWith('@telegram.local') &&
+          recipient.email_verified_at &&
+          recipient.email_notifications !== false
+        ) {
+          const buildEmail =
+            typeof resolvedMailer.buildNotificationEmail === 'function'
+              ? resolvedMailer.buildNotificationEmail
+              : buildNotificationEmail;
+          const emailContent = buildEmail({
+            fullName: recipient.full_name || '',
+            title,
+            body,
+            ctaLabel: notificationCtaLabel(kind),
+            ctaUrl: buildNotificationCtaUrl(resolvedAppUrl, link),
+          });
+          await jobs.enqueueJob({
+            queue: 'send_email',
+            payload: {
+              to: recipientEmail,
+              subject: emailContent.subject,
+              text: emailContent.text,
+              html: emailContent.html,
+              userId,
+              notificationId: id,
+              kind,
+            },
+          });
+          jobsEnqueued += 1;
+          shouldKick = true;
+        }
+
+        if (shouldKick && jobsEnqueued > 0 && typeof jobs.processNext === 'function') {
+          const maxKicks = jobsEnqueued;
           void (async () => {
             for (let i = 0; i < maxKicks; i += 1) {
               if (!(await jobs.processNext())) break;
             }
           })().catch((err) => {
-            resolvedLogger?.warn?.('notification_email_kick_failed', {
+            resolvedLogger?.warn?.('notification_dispatch_kick_failed', {
               error: err?.message || String(err),
             });
           });
         }
       }
     } catch (err) {
-      resolvedLogger?.warn?.('notification_email_enqueue_failed', {
+      resolvedLogger?.warn?.('notification_fanout_failed', {
         error: err?.message || String(err),
       });
     }

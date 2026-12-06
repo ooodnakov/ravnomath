@@ -148,3 +148,86 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        data = parsed;
+      }
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text) data = { body: text };
+      } catch {
+        data = {};
+      }
+    }
+  }
+
+  const title =
+    typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Математика';
+  const body = typeof data.body === 'string' ? data.body : '';
+  const url = typeof data.url === 'string' && data.url.trim() ? data.url.trim() : '/';
+  const tag =
+    typeof data.tag === 'string' && data.tag.trim()
+      ? data.tag.trim()
+      : typeof data.kind === 'string' && data.kind.trim()
+        ? data.kind.trim()
+        : 'anymath';
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag,
+      data: { url },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const rawUrl = event.notification && event.notification.data ? event.notification.data.url : '/';
+  let targetUrl;
+  try {
+    const resolved = new URL(
+      typeof rawUrl === 'string' && rawUrl.trim() ? rawUrl.trim() : '/',
+      self.location.origin,
+    );
+    targetUrl =
+      resolved.origin === self.location.origin
+        ? resolved.href
+        : new URL('/', self.location.origin).href;
+  } catch {
+    targetUrl = new URL('/', self.location.origin).href;
+  }
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (clientList) => {
+        for (const client of clientList) {
+          try {
+            const clientUrl = new URL(client.url);
+            if (clientUrl.origin !== self.location.origin) continue;
+            if ('focus' in client) {
+              await client.focus();
+            }
+            if ('navigate' in client && client.url !== targetUrl) {
+              await client.navigate(targetUrl);
+            }
+            return client;
+          } catch {
+            // Try the next open window
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return null;
+      }),
+  );
+});
