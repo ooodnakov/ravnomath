@@ -1,26 +1,69 @@
 import { randomUUID } from 'node:crypto';
-import { readJsonBody, runInTx } from '../shared/http.js';
-import { buildNotificationEmail } from '../shared/mailer.js';
-import { writeAuditLog } from './auth.js';
-import { normalizeNotificationPrefs } from './push.js';
+import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { readJsonBody, runInTx } from '../shared/http.ts';
+import { buildNotificationEmail } from '../shared/mailer.ts';
+import type { AppContext, AppDeps, AppEnv, AuthUser, DbRow, SqlClient } from '../types.ts';
+import { writeAuditLog } from './auth.ts';
+import { normalizeNotificationPrefs } from './push.ts';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
 
-function isAdminActor(c) {
+export interface FormattedGroupMember {
+  id: string;
+  fullName: string;
+  email: string;
+  grade: string;
+  addedAt: string | Date | null;
+}
+
+export interface FormattedGroup {
+  id: string;
+  teacherId: string;
+  title: string;
+  description: string;
+  createdAt: string | Date;
+  members: FormattedGroupMember[];
+}
+
+interface OptionalDateResult {
+  ok: boolean;
+  value: string | null;
+}
+
+type LoadGroupResult =
+  | { error: string; status: ContentfulStatusCode; group?: undefined }
+  | { error?: undefined; group: DbRow };
+
+type VerifyStudentsResult =
+  | { ok: true }
+  | { ok: false; status: ContentfulStatusCode; error: string };
+
+interface CreatedGroupAssignment {
+  member: DbRow;
+  assignmentId: string;
+  notificationId: string;
+  link: string;
+}
+
+function isAdminActor(c: AppContext): boolean {
   return Boolean(c.get('isAdminSecret')) || c.get('user')?.role === 'admin';
 }
 
-function parseOptionalDate(value) {
+function parseOptionalDate(value: unknown): OptionalDateResult {
   if (value === undefined || value === null || value === '') return { ok: true, value: null };
+  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) {
+    return { ok: false, value: null };
+  }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return { ok: false, value: null };
   return { ok: true, value: date.toISOString() };
 }
 
-function normalizeStudentIds(raw) {
+function normalizeStudentIds(raw: unknown): string[] | null {
   if (!Array.isArray(raw)) return null;
-  const seen = new Set();
-  const list = [];
+  const seen = new Set<string>();
+  const list: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') return null;
     const trimmed = item.trim();
@@ -31,7 +74,7 @@ function normalizeStudentIds(raw) {
   return list;
 }
 
-function formatMember(row) {
+function formatMember(row: DbRow): FormattedGroupMember {
   return {
     id: row.student_id || row.id,
     fullName: row.full_name,
@@ -41,7 +84,7 @@ function formatMember(row) {
   };
 }
 
-function formatGroup(row, members = []) {
+function formatGroup(row: DbRow, members: FormattedGroupMember[] = []): FormattedGroup {
   return {
     id: row.id,
     teacherId: row.teacher_id,
@@ -52,9 +95,9 @@ function formatGroup(row, members = []) {
   };
 }
 
-async function hydrateGroups(sql, groupRows) {
+async function hydrateGroups(sql: SqlClient, groupRows: DbRow[]): Promise<FormattedGroup[]> {
   if (!groupRows.length) return [];
-  const groupIds = groupRows.map((g) => g.id);
+  const groupIds = groupRows.map((g) => g.id as string);
   const memberRows = await sql`
     SELECT m.group_id, m.student_id, m.added_at, u.full_name, u.email, u.grade
     FROM student_group_members m
@@ -63,7 +106,7 @@ async function hydrateGroups(sql, groupRows) {
       AND u.active = true
     ORDER BY u.full_name ASC, m.added_at ASC
   `;
-  const byGroup = new Map();
+  const byGroup = new Map<string, FormattedGroupMember[]>();
   for (const row of memberRows) {
     const list = byGroup.get(row.group_id) || [];
     list.push(formatMember(row));
@@ -72,7 +115,7 @@ async function hydrateGroups(sql, groupRows) {
   return groupRows.map((row) => formatGroup(row, byGroup.get(row.id) || []));
 }
 
-async function loadAuthorizedGroup(sql, c, groupId) {
+async function loadAuthorizedGroup(sql: SqlClient, c: AppContext, groupId: string): Promise<LoadGroupResult> {
   const rows = await sql`SELECT * FROM student_groups WHERE id = ${groupId} LIMIT 1`;
   if (!rows.length) return { error: 'Группа не найдена', status: 404 };
   const group = rows[0];
@@ -83,13 +126,20 @@ async function loadAuthorizedGroup(sql, c, groupId) {
   return { group };
 }
 
-async function verifyStudentsForActor(sql, { user, isAdmin, studentIds }) {
+async function verifyStudentsForActor(
+  sql: SqlClient,
+  {
+    user,
+    isAdmin,
+    studentIds,
+  }: { user: AuthUser | null; isAdmin: boolean; studentIds: string[] },
+): Promise<VerifyStudentsResult> {
   if (studentIds.length === 0) return { ok: true };
   if (studentIds.length > 200) {
     return { ok: false, status: 400, error: 'Слишком много учеников в одном запросе (максимум 200)' };
   }
 
-  const foundUsers = await sql`
+  const foundUsers = await sql<{ id: string }>`
     SELECT id
     FROM users
     WHERE id = ANY(${studentIds}::text[])
@@ -104,7 +154,10 @@ async function verifyStudentsForActor(sql, { user, isAdmin, studentIds }) {
   }
 
   if (!isAdmin) {
-    const linked = await sql`
+    if (!user) {
+      return { ok: false, status: 403, error: 'Ученик не закреплён за вашим кабинетом' };
+    }
+    const linked = await sql<{ student_id: string }>`
       SELECT student_id
       FROM teacher_students
       WHERE teacher_id = ${user.id}
@@ -121,21 +174,29 @@ async function verifyStudentsForActor(sql, { user, isAdmin, studentIds }) {
   return { ok: true };
 }
 
-function buildCtaUrl(appUrl, link) {
+function buildCtaUrl(appUrl: string | undefined, link: unknown): string {
   const base = String(appUrl || DEFAULT_APP_URL).trim().replace(/\/+$/, '') || DEFAULT_APP_URL;
   const cleanLink = typeof link === 'string' ? link.trim() : '';
   if (!cleanLink) return `${base}/`;
   return `${base}${cleanLink.startsWith('/') ? cleanLink : `/${cleanLink}`}`;
 }
 
-export function registerGroupRoutes(app, ctx) {
-  const { sql, auth, jobs = null, mailer = null, logger = null, appUrl = process.env.APP_URL || DEFAULT_APP_URL } = ctx;
+export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
+  const {
+    sql,
+    auth,
+    jobs = null,
+    mailer = null,
+    logger = null,
+    appUrl = process.env.APP_URL || DEFAULT_APP_URL,
+  } = ctx;
   const { requireRole } = auth;
 
   // GET /api/teacher/groups
   app.get('/api/teacher/groups', requireRole('teacher', 'admin'), async (c) => {
     const user = c.get('user');
     const isAdmin = isAdminActor(c);
+    if (!isAdmin && !user) return c.json({ error: 'Нет доступа' }, 403);
     const groupRows = isAdmin
       ? await sql`
           SELECT * FROM student_groups
@@ -144,7 +205,7 @@ export function registerGroupRoutes(app, ctx) {
         `
       : await sql`
           SELECT * FROM student_groups
-          WHERE teacher_id = ${user.id}
+          WHERE teacher_id = ${user!.id}
           ORDER BY created_at DESC
           LIMIT 200
         `;
@@ -175,7 +236,7 @@ export function registerGroupRoutes(app, ctx) {
       return c.json({ error: 'Описание группы не должно превышать 500 символов' }, 400);
     }
 
-    let studentIds = [];
+    let studentIds: string[] = [];
     if (body.studentIds !== undefined) {
       const normalized = normalizeStudentIds(body.studentIds);
       if (!normalized) {
@@ -221,12 +282,12 @@ export function registerGroupRoutes(app, ctx) {
     if (!id) return c.json({ error: 'Группа не найдена' }, 404);
 
     const loaded = await loadAuthorizedGroup(sql, c, id);
-    if (loaded.error) return c.json({ error: loaded.error }, loaded.status);
+    if (loaded.error !== undefined) return c.json({ error: loaded.error }, loaded.status);
 
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    let title = loaded.group.title;
+    let title: string = loaded.group.title;
     if (body.title !== undefined) {
       const next = typeof body.title === 'string' ? body.title.trim() : '';
       if (!next || next.length > 120) {
@@ -235,7 +296,7 @@ export function registerGroupRoutes(app, ctx) {
       title = next;
     }
 
-    let description = loaded.group.description || '';
+    let description: string = loaded.group.description || '';
     if (body.description !== undefined) {
       if (body.description !== null && typeof body.description !== 'string') {
         return c.json({ error: 'Описание группы должно быть строкой' }, 400);
@@ -270,7 +331,7 @@ export function registerGroupRoutes(app, ctx) {
     if (!id) return c.json({ error: 'Группа не найдена' }, 404);
 
     const loaded = await loadAuthorizedGroup(sql, c, id);
-    if (loaded.error) return c.json({ error: loaded.error }, loaded.status);
+    if (loaded.error !== undefined) return c.json({ error: loaded.error }, loaded.status);
 
     await sql`DELETE FROM student_groups WHERE id = ${id}`;
     await writeAuditLog(sql, {
@@ -289,12 +350,12 @@ export function registerGroupRoutes(app, ctx) {
     if (!id) return c.json({ error: 'Группа не найдена' }, 404);
 
     const loaded = await loadAuthorizedGroup(sql, c, id);
-    if (loaded.error) return c.json({ error: loaded.error }, loaded.status);
+    if (loaded.error !== undefined) return c.json({ error: loaded.error }, loaded.status);
 
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    let studentIds = null;
+    let studentIds: string[] | null = null;
     if (body.studentIds !== undefined) {
       studentIds = normalizeStudentIds(body.studentIds);
     } else if (typeof body.studentId === 'string' && body.studentId.trim()) {
@@ -305,13 +366,14 @@ export function registerGroupRoutes(app, ctx) {
       return c.json({ error: 'Укажите хотя бы одного ученика' }, 400);
     }
 
+    const targetStudentIds = studentIds;
     const user = c.get('user');
     const isAdmin = isAdminActor(c);
-    const check = await verifyStudentsForActor(sql, { user, isAdmin, studentIds });
+    const check = await verifyStudentsForActor(sql, { user, isAdmin, studentIds: targetStudentIds });
     if (!check.ok) return c.json({ error: check.error }, check.status);
 
     await runInTx(sql, async (txSql) => {
-      for (const studentId of studentIds) {
+      for (const studentId of targetStudentIds) {
         await txSql`
           INSERT INTO student_group_members (group_id, student_id)
           VALUES (${id}, ${studentId})
@@ -326,7 +388,7 @@ export function registerGroupRoutes(app, ctx) {
       action: 'group.members_add',
       entityType: 'student_group',
       entityId: id,
-      meta: { addedCount: studentIds.length },
+      meta: { addedCount: targetStudentIds.length },
     });
     return c.json({ ok: true, group });
   });
@@ -338,7 +400,7 @@ export function registerGroupRoutes(app, ctx) {
     if (!id || !studentId) return c.json({ error: 'Группа или ученик не найдены' }, 404);
 
     const loaded = await loadAuthorizedGroup(sql, c, id);
-    if (loaded.error) return c.json({ error: loaded.error }, loaded.status);
+    if (loaded.error !== undefined) return c.json({ error: loaded.error }, loaded.status);
 
     await sql`
       DELETE FROM student_group_members
@@ -362,7 +424,7 @@ export function registerGroupRoutes(app, ctx) {
     if (!id) return c.json({ error: 'Группа не найдена' }, 404);
 
     const loaded = await loadAuthorizedGroup(sql, c, id);
-    if (loaded.error) return c.json({ error: loaded.error }, loaded.status);
+    if (loaded.error !== undefined) return c.json({ error: loaded.error }, loaded.status);
 
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
@@ -370,7 +432,7 @@ export function registerGroupRoutes(app, ctx) {
     const homeworkId = typeof body.homeworkId === 'string' ? body.homeworkId.trim() : '';
     if (!homeworkId) return c.json({ error: 'Укажите homeworkId' }, 400);
 
-    const hwRows = await sql`
+    const hwRows = await sql<{ id: string; title: string }>`
       SELECT id, title
       FROM homework
       WHERE id = ${homeworkId}
@@ -393,6 +455,7 @@ export function registerGroupRoutes(app, ctx) {
 
     const user = c.get('user');
     const isAdmin = isAdminActor(c);
+    if (!isAdmin && !user) return c.json({ error: 'Нет доступа' }, 403);
     const members = isAdmin
       ? await sql`
           SELECT
@@ -427,7 +490,7 @@ export function registerGroupRoutes(app, ctx) {
             ) AS has_push_subscriptions
           FROM student_group_members m
           JOIN users u ON u.id = m.student_id
-          JOIN teacher_students ts ON ts.student_id = u.id AND ts.teacher_id = ${user.id}
+          JOIN teacher_students ts ON ts.student_id = u.id AND ts.teacher_id = ${user!.id}
           WHERE m.group_id = ${id}
             AND u.role = 'student'
             AND u.active = true
@@ -438,9 +501,9 @@ export function registerGroupRoutes(app, ctx) {
       return c.json({ error: 'В группе пока нет учеников' }, 400);
     }
 
-    const assignedBy = user?.id || loaded.group.teacher_id || null;
-    const created = await runInTx(sql, async (txSql) => {
-      const items = [];
+    const assignedBy: string | null = user?.id || loaded.group.teacher_id || null;
+    const created = await runInTx<CreatedGroupAssignment[]>(sql, async (txSql) => {
+      const items: CreatedGroupAssignment[] = [];
       for (const member of members) {
         const assignmentId = randomUUID();
         const notificationId = randomUUID();

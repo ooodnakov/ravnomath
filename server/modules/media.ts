@@ -1,21 +1,70 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { flattenQuestions } from '../../lib.js';
-import { sha256Hex } from '../shared/crypto.js';
-import { readJsonBody } from '../shared/http.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { canAccessStudent, writeAuditLog } from './auth.js';
+import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { flattenQuestions, type HomeworkLike } from '../../lib.ts';
+import { sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody } from '../shared/http.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import type { AppDeps, AppEnv, DbRow, SqlClient, StorageProvider } from '../types.ts';
+import { canAccessStudent, writeAuditLog } from './auth.ts';
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_QUESTION = 10;
 export const MAX_ATTACHMENTS_PER_SUBMISSION = 20;
 const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
 
+export interface DetectedMedia {
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
+  ext: 'jpg' | 'png' | 'webp' | 'pdf';
+}
+
+export interface MediaStorageLike extends Partial<StorageProvider> {
+  signUrl?: (id: string) => string;
+  verifySignedUrl?: (id: string, exp: unknown, sig: unknown) => boolean;
+}
+
+export interface FormattedAttachment<TAnnotation = unknown> {
+  id: string;
+  assignmentId: string | null;
+  homeworkId: string | null;
+  submissionId: string | null;
+  questionId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  pageOrder: number;
+  url: string;
+  createdAt: string | Date;
+  annotations: TAnnotation[];
+}
+
+export interface UploadedFileLike {
+  name?: string;
+  size?: number;
+  stream?: () => ReadableStream<Uint8Array>;
+  arrayBuffer: () => Promise<ArrayBuffer>;
+}
+
+export interface SaveUploadedAttachmentInput {
+  sql: SqlClient;
+  storage: StorageProvider;
+  file: unknown;
+  assignmentId?: string | null;
+  homeworkId?: string | null;
+  questionId?: string;
+  uploaderId: string;
+}
+
+export type SaveUploadedAttachmentResult =
+  | { error: string; status: ContentfulStatusCode; attachment?: undefined }
+  | { error?: undefined; attachment: FormattedAttachment; status: 201 };
+
 /**
  * Detect allowed media format strictly from file magic bytes.
  * Only JPEG, PNG, WebP, and PDF are permitted.
  */
-export function detectAllowedMedia(buffer) {
+export function detectAllowedMedia(buffer: unknown): DetectedMedia | null {
   if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
 
   // JPEG: FF D8 FF
@@ -58,25 +107,35 @@ export function detectAllowedMedia(buffer) {
   return null;
 }
 
-function sanitizeOriginalName(rawName, ext) {
-  const base = typeof rawName === 'string' ? path.basename(rawName).replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '').trim() : '';
+function sanitizeOriginalName(rawName: unknown, ext: string): string {
+  const base =
+    typeof rawName === 'string'
+      ? path
+          .basename(rawName)
+          .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '')
+          .trim()
+      : '';
   if (!base) return `solution.${ext}`;
   return base.slice(0, 200);
 }
 
-function signMediaUrl(storage, id) {
+function signMediaUrl(storage: MediaStorageLike, id: string): string {
   if (typeof storage.signDownloadUrl === 'function') return storage.signDownloadUrl(id);
   if (typeof storage.signUrl === 'function') return storage.signUrl(id);
   return `/api/media/${encodeURIComponent(id)}/file`;
 }
 
-function verifyMediaSignature(storage, id, exp, sig) {
+function verifyMediaSignature(storage: MediaStorageLike, id: string, exp: unknown, sig: unknown): boolean {
   if (typeof storage.verifyDownloadSignature === 'function') return storage.verifyDownloadSignature(id, exp, sig);
   if (typeof storage.verifySignedUrl === 'function') return storage.verifySignedUrl(id, exp, sig);
   return false;
 }
 
-export function formatAttachment(row, storage, annotations = []) {
+export function formatAttachment<TAnnotation = unknown>(
+  row: DbRow,
+  storage: MediaStorageLike,
+  annotations: TAnnotation[] = [],
+): FormattedAttachment<TAnnotation> {
   return {
     id: row.id,
     assignmentId: row.assignment_id || null,
@@ -93,10 +152,21 @@ export function formatAttachment(row, storage, annotations = []) {
   };
 }
 
-async function readFileBounded(file, maxBytes) {
+function isUploadedFile(value: unknown): value is UploadedFileLike {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as UploadedFileLike).arrayBuffer === 'function'
+  );
+}
+
+async function readFileBounded(
+  file: UploadedFileLike,
+  maxBytes: number,
+): Promise<{ tooLarge: true; buffer?: undefined } | { tooLarge?: undefined; buffer: Buffer }> {
   if (typeof file.stream === 'function') {
     const reader = file.stream().getReader();
-    const chunks = [];
+    const chunks: Buffer[] = [];
     let total = 0;
     for (;;) {
       const { done, value } = await reader.read();
@@ -115,7 +185,7 @@ async function readFileBounded(file, maxBytes) {
   return { buffer };
 }
 
-async function saveUploadedAttachment({
+export async function saveUploadedAttachment({
   sql,
   storage,
   file,
@@ -123,12 +193,12 @@ async function saveUploadedAttachment({
   homeworkId = null,
   questionId = '',
   uploaderId,
-}) {
+}: SaveUploadedAttachmentInput): Promise<SaveUploadedAttachmentResult> {
   if (!assignmentId && !homeworkId) {
     return { error: 'Укажите assignmentId или homeworkId', status: 400 };
   }
 
-  if (!file || typeof file === 'string' || typeof file.arrayBuffer !== 'function') {
+  if (!isUploadedFile(file)) {
     return { error: 'Файл не передан', status: 400 };
   }
 
@@ -157,14 +227,14 @@ async function saveUploadedAttachment({
 
   const [countRows, totalRows] = assignmentId
     ? await Promise.all([
-        sql`
+        sql<{ cnt: number | string; max_order: number | string }>`
           SELECT COUNT(*)::int AS cnt, COALESCE(MAX(page_order), -1)::int AS max_order
           FROM submission_attachments
           WHERE assignment_id = ${assignmentId}
             AND question_id = ${normalizedQuestionId}
             AND submission_id IS NULL
         `,
-        sql`
+        sql<{ cnt: number | string }>`
           SELECT COUNT(*)::int AS cnt
           FROM submission_attachments
           WHERE assignment_id = ${assignmentId}
@@ -172,7 +242,7 @@ async function saveUploadedAttachment({
         `,
       ])
     : await Promise.all([
-        sql`
+        sql<{ cnt: number | string; max_order: number | string }>`
           SELECT COUNT(*)::int AS cnt, COALESCE(MAX(page_order), -1)::int AS max_order
           FROM submission_attachments
           WHERE homework_id = ${homeworkId}
@@ -181,7 +251,7 @@ async function saveUploadedAttachment({
             AND question_id = ${normalizedQuestionId}
             AND submission_id IS NULL
         `,
-        sql`
+        sql<{ cnt: number | string }>`
           SELECT COUNT(*)::int AS cnt
           FROM submission_attachments
           WHERE homework_id = ${homeworkId}
@@ -218,7 +288,7 @@ async function saveUploadedAttachment({
 
   await storage.put(storageKey, buffer, { contentType: detected.mimeType });
 
-  let inserted;
+  let inserted: DbRow[];
   try {
     inserted = await sql`
       INSERT INTO submission_attachments (
@@ -248,7 +318,7 @@ async function saveUploadedAttachment({
   return { attachment: formatAttachment(inserted[0], storage, []), status: 201 };
 }
 
-export function registerMediaRoutes(app, deps) {
+export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, auth } = deps;
   const { requireUser } = auth;
 
@@ -259,7 +329,8 @@ export function registerMediaRoutes(app, deps) {
   // POST /api/media/upload
   app.post('/api/media/upload', requireUser, uploadLimiter, async (c) => {
     const user = c.get('user');
-    let formData;
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
+    let formData: FormData;
     try {
       formData = await c.req.formData();
     } catch {
@@ -267,9 +338,12 @@ export function registerMediaRoutes(app, deps) {
     }
 
     const file = formData.get('file');
-    const assignmentId = typeof formData.get('assignmentId') === 'string' ? formData.get('assignmentId').trim() : '';
-    const homeworkId = typeof formData.get('homeworkId') === 'string' ? formData.get('homeworkId').trim() : '';
-    const questionId = typeof formData.get('questionId') === 'string' ? formData.get('questionId').trim() : '';
+    const rawAssignmentId = formData.get('assignmentId');
+    const rawHomeworkId = formData.get('homeworkId');
+    const rawQuestionId = formData.get('questionId');
+    const assignmentId = typeof rawAssignmentId === 'string' ? rawAssignmentId.trim() : '';
+    const homeworkId = typeof rawHomeworkId === 'string' ? rawHomeworkId.trim() : '';
+    const questionId = typeof rawQuestionId === 'string' ? rawQuestionId.trim() : '';
 
     if ((!assignmentId && !homeworkId) || (assignmentId && homeworkId)) {
       return c.json({ error: 'Укажите assignmentId или homeworkId' }, 400);
@@ -278,7 +352,7 @@ export function registerMediaRoutes(app, deps) {
       return c.json({ error: 'Некорректный идентификатор задания' }, 400);
     }
 
-    let homeworkData = null;
+    let homeworkData: HomeworkLike | null = null;
     if (assignmentId) {
       const assignmentRows = await sql`
         SELECT a.*, h.data AS homework_data, h.allow_attachments
@@ -334,7 +408,7 @@ export function registerMediaRoutes(app, deps) {
       questionId,
       uploaderId: user.id,
     });
-    if (result.error) {
+    if (result.error !== undefined) {
       return c.json({ error: result.error }, result.status);
     }
 
@@ -358,6 +432,7 @@ export function registerMediaRoutes(app, deps) {
   // GET /api/media/draft?assignmentId=... | ?homeworkId=...
   app.get('/api/media/draft', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const assignmentId = (c.req.query('assignmentId') || '').trim();
     const homeworkId = (c.req.query('homeworkId') || '').trim();
     const questionId = (c.req.query('questionId') || '').trim();
@@ -366,7 +441,7 @@ export function registerMediaRoutes(app, deps) {
       return c.json({ error: 'Укажите assignmentId или homeworkId' }, 400);
     }
 
-    let rows;
+    let rows: DbRow[];
     if (assignmentId) {
       const assignmentRows = await sql`
         SELECT id, student_id FROM assignments WHERE id = ${assignmentId} LIMIT 1
@@ -480,12 +555,13 @@ export function registerMediaRoutes(app, deps) {
       c.header('Content-Security-Policy', "default-src 'none'; sandbox");
     }
     c.header('Cache-Control', 'private, max-age=300');
-    return c.body(fileObj.buffer, 200);
+    return c.body(new Uint8Array(fileObj.buffer), 200);
   });
 
   // DELETE /api/media/:id
   app.delete('/api/media/:id', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const id = (c.req.param('id') || '').trim();
     if (!id) {
       return c.json({ error: 'Файл не найден' }, 404);
@@ -521,6 +597,7 @@ export function registerMediaRoutes(app, deps) {
   // POST /api/media/qr-token
   app.post('/api/media/qr-token', requireUser, qrTokenLimiter, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const body = await readJsonBody(c);
     if (!body) {
       return c.json({ error: 'Некорректные данные' }, 400);
@@ -537,7 +614,7 @@ export function registerMediaRoutes(app, deps) {
     }
 
     let targetStudentId = user.id;
-    let homeworkData = null;
+    let homeworkData: HomeworkLike | null = null;
 
     if (assignmentId) {
       const assignmentRows = await sql`
@@ -688,7 +765,7 @@ export function registerMediaRoutes(app, deps) {
     }
     const tokenRow = rows[0];
 
-    let formData;
+    let formData: FormData;
     try {
       formData = await c.req.formData();
     } catch {
@@ -705,7 +782,7 @@ export function registerMediaRoutes(app, deps) {
       questionId: tokenRow.question_id || '',
       uploaderId: tokenRow.student_id,
     });
-    if (result.error) {
+    if (result.error !== undefined) {
       return c.json({ error: result.error }, result.status);
     }
 

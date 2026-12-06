@@ -1,17 +1,44 @@
 import { randomUUID } from 'node:crypto';
-import { flattenQuestions, sanitizeHomework } from '../../lib.js';
-import { deleteStorageKeys, readJsonBody } from '../shared/http.js';
-import { canAccessStudent, writeAuditLog } from './auth.js';
-import { createNotification } from './notifications.js';
+import type { Hono } from 'hono';
+import { flattenQuestions, sanitizeHomework, type HomeworkData } from '../../lib.ts';
+import { deleteStorageKeys, readJsonBody } from '../shared/http.ts';
+import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
+import { canAccessStudent, writeAuditLog } from './auth.ts';
+import { createNotification } from './notifications.ts';
 
-function parseOptionalDate(value) {
+interface OptionalDateResult {
+  ok: boolean;
+  value: string | null;
+}
+
+export interface FormattedAssignment {
+  id: string;
+  studentId: string;
+  homeworkId: string;
+  teacherId: string | null;
+  titleOverride: string;
+  title: string;
+  dueAt: string | Date | null;
+  maxAttempts: number;
+  status: string;
+  showAnswersAfterReview: boolean;
+  createdAt: string | Date;
+  gradingMode?: string;
+  allowAttachments?: boolean;
+  attemptsUsed?: number;
+}
+
+function parseOptionalDate(value: unknown): OptionalDateResult {
   if (value === undefined || value === null || value === '') return { ok: true, value: null };
+  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) {
+    return { ok: false, value: null };
+  }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return { ok: false, value: null };
   return { ok: true, value: date.toISOString() };
 }
 
-function formatAssignment(row) {
+function formatAssignment(row: DbRow): FormattedAssignment {
   return {
     id: row.id,
     studentId: row.student_id,
@@ -30,12 +57,13 @@ function formatAssignment(row) {
   };
 }
 
-export function registerAssignmentRoutes(app, deps) {
+export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, jobs, auth } = deps;
   const { requireUser, requireRole } = auth;
 
   app.get('/api/me/assignments', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const rows = await sql`
       SELECT a.*,
         h.title AS homework_title,
@@ -70,6 +98,7 @@ export function registerAssignmentRoutes(app, deps) {
 
   app.get('/api/assignments/:id', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const id = c.req.param('id');
     const rows = await sql`
       SELECT a.*, h.title AS homework_title, h.data AS homework_data, h.grading_mode, h.allow_attachments
@@ -102,9 +131,10 @@ export function registerAssignmentRoutes(app, deps) {
     ]);
 
     const isStaff = user.role === 'teacher' || user.role === 'admin';
+    const hwData = row.homework_data as HomeworkData;
     const homework = isStaff
-      ? { ...row.homework_data, id: row.homework_id }
-      : { ...sanitizeHomework(row.homework_data), id: row.homework_id };
+      ? { ...hwData, id: row.homework_id }
+      : { ...sanitizeHomework(hwData), id: row.homework_id };
 
     return c.json({
       assignment: {
@@ -112,7 +142,9 @@ export function registerAssignmentRoutes(app, deps) {
         attemptsUsed: subRows.length,
       },
       homework,
-      draft: draftRows.length ? { payload: draftRows[0].payload, updatedAt: draftRows[0].updated_at } : { payload: {}, updatedAt: null },
+      draft: draftRows.length
+        ? { payload: draftRows[0].payload, updatedAt: draftRows[0].updated_at }
+        : { payload: {}, updatedAt: null },
       attachments: attRows.map((att) => ({
         id: att.id,
         questionId: att.question_id,
@@ -158,6 +190,7 @@ export function registerAssignmentRoutes(app, deps) {
       return c.json({ assignments: rows.map((r) => ({ ...formatAssignment(r), studentName: r.student_name })) });
     }
 
+    if (!isAdmin && !user) return c.json({ error: 'Нет доступа' }, 403);
     const rows = isAdmin
       ? await sql`
           SELECT a.*, h.title AS homework_title, h.grading_mode, h.allow_attachments, u.full_name AS student_name
@@ -170,7 +203,7 @@ export function registerAssignmentRoutes(app, deps) {
       : await sql`
           SELECT a.*, h.title AS homework_title, h.grading_mode, h.allow_attachments, u.full_name AS student_name
           FROM assignments a
-          JOIN teacher_students ts ON ts.student_id = a.student_id AND ts.teacher_id = ${user.id}
+          JOIN teacher_students ts ON ts.student_id = a.student_id AND ts.teacher_id = ${user!.id}
           JOIN homework h ON h.id = a.homework_id
           JOIN users u ON u.id = a.student_id
           ORDER BY a.created_at DESC
@@ -253,10 +286,10 @@ export function registerAssignmentRoutes(app, deps) {
     );
   });
 
-  async function updateAssignmentHandler(c) {
+  async function updateAssignmentHandler(c: AppContext) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const id = (c.req.param('id') || body.id || '').trim();
+    const id = String(c.req.param('id') || body.id || '').trim();
     if (!id) return c.json({ error: 'Назначение не найдено' }, 404);
 
     const existing = await sql`SELECT * FROM assignments WHERE id = ${id} LIMIT 1`;
@@ -275,12 +308,13 @@ export function registerAssignmentRoutes(app, deps) {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
       return c.json({ error: 'maxAttempts должен быть целым числом от 1 до 50' }, 400);
     }
-    const status = body.status !== undefined && ['todo', 'in_progress', 'submitted', 'reviewed', 'needs_revision', 'revision'].includes(body.status)
-      ? body.status
-      : cur.status;
-    const showAnswersAfterReview = body.showAnswersAfterReview !== undefined
-      ? Boolean(body.showAnswersAfterReview)
-      : cur.show_answers_after_review;
+    const status =
+      typeof body.status === 'string' &&
+      ['todo', 'in_progress', 'submitted', 'reviewed', 'needs_revision', 'revision'].includes(body.status)
+        ? body.status
+        : cur.status;
+    const showAnswersAfterReview =
+      body.showAnswersAfterReview !== undefined ? Boolean(body.showAnswersAfterReview) : cur.show_answers_after_review;
 
     const rows = await sql`
       UPDATE assignments
@@ -293,9 +327,9 @@ export function registerAssignmentRoutes(app, deps) {
   app.put('/api/teacher/assignments/:id', requireRole('teacher', 'admin'), updateAssignmentHandler);
   app.put('/api/teacher/assignments', requireRole('teacher', 'admin'), updateAssignmentHandler);
 
-  async function deleteAssignmentHandler(c) {
+  async function deleteAssignmentHandler(c: AppContext) {
     const body = c.req.param('id') ? null : await readJsonBody(c);
-    const id = (c.req.param('id') || c.req.query('id') || body?.id || '').trim();
+    const id = String(c.req.param('id') || c.req.query('id') || body?.id || '').trim();
     if (!id) return c.json({ error: 'Назначение не найдено' }, 404);
 
     const existing = await sql`SELECT * FROM assignments WHERE id = ${id} LIMIT 1`;
@@ -306,7 +340,7 @@ export function registerAssignmentRoutes(app, deps) {
     });
     if (!allowed) return c.json({ error: 'Нет доступа к этому назначению' }, 403);
 
-    const atts = await sql`SELECT storage_key FROM submission_attachments WHERE assignment_id = ${id}`;
+    const atts = await sql<{ storage_key: string }>`SELECT storage_key FROM submission_attachments WHERE assignment_id = ${id}`;
     await sql`DELETE FROM assignments WHERE id = ${id}`;
     await deleteStorageKeys(storage, atts);
     return c.json({ ok: true });
@@ -317,6 +351,7 @@ export function registerAssignmentRoutes(app, deps) {
   // Server-side Drafts
   app.get('/api/assignments/:id/draft', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const assignmentId = c.req.param('id');
 
     const rows = await sql`SELECT * FROM assignments WHERE id = ${assignmentId} LIMIT 1`;
@@ -341,6 +376,7 @@ export function registerAssignmentRoutes(app, deps) {
 
   app.put('/api/assignments/:id/draft', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const assignmentId = c.req.param('id');
 
     const rows = await sql`SELECT * FROM assignments WHERE id = ${assignmentId} LIMIT 1`;
@@ -354,9 +390,8 @@ export function registerAssignmentRoutes(app, deps) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
-      ? body.payload
-      : body;
+    const payload =
+      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : body;
     const serialized = JSON.stringify(payload);
     if (serialized.length > 200_000) {
       return c.json({ error: 'Черновик слишком большой' }, 400);

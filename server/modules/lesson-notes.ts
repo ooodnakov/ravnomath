@@ -1,11 +1,36 @@
 import { randomUUID } from 'node:crypto';
-import { readJsonBody } from '../shared/http.js';
+import type { Hono } from 'hono';
+import { readJsonBody } from '../shared/http.ts';
+import type { AppDeps, AppEnv, DbRow } from '../types.ts';
 
 const MAX_NOTE_LENGTH = 5000;
 const MAX_QUOTE_LENGTH = 500;
 const MAX_CONTEXT_LENGTH = 80;
 
-function formatLessonNote(row) {
+export interface FormattedLessonNote {
+  id: string;
+  noteId: string;
+  content: string;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+  lessonTitle?: string;
+  lessonTopic?: string;
+}
+
+interface ParsedAnchor {
+  quote: string;
+  prefix: string;
+  suffix: string;
+}
+
+type ParseContentResult =
+  | { error: string; content?: undefined }
+  | { error?: undefined; content: string };
+
+function formatLessonNote(row: DbRow): FormattedLessonNote {
   return {
     id: row.id,
     noteId: row.note_id,
@@ -20,7 +45,7 @@ function formatLessonNote(row) {
   };
 }
 
-function parseAnchor(body) {
+function parseAnchor(body: Record<string, unknown> | null | undefined): ParsedAnchor {
   const rawQuote = typeof body?.quote === 'string' ? body.quote.trim() : '';
   const rawPrefix = typeof body?.prefix === 'string' ? body.prefix : '';
   const rawSuffix = typeof body?.suffix === 'string' ? body.suffix : '';
@@ -31,7 +56,7 @@ function parseAnchor(body) {
   };
 }
 
-function parseContent(body) {
+function parseContent(body: Record<string, unknown> | null | undefined): ParseContentResult {
   if (!body || typeof body.content !== 'string') {
     return { error: 'Укажите текст заметки от 1 до 5000 символов' };
   }
@@ -42,13 +67,14 @@ function parseContent(body) {
   return { content };
 }
 
-export function registerLessonNotesRoutes(app, deps) {
+export function registerLessonNotesRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, checkAccess } = deps;
   const { requireUser } = auth;
 
   // GET /api/me/lesson-notes
   app.get('/api/me/lesson-notes', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const rows = await sql`
       SELECT ln.id, ln.note_id, ln.content, ln.quote, ln.prefix, ln.suffix, ln.created_at, ln.updated_at,
              n.title AS lesson_title, n.topic AS lesson_topic
@@ -64,6 +90,7 @@ export function registerLessonNotesRoutes(app, deps) {
   // GET /api/lessons/:id/notes
   app.get('/api/lessons/:id/notes', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const noteId = (c.req.param('id') || '').trim();
 
     const lessonRows = await sql`SELECT id FROM notes WHERE id = ${noteId} LIMIT 1`;
@@ -85,6 +112,7 @@ export function registerLessonNotesRoutes(app, deps) {
   // POST /api/lessons/:id/notes
   app.post('/api/lessons/:id/notes', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const noteId = (c.req.param('id') || '').trim();
 
     const lessonRows = await sql`SELECT id FROM notes WHERE id = ${noteId} LIMIT 1`;
@@ -112,6 +140,7 @@ export function registerLessonNotesRoutes(app, deps) {
   // PATCH /api/lesson-notes/:id
   app.patch('/api/lesson-notes/:id', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const id = (c.req.param('id') || '').trim();
     if (!id) return c.json({ error: 'Заметка не найдена' }, 404);
 
@@ -134,6 +163,7 @@ export function registerLessonNotesRoutes(app, deps) {
   // DELETE /api/lesson-notes/:id
   app.delete('/api/lesson-notes/:id', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const id = (c.req.param('id') || '').trim();
     if (!id) return c.json({ error: 'Заметка не найдена' }, 404);
 

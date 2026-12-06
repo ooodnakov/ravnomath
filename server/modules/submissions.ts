@@ -1,16 +1,49 @@
 import { randomUUID } from 'node:crypto';
-import { flattenQuestions, grade, knownHintIds, sanitizeHomework } from '../../lib.js';
-import { readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
-import { canAccessStudent } from './auth.js';
-import { updateTopicMastery } from './mastery.js';
-import { createNotification } from './notifications.js';
+import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { flattenQuestions, grade, knownHintIds, sanitizeHomework, type HomeworkData } from '../../lib.ts';
+import { readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
+import type { AppDeps, AppEnv, DbRow } from '../types.ts';
+import { canAccessStudent } from './auth.ts';
+import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
+import { createNotification } from './notifications.ts';
 
-export function registerSubmissionRoutes(app, deps) {
+interface SubmissionAnnotationPayload {
+  id: string;
+  attachmentId: string;
+  authorId: string | null;
+  kind: string;
+  geometry: unknown;
+  commentMd: string;
+  color: string;
+  createdAt: string | Date;
+}
+
+type SubmitTxResult =
+  | {
+      error: string;
+      status: ContentfulStatusCode;
+    }
+  | {
+      error?: undefined;
+      assignment: DbRow;
+      submission: {
+        id: string;
+        assignmentId: string;
+        homeworkId: string;
+        attemptNo: number;
+        status: string;
+        createdAt: string | Date;
+      };
+    };
+
+export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, jobs, auth } = deps;
   const { requireUser } = auth;
 
   app.post('/api/assignments/:id/submit', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const assignmentId = c.req.param('id');
 
     const body = await readJsonBody(c);
@@ -18,7 +51,7 @@ export function registerSubmissionRoutes(app, deps) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
 
-    const txResult = await runInTx(sql, async (txSql) => {
+    const txResult = await runInTx<SubmitTxResult>(sql, async (txSql) => {
       const lockedRows = await txSql`SELECT * FROM assignments WHERE id = ${assignmentId} FOR UPDATE`;
       if (!lockedRows.length) return { error: 'Назначение не найдено', status: 404 };
       const lockedAssignment = lockedRows[0];
@@ -32,9 +65,9 @@ export function registerSubmissionRoutes(app, deps) {
         FROM homework WHERE id = ${lockedAssignment.homework_id} LIMIT 1
       `;
       if (!hwRows.length) return { error: 'Задание не найдено', status: 404 };
-      const assignment = { ...lockedAssignment, ...hwRows[0] };
+      const assignment: DbRow = { ...lockedAssignment, ...hwRows[0] };
 
-      const attemptRows = await txSql`
+      const attemptRows = await txSql<{ cnt: number | string; max_attempt: number | string }>`
         SELECT COUNT(*)::int AS cnt, COALESCE(MAX(attempt_no), 0)::int AS max_attempt
         FROM submissions
         WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}
@@ -45,7 +78,7 @@ export function registerSubmissionRoutes(app, deps) {
         return { error: 'Превышено максимальное число попыток', status: 400 };
       }
 
-      const hw = assignment.homework_data;
+      const hw = assignment.homework_data as HomeworkData;
       const questions = flattenQuestions(hw);
       const ids = new Set(questions.map((q) => q.id));
       const hintIds = knownHintIds(hw);
@@ -56,11 +89,11 @@ export function registerSubmissionRoutes(app, deps) {
 
       // Resolve optional draft attachments linked to this submission
       const rawAttachmentIds = Array.isArray(body.attachmentIds)
-        ? [...new Set(body.attachmentIds.filter((x) => typeof x === 'string' && x.trim()))]
+        ? [...new Set(body.attachmentIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())))]
         : [];
-      let verifiedAttachments = [];
+      let verifiedAttachments: Array<{ id: string; question_id: string }> = [];
       if (rawAttachmentIds.length) {
-        const existingAtts = await txSql`
+        const existingAtts = await txSql<{ id: string; question_id: string }>`
           SELECT id, question_id FROM submission_attachments
           WHERE assignment_id = ${assignmentId}
             AND uploader_id = ${user.id}
@@ -69,11 +102,11 @@ export function registerSubmissionRoutes(app, deps) {
         const allowedAttMap = new Map(existingAtts.map((a) => [a.id, a]));
         verifiedAttachments = rawAttachmentIds
           .map((attId) => allowedAttMap.get(attId))
-          .filter(Boolean);
+          .filter((a): a is { id: string; question_id: string } => Boolean(a));
       }
 
       // Allow open questions with uploaded photos to omit text (defaults to "")
-      const answersForGrading = { ...body.answers };
+      const answersForGrading: Record<string, unknown> = { ...(body.answers as Record<string, unknown>) };
       const skipSet = new Set(skipped);
       const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
       for (const q of questions) {
@@ -83,7 +116,7 @@ export function registerSubmissionRoutes(app, deps) {
       }
 
       const graded = grade(hw, answersForGrading, skipped);
-      if (graded.error) return { error: graded.error, status: 400 };
+      if (graded.error !== undefined) return { error: graded.error, status: 400 };
       if (graded.skipped.length >= questions.length) {
         return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
       }
@@ -91,7 +124,7 @@ export function registerSubmissionRoutes(app, deps) {
       let autoScore = 0;
       let maxScore = 0;
       for (const q of questions) {
-        const qMax = Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
+        const qMax = typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
         maxScore += qMax;
         if (graded.results[q.id] === true) autoScore += qMax;
       }
@@ -100,7 +133,7 @@ export function registerSubmissionRoutes(app, deps) {
       const attemptNo = Math.max(attemptsUsed, maxAttempt) + 1;
       const status = 'submitted';
 
-      const inserted = await txSql`
+      const inserted = await txSql<{ id: string; created_at: string | Date }>`
         INSERT INTO submissions (
           id, homework_id, student_id, assignment_id, attempt_no, status,
           answers, results, skipped, self_checks, hints_opened,
@@ -136,7 +169,7 @@ export function registerSubmissionRoutes(app, deps) {
       await txSql`UPDATE assignments SET status = 'submitted' WHERE id = ${assignmentId}`;
       await txSql`UPDATE plan_items SET status = 'submitted' WHERE assignment_id = ${assignmentId}`;
 
-      const masteryOutcomes = [];
+      const masteryOutcomes: MasteryOutcome[] = [];
       for (const q of questions) {
         const res = graded.results[q.id];
         if (res === true || res === false) {
@@ -160,13 +193,13 @@ export function registerSubmissionRoutes(app, deps) {
       };
     });
 
-    if (txResult.error) return c.json({ error: txResult.error }, txResult.status);
+    if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
 
     const { assignment, submission } = txResult;
-    const notifyTeachers = new Set();
+    const notifyTeachers = new Set<string>();
     if (assignment.teacher_id) notifyTeachers.add(assignment.teacher_id);
     if (notifyTeachers.size === 0) {
-      const linked = await sql`SELECT teacher_id FROM teacher_students WHERE student_id = ${user.id}`;
+      const linked = await sql<{ teacher_id: string }>`SELECT teacher_id FROM teacher_students WHERE student_id = ${user.id}`;
       for (const row of linked) notifyTeachers.add(row.teacher_id);
     }
     const title = assignment.title_override || assignment.homework_title;
@@ -194,6 +227,7 @@ export function registerSubmissionRoutes(app, deps) {
 
   app.get('/api/me/submissions', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const rows = await sql`
       SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no, s.status,
              s.auto_score, s.manual_score, s.max_score, s.summary_comment,
@@ -232,6 +266,7 @@ export function registerSubmissionRoutes(app, deps) {
 
   app.get('/api/submissions/:id', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const submissionId = c.req.param('id');
 
     const rows = await sql`
@@ -269,7 +304,7 @@ export function registerSubmissionRoutes(app, deps) {
       `,
     ]);
 
-    const annotationsByAttachment = new Map();
+    const annotationsByAttachment = new Map<string, SubmissionAnnotationPayload[]>();
     if (attachments.length) {
       const annRows = await sql`
         SELECT aa.*
@@ -299,8 +334,8 @@ export function registerSubmissionRoutes(app, deps) {
     const showAnswersToStudent = isReviewed && sub.show_answers_after_review !== false;
     const canSeeAnswers = isStaff || showAnswersToStudent;
 
-    const hwData = sub.homework_data || { title: sub.homework_title, questions: [] };
-    let homeworkPayload;
+    const hwData: HomeworkData = sub.homework_data || { title: sub.homework_title, questions: [] };
+    let homeworkPayload: Record<string, unknown>;
     if (isStaff) {
       homeworkPayload = { ...hwData, id: sub.homework_id };
     } else if (canSeeAnswers) {

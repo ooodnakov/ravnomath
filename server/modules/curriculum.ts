@@ -1,10 +1,26 @@
-import { registerCourseRoutes } from './courses.js';
-import { registerPlanRoutes } from './plans.js';
-import { registerAssignmentRoutes } from './assignments.js';
-import { registerSubmissionRoutes } from './submissions.js';
-import { createNotification } from './notifications.js';
+import type { Hono } from 'hono';
+import type { AppDeps, AppEnv } from '../types.ts';
+import { registerAssignmentRoutes } from './assignments.ts';
+import { registerCourseRoutes } from './courses.ts';
+import { createNotification } from './notifications.ts';
+import { registerPlanRoutes } from './plans.ts';
+import { registerSubmissionRoutes } from './submissions.ts';
 
-export function registerCurriculumRoutes(app, deps) {
+interface PlanItemResponseBody {
+  item?: {
+    id?: string;
+    title?: unknown;
+    kind?: string;
+  };
+}
+
+interface StudyPlanRow {
+  id: string;
+  student_id: string | null;
+  title: string | null;
+}
+
+export function registerCurriculumRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, jobs = null, logger = null } = deps;
 
   app.use('/api/teacher/plans/:planId/items', async (c, next) => {
@@ -12,11 +28,11 @@ export function registerCurriculumRoutes(app, deps) {
     if (c.req.method !== 'POST' || c.res.status !== 201) return;
     try {
       const planId = (c.req.param('planId') || '').trim();
-      const body = await c.res.clone().json().catch(() => null);
+      const body = (await c.res.clone().json().catch(() => null)) as PlanItemResponseBody | null;
       const item = body?.item;
       if (!planId || !item?.id) return;
 
-      const planRows = await sql`
+      const planRows = await sql<StudyPlanRow>`
         SELECT id, student_id, title
         FROM study_plans
         WHERE id = ${planId}

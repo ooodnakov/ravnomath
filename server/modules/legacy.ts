@@ -1,16 +1,67 @@
 import { randomUUID } from 'node:crypto';
-import { flattenQuestions, grade, knownHintIds, knownQuestionIds, normalizeNote, sanitizeHomework, validateHomework, validateNote } from '../../lib.js';
+import type { Hono, Next } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import {
+  flattenQuestions,
+  grade,
+  knownHintIds,
+  knownQuestionIds,
+  normalizeNote,
+  sanitizeHomework,
+  validateHomework,
+  validateNote,
+  type HomeworkData,
+  type HomeworkLike,
+  type NoteInput,
+} from '../../lib.ts';
 import initialHomework from '../../homework-01.json' with { type: 'json' };
-import { noteContentHash, syncRepoNotes } from '../notes-sync.js';
-import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { formatAttachment } from './media.js';
+import { noteContentHash, syncRepoNotes } from '../notes-sync.ts';
+import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
+import { formatAttachment, type FormattedAttachment } from './media.ts';
 
-function knownIds(hw) {
+interface InitialHomeworkQuestion {
+  id: string;
+  type: string;
+  topic?: string;
+  prompt: string;
+  options?: string[];
+  answer?: string | number;
+  hint?: string;
+}
+
+export interface FormattedNoteRow {
+  id: string;
+  title: string;
+  topic: string;
+  summary: string;
+  content: string;
+  order: number;
+  source: 'repo' | 'db';
+  moduleId: string | null;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
+export interface SeedInitialContentOptions {
+  notesDir?: string;
+}
+
+type PublicSubmitTxResult =
+  | { error: string; status: ContentfulStatusCode }
+  | { error?: undefined; ok: true; submissionId: string; attachedCount: number };
+
+interface PublishHomeworkResult {
+  status: ContentfulStatusCode;
+  data: Record<string, unknown>;
+}
+
+function knownIds(hw: HomeworkLike | null | undefined): Set<string> {
   return knownQuestionIds(hw);
 }
 
-function noteRow(row) {
+function noteRow(row: DbRow): FormattedNoteRow {
   return {
     id: row.id,
     title: row.title,
@@ -25,13 +76,14 @@ function noteRow(row) {
   };
 }
 
-export async function seedTopicBackfill(sql) {
+export async function seedTopicBackfill(sql: SqlClient): Promise<void> {
   const rows = await sql`SELECT data FROM homework WHERE id = 'initial-homework-01'`;
   if (!rows.length) return;
-  const data = rows[0].data;
-  const questions = data && Array.isArray(data.questions) ? data.questions : [];
-  const topics = new Map(initialHomework.questions.map((q) => [q.id, q.topic]));
-  const canonical = new Map(initialHomework.questions.map((q) => [q.id, q]));
+  const data = rows[0].data as DbRow | null;
+  const questions: DbRow[] = data && Array.isArray(data.questions) ? data.questions : [];
+  const sourceQuestions = initialHomework.questions as InitialHomeworkQuestion[];
+  const topics = new Map<string, string | undefined>(sourceQuestions.map((q) => [q.id, q.topic]));
+  const canonical = new Map<string, InitialHomeworkQuestion>(sourceQuestions.map((q) => [q.id, q]));
   let changed = false;
 
   for (const question of questions) {
@@ -52,7 +104,7 @@ export async function seedTopicBackfill(sql) {
       Array.isArray(question.options) &&
       source.options.length === question.options.length &&
       source.options.some((option) => option.includes('$')) &&
-      !question.options.some((option) => option.includes('$'))
+      !question.options.some((option: unknown) => typeof option === 'string' && option.includes('$'))
     ) {
       const index = question.options.indexOf(question.answer);
       question.options = source.options;
@@ -66,7 +118,10 @@ export async function seedTopicBackfill(sql) {
   }
 }
 
-export async function seedInitialContent(sql, { notesDir } = {}) {
+export async function seedInitialContent(
+  sql: SqlClient,
+  { notesDir }: SeedInitialContentOptions = {},
+): Promise<void> {
   await sql`
     INSERT INTO homework (id, title, data)
     VALUES ('initial-homework-01', ${initialHomework.title}, ${JSON.stringify(initialHomework)}::jsonb)
@@ -76,12 +131,12 @@ export async function seedInitialContent(sql, { notesDir } = {}) {
   await syncRepoNotes({ sql, ...(notesDir ? { notesDir } : {}) });
 }
 
-export function registerLegacyRoutes(app, deps) {
+export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, auth, checkAccess, runMigrations } = deps;
   const { requireRole } = auth;
   const publicSubmitLimiter = rateLimit({ windowMs: 5 * 60_000, max: 60 });
 
-  async function requireTutor(c, next) {
+  async function requireTutor(c: AppContext, next: Next): Promise<Response | void> {
     if (!c.get('isTutorSecret')) {
       return c.json({ error: 'Нет доступа' }, 401);
     }
@@ -100,14 +155,14 @@ export function registerLegacyRoutes(app, deps) {
     `;
     if (!rows.length) return { submissions: [] };
 
-    const subIds = rows.map((r) => r.id);
+    const subIds = rows.map((r) => r.id as string);
     const attRows = await sql`
       SELECT *
       FROM submission_attachments
       WHERE submission_id = ANY(${subIds}::text[])
       ORDER BY question_id ASC, page_order ASC, created_at ASC
     `;
-    const attBySub = new Map();
+    const attBySub = new Map<string, FormattedAttachment[]>();
     for (const att of attRows) {
       const list = attBySub.get(att.submission_id) || [];
       list.push(formatAttachment(att, storage, []));
@@ -122,7 +177,7 @@ export function registerLegacyRoutes(app, deps) {
     };
   }
 
-  async function homeworkPayload(limit) {
+  async function homeworkPayload(limit: number) {
     return {
       homeworks: await sql`
         SELECT id, title, data, module_id, grading_mode, allow_attachments, created_by, created_at
@@ -134,7 +189,7 @@ export function registerLegacyRoutes(app, deps) {
     };
   }
 
-  async function notesPayload(limit) {
+  async function notesPayload(limit: number) {
     const rows = await sql`
       SELECT id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
       FROM notes
@@ -144,20 +199,21 @@ export function registerLegacyRoutes(app, deps) {
     return { notes: rows.map(noteRow) };
   }
 
-  async function publishHomework(body, createdBy = null) {
+  async function publishHomework(body: DbRow, createdBy: string | null = null): Promise<PublishHomeworkResult> {
     const error = validateHomework(body);
     if (error) return { status: 400, data: { error } };
     const id = randomUUID();
-    const flatQuestions = flattenQuestions(body);
+    const flatQuestions = flattenQuestions(body as HomeworkLike);
     const hasOpen = flatQuestions.some((q) => q.type === 'open');
     const hasAuto = flatQuestions.some((q) => q.type !== 'open');
-    const gradingMode = typeof body.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(body.gradingMode)
-      ? body.gradingMode
-      : hasOpen && hasAuto
-        ? 'mixed'
-        : hasOpen
-          ? 'manual'
-          : 'auto';
+    const gradingMode =
+      typeof body.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(body.gradingMode)
+        ? body.gradingMode
+        : hasOpen && hasAuto
+          ? 'mixed'
+          : hasOpen
+            ? 'manual'
+            : 'auto';
     const allowAttachments = body.allowAttachments !== undefined ? Boolean(body.allowAttachments) : true;
     const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
 
@@ -179,7 +235,7 @@ export function registerLegacyRoutes(app, deps) {
     `;
     return c.json({
       homeworks: rows.map((r) => ({
-        ...sanitizeHomework(r.data),
+        ...sanitizeHomework(r.data as HomeworkData),
         id: r.id,
         gradingMode: r.grading_mode || 'auto',
         allowAttachments: r.allow_attachments !== false,
@@ -196,13 +252,15 @@ export function registerLegacyRoutes(app, deps) {
       LIMIT 100
     `;
     const user = c.get('user');
-    const isPrivileged = Boolean(c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher');
+    const isPrivileged = Boolean(
+      c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher',
+    );
 
     if (isPrivileged) {
       return c.json({ notes: rows.map(noteRow) });
     }
 
-    const visible = [];
+    const visible: FormattedNoteRow[] = [];
     for (const row of rows) {
       if (!row.module_id) {
         visible.push(noteRow(row));
@@ -215,7 +273,13 @@ export function registerLegacyRoutes(app, deps) {
 
   app.post('/api/submit', publicSubmitLimiter, async (c) => {
     const body = await readJsonBody(c);
-    if (!body || typeof body.homeworkId !== 'string' || !body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) {
+    if (
+      !body ||
+      typeof body.homeworkId !== 'string' ||
+      !body.answers ||
+      typeof body.answers !== 'object' ||
+      Array.isArray(body.answers)
+    ) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
     const homeworkId = body.homeworkId.trim();
@@ -224,11 +288,18 @@ export function registerLegacyRoutes(app, deps) {
     }
 
     const user = c.get('user') || null;
-    const rawAttachmentIds = user && Array.isArray(body.attachmentIds)
-      ? [...new Set(body.attachmentIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()))]
-      : [];
+    const rawAttachmentIds =
+      user && Array.isArray(body.attachmentIds)
+        ? [
+            ...new Set(
+              body.attachmentIds
+                .filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+                .map((x) => x.trim()),
+            ),
+          ]
+        : [];
 
-    const txResult = await runInTx(sql, async (txSql) => {
+    const txResult = await runInTx<PublicSubmitTxResult>(sql, async (txSql) => {
       const rows = await txSql`
         SELECT data FROM homework
         WHERE id = ${homeworkId}
@@ -236,7 +307,7 @@ export function registerLegacyRoutes(app, deps) {
         LIMIT 1
       `;
       if (!rows.length) return { error: 'Задание не найдено', status: 404 };
-      const hw = rows[0].data;
+      const hw = rows[0].data as HomeworkLike;
       const questions = flattenQuestions(hw);
       const ids = knownIds(hw);
       const hintIds = knownHintIds(hw);
@@ -244,9 +315,9 @@ export function registerLegacyRoutes(app, deps) {
       const hintsOpened = sanitizeIds(body.hintsOpened, hintIds);
       const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
 
-      let verifiedAttachments = [];
+      let verifiedAttachments: Array<{ id: string; question_id: string }> = [];
       if (user && rawAttachmentIds.length) {
-        const existingAtts = await txSql`
+        const existingAtts = await txSql<{ id: string; question_id: string }>`
           SELECT id, question_id
           FROM submission_attachments
           WHERE homework_id = ${homeworkId}
@@ -257,10 +328,10 @@ export function registerLegacyRoutes(app, deps) {
         const allowedAttMap = new Map(existingAtts.map((a) => [a.id, a]));
         verifiedAttachments = rawAttachmentIds
           .map((attId) => allowedAttMap.get(attId))
-          .filter(Boolean);
+          .filter((a): a is { id: string; question_id: string } => Boolean(a));
       }
 
-      const answersForGrading = { ...body.answers };
+      const answersForGrading: Record<string, unknown> = { ...(body.answers as Record<string, unknown>) };
       const skipSet = new Set(skipped);
       const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
       const hasWholeWorkAttachment = attQuestionIds.has('');
@@ -276,7 +347,7 @@ export function registerLegacyRoutes(app, deps) {
       }
 
       const result = grade(hw, answersForGrading, skipped);
-      if (result.error) return { error: result.error, status: 400 };
+      if (result.error !== undefined) return { error: result.error, status: 400 };
       if (questions.length > 0 && result.skipped.length >= questions.length && verifiedAttachments.length === 0) {
         return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
       }
@@ -284,7 +355,7 @@ export function registerLegacyRoutes(app, deps) {
       let autoScore = 0;
       let maxScore = 0;
       for (const q of questions) {
-        const qMax = Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
+        const qMax = typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
         maxScore += qMax;
         if (result.results[q.id] === true) autoScore += qMax;
       }
@@ -311,24 +382,26 @@ export function registerLegacyRoutes(app, deps) {
       `;
 
       let attachedCount = 0;
-      for (const att of verifiedAttachments) {
-        const updated = await txSql`
-          UPDATE submission_attachments
-          SET submission_id = ${id}
-          WHERE id = ${att.id}
-            AND homework_id = ${homeworkId}
-            AND assignment_id IS NULL
-            AND uploader_id = ${user.id}
-            AND submission_id IS NULL
-          RETURNING id
-        `;
-        if (updated.length) attachedCount += 1;
+      if (user) {
+        for (const att of verifiedAttachments) {
+          const updated = await txSql<{ id: string }>`
+            UPDATE submission_attachments
+            SET submission_id = ${id}
+            WHERE id = ${att.id}
+              AND homework_id = ${homeworkId}
+              AND assignment_id IS NULL
+              AND uploader_id = ${user.id}
+              AND submission_id IS NULL
+            RETURNING id
+          `;
+          if (updated.length) attachedCount += 1;
+        }
       }
 
       return { ok: true, submissionId: id, attachedCount };
     });
 
-    if (txResult.error) return c.json({ error: txResult.error }, txResult.status);
+    if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
     return c.json(txResult, 201);
   });
 
@@ -367,7 +440,12 @@ export function registerLegacyRoutes(app, deps) {
 
   app.post('/api/admin/comment', requireRole('admin'), async (c) => {
     const body = await readJsonBody(c);
-    if (!body || typeof body.submissionId !== 'string' || typeof body.questionId !== 'string' || typeof body.comment !== 'string') {
+    if (
+      !body ||
+      typeof body.submissionId !== 'string' ||
+      typeof body.questionId !== 'string' ||
+      typeof body.comment !== 'string'
+    ) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
     const comment = body.comment.trim();
@@ -383,20 +461,23 @@ export function registerLegacyRoutes(app, deps) {
     if (!questions.some((q) => q.id === body.questionId)) {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
-    const current = rows[0].comments && typeof rows[0].comments === 'object' && !Array.isArray(rows[0].comments) ? rows[0].comments : {};
-    const comments = { ...current };
+    const current: Record<string, string> =
+      rows[0].comments && typeof rows[0].comments === 'object' && !Array.isArray(rows[0].comments)
+        ? rows[0].comments
+        : {};
+    const comments: Record<string, string> = { ...current };
     if (comment) comments[body.questionId] = comment;
     else delete comments[body.questionId];
     await sql`UPDATE submissions SET comments = ${JSON.stringify(comments)}::jsonb WHERE id = ${body.submissionId}`;
     return c.json({ ok: true });
   });
 
-  async function deleteSubmissionHandler(c) {
+  async function deleteSubmissionHandler(c: AppContext) {
     const body = c.req.method === 'POST' ? await readJsonBody(c) : null;
     const raw = body && typeof body.id === 'string' ? body.id : c.req.query('id');
     const id = typeof raw === 'string' ? raw.trim() : '';
     if (!id) return c.json({ error: 'Ответы не найдены' }, 404);
-    const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id = ${id}`;
+    const atts = await sql<{ storage_key: string }>`SELECT storage_key FROM submission_attachments WHERE submission_id = ${id}`;
     const rows = await sql`DELETE FROM submissions WHERE id = ${id} RETURNING id`;
     if (!rows.length) return c.json({ error: 'Ответы не найдены' }, 404);
     await deleteStorageKeys(storage, atts);
@@ -410,7 +491,7 @@ export function registerLegacyRoutes(app, deps) {
     if (!body || body.confirm !== 'DELETE') {
       return c.json({ error: 'Нужно подтверждение: {"confirm":"DELETE"}' }, 400);
     }
-    const atts = await sql`SELECT storage_key FROM submission_attachments WHERE submission_id IS NOT NULL`;
+    const atts = await sql<{ storage_key: string }>`SELECT storage_key FROM submission_attachments WHERE submission_id IS NOT NULL`;
     const rows = await sql`DELETE FROM submissions RETURNING id`;
     await deleteStorageKeys(storage, atts);
     return c.json({ deleted: rows.length });
@@ -425,7 +506,7 @@ export function registerLegacyRoutes(app, deps) {
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
     const error = validateNote(body);
     if (error) return c.json({ error }, 400);
-    const clean = normalizeNote(body);
+    const clean = normalizeNote(body as unknown as NoteInput);
     const customId = typeof body.id === 'string' && body.id.trim() && body.id.trim().length <= 160 ? body.id.trim() : '';
     const id = customId || randomUUID();
     const sortOrder = clean.order ?? 1000;
@@ -433,27 +514,28 @@ export function registerLegacyRoutes(app, deps) {
     const hash = noteContentHash({ ...clean, order: sortOrder });
     const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
 
-    const rows = customId && body.upsert
-      ? await sql`
-          INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id)
-          VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId})
-          ON CONFLICT (id) DO UPDATE SET
-            title = EXCLUDED.title,
-            topic = EXCLUDED.topic,
-            summary = EXCLUDED.summary,
-            content = EXCLUDED.content,
-            sort_order = EXCLUDED.sort_order,
-            source = EXCLUDED.source,
-            content_hash = EXCLUDED.content_hash,
-            module_id = COALESCE(EXCLUDED.module_id, notes.module_id),
-            updated_at = now()
-          RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
-        `
-      : await sql`
-          INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id)
-          VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId})
-          RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
-        `;
+    const rows =
+      customId && body.upsert
+        ? await sql`
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId})
+            ON CONFLICT (id) DO UPDATE SET
+              title = EXCLUDED.title,
+              topic = EXCLUDED.topic,
+              summary = EXCLUDED.summary,
+              content = EXCLUDED.content,
+              sort_order = EXCLUDED.sort_order,
+              source = EXCLUDED.source,
+              content_hash = EXCLUDED.content_hash,
+              module_id = COALESCE(EXCLUDED.module_id, notes.module_id),
+              updated_at = now()
+            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
+          `
+        : await sql`
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId})
+            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_at, updated_at
+          `;
     return c.json({ note: noteRow(rows[0]) }, 201);
   });
 
@@ -464,9 +546,9 @@ export function registerLegacyRoutes(app, deps) {
     if (!id) return c.json({ error: 'Некорректные данные' }, 400);
     const error = validateNote(body);
     if (error) return c.json({ error }, 400);
-    const clean = normalizeNote(body);
+    const clean = normalizeNote(body as unknown as NoteInput);
     const source = body.source === 'repo' ? 'repo' : 'db';
-    const existing = await sql`SELECT sort_order FROM notes WHERE id = ${id} LIMIT 1`;
+    const existing = await sql<{ sort_order: number | null }>`SELECT sort_order FROM notes WHERE id = ${id} LIMIT 1`;
     if (!existing.length) return c.json({ error: 'Конспект не найден' }, 404);
     const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
     const hash = noteContentHash({ ...clean, order: nextOrder });
@@ -491,7 +573,9 @@ export function registerLegacyRoutes(app, deps) {
     }
     const id = typeof raw === 'string' ? raw.trim() : '';
     if (!id) return c.json({ error: 'Конспект не найден' }, 404);
-    const rows = await sql`DELETE FROM notes WHERE id = ${id} RETURNING id, source, content_hash`;
+    const rows = await sql<{ id: string; source: string; content_hash: string | null }>`
+      DELETE FROM notes WHERE id = ${id} RETURNING id, source, content_hash
+    `;
     if (!rows.length) return c.json({ error: 'Конспект не найден' }, 404);
     if (rows[0].source === 'repo' && rows[0].content_hash) {
       const deletedKey = `deleted_repo_note:${id}`;

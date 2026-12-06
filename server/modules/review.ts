@@ -1,19 +1,147 @@
 import { randomUUID } from 'node:crypto';
-import { flattenQuestions } from '../../lib.js';
-import { readJsonBody, runInTx } from '../shared/http.js';
-import { canAccessStudent, writeAuditLog } from './auth.js';
-import { formatAttachment } from './media.js';
-import { updateTopicMastery } from './mastery.js';
-import { createNotification } from './notifications.js';
+import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { flattenQuestions, type FlattenedQuestion, type HomeworkLike } from '../../lib.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
+import type { AppDeps, AppEnv, AuthUser, DbRow, SqlClient, StorageProvider } from '../types.ts';
+import { canAccessStudent, writeAuditLog } from './auth.ts';
+import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
+import { formatAttachment, type FormattedAttachment } from './media.ts';
+import { createNotification } from './notifications.ts';
 
 const NO_TOPIC = 'Без темы';
 const VALID_VERDICTS = new Set(['correct', 'partial', 'incorrect', 'revision']);
 const VALID_FINAL_STATUSES = new Set(['reviewed', 'needs_revision']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
 
-function extractTopics(homeworkData) {
+export interface FormattedReview {
+  id: string;
+  submissionId: string;
+  questionId: string;
+  reviewerId: string | null;
+  verdict: string;
+  points: number;
+  maxPoints: number;
+  commentMd: string;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
+export interface FormattedAnnotation {
+  id: string;
+  attachmentId: string;
+  authorId: string | null;
+  kind: string;
+  geometry: unknown;
+  commentMd: string;
+  color: string;
+  createdAt: string | Date;
+}
+
+interface PinGeometry {
+  x: number;
+  y: number;
+}
+
+interface RectGeometry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+type AnnotationGeometry = PinGeometry | RectGeometry;
+
+type ValidateGeometryResult =
+  | { error: string; geometry?: undefined }
+  | { error?: undefined; geometry: AnnotationGeometry };
+
+interface DetailedSubmissionPayload {
+  id: string;
+  assignmentId: string | null;
+  homeworkId: string;
+  homeworkTitle: string;
+  studentId: string | null;
+  studentName: string;
+  studentEmail: string;
+  studentGrammaticalGender: string;
+  studentGrade: string;
+  student: {
+    id: string;
+    fullName: string;
+    email: string;
+    grammaticalGender: string;
+    grade: string;
+  } | null;
+  attemptNo: number;
+  status: string;
+  answers: Record<string, unknown>;
+  results: Record<string, unknown>;
+  skipped: unknown[];
+  selfChecks: Record<string, unknown>;
+  hintsOpened: unknown[];
+  comments: Record<string, unknown>;
+  autoScore: number | null;
+  manualScore: number | null;
+  maxScore: number | null;
+  summaryComment: string;
+  submittedAt: string | Date;
+  reviewedAt: string | Date | null;
+  questions: FlattenedQuestion[];
+  reviews: FormattedReview[];
+  attachments: FormattedAttachment[];
+  previousAttempts: Array<{
+    id: string;
+    attemptNo: number;
+    status: string;
+    autoScore: number | null;
+    manualScore: number | null;
+    maxScore: number | null;
+    submittedAt: string | Date;
+    reviewedAt: string | Date | null;
+  }>;
+}
+
+interface LoadedDetailedSubmission {
+  raw: DbRow;
+  submission: DetailedSubmissionPayload;
+}
+
+interface ReviewQueueItem {
+  id: string;
+  assignmentId: string | null;
+  homeworkId: string;
+  homeworkTitle: string;
+  studentId: string | null;
+  studentName: string;
+  studentEmail: string;
+  studentGrammaticalGender: string;
+  studentGrade: string;
+  attemptNo: number;
+  status: string;
+  autoScore: number | null;
+  manualScore: number | null;
+  maxScore: number | null;
+  attachmentCount: number;
+  submittedAt: string | Date;
+  reviewedAt: string | Date | null;
+  topics: string[];
+}
+
+type FinalizeTxResult =
+  | { error: string; status: ContentfulStatusCode }
+  | {
+      error?: undefined;
+      sub: DbRow;
+      hwTitle: string;
+      manualScore: number;
+      maxScore: number;
+      shouldNotify: boolean;
+    };
+
+function extractTopics(homeworkData: HomeworkLike | null | undefined): string[] {
   const questions = flattenQuestions(homeworkData);
-  const seen = new Set();
+  const seen = new Set<string>();
   for (const q of questions) {
     const label = typeof q?.topic === 'string' && q.topic.trim() ? q.topic.trim() : NO_TOPIC;
     seen.add(label);
@@ -21,7 +149,7 @@ function extractTopics(homeworkData) {
   return [...seen];
 }
 
-function formatReview(row) {
+function formatReview(row: DbRow): FormattedReview {
   return {
     id: row.id,
     submissionId: row.submission_id,
@@ -36,7 +164,7 @@ function formatReview(row) {
   };
 }
 
-function formatAnnotation(row) {
+function formatAnnotation(row: DbRow): FormattedAnnotation {
   return {
     id: row.id,
     attachmentId: row.attachment_id,
@@ -49,13 +177,26 @@ function formatAnnotation(row) {
   };
 }
 
-async function canAccessSubmissionRow(sql, user, subRow, isAdminSecret) {
+async function canAccessSubmissionRow(
+  sql: SqlClient,
+  user: AuthUser | null | undefined,
+  subRow: DbRow | null | undefined,
+  isAdminSecret: boolean,
+): Promise<boolean> {
   if (isAdminSecret || user?.role === 'admin') return true;
   if (!user || !subRow?.student_id) return false;
   return canAccessStudent(sql, user, subRow.student_id, { isAdminSecret });
 }
 
-async function loadDetailedSubmission({ sql, storage, submissionId }) {
+async function loadDetailedSubmission({
+  sql,
+  storage,
+  submissionId,
+}: {
+  sql: SqlClient;
+  storage: StorageProvider;
+  submissionId: string;
+}): Promise<LoadedDetailedSubmission | null> {
   const rows = await sql`
     SELECT s.*,
            h.title AS homework_title, h.data AS homework_data,
@@ -99,10 +240,10 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
             AND id <> ${submissionId}
           ORDER BY attempt_no DESC, created_at DESC
         `
-      : Promise.resolve([]),
+      : Promise.resolve<DbRow[]>([]),
   ]);
 
-  const annotationsByAttachment = new Map();
+  const annotationsByAttachment = new Map<string, FormattedAnnotation[]>();
   for (const ann of annRows) {
     const list = annotationsByAttachment.get(ann.attachment_id) || [];
     list.push(formatAnnotation(ann));
@@ -163,12 +304,13 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
   };
 }
 
-function validateAnnotationGeometry(kind, geometry) {
+function validateAnnotationGeometry(kind: 'pin' | 'rect', geometry: unknown): ValidateGeometryResult {
   if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry)) {
     return { error: 'Некорректная геометрия аннотации' };
   }
-  const x = Number(geometry.x);
-  const y = Number(geometry.y);
+  const geo = geometry as Record<string, unknown>;
+  const x = Number(geo.x);
+  const y = Number(geo.y);
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
     return { error: 'Координаты x и y должны быть числами от 0 до 1' };
   }
@@ -177,15 +319,15 @@ function validateAnnotationGeometry(kind, geometry) {
     return { geometry: { x, y } };
   }
 
-  const w = Number(geometry.w);
-  const h = Number(geometry.h);
+  const w = Number(geo.w);
+  const h = Number(geo.h);
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || w > 1 || h <= 0 || h > 1) {
     return { error: 'Размеры рамки w и h должны быть числами в пределах (0, 1]' };
   }
   return { geometry: { x, y, w, h } };
 }
 
-export function registerReviewRoutes(app, deps) {
+export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, jobs, auth } = deps;
   const { requireRole } = auth;
 
@@ -208,13 +350,13 @@ export function registerReviewRoutes(app, deps) {
       }
     }
 
-    let statusList = null;
+    let statusList: string[] | null = null;
     if (statusParam) {
       const parts = statusParam
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const expanded = new Set();
+      const expanded = new Set<string>();
       for (const p of parts) {
         if (p === 'pending') {
           expanded.add('submitted');
@@ -224,6 +366,10 @@ export function registerReviewRoutes(app, deps) {
         }
       }
       if (expanded.size > 0) statusList = [...expanded];
+    }
+
+    if (!isAdmin && !user) {
+      return c.json({ error: 'Нет доступа' }, 403);
     }
 
     const filterStudent = studentId || null;
@@ -260,7 +406,7 @@ export function registerReviewRoutes(app, deps) {
                  u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
                  (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
           FROM submissions s
-          JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user.id}
+          JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user!.id}
           JOIN homework h ON h.id = s.homework_id
           LEFT JOIN assignments a ON a.id = s.assignment_id
           LEFT JOIN users u ON u.id = s.student_id
@@ -276,7 +422,7 @@ export function registerReviewRoutes(app, deps) {
           LIMIT 200
         `;
 
-    const items = [];
+    const items: ReviewQueueItem[] = [];
     for (const row of rows) {
       const topics = extractTopics(row.homework_data);
       if (topicParam && !topics.some((t) => t.toLowerCase() === topicParam)) continue;
@@ -374,7 +520,8 @@ export function registerReviewRoutes(app, deps) {
       return c.json({ error: 'Баллы должны быть неотрицательным числом' }, 400);
     }
 
-    const defaultMaxPoints = Number.isInteger(question?.maxPoints) ? question.maxPoints : 1;
+    const defaultMaxPoints =
+      typeof question?.maxPoints === 'number' && Number.isInteger(question.maxPoints) ? question.maxPoints : 1;
     const maxPoints = body.maxPoints !== undefined ? Number(body.maxPoints) : defaultMaxPoints;
     if (!Number.isFinite(maxPoints) || maxPoints <= 0 || maxPoints > 1000) {
       return c.json({ error: 'Максимум баллов должен быть положительным числом' }, 400);
@@ -447,12 +594,12 @@ export function registerReviewRoutes(app, deps) {
     if (body.summaryComment !== undefined && typeof body.summaryComment !== 'string') {
       return c.json({ error: 'Итоговый комментарий должен быть строкой' }, 400);
     }
-    const rawSummary = body.summaryComment !== undefined ? body.summaryComment.trim() : undefined;
+    const rawSummary = typeof body.summaryComment === 'string' ? body.summaryComment.trim() : undefined;
     if (rawSummary !== undefined && rawSummary.length > 4000) {
       return c.json({ error: 'Итоговый комментарий не должен превышать 4000 символов' }, 400);
     }
 
-    const finResult = await runInTx(sql, async (txSql) => {
+    const finResult = await runInTx<FinalizeTxResult>(sql, async (txSql) => {
       const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
       if (!lockedRows.length) return { error: 'Работа не найдена', status: 404 };
       const lockedSub = lockedRows[0];
@@ -464,18 +611,20 @@ export function registerReviewRoutes(app, deps) {
         txSql`SELECT title AS homework_title, data AS homework_data FROM homework WHERE id = ${lockedSub.homework_id} LIMIT 1`,
         lockedSub.assignment_id
           ? txSql`SELECT title_override FROM assignments WHERE id = ${lockedSub.assignment_id} LIMIT 1`
-          : Promise.resolve([]),
+          : Promise.resolve<DbRow[]>([]),
         txSql`SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}`,
       ]);
-      const hwTitle = assignRows[0]?.title_override || hwRows[0]?.homework_title || 'Работа';
-      const homeworkData = hwRows[0]?.homework_data || {};
-      const summaryComment = rawSummary !== undefined ? rawSummary : lockedSub.summary_comment || '';
-      const reviewByQuestion = new Map(reviewRows.map((r) => [r.question_id, r]));
+      const hwTitle: string = assignRows[0]?.title_override || hwRows[0]?.homework_title || 'Работа';
+      const homeworkData = (hwRows[0]?.homework_data || {}) as HomeworkLike;
+      const summaryComment: string = rawSummary !== undefined ? rawSummary : lockedSub.summary_comment || '';
+      const reviewByQuestion = new Map<string, DbRow>(reviewRows.map((r) => [r.question_id, r]));
 
       const questions = flattenQuestions(homeworkData);
-      const autoResults = lockedSub.results && typeof lockedSub.results === 'object' ? lockedSub.results : {};
-      const skippedSet = new Set(Array.isArray(lockedSub.skipped) ? lockedSub.skipped : []);
-      const selfChecks = lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};
+      const autoResults: Record<string, unknown> =
+        lockedSub.results && typeof lockedSub.results === 'object' ? lockedSub.results : {};
+      const skippedSet = new Set<string>(Array.isArray(lockedSub.skipped) ? lockedSub.skipped : []);
+      const selfChecks: Record<string, unknown> =
+        lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};
 
       // Only update open-question FSRS mastery on the first transition to 'reviewed',
       // so finalizing 'needs_revision' never blocks mastery updates on later 'reviewed'.
@@ -487,14 +636,14 @@ export function registerReviewRoutes(app, deps) {
 
       let manualScore = 0;
       let maxScore = 0;
-      const manualOutcomes = [];
-      const autoOutcomes = [];
+      const manualOutcomes: MasteryOutcome[] = [];
+      const autoOutcomes: MasteryOutcome[] = [];
 
       for (const q of questions) {
         const rev = reviewByQuestion.get(q.id);
         const qMax = rev
           ? Number(rev.max_points)
-          : Number.isInteger(q.maxPoints)
+          : typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints)
             ? q.maxPoints
             : 1;
         maxScore += qMax;
@@ -508,7 +657,7 @@ export function registerReviewRoutes(app, deps) {
               topic: q.topic || NO_TOPIC,
               correct: rev.verdict === 'correct',
               partial: rev.verdict === 'partial',
-              selfCheck: selfChecks[q.id],
+              selfCheck: selfChecks[q.id] as MasteryOutcome['selfCheck'],
             });
           }
         } else if (!skippedSet.has(q.id) && wasAutoGraded) {
@@ -517,7 +666,7 @@ export function registerReviewRoutes(app, deps) {
             topic: q.topic || NO_TOPIC,
             correct: autoResults[q.id] === true,
             partial: false,
-            selfCheck: selfChecks[q.id],
+            selfCheck: selfChecks[q.id] as MasteryOutcome['selfCheck'],
           });
         }
       }
@@ -570,7 +719,7 @@ export function registerReviewRoutes(app, deps) {
       return { sub: lockedSub, hwTitle, manualScore, maxScore, shouldNotify };
     });
 
-    if (finResult.error) return c.json({ error: finResult.error }, finResult.status);
+    if (finResult.error !== undefined) return c.json({ error: finResult.error }, finResult.status);
 
     const { sub: finSub, hwTitle, manualScore, maxScore, shouldNotify } = finResult;
     if (finSub.student_id && shouldNotify) {
@@ -609,6 +758,7 @@ export function registerReviewRoutes(app, deps) {
     });
 
     const loaded = await loadDetailedSubmission({ sql, storage, submissionId });
+    if (!loaded) return c.json({ error: 'Работа не найдена' }, 404);
     return c.json({ submission: loaded.submission });
   });
 
@@ -644,13 +794,13 @@ export function registerReviewRoutes(app, deps) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    const kind = body.kind === 'pin' || body.kind === 'rect' ? body.kind : '';
+    const kind: 'pin' | 'rect' | '' = body.kind === 'pin' || body.kind === 'rect' ? body.kind : '';
     if (!kind) {
       return c.json({ error: 'Тип аннотации должен быть pin или rect' }, 400);
     }
 
     const geoCheck = validateAnnotationGeometry(kind, body.geometry);
-    if (geoCheck.error) {
+    if (geoCheck.error !== undefined) {
       return c.json({ error: geoCheck.error }, 400);
     }
 

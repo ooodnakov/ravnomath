@@ -1,10 +1,33 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { validateHomework } from '../../lib.js';
-import { sha256Hex } from '../shared/crypto.js';
-import { readJsonBody } from '../shared/http.js';
-import { writeAuditLog } from './auth.js';
+import type { Hono } from 'hono';
+import { validateHomework, type HomeworkQuestion } from '../../lib.ts';
+import { sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody } from '../shared/http.ts';
+import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
+import { writeAuditLog } from './auth.ts';
 
-function formatBankItem(row) {
+export interface FormattedBankItem {
+  id: string;
+  topic: string;
+  difficulty: number;
+  question: DbRow;
+  createdBy: string | null;
+  createdAt: string | Date;
+  updatedAt: string | Date;
+}
+
+export interface FormattedMcpToken {
+  id: string;
+  label: string;
+  lastUsedAt: string | Date | null;
+  createdAt: string | Date;
+}
+
+type ValidatedBankQuestionResult =
+  | { error: string; question?: undefined; topic?: undefined }
+  | { error?: undefined; question: HomeworkQuestion; topic: string };
+
+function formatBankItem(row: DbRow): FormattedBankItem {
   return {
     id: row.id,
     topic: row.topic || '',
@@ -16,7 +39,7 @@ function formatBankItem(row) {
   };
 }
 
-function formatMcpToken(row) {
+function formatMcpToken(row: DbRow): FormattedMcpToken {
   return {
     id: row.id,
     label: row.label,
@@ -25,23 +48,24 @@ function formatMcpToken(row) {
   };
 }
 
-function validateAndNormalizeBankQuestion(rawQuestion, rawTopic) {
+function validateAndNormalizeBankQuestion(rawQuestion: unknown, rawTopic: unknown): ValidatedBankQuestionResult {
   if (!rawQuestion || typeof rawQuestion !== 'object' || Array.isArray(rawQuestion)) {
     return { error: 'Укажите объект задания question' };
   }
 
+  const qRec = rawQuestion as Record<string, unknown>;
   const normalizedTopic =
     typeof rawTopic === 'string' && rawTopic.trim()
       ? rawTopic.trim().slice(0, 60)
-      : typeof rawQuestion.topic === 'string' && rawQuestion.topic.trim()
-        ? rawQuestion.topic.trim().slice(0, 60)
+      : typeof qRec.topic === 'string' && qRec.topic.trim()
+        ? qRec.topic.trim().slice(0, 60)
         : '';
 
   const candidate = {
-    ...rawQuestion,
-    id: typeof rawQuestion.id === 'string' && rawQuestion.id.trim() ? rawQuestion.id.trim() : 'q1',
+    ...qRec,
+    id: typeof qRec.id === 'string' && qRec.id.trim() ? qRec.id.trim() : 'q1',
     ...(normalizedTopic ? { topic: normalizedTopic } : {}),
-  };
+  } as HomeworkQuestion;
 
   const err = validateHomework({ title: 'x', questions: [candidate] });
   if (err) {
@@ -51,11 +75,11 @@ function validateAndNormalizeBankQuestion(rawQuestion, rawTopic) {
   return { question: candidate, topic: normalizedTopic };
 }
 
-export function registerBankRoutes(app, deps) {
+export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, isDev = false, appUrl = process.env.APP_URL || '' } = deps;
   const { requireUser, requireRole } = auth;
 
-  function resolveMcpEndpoint(c) {
+  function resolveMcpEndpoint(c: AppContext): string {
     if (appUrl && typeof appUrl === 'string' && appUrl.trim()) {
       return `${appUrl.trim().replace(/\/+$/, '')}/api/mcp`;
     }
@@ -124,7 +148,7 @@ export function registerBankRoutes(app, deps) {
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
     const validated = validateAndNormalizeBankQuestion(body.question, body.topic);
-    if (validated.error) {
+    if (validated.error !== undefined) {
       return c.json({ error: validated.error }, 400);
     }
 
@@ -163,7 +187,7 @@ export function registerBankRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && cur.created_by !== user.id) {
+    if (!isAdmin && (!user || cur.created_by !== user.id)) {
       return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
     }
 
@@ -173,7 +197,7 @@ export function registerBankRoutes(app, deps) {
     const nextRawQuestion = body.question !== undefined ? body.question : cur.question;
     const nextRawTopic = body.topic !== undefined ? body.topic : cur.topic;
     const validated = validateAndNormalizeBankQuestion(nextRawQuestion, nextRawTopic);
-    if (validated.error) {
+    if (validated.error !== undefined) {
       return c.json({ error: validated.error }, 400);
     }
 
@@ -205,7 +229,7 @@ export function registerBankRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && existing[0].created_by !== user.id) {
+    if (!isAdmin && (!user || existing[0].created_by !== user.id)) {
       return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
     }
 
@@ -217,7 +241,7 @@ export function registerBankRoutes(app, deps) {
   // Personal MCP Tokens (all signed-in roles via /api/me/mcp-tokens + compatible /api/teacher/mcp-tokens alias)
   // ---------------------------------------------------------------------------
 
-  async function listMcpTokensHandler(c) {
+  async function listMcpTokensHandler(c: AppContext) {
     const user = c.get('user');
     if (!user) {
       return c.json({ error: 'Войдите под учётной записью для просмотра личных MCP-токенов' }, 400);
@@ -237,7 +261,7 @@ export function registerBankRoutes(app, deps) {
     });
   }
 
-  async function createMcpTokenHandler(c) {
+  async function createMcpTokenHandler(c: AppContext) {
     const user = c.get('user');
     if (!user) {
       return c.json({ error: 'Войдите под учётной записью для создания личного MCP-токена' }, 400);
@@ -280,7 +304,7 @@ export function registerBankRoutes(app, deps) {
     );
   }
 
-  async function deleteMcpTokenHandler(c) {
+  async function deleteMcpTokenHandler(c: AppContext) {
     const user = c.get('user');
     if (!user) {
       return c.json({ error: 'Войдите под учётной записью для удаления личного MCP-токена' }, 400);

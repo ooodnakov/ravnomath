@@ -1,17 +1,74 @@
 import { randomUUID } from 'node:crypto';
-import { readJsonBody } from '../shared/http.js';
-import { canAccessStudent } from './auth.js';
+import type { Hono } from 'hono';
+import { readJsonBody } from '../shared/http.ts';
+import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
+import { canAccessStudent } from './auth.ts';
 
 const VALID_PLAN_ITEM_STATUSES = new Set(['todo', 'in_progress', 'submitted', 'needs_revision', 'done']);
 
-function parseOptionalDate(value) {
+interface OptionalDateResult {
+  ok: boolean;
+  value: string | null;
+}
+
+export interface FormattedPlanItem {
+  id: string;
+  planId: string;
+  kind: string;
+  lessonId: string | null;
+  assignmentId: string | null;
+  title: string;
+  dueAt: string | Date | null;
+  sortOrder: number;
+  status: string;
+  createdAt: string | Date;
+  lessonTitle?: string;
+  lessonTopic?: string;
+  assignmentStatus?: string;
+  homeworkTitle?: string;
+}
+
+export interface FormattedPlan {
+  id: string;
+  studentId: string;
+  teacherId: string | null;
+  title: string;
+  active: boolean;
+  createdAt: string | Date;
+  items: FormattedPlanItem[];
+}
+
+export interface FormattedLessonProgress {
+  userId: string;
+  lessonId: string;
+  status: string;
+  scrollPct: number;
+  bookmarks: unknown[];
+  completedAt: string | Date | null;
+  updatedAt: string | Date | null;
+}
+
+interface ValidatedPlanItemInput {
+  kind: string;
+  lessonId: string | null;
+  assignmentId: string | null;
+  title: string;
+  dueAt: string | null;
+  sortOrder: number;
+  status: string;
+}
+
+function parseOptionalDate(value: unknown): OptionalDateResult {
   if (value === undefined || value === null || value === '') return { ok: true, value: null };
+  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) {
+    return { ok: false, value: null };
+  }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return { ok: false, value: null };
   return { ok: true, value: date.toISOString() };
 }
 
-function formatPlan(row, items = []) {
+function formatPlan(row: DbRow, items: FormattedPlanItem[] = []): FormattedPlan {
   return {
     id: row.id,
     studentId: row.student_id,
@@ -23,7 +80,7 @@ function formatPlan(row, items = []) {
   };
 }
 
-function formatPlanItem(row) {
+function formatPlanItem(row: DbRow): FormattedPlanItem {
   return {
     id: row.id,
     planId: row.plan_id,
@@ -38,7 +95,7 @@ function formatPlanItem(row) {
   };
 }
 
-function formatProgress(row) {
+function formatProgress(row: DbRow): FormattedLessonProgress {
   return {
     userId: row.user_id,
     lessonId: row.lesson_id,
@@ -50,11 +107,11 @@ function formatProgress(row) {
   };
 }
 
-export function registerPlanRoutes(app, deps) {
+export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, checkAccess } = deps;
   const { requireUser, requireRole } = auth;
 
-  async function hydratePlans(planRows) {
+  async function hydratePlans(planRows: DbRow[]): Promise<FormattedPlan[]> {
     if (!planRows.length) return [];
     const items = await sql`
       SELECT pi.*,
@@ -66,13 +123,15 @@ export function registerPlanRoutes(app, deps) {
       LEFT JOIN homework h ON h.id = a.homework_id
       ORDER BY pi.sort_order ASC, pi.created_at ASC
     `;
-    const byPlan = new Map();
+    const byPlan = new Map<string, FormattedPlanItem[]>();
     for (const item of items) {
       const list = byPlan.get(item.plan_id) || [];
       list.push({
         ...formatPlanItem(item),
         ...(item.lesson_title ? { lessonTitle: item.lesson_title, lessonTopic: item.lesson_topic || '' } : {}),
-        ...(item.assignment_status ? { assignmentStatus: item.assignment_status, homeworkTitle: item.homework_title || '' } : {}),
+        ...(item.assignment_status
+          ? { assignmentStatus: item.assignment_status, homeworkTitle: item.homework_title || '' }
+          : {}),
       });
       byPlan.set(item.plan_id, list);
     }
@@ -81,6 +140,7 @@ export function registerPlanRoutes(app, deps) {
 
   app.get('/api/me/plan', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const planRows = await sql`
       SELECT * FROM study_plans
       WHERE student_id = ${user.id}
@@ -104,19 +164,24 @@ export function registerPlanRoutes(app, deps) {
       return c.json({ plans: await hydratePlans(rows) });
     }
 
+    if (!isAdmin && !user) return c.json({ error: 'Нет доступа' }, 403);
     const rows = isAdmin
       ? await sql`SELECT * FROM study_plans ORDER BY created_at DESC LIMIT 200`
       : await sql`
           SELECT sp.* FROM study_plans sp
           JOIN teacher_students ts ON ts.student_id = sp.student_id
-          WHERE ts.teacher_id = ${user.id}
+          WHERE ts.teacher_id = ${user!.id}
           ORDER BY sp.created_at DESC
           LIMIT 200
         `;
     return c.json({ plans: await hydratePlans(rows) });
   });
 
-  async function validatePlanItemLinks(studentId, lessonId, assignmentId) {
+  async function validatePlanItemLinks(
+    studentId: string,
+    lessonId: string | null,
+    assignmentId: string | null,
+  ): Promise<string | null> {
     if (lessonId) {
       const lessonRows = await sql`SELECT id FROM notes WHERE id = ${lessonId} LIMIT 1`;
       if (!lessonRows.length) return 'Указанный урок не найден';
@@ -150,11 +215,11 @@ export function registerPlanRoutes(app, deps) {
     const studentRows = await sql`SELECT id FROM users WHERE id = ${studentId} AND role = 'student' LIMIT 1`;
     if (!studentRows.length) return c.json({ error: 'Ученик не найден' }, 404);
 
-    const validatedItems = [];
+    const validatedItems: ValidatedPlanItemInput[] = [];
     if (Array.isArray(body.items)) {
       for (let i = 0; i < Math.min(body.items.length, 100); i += 1) {
-        const it = body.items[i];
-        if (!it || !['lesson', 'assignment', 'milestone'].includes(it.kind)) continue;
+        const it = body.items[i] as DbRow | null | undefined;
+        if (!it || typeof it.kind !== 'string' || !['lesson', 'assignment', 'milestone'].includes(it.kind)) continue;
         const itemTitle = typeof it.title === 'string' ? it.title.trim().slice(0, 160) : '';
         if (!itemTitle) continue;
         const due = parseOptionalDate(it.dueAt);
@@ -169,7 +234,7 @@ export function registerPlanRoutes(app, deps) {
           assignmentId,
           title: itemTitle,
           dueAt: due.ok ? due.value : null,
-          sortOrder: Number.isInteger(it.sortOrder) ? it.sortOrder : (i + 1) * 10,
+          sortOrder: Number.isInteger(it.sortOrder) ? (it.sortOrder as number) : (i + 1) * 10,
           status: itemStatus,
         });
       }
@@ -182,7 +247,7 @@ export function registerPlanRoutes(app, deps) {
       RETURNING *
     `;
 
-    const createdItems = [];
+    const createdItems: FormattedPlanItem[] = [];
     for (const it of validatedItems) {
       const itemRows = await sql`
         INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
@@ -195,10 +260,10 @@ export function registerPlanRoutes(app, deps) {
     return c.json({ plan: formatPlan(rows[0], createdItems) }, 201);
   });
 
-  async function updatePlanHandler(c) {
+  async function updatePlanHandler(c: AppContext) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const id = (c.req.param('id') || body.id || '').trim();
+    const id = String(c.req.param('id') || body.id || '').trim();
     if (!id) return c.json({ error: 'План не найден' }, 404);
 
     const existing = await sql`SELECT * FROM study_plans WHERE id = ${id} LIMIT 1`;
@@ -224,9 +289,9 @@ export function registerPlanRoutes(app, deps) {
   app.put('/api/teacher/plans/:id', requireRole('teacher', 'admin'), updatePlanHandler);
   app.put('/api/teacher/plans', requireRole('teacher', 'admin'), updatePlanHandler);
 
-  async function deletePlanHandler(c) {
+  async function deletePlanHandler(c: AppContext) {
     const body = c.req.param('id') ? null : await readJsonBody(c);
-    const id = (c.req.param('id') || c.req.query('id') || body?.id || '').trim();
+    const id = String(c.req.param('id') || c.req.query('id') || body?.id || '').trim();
     if (!id) return c.json({ error: 'План не найден' }, 404);
 
     const existing = await sql`SELECT * FROM study_plans WHERE id = ${id} LIMIT 1`;
@@ -256,7 +321,7 @@ export function registerPlanRoutes(app, deps) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    const kind = body.kind;
+    const kind = typeof body.kind === 'string' ? body.kind : '';
     if (!['lesson', 'assignment', 'milestone'].includes(kind)) {
       return c.json({ error: 'kind должен быть lesson, assignment или milestone' }, 400);
     }
@@ -271,7 +336,7 @@ export function registerPlanRoutes(app, deps) {
     const linkErr = await validatePlanItemLinks(planRows[0].student_id, lessonId, assignmentId);
     if (linkErr) return c.json({ error: linkErr }, 400);
 
-    const sortOrder = Number.isInteger(body.sortOrder) ? body.sortOrder : 100;
+    const sortOrder = Number.isInteger(body.sortOrder) ? (body.sortOrder as number) : 100;
     const status = typeof body.status === 'string' && VALID_PLAN_ITEM_STATUSES.has(body.status) ? body.status : 'todo';
 
     const rows = await sql`
@@ -282,8 +347,8 @@ export function registerPlanRoutes(app, deps) {
     return c.json({ item: formatPlanItem(rows[0]) }, 201);
   });
 
-  async function updatePlanItemHandler(c) {
-    const planId = c.req.param('planId');
+  async function updatePlanItemHandler(c: AppContext) {
+    const planId = c.req.param('planId') || '';
     const planRows = await sql`SELECT * FROM study_plans WHERE id = ${planId} LIMIT 1`;
     if (!planRows.length) return c.json({ error: 'План не найден' }, 404);
 
@@ -294,7 +359,7 @@ export function registerPlanRoutes(app, deps) {
 
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const itemId = (c.req.param('itemId') || body.id || body.itemId || '').trim();
+    const itemId = String(c.req.param('itemId') || body.id || body.itemId || '').trim();
     if (!itemId) return c.json({ error: 'Пункт плана не найден' }, 404);
 
     const existing = await sql`SELECT * FROM plan_items WHERE id = ${itemId} AND plan_id = ${planId} LIMIT 1`;
@@ -305,8 +370,9 @@ export function registerPlanRoutes(app, deps) {
     if (!title || title.length > 160) return c.json({ error: 'Укажите название пункта до 160 символов' }, 400);
     const due = body.dueAt !== undefined ? parseOptionalDate(body.dueAt) : { ok: true, value: cur.due_at };
     if (!due.ok) return c.json({ error: 'Некорректная дата dueAt' }, 400);
-    const sortOrder = body.sortOrder !== undefined && Number.isInteger(body.sortOrder) ? body.sortOrder : cur.sort_order;
-    const status = body.status !== undefined && VALID_PLAN_ITEM_STATUSES.has(body.status) ? body.status : cur.status;
+    const sortOrder = body.sortOrder !== undefined && Number.isInteger(body.sortOrder) ? (body.sortOrder as number) : cur.sort_order;
+    const status =
+      typeof body.status === 'string' && VALID_PLAN_ITEM_STATUSES.has(body.status) ? body.status : cur.status;
 
     const rows = await sql`
       UPDATE plan_items
@@ -319,8 +385,8 @@ export function registerPlanRoutes(app, deps) {
   app.put('/api/teacher/plans/:planId/items/:itemId', requireRole('teacher', 'admin'), updatePlanItemHandler);
   app.put('/api/teacher/plans/:planId/items', requireRole('teacher', 'admin'), updatePlanItemHandler);
 
-  async function deletePlanItemHandler(c) {
-    const planId = c.req.param('planId');
+  async function deletePlanItemHandler(c: AppContext) {
+    const planId = c.req.param('planId') || '';
     const planRows = await sql`SELECT * FROM study_plans WHERE id = ${planId} LIMIT 1`;
     if (!planRows.length) return c.json({ error: 'План не найден' }, 404);
 
@@ -330,7 +396,9 @@ export function registerPlanRoutes(app, deps) {
     if (!allowed) return c.json({ error: 'Нет доступа к этому плану' }, 403);
 
     const body = c.req.param('itemId') ? null : await readJsonBody(c);
-    const itemId = (c.req.param('itemId') || c.req.query('itemId') || c.req.query('id') || body?.itemId || body?.id || '').trim();
+    const itemId = String(
+      c.req.param('itemId') || c.req.query('itemId') || c.req.query('id') || body?.itemId || body?.id || '',
+    ).trim();
     if (!itemId) return c.json({ error: 'Пункт плана не найден' }, 404);
 
     const rows = await sql`DELETE FROM plan_items WHERE id = ${itemId} AND plan_id = ${planId} RETURNING id`;
@@ -343,6 +411,7 @@ export function registerPlanRoutes(app, deps) {
   // Lesson Progress & Bookmarks
   app.get('/api/lessons/:id/progress', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const lessonId = c.req.param('id');
 
     const noteRows = await sql`SELECT id FROM notes WHERE id = ${lessonId} LIMIT 1`;
@@ -373,6 +442,7 @@ export function registerPlanRoutes(app, deps) {
 
   app.put('/api/lessons/:id/progress', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const lessonId = c.req.param('id');
 
     const noteRows = await sql`SELECT id FROM notes WHERE id = ${lessonId} LIMIT 1`;
@@ -389,20 +459,21 @@ export function registerPlanRoutes(app, deps) {
     `;
     const cur = existing[0] || null;
 
-    const scrollPct = body.scrollPct !== undefined
-      ? Math.max(0, Math.min(100, Math.round(Number(body.scrollPct) || 0)))
-      : cur
-        ? Number(cur.scroll_pct || 0)
-        : 0;
+    const scrollPct =
+      body.scrollPct !== undefined
+        ? Math.max(0, Math.min(100, Math.round(Number(body.scrollPct) || 0)))
+        : cur
+          ? Number(cur.scroll_pct || 0)
+          : 0;
 
-    let status = cur?.status || 'reading';
+    let status: string = cur?.status || 'reading';
     if (body.status === 'reading' || body.status === 'completed') {
       status = body.status;
     } else if (scrollPct >= 95) {
       status = 'completed';
     }
 
-    let bookmarks = Array.isArray(cur?.bookmarks) ? cur.bookmarks : [];
+    let bookmarks: unknown[] = Array.isArray(cur?.bookmarks) ? cur.bookmarks : [];
     if (body.bookmarks !== undefined) {
       if (!Array.isArray(body.bookmarks) || body.bookmarks.length > 50) {
         return c.json({ error: 'Некорректный список закладок' }, 400);

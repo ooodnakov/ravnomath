@@ -1,30 +1,91 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { validateHomework } from '../../lib.js';
-import { runInTx } from '../shared/http.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { canAccessStudent } from './auth.js';
-import { seedStarterBankIfEmpty } from './bank-seed.js';
+import type { Hono } from 'hono';
+import { validateHomework } from '../../lib.ts';
+import { runInTx, type SelfCheckValue } from '../shared/http.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
+import { canAccessStudent } from './auth.ts';
+import { seedStarterBankIfEmpty } from './bank-seed.ts';
 
 const NO_TOPIC = 'Без темы';
 const DAY_MS = 86_400_000;
 
-function clamp(value, min, max) {
+export interface MasteryStateInput {
+  attempts?: number | string | null;
+  correct?: number | string | null;
+  stability?: number | string | null;
+  difficulty?: number | string | null;
+}
+
+export interface MasteryOutcome {
+  topic?: string | null;
+  correct?: boolean;
+  partial?: boolean;
+  selfCheck?: SelfCheckValue | string | null;
+}
+
+export interface NextMasteryState {
+  attempts: number;
+  correct: number;
+  stability: number;
+  difficulty: number;
+  masteryScore: number;
+  lastPracticedAt: string;
+  nextReviewAt: string;
+}
+
+export interface FormattedMasteryRow {
+  topic: string;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  stability: number;
+  difficulty: number;
+  masteryScore: number;
+  retrievability: number;
+  dueForReview: boolean;
+  lastPracticedAt: string | Date | null;
+  nextReviewAt: string | Date | null;
+}
+
+export interface UpdateTopicMasteryInput {
+  sql: SqlClient;
+  studentId: string | null | undefined;
+  outcomes: ReadonlyArray<MasteryOutcome | null | undefined>;
+}
+
+interface BankPracticeRow {
+  id: string;
+  topic: string | null;
+  difficulty: number;
+  question: DbRow;
+}
+
+type OptionalJsonResult =
+  | { ok: true; body: Record<string, unknown> }
+  | { ok: false; body: null };
+
+function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function round(value, decimals = 2) {
+function round(value: number, decimals = 2): number {
   const factor = 10 ** decimals;
   return Math.round(value * factor) / factor;
 }
 
-function normalizeTopic(topic) {
+function normalizeTopic(topic: unknown): string {
   return typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 60) : NO_TOPIC;
 }
 
 /**
  * Pure DSR-inspired state transition for a single practice/review outcome.
  */
-export function computeNextMasteryState(current, outcome, nowMs = Date.now()) {
+export function computeNextMasteryState(
+  current: MasteryStateInput | null | undefined,
+  outcome: MasteryOutcome | null | undefined,
+  nowMs = Date.now(),
+): NextMasteryState {
   const prevAttempts = Number(current?.attempts || 0);
   const prevCorrect = Number(current?.correct || 0);
   let stability = current?.stability !== undefined && current?.stability !== null ? Number(current.stability) : 1.0;
@@ -90,7 +151,7 @@ export function computeNextMasteryState(current, outcome, nowMs = Date.now()) {
 /**
  * Format a topic_mastery DB row with live retrievability & dueForReview flag.
  */
-export function formatMasteryRow(row, nowMs = Date.now()) {
+export function formatMasteryRow(row: DbRow, nowMs = Date.now()): FormattedMasteryRow {
   const attempts = Number(row.attempts || 0);
   const correct = Number(row.correct || 0);
   const stability = Number(row.stability ?? 1.0);
@@ -125,12 +186,16 @@ export function formatMasteryRow(row, nowMs = Date.now()) {
  * Update topic_mastery rows for a student from a list of graded outcomes.
  * Each outcome: { topic, correct: boolean, selfCheck?: 'alone'|'hint'|'stuck', partial?: boolean }
  */
-export async function updateTopicMastery({ sql, studentId, outcomes }) {
+export async function updateTopicMastery({
+  sql,
+  studentId,
+  outcomes,
+}: UpdateTopicMasteryInput): Promise<FormattedMasteryRow[]> {
   if (!studentId || !Array.isArray(outcomes) || outcomes.length === 0) {
     return [];
   }
 
-  const byTopic = new Map();
+  const byTopic = new Map<string, MasteryOutcome[]>();
   for (const outcome of outcomes) {
     if (!outcome || typeof outcome !== 'object') continue;
     const topic = normalizeTopic(outcome.topic);
@@ -143,17 +208,19 @@ export async function updateTopicMastery({ sql, studentId, outcomes }) {
   const nowMs = Date.now();
 
   return runInTx(sql, async (txSql) => {
-    const updated = [];
+    const updated: FormattedMasteryRow[] = [];
 
     for (const topic of sortedTopics) {
       const topicOutcomes = byTopic.get(topic);
+      if (!topicOutcomes || topicOutcomes.length === 0) continue;
+
       const existingRows = await txSql`
         SELECT * FROM topic_mastery
         WHERE user_id = ${studentId} AND topic = ${topic}
         FOR UPDATE
       `;
 
-      let state = existingRows.length
+      let currentState: MasteryStateInput = existingRows.length
         ? {
             attempts: Number(existingRows[0].attempts || 0),
             correct: Number(existingRows[0].correct || 0),
@@ -167,9 +234,12 @@ export async function updateTopicMastery({ sql, studentId, outcomes }) {
             difficulty: 5.0,
           };
 
+      let nextState: NextMasteryState | null = null;
       for (const outcome of topicOutcomes) {
-        state = computeNextMasteryState(state, outcome, nowMs);
+        nextState = computeNextMasteryState(currentState, outcome, nowMs);
+        currentState = nextState;
       }
+      if (!nextState) continue;
 
       const saved = await txSql`
         INSERT INTO topic_mastery (
@@ -178,13 +248,13 @@ export async function updateTopicMastery({ sql, studentId, outcomes }) {
         VALUES (
           ${studentId},
           ${topic},
-          ${state.attempts},
-          ${state.correct},
-          ${state.stability},
-          ${state.difficulty},
-          ${state.masteryScore},
-          ${state.lastPracticedAt}::timestamptz,
-          ${state.nextReviewAt}::timestamptz
+          ${nextState.attempts},
+          ${nextState.correct},
+          ${nextState.stability},
+          ${nextState.difficulty},
+          ${nextState.masteryScore},
+          ${nextState.lastPracticedAt}::timestamptz,
+          ${nextState.nextReviewAt}::timestamptz
         )
         ON CONFLICT (user_id, topic)
         DO UPDATE SET
@@ -207,7 +277,7 @@ export async function updateTopicMastery({ sql, studentId, outcomes }) {
   });
 }
 
-function shuffleWithCrypto(list) {
+function shuffleWithCrypto<T>(list: ReadonlyArray<T>): T[] {
   const copy = [...list];
   for (let i = copy.length - 1; i > 0; i -= 1) {
     const j = randomInt(i + 1);
@@ -216,13 +286,18 @@ function shuffleWithCrypto(list) {
   return copy;
 }
 
-function isAutoGradable(row) {
-  return row?.question?.type && row.question.type !== 'open';
+function isAutoGradable(row: BankPracticeRow): boolean {
+  return Boolean(row?.question?.type && row.question.type !== 'open');
 }
 
-function pickRoundRobin(pool, limit, selectedIds, preferredTopicOrder = []) {
+function pickRoundRobin(
+  pool: ReadonlyArray<BankPracticeRow>,
+  limit: number,
+  selectedIds: Set<string>,
+  preferredTopicOrder: ReadonlyArray<string> = [],
+): BankPracticeRow[] {
   if (limit <= 0 || pool.length === 0) return [];
-  const byTopic = new Map();
+  const byTopic = new Map<string, BankPracticeRow[]>();
   for (const row of pool) {
     if (selectedIds.has(row.id)) continue;
     const topicKey = normalizeTopic(row.topic || row.question?.topic);
@@ -246,7 +321,7 @@ function pickRoundRobin(pool, limit, selectedIds, preferredTopicOrder = []) {
     return a.localeCompare(b, 'ru');
   });
 
-  const picked = [];
+  const picked: BankPracticeRow[] = [];
   let progressed = true;
   while (picked.length < limit && progressed) {
     progressed = false;
@@ -255,7 +330,7 @@ function pickRoundRobin(pool, limit, selectedIds, preferredTopicOrder = []) {
       const bucket = byTopic.get(key);
       if (!bucket || bucket.length === 0) continue;
       const item = bucket.shift();
-      if (!selectedIds.has(item.id)) {
+      if (item && !selectedIds.has(item.id)) {
         selectedIds.add(item.id);
         picked.push(item);
         progressed = true;
@@ -265,9 +340,14 @@ function pickRoundRobin(pool, limit, selectedIds, preferredTopicOrder = []) {
   return picked;
 }
 
-function selectPracticeRows(bankRows, targetTopics, count, isDiagnostic) {
-  const selectedIds = new Set();
-  const picked = [];
+function selectPracticeRows(
+  bankRows: ReadonlyArray<BankPracticeRow>,
+  targetTopics: ReadonlyArray<string>,
+  count: number,
+  isDiagnostic: boolean,
+): BankPracticeRow[] {
+  const selectedIds = new Set<string>();
+  const picked: BankPracticeRow[] = [];
 
   if (isDiagnostic || targetTopics.length === 0) {
     const autoPool = bankRows.filter(isAutoGradable);
@@ -282,9 +362,9 @@ function selectPracticeRows(bankRows, targetTopics, count, isDiagnostic) {
   const targetLowers = targetTopics.map((t) => t.toLowerCase());
   const targetSet = new Set(targetLowers);
 
-  const exactMatches = [];
-  const softMatches = [];
-  const otherRows = [];
+  const exactMatches: BankPracticeRow[] = [];
+  const softMatches: BankPracticeRow[] = [];
+  const otherRows: BankPracticeRow[] = [];
 
   for (const row of bankRows) {
     const rowTopic = normalizeTopic(row.topic || row.question?.topic).toLowerCase();
@@ -340,28 +420,28 @@ function selectPracticeRows(bankRows, targetTopics, count, isDiagnostic) {
   return picked;
 }
 
-function buildPracticeTitle(topics, isDiagnostic) {
+function buildPracticeTitle(topics: ReadonlyArray<string>, isDiagnostic: boolean): string {
   if (isDiagnostic) return 'Диагностическая тренировка';
   if (topics.length === 1) return `Тренировка: ${topics[0]}`.slice(0, 160);
   if (topics.length === 2) return `Тренировка: ${topics[0]} и ${topics[1]}`.slice(0, 160);
   return `Тренировка по ${topics.length} темам`;
 }
 
-async function readOptionalJsonObject(c) {
+async function readOptionalJsonObject(c: AppContext): Promise<OptionalJsonResult> {
   const raw = await c.req.text();
   if (!raw || !raw.trim()) return { ok: true, body: {} };
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, body: null };
     }
-    return { ok: true, body: parsed };
+    return { ok: true, body: parsed as Record<string, unknown> };
   } catch {
     return { ok: false, body: null };
   }
 }
 
-export function registerMasteryRoutes(app, deps) {
+export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth } = deps;
   const { requireUser, requireRole } = auth;
   const practiceLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
@@ -369,6 +449,7 @@ export function registerMasteryRoutes(app, deps) {
   // GET /api/me/mastery
   app.get('/api/me/mastery', requireUser, async (c) => {
     const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
     const rows = await sql`
       SELECT * FROM topic_mastery
       WHERE user_id = ${user.id}
@@ -400,12 +481,12 @@ export function registerMasteryRoutes(app, deps) {
       count = clamp(Math.round(num), 3, 10);
     }
 
-    let requestedTopics = [];
+    const requestedTopics: string[] = [];
     if (body.topics !== undefined && body.topics !== null) {
       if (!Array.isArray(body.topics)) {
         return c.json({ error: 'Поле topics должно быть списком тем' }, 400);
       }
-      const seen = new Set();
+      const seen = new Set<string>();
       for (const rawTopic of body.topics) {
         if (typeof rawTopic !== 'string') continue;
         const clean = rawTopic.trim().slice(0, 60);
@@ -420,7 +501,7 @@ export function registerMasteryRoutes(app, deps) {
 
     await seedStarterBankIfEmpty(sql);
 
-    const bankRows = await sql`
+    const bankRows = await sql<BankPracticeRow>`
       SELECT id, topic, difficulty, question
       FROM question_bank
       ORDER BY difficulty ASC, id ASC
@@ -462,7 +543,7 @@ export function registerMasteryRoutes(app, deps) {
     }
 
     const questions = chosenRows.map((row, index) => {
-      const q = row.question || {};
+      const q: DbRow = row.question || {};
       const topic = normalizeTopic(row.topic || q.topic);
       return {
         id: `q${index + 1}`,
@@ -473,7 +554,7 @@ export function registerMasteryRoutes(app, deps) {
         ...(q.answer !== undefined ? { answer: q.answer } : {}),
         ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
         ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
-        ...(Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
+        ...(typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
         ...(typeof q.placeholder === 'string' && q.placeholder.trim()
           ? { placeholder: q.placeholder.trim() }
           : {}),
