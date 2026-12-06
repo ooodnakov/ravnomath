@@ -466,6 +466,7 @@ export function registerReviewRoutes(app, deps) {
     const autoResults = sub.results && typeof sub.results === 'object' ? sub.results : {};
     const skippedSet = new Set(Array.isArray(sub.skipped) ? sub.skipped : []);
     const selfChecks = sub.self_checks && typeof sub.self_checks === 'object' ? sub.self_checks : {};
+    const isFirstFinalization = !VALID_FINAL_STATUSES.has(sub.status) && !sub.reviewed_at;
 
     let manualScore = 0;
     let maxScore = 0;
@@ -481,15 +482,19 @@ export function registerReviewRoutes(app, deps) {
           : 1;
       maxScore += qMax;
 
+      const wasAutoGraded = autoResults[q.id] === true || autoResults[q.id] === false;
+
       if (rev) {
         manualScore += Number(rev.points);
-        manualOutcomes.push({
-          topic: q.topic || NO_TOPIC,
-          correct: rev.verdict === 'correct',
-          partial: rev.verdict === 'partial',
-          selfCheck: selfChecks[q.id],
-        });
-      } else if (!skippedSet.has(q.id) && (autoResults[q.id] === true || autoResults[q.id] === false)) {
+        if (!wasAutoGraded && !skippedSet.has(q.id)) {
+          manualOutcomes.push({
+            topic: q.topic || NO_TOPIC,
+            correct: rev.verdict === 'correct',
+            partial: rev.verdict === 'partial',
+            selfCheck: selfChecks[q.id],
+          });
+        }
+      } else if (!skippedSet.has(q.id) && wasAutoGraded) {
         if (autoResults[q.id] === true) {
           manualScore += qMax;
         }
@@ -530,14 +535,16 @@ export function registerReviewRoutes(app, deps) {
     }
 
     if (sub.student_id) {
-      if (manualOutcomes.length > 0) {
-        await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: manualOutcomes });
-      } else if (autoOutcomes.length > 0) {
-        const existingMastery = await sql`
-          SELECT 1 FROM topic_mastery WHERE user_id = ${sub.student_id} LIMIT 1
-        `;
-        if (!existingMastery.length) {
-          await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: autoOutcomes });
+      if (isFirstFinalization) {
+        if (manualOutcomes.length > 0) {
+          await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: manualOutcomes });
+        } else if (autoOutcomes.length > 0) {
+          const existingMastery = await sql`
+            SELECT 1 FROM topic_mastery WHERE user_id = ${sub.student_id} LIMIT 1
+          `;
+          if (!existingMastery.length) {
+            await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: autoOutcomes });
+          }
         }
       }
 

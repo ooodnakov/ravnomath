@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ApiError } from '../api';
-import { formatDate, formatDateTime, questionCountLabel } from '../format';
+import { formatDate, formatDateTime, plural, questionCountLabel } from '../format';
 import type { Homework, Note } from '../types';
 import { SUBMISSION_STATUS_LABELS } from './SplitReviewWorkbench';
 import {
@@ -496,7 +496,9 @@ export function StudentDetailView({
         <section className="sheet teacher-panel-card" aria-label="Освоение тем">
           <div className="teacher-panel-card__head">
             <h3>Освоение тем</h3>
-            <span className="meta num">{sortedMastery.length} тем</span>
+            <span className="meta num">
+              {sortedMastery.length} {plural(sortedMastery.length, ['тема', 'темы', 'тем'])}
+            </span>
           </div>
 
           {sortedMastery.length === 0 ? (

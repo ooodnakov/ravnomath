@@ -543,7 +543,9 @@
 .wb-section__all {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   flex: none;
+  min-width: 44px;
   min-height: 44px;
   padding: 8px 8px;
   border-radius: 8px;

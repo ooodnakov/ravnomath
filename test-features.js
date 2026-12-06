@@ -772,7 +772,7 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
     // Create submissions for Student A and Student B so we can test MCP scoping
     await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
       cookie: studentA.cookie,
-      body: { answers: { q1: 4, q2: 'Ответ ученика', q3: { numerator: 5, denominator: 6 } } },
+      body: { answers: { q1: 4, q2: 'Ответ Софьи', q3: { numerator: 5, denominator: 6 } } },
     });
     await env.req('POST', `/api/assignments/${assignmentB.id}/submit`, {
       cookie: studentB.cookie,
@@ -913,6 +913,84 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
 
     // Delete bank item
     assert.equal((await env.req('DELETE', `/api/bank/${bankItemId}`, { cookie: teacher1.cookie })).status, 200);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Finalizing reviewed auto-graded questions and re-finalizing never double-counts topic_mastery', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher1, studentA, assignmentA } = await env.bootstrapUsers();
+
+    // 1. Student submits mixed assignment: q1 (number, Уравнения) & q3 (fraction, Дроби) auto-graded; q2 (open, Геометрия) pending manual review
+    const subRes = await env.req('POST', `/api/assignments/${assignmentA.id}/submit`, {
+      cookie: studentA.cookie,
+      body: {
+        answers: {
+          q1: 4,
+          q2: 'Полное доказательство',
+          q3: { numerator: 5, denominator: 6 },
+        },
+        selfChecks: { q1: 'alone', q2: 'alone', q3: 'alone' },
+      },
+    });
+    assert.equal(subRes.status, 201);
+    const subId = subRes.json.submission.id;
+
+    const afterSubmit = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(afterSubmit.status, 200);
+    const submitMap = new Map(afterSubmit.json.topics.map((t) => [t.topic, t]));
+    assert.equal(submitMap.get('Уравнения')?.attempts, 1);
+    assert.equal(submitMap.get('Дроби')?.attempts, 1);
+    assert.equal(submitMap.has('Геометрия'), false);
+
+    // 2. Teacher leaves a comment/review on already auto-graded q1 AND grades open q2
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${subId}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q1', verdict: 'correct', points: 1, maxPoints: 1, commentMd: 'Отличное оформление.' },
+      })).status,
+      200,
+    );
+    assert.equal(
+      (await env.req('POST', `/api/teacher/submissions/${subId}/review`, {
+        cookie: teacher1.cookie,
+        body: { questionId: 'q2', verdict: 'correct', points: 2, maxPoints: 2, commentMd: 'Верное доказательство.' },
+      })).status,
+      200,
+    );
+
+    // 3. First finalize: open q2 counted once, auto-graded q1 NOT double-counted
+    const fin1 = await env.req('POST', `/api/teacher/submissions/${subId}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Всё верно.' },
+    });
+    assert.equal(fin1.status, 200);
+    assert.equal(fin1.json.submission.manualScore, 4);
+
+    const afterFin1 = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(afterFin1.status, 200);
+    const fin1Map = new Map(afterFin1.json.topics.map((t) => [t.topic, t]));
+    assert.equal(fin1Map.get('Уравнения')?.attempts, 1);
+    assert.equal(fin1Map.get('Уравнения')?.correct, 1);
+    assert.equal(fin1Map.get('Дроби')?.attempts, 1);
+    assert.equal(fin1Map.get('Геометрия')?.attempts, 1);
+    assert.equal(fin1Map.get('Геометрия')?.correct, 1);
+
+    // 4. Re-finalizing an already-reviewed submission must NOT increment any topic_mastery.attempts
+    const fin2 = await env.req('POST', `/api/teacher/submissions/${subId}/finalize`, {
+      cookie: teacher1.cookie,
+      body: { status: 'reviewed', summaryComment: 'Обновлённый итоговый комментарий.' },
+    });
+    assert.equal(fin2.status, 200);
+
+    const afterFin2 = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
+    assert.equal(afterFin2.status, 200);
+    const fin2Map = new Map(afterFin2.json.topics.map((t) => [t.topic, t]));
+    assert.equal(fin2Map.get('Уравнения')?.attempts, 1);
+    assert.equal(fin2Map.get('Дроби')?.attempts, 1);
+    assert.equal(fin2Map.get('Геометрия')?.attempts, 1);
   } finally {
     await env.cleanup();
   }

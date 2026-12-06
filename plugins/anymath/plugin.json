@@ -1,6 +1,6 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "anymath",
-  "version": "1.1.0",
-  "description": "Publish math homework, manage textbook study notes and topics, and review latest student results through the AnyMath MCP server."
+  "version": "1.2.0",
+  "description": "Manage students, FSRS topic mastery, study plans, assignments, review queues, question bank, homework, and textbook notes through the AnyMath MCP server."
 }
