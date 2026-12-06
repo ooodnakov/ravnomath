@@ -312,11 +312,25 @@
 }
 
 .question__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px 24px;
+  min-width: 0;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.question__main {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
-  transition: opacity 160ms var(--ease-out);
+}
+
+.question__selfcheck-col {
+  display: flex;
+  justify-content: flex-end;
+  align-self: start;
 }
 
 .question[data-skipped] .question__prompt {
@@ -452,7 +466,7 @@
   line-height: 1.5;
 }
 
-/* Question footer: hint trigger left, self-check flush right, hint panel full-width below */
+/* Question hint footer & vertical right-column self-check */
 
 .question__footer {
   display: flex;
@@ -465,20 +479,19 @@
 .question__controls {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 10px 12px;
   flex-wrap: wrap;
   width: 100%;
 }
 
-/* Self-check */
+/* Self-check (vertical column on the right) */
 
 .self-check {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 4px;
-  margin-left: auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 174px;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
@@ -486,9 +499,9 @@
 }
 
 .self-check__option {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-height: 44px;
   padding: 8px 12px;
   border-radius: calc(var(--radius-control) - 3px);
@@ -829,16 +842,22 @@
     gap: 6px;
   }
 
+  .question__body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .question__selfcheck-col {
+    width: 100%;
+  }
+
   .question__controls {
     gap: 8px;
   }
 
   .self-check {
-    flex-direction: column;
-    align-items: stretch;
     width: 100%;
-    margin-left: 0;
-    gap: 2px;
+    min-width: 0;
     padding: 3px;
   }
 
@@ -915,16 +934,22 @@
     gap: 6px;
   }
 
+  .question__body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .question__selfcheck-col {
+    width: 100%;
+  }
+
   .question__controls {
     gap: 8px;
   }
 
   .self-check {
-    flex-direction: column;
-    align-items: stretch;
     width: 100%;
-    margin-left: 0;
-    gap: 2px;
+    min-width: 0;
     padding: 3px;
   }
 

@@ -147,7 +147,8 @@ export function QuestionCard({
         </div>
 
         <div className="question__body">
-          {question.type === 'open' ? (
+          <div className="question__main">
+            {question.type === 'open' ? (
             <div className="question__open-field">
               <label className="field__label question__label" htmlFor={openId}>
                 Развёрнутое решение
@@ -332,7 +333,6 @@ export function QuestionCard({
                   Подсказка
                   <ChevronDown className="question__hint-icon" size={16} aria-hidden="true" />
                 </Collapsible.Trigger>
-                {selfCheckGroup}
               </div>
               <Collapsible.Panel className="question__hint-panel">
                 <p className="question__hint-text">
@@ -340,11 +340,10 @@ export function QuestionCard({
                 </p>
               </Collapsible.Panel>
             </Collapsible.Root>
-          ) : (
-            <div className="question__footer">
-              <div className="question__controls">{selfCheckGroup}</div>
-            </div>
-          )}
+          ) : null}
+          </div>
+
+          <div className="question__selfcheck-col">{selfCheckGroup}</div>
         </div>
       </div>
     </div>
