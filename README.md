@@ -3,7 +3,7 @@
 Платформа для занятий и домашних работ по математике: учебные планы, уроки в Markdown + KaTeX с личными заметками, профиль ученика и самооценка с учётом рода, задания с автопроверкой и развёрнутыми ответами с фото/PDF (в том числе загрузка с телефона по QR), кабинет преподавателя с очередью проверки и аннотациями на фото, банк заданий, FSRS-освоение тем и MCP-интеграция для ИИ-ассистентов.
 
 Фронтенд: React 19 + TypeScript + Base UI + Vite 8.
-Бэкенд: Hono (`server/app-hono.js`), Bun 1.4 (`oven/bun:1-alpine`, совместимость с Node.js 22 через `@hono/node-server`), PostgreSQL 16 и версионированные SQL-миграции (`server/migrations/0001..0006`).
+Бэкенд: Hono (`server/app-hono.js`), Bun 1.4 (`oven/bun:1-alpine`, совместимость с Node.js 22 через `@hono/node-server`), PostgreSQL 16 и версионированные SQL-миграции (`server/migrations/0001..0007`).
 Локально: та же серверная логика работает на встроенном Postgres (PGlite) в `.dev/pgdata` с локальными файлами в `.dev/uploads`, боевая база не затрагивается.
 
 ## Возможности
@@ -30,7 +30,7 @@ bun install
 bun run dev
 ```
 
-Откройте http://localhost:5173. API обслуживается тем же процессом Vite: `dev/dev-api.mjs` поднимает PGlite, запускает миграции `0001..0006` и монтирует Hono-приложение на `/api/*`.
+Откройте http://localhost:5173. API обслуживается тем же процессом Vite: `dev/dev-api.mjs` поднимает PGlite, запускает миграции `0001..0007` и монтирует Hono-приложение на `/api/*`.
 
 - Локальная база лежит в `.dev/pgdata`, загрузки — в `.dev/uploads` (обе папки в `.gitignore`). Сбросить локальные данные: `rm -rf .dev`.
 - В dev-режиме при пустой таблице `users` создаются демо-аккаунты (пароль `demo1234`):
@@ -143,7 +143,7 @@ bun scripts/s3-smoke.mjs             # проверка подключения �
 | `server/app.js`, `server/app-hono.js` | Сервер Bun/Node, статика SPA, воркер фоновых задач и сборка Hono-модулей |
 | `server/modules/` | Доменные модули: `auth*`, `curriculum`/`courses`/`plans`/`assignments`/`submissions`, `lesson-notes`, `media`, `review`, `mastery`, `notifications`, `bank`, `legacy` |
 | `server/shared/` | Пароли (Argon2id/scrypt), хранилище (Local/S3), маршрутизация доменов, HTTP-утилиты, очередь `SKIP LOCKED`, `entitlements`, rate-limit, логирование |
-| `server/migrations/`, `server/migrate.js` | Версионированные SQL-миграции `0001..0006` и раннер |
+| `server/migrations/`, `server/migrate.js` | Версионированные SQL-миграции `0001..0007` и раннер |
 | `server/mcp*.js`, `server/notes-sync.js` | MCP-сервер (17 инструментов в `mcp-tools-core.js` и `mcp-tools-platform.js`) и синхронизация `content/notes/**/*.md` |
 | `dev/dev-api.mjs` | Локальный API на PGlite и вотчер уроков для `vite dev` |
 | `lib.js`, `test*.js` | Валидация/оценивание и тесты (`node --test`) |

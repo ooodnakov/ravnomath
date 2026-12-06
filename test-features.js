@@ -1031,14 +1031,22 @@ test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC i
       400,
     );
 
-    // Student A creates two notes on initial-note-01
+    // Student A creates an anchored note and a plain note on initial-note-01
     const c1 = await env.req('POST', '/api/lessons/initial-note-01/notes', {
       cookie: studentA.cookie,
-      body: { content: '  Запомнить правило $\\frac{a}{b} = \\frac{ak}{bk}$  ' },
+      body: {
+        content: '  Запомнить правило $\\frac{a}{b} = \\frac{ak}{bk}$  ',
+        quote: 'Основное свойство дроби',
+        prefix: 'Раздел 1. ',
+        suffix: ' позволяет сокращать',
+      },
     });
     assert.equal(c1.status, 201);
     assert.equal(c1.json.note.noteId, 'initial-note-01');
     assert.equal(c1.json.note.content, 'Запомнить правило $\\frac{a}{b} = \\frac{ak}{bk}$');
+    assert.equal(c1.json.note.quote, 'Основное свойство дроби');
+    assert.equal(c1.json.note.prefix, 'Раздел 1. ');
+    assert.equal(c1.json.note.suffix, ' позволяет сокращать');
     const note1Id = c1.json.note.id;
 
     const c2 = await env.req('POST', '/api/lessons/initial-note-01/notes', {
@@ -1046,17 +1054,23 @@ test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC i
       body: { content: 'Повторить сокращение дробей перед контрольной' },
     });
     assert.equal(c2.status, 201);
+    assert.equal(c2.json.note.quote, '');
+    assert.equal(c2.json.note.prefix, '');
+    assert.equal(c2.json.note.suffix, '');
 
     // Student A lists notes on lesson and across all lessons
     const listA = await env.req('GET', '/api/lessons/initial-note-01/notes', { cookie: studentA.cookie });
     assert.equal(listA.status, 200);
     assert.equal(listA.json.notes.length, 2);
+    const anchoredInList = listA.json.notes.find((n) => n.id === note1Id);
+    assert.equal(anchoredInList.quote, 'Основное свойство дроби');
 
     const allA = await env.req('GET', '/api/me/lesson-notes', { cookie: studentA.cookie });
     assert.equal(allA.status, 200);
     assert.equal(allA.json.notes.length, 2);
     assert.ok(allA.json.notes[0].lessonTitle.length > 0);
     assert.equal(typeof allA.json.notes[0].lessonTopic, 'string');
+    assert.equal(allA.json.notes.find((n) => n.id === note1Id).quote, 'Основное свойство дроби');
 
     // Cross-student RBAC isolation: Student B cannot see, edit, or delete Student A's notes
     const listB = await env.req('GET', '/api/lessons/initial-note-01/notes', { cookie: studentB.cookie });
@@ -1102,13 +1116,14 @@ test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC i
     // Admin always has access to gated lessons
     assert.equal((await env.req('GET', '/api/lessons/gated-lesson-1/notes', { cookie: admin.cookie })).status, 200);
 
-    // Student A updates and deletes own note
+    // Student A updates and deletes own note (anchor metadata stays intact)
     const patched = await env.req('PATCH', `/api/lesson-notes/${note1Id}`, {
       cookie: studentA.cookie,
       body: { content: 'Обновлённая заметка по дробям' },
     });
     assert.equal(patched.status, 200);
     assert.equal(patched.json.note.content, 'Обновлённая заметка по дробям');
+    assert.equal(patched.json.note.quote, 'Основное свойство дроби');
 
     const deleted = await env.req('DELETE', `/api/lesson-notes/${note1Id}`, { cookie: studentA.cookie });
     assert.equal(deleted.status, 200);

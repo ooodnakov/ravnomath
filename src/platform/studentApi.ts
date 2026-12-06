@@ -295,10 +295,16 @@ function normalizeLessonNote(raw: unknown): LessonNote {
   const r = asRecord(raw);
   const lessonTitle = asString(r.lessonTitle ?? r.lesson_title);
   const lessonTopic = asString(r.lessonTopic ?? r.lesson_topic);
+  const quote = asString(r.quote);
+  const prefix = asString(r.prefix);
+  const suffix = asString(r.suffix);
   return {
     id: asString(r.id),
     noteId: asString(r.noteId ?? r.note_id),
     content: asString(r.content),
+    ...(quote ? { quote } : {}),
+    ...(prefix ? { prefix } : {}),
+    ...(suffix ? { suffix } : {}),
     createdAt: asString(r.createdAt ?? r.created_at),
     updatedAt: asString(r.updatedAt ?? r.updated_at),
     ...(lessonTitle ? { lessonTitle } : {}),
@@ -399,12 +405,18 @@ export async function fetchLessonNotes(
 export async function createLessonNote(
   lessonId: string,
   content: string,
+  anchor?: { quote?: string; prefix?: string; suffix?: string },
 ): Promise<{ note: LessonNote }> {
   const data = await platformRequest<{ note: unknown }>(
     `/api/lessons/${encodeURIComponent(lessonId)}/notes`,
     {
       method: 'POST',
-      body: { content },
+      body: {
+        content,
+        ...(anchor?.quote ? { quote: anchor.quote } : {}),
+        ...(anchor?.prefix ? { prefix: anchor.prefix } : {}),
+        ...(anchor?.suffix ? { suffix: anchor.suffix } : {}),
+      },
     },
   );
   return { note: normalizeLessonNote(data.note) };

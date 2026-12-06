@@ -271,6 +271,18 @@
   color: var(--ink);
 }
 
+.profile-note-item__quote {
+  margin: 2px 0;
+  padding: 5px 10px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 6px 6px 0;
+  background: var(--surface-2);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
 .profile-note-item__content {
   font-size: var(--text-sm);
   line-height: 1.5;

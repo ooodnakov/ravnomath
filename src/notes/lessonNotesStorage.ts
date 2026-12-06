@@ -30,6 +30,9 @@ function parseEntries(raw: string | null, fallbackNoteId: string): LessonNote[] 
         id: typeof r.id === 'string' && r.id ? r.id : makeLocalId(),
         noteId: typeof r.noteId === 'string' && r.noteId ? r.noteId : fallbackNoteId,
         content,
+        ...(typeof r.quote === 'string' && r.quote ? { quote: r.quote } : {}),
+        ...(typeof r.prefix === 'string' && r.prefix ? { prefix: r.prefix } : {}),
+        ...(typeof r.suffix === 'string' && r.suffix ? { suffix: r.suffix } : {}),
         createdAt: typeof r.createdAt === 'string' && r.createdAt ? r.createdAt : now,
         updatedAt: typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : now,
         ...(typeof r.lessonTitle === 'string' && r.lessonTitle
@@ -77,13 +80,22 @@ function writeGuestLessonNotes(noteId: string, notes: LessonNote[]): void {
 export function addGuestLessonNote(
   noteId: string,
   content: string,
-  meta?: { lessonTitle?: string; lessonTopic?: string },
+  meta?: {
+    lessonTitle?: string;
+    lessonTopic?: string;
+    quote?: string;
+    prefix?: string;
+    suffix?: string;
+  },
 ): LessonNote {
   const now = new Date().toISOString();
   const entry: LessonNote = {
     id: makeLocalId(),
     noteId,
     content: content.trim(),
+    ...(meta?.quote ? { quote: meta.quote.trim().slice(0, 500) } : {}),
+    ...(meta?.prefix ? { prefix: meta.prefix.slice(-80) } : {}),
+    ...(meta?.suffix ? { suffix: meta.suffix.slice(0, 80) } : {}),
     createdAt: now,
     updatedAt: now,
     ...(meta?.lessonTitle ? { lessonTitle: meta.lessonTitle } : {}),

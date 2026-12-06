@@ -2,16 +2,32 @@ import { randomUUID } from 'node:crypto';
 import { readJsonBody } from '../shared/http.js';
 
 const MAX_NOTE_LENGTH = 5000;
+const MAX_QUOTE_LENGTH = 500;
+const MAX_CONTEXT_LENGTH = 80;
 
 function formatLessonNote(row) {
   return {
     id: row.id,
     noteId: row.note_id,
     content: row.content || '',
+    quote: row.quote || '',
+    prefix: row.prefix || '',
+    suffix: row.suffix || '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.lesson_title !== undefined ? { lessonTitle: row.lesson_title || '' } : {}),
     ...(row.lesson_topic !== undefined ? { lessonTopic: row.lesson_topic || '' } : {}),
+  };
+}
+
+function parseAnchor(body) {
+  const rawQuote = typeof body?.quote === 'string' ? body.quote.trim() : '';
+  const rawPrefix = typeof body?.prefix === 'string' ? body.prefix : '';
+  const rawSuffix = typeof body?.suffix === 'string' ? body.suffix : '';
+  return {
+    quote: rawQuote.slice(0, MAX_QUOTE_LENGTH),
+    prefix: rawPrefix.slice(-MAX_CONTEXT_LENGTH),
+    suffix: rawSuffix.slice(0, MAX_CONTEXT_LENGTH),
   };
 }
 
@@ -34,7 +50,7 @@ export function registerLessonNotesRoutes(app, deps) {
   app.get('/api/me/lesson-notes', requireUser, async (c) => {
     const user = c.get('user');
     const rows = await sql`
-      SELECT ln.id, ln.note_id, ln.content, ln.created_at, ln.updated_at,
+      SELECT ln.id, ln.note_id, ln.content, ln.quote, ln.prefix, ln.suffix, ln.created_at, ln.updated_at,
              n.title AS lesson_title, n.topic AS lesson_topic
       FROM lesson_notes ln
       JOIN notes n ON n.id = ln.note_id
@@ -57,7 +73,7 @@ export function registerLessonNotesRoutes(app, deps) {
     if (!allowed) return c.json({ error: 'Нет доступа к уроку' }, 403);
 
     const rows = await sql`
-      SELECT id, note_id, content, created_at, updated_at
+      SELECT id, note_id, content, quote, prefix, suffix, created_at, updated_at
       FROM lesson_notes
       WHERE user_id = ${user.id} AND note_id = ${noteId}
       ORDER BY updated_at DESC, created_at DESC
@@ -82,12 +98,13 @@ export function registerLessonNotesRoutes(app, deps) {
 
     const parsed = parseContent(body);
     if (parsed.error) return c.json({ error: parsed.error }, 400);
+    const anchor = parseAnchor(body);
 
     const id = randomUUID();
     const rows = await sql`
-      INSERT INTO lesson_notes (id, user_id, note_id, content)
-      VALUES (${id}, ${user.id}, ${noteId}, ${parsed.content})
-      RETURNING id, note_id, content, created_at, updated_at
+      INSERT INTO lesson_notes (id, user_id, note_id, content, quote, prefix, suffix)
+      VALUES (${id}, ${user.id}, ${noteId}, ${parsed.content}, ${anchor.quote}, ${anchor.prefix}, ${anchor.suffix})
+      RETURNING id, note_id, content, quote, prefix, suffix, created_at, updated_at
     `;
     return c.json({ note: formatLessonNote(rows[0]) }, 201);
   });
@@ -108,7 +125,7 @@ export function registerLessonNotesRoutes(app, deps) {
       UPDATE lesson_notes
       SET content = ${parsed.content}, updated_at = now()
       WHERE id = ${id} AND user_id = ${user.id}
-      RETURNING id, note_id, content, created_at, updated_at
+      RETURNING id, note_id, content, quote, prefix, suffix, created_at, updated_at
     `;
     if (!rows.length) return c.json({ error: 'Заметка не найдена' }, 404);
     return c.json({ note: formatLessonNote(rows[0]) });

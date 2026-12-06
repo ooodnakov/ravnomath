@@ -496,11 +496,18 @@
   overflow-wrap: anywhere;
 }
 
-.note-body {
+.note-body-stage {
+  position: relative;
   min-width: 0;
 }
 
-/* Lesson header actions & personal lesson notes panel */
+.note-body {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+/* Lesson header actions & text-selection anchored notes */
 
 .note-header-actions {
   display: flex;
@@ -529,11 +536,23 @@
     transform 120ms var(--ease-out);
 }
 
+.note-jump-notes-btn[aria-expanded='true'] {
+  border-color: rgba(31, 79, 216, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .note-jump-notes-btn:hover {
     border-color: var(--line-strong);
     background: var(--surface);
     color: var(--ink);
+  }
+
+  .note-jump-notes-btn[aria-expanded='true']:hover {
+    border-color: rgba(31, 79, 216, 0.45);
+    background: var(--accent-soft);
+    color: var(--accent-strong);
   }
 }
 
@@ -541,82 +560,86 @@
   transform: scale(0.98);
 }
 
-.lesson-notes-panel {
-  padding: 26px 32px 28px;
+/* Top notes drawer (toggled from header button, never at the bottom) */
+
+.note-notes-drawer {
+  margin-bottom: 24px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
-.lesson-notes-panel__head {
+.note-notes-drawer__head {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.lesson-notes-panel__title-row {
+.note-notes-drawer__title-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
-.lesson-notes-panel__icon {
+.note-notes-drawer__icon {
+  flex: none;
   color: var(--accent-strong);
 }
 
-.lesson-notes-panel__title {
+.note-notes-drawer__title {
   font-family: var(--font-display);
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
-  line-height: 1.25;
+  color: var(--ink);
 }
 
-.lesson-notes-form {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.lesson-notes-textarea {
-  min-height: 88px;
-  resize: vertical;
-  line-height: 1.55;
-  font-size: var(--text-sm);
-}
-
-.lesson-notes-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-2);
-}
-
-.lesson-notes-preview__body {
-  font-size: var(--text-sm);
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.lesson-notes-form__actions {
-  display: flex;
+.note-notes-drawer__close {
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -8px -10px -8px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
 }
 
-.lesson-notes-empty {
+@media (hover: hover) and (pointer: fine) {
+  .note-notes-drawer__close:hover {
+    background: rgba(21, 27, 32, 0.06);
+    color: var(--ink);
+  }
+}
+
+.note-notes-drawer__hint {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.note-notes-drawer__empty {
   padding: 12px 14px;
   border: 1px dashed var(--line);
   border-radius: 10px;
-  background: var(--surface-2);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  line-height: 1.5;
 }
 
-.lesson-notes-list {
+.note-notes-drawer__list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -625,25 +648,64 @@
   gap: 10px;
 }
 
-.lesson-note-card {
-  padding: 14px 16px;
+.note-drawer-item {
+  padding: 12px 14px;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--surface-2);
+  border-radius: 10px;
+  background: var(--surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
-.lesson-note-card__body {
+.note-drawer-item__quote-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-drawer-item__quote-btn:hover {
+    background: rgba(31, 79, 216, 0.14);
+  }
+}
+
+.note-drawer-item__quote {
+  min-width: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.note-drawer-item__locate {
+  flex: none;
+  color: var(--accent-strong);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.note-drawer-item__body {
   font-size: var(--text-sm);
-  line-height: 1.6;
+  line-height: 1.55;
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.lesson-note-card__foot {
+.note-drawer-item__foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -651,13 +713,275 @@
   flex-wrap: wrap;
 }
 
-.lesson-note-card__actions {
+.note-drawer-item__actions {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.lesson-note-card__btn {
+/* React-safe highlight overlay layer */
+
+.note-highlights-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.note-hl-rect {
+  position: absolute;
+  display: block;
+  border-radius: 3px;
+  background: rgba(31, 79, 216, 0.13);
+  border-bottom: 2px solid rgba(31, 79, 216, 0.45);
+  transition:
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out);
+}
+
+.note-hl-rect--active {
+  background: rgba(31, 79, 216, 0.22);
+  border-bottom-color: var(--accent);
+}
+
+.note-hl-rect--draft {
+  background: rgba(31, 79, 216, 0.17);
+  border-bottom: 2px dashed var(--accent);
+}
+
+/* Clickable right-margin note indicators (stay inside .note-sheet 40px padding) */
+
+.note-margin-marker {
+  position: absolute;
+  right: -38px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.note-margin-marker__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid rgba(31, 79, 216, 0.35);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--accent-strong);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(21, 27, 32, 0.08);
+  transition:
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-margin-marker:hover .note-margin-marker__dot {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    transform: scale(1.06);
+  }
+}
+
+.note-margin-marker--active .note-margin-marker__dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* Floating selection toolbar */
+
+.note-selection-toolbar {
+  position: absolute;
+  z-index: 20;
+  transform: translateX(-50%);
+}
+
+.note-selection-toolbar__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: 1px solid var(--ink);
+  border-radius: 10px;
+  background: var(--ink);
+  color: #ffffff;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow:
+    0 10px 24px rgba(21, 27, 32, 0.18),
+    0 2px 6px rgba(21, 27, 32, 0.1);
+  transition:
+    background-color 140ms var(--ease-out),
+    border-color 140ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-selection-toolbar__btn:hover {
+    border-color: var(--accent-strong);
+    background: var(--accent-strong);
+  }
+}
+
+.note-selection-toolbar__btn:active {
+  transform: scale(0.98);
+}
+
+/* Floating note composer & viewer popover */
+
+.note-popover {
+  position: absolute;
+  z-index: 25;
+  width: min(340px, calc(100% - 16px));
+  padding: 14px 16px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow:
+    0 14px 34px rgba(21, 27, 32, 0.14),
+    0 2px 8px rgba(21, 27, 32, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.note-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.note-popover__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent-strong);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.note-popover__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -10px -10px -10px 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-popover__close:hover {
+    background: rgba(21, 27, 32, 0.06);
+    color: var(--ink);
+  }
+}
+
+.note-popover__quote {
+  margin: 0;
+  padding: 7px 10px;
+  border-left: 3px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.note-popover__form,
+.note-popover__edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.note-popover__textarea {
+  min-height: 84px;
+  resize: vertical;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.note-popover__preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.note-popover__preview-body {
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-popover__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.note-popover__btn-sm {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: var(--text-sm);
+}
+
+.note-popover__body {
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.note-popover__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.note-popover__foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.note-popover__icon-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -677,32 +1001,19 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .lesson-note-card__btn:hover:not(:disabled) {
+  .note-popover__icon-btn:hover:not(:disabled) {
     background: rgba(21, 27, 32, 0.06);
     color: var(--ink);
   }
 
-  .lesson-note-card__btn--danger:hover:not(:disabled) {
+  .note-popover__icon-btn--danger:hover:not(:disabled) {
     background: var(--danger-soft);
     color: var(--danger);
   }
 }
 
-.lesson-note-card__btn--danger {
+.note-popover__icon-btn--danger {
   color: var(--danger);
-}
-
-.lesson-note-card__edit {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.lesson-note-card__edit-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
 }
 
 /* Next note suggestion */
@@ -805,8 +1116,12 @@
     padding: 24px 18px 28px;
   }
 
-  .lesson-notes-panel {
-    padding: 20px 18px 22px;
+  .note-margin-marker {
+    display: none;
+  }
+
+  .note-notes-drawer {
+    padding: 14px;
   }
 
   .note-head__rule {
@@ -855,8 +1170,12 @@
     padding: 24px 20px 28px;
   }
 
-  .lesson-notes-panel {
-    padding: 20px 18px 22px;
+  .note-margin-marker {
+    display: none;
+  }
+
+  .note-notes-drawer {
+    padding: 14px;
   }
 
   .note-head__title {

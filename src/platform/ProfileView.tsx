@@ -749,8 +749,7 @@ export function ProfileView({
               <div className="profile-guest-cta">
                 <p className="profile-identity__name">Заметок пока нет</p>
                 <p className="meta">
-                  Откройте любой урок и запишите формулы, вопросы или короткие пометки внизу
-                  страницы.
+                  Откройте любой урок и выделите фрагмент текста, чтобы оставить к нему заметку.
                 </p>
                 <div className="profile-guest-cta__actions">
                   <a
@@ -787,6 +786,11 @@ export function ProfileView({
                           <span className="status-pill status-pill--neutral">{lessonTopic}</span>
                         ) : null}
                       </div>
+                      {entry.quote ? (
+                        <blockquote className="profile-note-item__quote">
+                          «{entry.quote}»
+                        </blockquote>
+                      ) : null}
                       <div className="profile-note-item__content">
                         <MathText text={entry.content} />
                       </div>

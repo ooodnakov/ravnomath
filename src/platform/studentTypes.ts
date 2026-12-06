@@ -33,10 +33,19 @@ export interface ProfileUpdateInput {
   timezone?: string;
 }
 
+export interface LessonNoteAnchor {
+  quote: string;
+  prefix?: string;
+  suffix?: string;
+}
+
 export interface LessonNote {
   id: string;
   noteId: string;
   content: string;
+  quote?: string;
+  prefix?: string;
+  suffix?: string;
   createdAt: string;
   updatedAt: string;
   lessonTitle?: string;

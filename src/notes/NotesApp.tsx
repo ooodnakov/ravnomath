@@ -10,7 +10,7 @@ import { extractHeadings, parseMarkdown } from '../math/markdown.js';
 import { isPlainLeftClick, navigate } from '../navigation';
 import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
 import type { Note } from '../types';
-import { LessonNotesPanel } from './LessonNotesPanel';
+import { LessonSelectionNotes } from './LessonSelectionNotes';
 import {
   NotesCatalog,
   formatNoteDate,
@@ -21,8 +21,8 @@ import './notes.css';
 
 export { NotesCatalog, groupNotesByTopic, noteTopic } from './LessonsCatalog';
 export type { NoteTopicGroup, NotesCatalogProps } from './LessonsCatalog';
-export { LessonNotesPanel } from './LessonNotesPanel';
-export type { LessonNotesPanelProps } from './LessonNotesPanel';
+export { LessonSelectionNotes } from './LessonSelectionNotes';
+export type { LessonSelectionNotesProps } from './LessonSelectionNotes';
 
 const BASE_TITLE = 'Математика';
 const LIST_ERROR = 'Не получилось загрузить уроки. Попробуйте ещё раз.';
@@ -96,8 +96,8 @@ export function NoteReader({
   const [progressSaving, setProgressSaving] = useState(false);
   const [progressError, setProgressError] = useState<string | null>(null);
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
+  const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
 
-  const notesSectionId = `${uid}-lesson-notes`;
   const headingIdPrefix = useMemo(() => {
     const cleanUid = uid.replace(/[^a-zA-Z0-9_-]/g, '');
     const cleanNote = (note?.id ?? 'lesson').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -111,6 +111,7 @@ export function NoteReader({
 
   useEffect(() => {
     setPersonalNotesCount(0);
+    setNotesDrawerOpen(false);
   }, [note?.id]);
 
   useEffect(() => {
@@ -203,18 +204,8 @@ export function NoteReader({
     }
   };
 
-  const handleJumpToNotes = () => {
-    const scope = containerRef.current;
-    const target = scope
-      ? scope.querySelector<HTMLElement>(`#${CSS.escape(notesSectionId)}`)
-      : document.getElementById(notesSectionId);
-    if (!target) return;
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
-    const textarea = target.querySelector<HTMLTextAreaElement>('textarea');
-    if (textarea && personalNotesCount === 0) {
-      textarea.focus({ preventScroll: true });
-    }
+  const handleToggleNotesDrawer = () => {
+    setNotesDrawerOpen((prev) => !prev);
   };
 
   const sectionCount = useMemo(() => {
@@ -321,7 +312,8 @@ export function NoteReader({
                 <button
                   type="button"
                   className="note-jump-notes-btn num"
-                  onClick={handleJumpToNotes}
+                  aria-expanded={notesDrawerOpen}
+                  onClick={handleToggleNotesDrawer}
                 >
                   <NotebookPen size={16} aria-hidden="true" />
                   <span>
@@ -340,58 +332,59 @@ export function NoteReader({
 
             <hr className="divider note-head__rule" />
 
-            {headings.length >= 2 ? (
-              <nav className="note-toc" aria-label="Оглавление урока">
-                <p className="note-toc__title">
-                  <BookOpen size={15} aria-hidden="true" />
-                  <span>Оглавление</span>
-                </p>
-                <ol className="note-toc__list">
-                  {headings.map((heading) => {
-                    const isSub = heading.level >= 3;
-                    if (!isSub) majorIndex += 1;
-                    const scopedId = `${headingIdPrefix}-${heading.id}`;
-                    return (
-                      <li
-                        key={scopedId}
-                        className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
-                      >
-                        <a
-                          className="note-toc__link"
-                          href={`#${scopedId}`}
-                          onClick={handleJumpHeading(scopedId)}
-                        >
-                          <span className="note-toc__marker num" aria-hidden="true">
-                            {isSub ? '—' : majorIndex}
-                          </span>
-                          <span className="note-toc__text">
-                            {renderInlineNodes(heading.children)}
-                          </span>
-                        </a>
-                      </li>
-                    );
-                  })}
-                </ol>
-              </nav>
-            ) : null}
-
-            <div className="note-body">
+            <LessonSelectionNotes
+              lessonId={note.id}
+              lessonTitle={note.title}
+              lessonTopic={noteTopicText}
+              contentKey={note.content}
+              isAuthenticated={isAuthenticated}
+              drawerOpen={notesDrawerOpen}
+              onDrawerOpenChange={setNotesDrawerOpen}
+              onCountChange={setPersonalNotesCount}
+              beforeBody={
+                headings.length >= 2 ? (
+                  <nav className="note-toc" aria-label="Оглавление урока">
+                    <p className="note-toc__title">
+                      <BookOpen size={15} aria-hidden="true" />
+                      <span>Оглавление</span>
+                    </p>
+                    <ol className="note-toc__list">
+                      {headings.map((heading) => {
+                        const isSub = heading.level >= 3;
+                        if (!isSub) majorIndex += 1;
+                        const scopedId = `${headingIdPrefix}-${heading.id}`;
+                        return (
+                          <li
+                            key={scopedId}
+                            className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
+                          >
+                            <a
+                              className="note-toc__link"
+                              href={`#${scopedId}`}
+                              onClick={handleJumpHeading(scopedId)}
+                            >
+                              <span className="note-toc__marker num" aria-hidden="true">
+                                {isSub ? '—' : majorIndex}
+                              </span>
+                              <span className="note-toc__text">
+                                {renderInlineNodes(heading.children)}
+                              </span>
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </nav>
+                ) : null
+              }
+            >
               <MathMarkdown
                 content={note.content}
                 blocks={blocks}
                 headingIdPrefix={headingIdPrefix}
               />
-            </div>
+            </LessonSelectionNotes>
           </div>
-
-          <LessonNotesPanel
-            lessonId={note.id}
-            lessonTitle={note.title}
-            lessonTopic={noteTopicText}
-            isAuthenticated={isAuthenticated}
-            sectionId={notesSectionId}
-            onCountChange={setPersonalNotesCount}
-          />
 
           {nextSuggestion ? (
             <nav className="note-next-wrap" aria-label="Дальше">

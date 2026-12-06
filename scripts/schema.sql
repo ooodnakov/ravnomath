@@ -334,6 +334,9 @@ CREATE TABLE IF NOT EXISTS lesson_notes (
   user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   note_id text NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
   content text NOT NULL DEFAULT '',
+  quote text NOT NULL DEFAULT '',
+  prefix text NOT NULL DEFAULT '',
+  suffix text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
