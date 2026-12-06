@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { sha256Hex } from '../shared/crypto.js';
+import { readJsonBody } from '../shared/http.js';
+import { rateLimit } from '../shared/rate-limit.js';
 import { canAccessStudent, writeAuditLog } from './auth.js';
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
@@ -88,13 +90,26 @@ export function formatAttachment(row, storage, annotations = []) {
   };
 }
 
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
+async function readFileBounded(file, maxBytes) {
+  if (typeof file.stream === 'function') {
+    const reader = file.stream().getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { tooLarge: true };
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return { buffer: Buffer.concat(chunks) };
   }
+  const buffer = Buffer.from(await file.arrayBuffer());
+  if (buffer.length > maxBytes) return { tooLarge: true };
+  return { buffer };
 }
 
 async function saveUploadedAttachment({ sql, storage, file, assignmentId, questionId, uploaderId }) {
@@ -103,15 +118,19 @@ async function saveUploadedAttachment({ sql, storage, file, assignmentId, questi
   }
 
   if (typeof file.size === 'number' && file.size > MAX_UPLOAD_BYTES) {
-    return { error: 'Размер файла не должен превышать 15 МБ', status: 400 };
+    return { error: 'Размер файла не должен превышать 15 МБ', status: 413 };
   }
 
-  const buffer = Buffer.from(await file.arrayBuffer());
+  const read = await readFileBounded(file, MAX_UPLOAD_BYTES);
+  if (read.tooLarge) {
+    return { error: 'Размер файла не должен превышать 15 МБ', status: 413 };
+  }
+  const buffer = read.buffer;
   if (buffer.length === 0) {
     return { error: 'Файл пустой', status: 400 };
   }
   if (buffer.length > MAX_UPLOAD_BYTES) {
-    return { error: 'Размер файла не должен превышать 15 МБ', status: 400 };
+    return { error: 'Размер файла не должен превышать 15 МБ', status: 413 };
   }
 
   const detected = detectAllowedMedia(buffer);
@@ -139,25 +158,31 @@ async function saveUploadedAttachment({ sql, storage, file, assignmentId, questi
 
   await storage.put(storageKey, buffer, { contentType: detected.mimeType });
 
-  const inserted = await sql`
-    INSERT INTO submission_attachments (
-      id, submission_id, assignment_id, question_id, uploader_id,
-      storage_key, original_name, mime_type, size_bytes, page_order
-    )
-    VALUES (
-      ${id},
-      NULL,
-      ${assignmentId},
-      ${questionId},
-      ${uploaderId},
-      ${storageKey},
-      ${originalName},
-      ${detected.mimeType},
-      ${buffer.length},
-      ${pageOrder}
-    )
-    RETURNING *
-  `;
+  let inserted;
+  try {
+    inserted = await sql`
+      INSERT INTO submission_attachments (
+        id, submission_id, assignment_id, question_id, uploader_id,
+        storage_key, original_name, mime_type, size_bytes, page_order
+      )
+      VALUES (
+        ${id},
+        NULL,
+        ${assignmentId},
+        ${questionId},
+        ${uploaderId},
+        ${storageKey},
+        ${originalName},
+        ${detected.mimeType},
+        ${buffer.length},
+        ${pageOrder}
+      )
+      RETURNING *
+    `;
+  } catch (err) {
+    await storage.delete(storageKey).catch(() => {});
+    throw err;
+  }
 
   return { attachment: formatAttachment(inserted[0], storage, []), status: 201 };
 }
@@ -166,8 +191,12 @@ export function registerMediaRoutes(app, deps) {
   const { sql, storage, auth } = deps;
   const { requireUser } = auth;
 
+  const uploadLimiter = rateLimit({ windowMs: 5 * 60_000, max: 120 });
+  const qrTokenLimiter = rateLimit({ windowMs: 5 * 60_000, max: 60 });
+  const qrReadLimiter = rateLimit({ windowMs: 5 * 60_000, max: 180 });
+
   // POST /api/media/upload
-  app.post('/api/media/upload', requireUser, async (c) => {
+  app.post('/api/media/upload', requireUser, uploadLimiter, async (c) => {
     const user = c.get('user');
     let formData;
     try {
@@ -322,6 +351,9 @@ export function registerMediaRoutes(app, deps) {
     c.header('Content-Type', row.mime_type);
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('Content-Disposition', 'inline');
+    if (row.mime_type === 'application/pdf') {
+      c.header('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
     c.header('Cache-Control', 'private, max-age=300');
     return c.body(fileObj.buffer, 200);
   });
@@ -362,7 +394,7 @@ export function registerMediaRoutes(app, deps) {
   });
 
   // POST /api/media/qr-token
-  app.post('/api/media/qr-token', requireUser, async (c) => {
+  app.post('/api/media/qr-token', requireUser, qrTokenLimiter, async (c) => {
     const user = c.get('user');
     const body = await readJsonBody(c);
     if (!body) {
@@ -417,7 +449,7 @@ export function registerMediaRoutes(app, deps) {
   });
 
   // GET /api/media/qr/:token (public with valid unexpired token)
-  app.get('/api/media/qr/:token', async (c) => {
+  app.get('/api/media/qr/:token', qrReadLimiter, async (c) => {
     const token = (c.req.param('token') || '').trim();
     if (!token || token.length > 128) {
       return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
@@ -460,7 +492,7 @@ export function registerMediaRoutes(app, deps) {
   });
 
   // POST /api/media/qr/:token/upload (public with valid unexpired token)
-  app.post('/api/media/qr/:token/upload', async (c) => {
+  app.post('/api/media/qr/:token/upload', uploadLimiter, async (c) => {
     const token = (c.req.param('token') || '').trim();
     if (!token || token.length > 128) {
       return c.json({ error: 'Ссылка истекла или не найдена' }, 404);

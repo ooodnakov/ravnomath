@@ -1,5 +1,18 @@
 import { extname } from 'node:path';
 
+const STATIC_ASSET_EXTS = new Set([
+  '.js', '.mjs', '.css', '.map', '.json', '.svg', '.png', '.jpg', '.jpeg',
+  '.webp', '.gif', '.ico', '.woff', '.woff2', '.ttf', '.eot', '.txt', '.xml',
+  '.webmanifest', '.pdf',
+]);
+
+export function isStaticAssetPath(pathname) {
+  if (typeof pathname !== 'string') return false;
+  if (pathname.startsWith('/assets/')) return true;
+  const ext = extname(pathname).toLowerCase();
+  return Boolean(ext && STATIC_ASSET_EXTS.has(ext));
+}
+
 export function normalizeHost(rawHost) {
   if (typeof rawHost !== 'string') return '';
   return rawHost
@@ -48,7 +61,7 @@ export function resolveHostAction({
     return { kind: 'api' };
   }
 
-  if (extname(pathname)) {
+  if (isStaticAssetPath(pathname)) {
     return { kind: 'asset' };
   }
 
@@ -85,7 +98,7 @@ export function resolveHostAction({
 
 const LANDING_TITLE = 'Математика — учебный план, тетрадь с формулами и проверка решений';
 const LANDING_DESCRIPTION =
-  'Платформа для занятий математикой с преподавателем: задания с автопроверкой, загрузка фото тетради по QR-коду, пометки на снимках, конспекты в KaTeX и повторение тем по FSRS.';
+  'Платформа для занятий математикой с преподавателем: задания с автопроверкой, загрузка фото тетради по QR-коду, пометки на снимках, уроки в KaTeX и повторение тем по FSRS.';
 
 export function renderHtmlForMode(
   indexHtml,

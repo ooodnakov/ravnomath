@@ -131,7 +131,7 @@ export function grade(h, answers, skipped = []) {
       const correct = parseFraction(q.answer);
       if (!correct) return { error: 'Для дробного задания укажите ответ вида 1/2' };
       clean[q.id] = { numerator, denominator };
-      results[q.id] = numerator * correct.denominator === correct.numerator * denominator;
+      results[q.id] = BigInt(numerator) * BigInt(correct.denominator) === BigInt(correct.numerator) * BigInt(denominator);
     }
   }
   return { answers: clean, results, skipped: skip };

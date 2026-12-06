@@ -27,8 +27,12 @@ function resolveContentType(optionsOrType) {
   return 'application/octet-stream';
 }
 
-function createSigner(signingSecret) {
-  const secret = signingSecret || 'dev-media-signing-secret-change-in-production';
+function createSigner(signingSecret, { requireSigningSecret = false } = {}) {
+  const normalized = typeof signingSecret === 'string' ? signingSecret.trim() : '';
+  if (!normalized && requireSigningSecret) {
+    throw new Error('MEDIA_SIGNING_SECRET, ADMIN_SECRET, or TUTOR_SECRET must be set in production');
+  }
+  const secret = normalized || 'dev-media-signing-secret-change-in-production';
 
   function sign(attachmentId, exp) {
     return createHmac('sha256', secret).update(`${attachmentId}:${exp}`).digest('hex');
@@ -112,8 +116,9 @@ function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey
     };
     if (contentType) headers['content-type'] = contentType;
 
+    const cmpAscii = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
     const canonicalQuery = [...url.searchParams.entries()]
-      .sort(([aKey, aVal], [bKey, bVal]) => (aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey)))
+      .sort(([aKey, aVal], [bKey, bVal]) => (aKey === bKey ? cmpAscii(aVal, bVal) : cmpAscii(aKey, bKey)))
       .map(([k, v]) => `${encodeS3UriSegment(k)}=${encodeS3UriSegment(v)}`)
       .join('&');
 
@@ -157,9 +162,9 @@ function createSigV4FetchClient({ endpoint, bucket, accessKeyId, secretAccessKey
   return { request };
 }
 
-function createLocalStorage({ uploadDir, signingSecret }) {
+function createLocalStorage({ uploadDir, signingSecret, requireSigningSecret = false }) {
   const rootDir = path.resolve(uploadDir || path.join(process.cwd(), '.dev/uploads'));
-  const signer = createSigner(signingSecret);
+  const signer = createSigner(signingSecret, { requireSigningSecret });
 
   function resolvePath(key) {
     const safeKey = normalizeStorageKey(key);
@@ -235,11 +240,12 @@ function createS3Storage({
   prefix = '',
   virtualHostedStyle = false,
   signingSecret,
+  requireSigningSecret = false,
   forceFetchClient = false,
 }) {
   const cleanEndpoint = String(endpoint).replace(/\/+$/, '');
   const cleanPrefix = normalizePrefix(prefix);
-  const signer = createSigner(signingSecret);
+  const signer = createSigner(signingSecret, { requireSigningSecret });
 
   const bunClient =
     !forceFetchClient && globalThis.Bun?.S3Client
@@ -409,6 +415,8 @@ export function createStorage(options = {}) {
     process.env.MEDIA_SIGNING_SECRET ??
     process.env.ADMIN_SECRET ??
     process.env.TUTOR_SECRET;
+  const requireSigningSecret =
+    options.requireSigningSecret ?? (options.isDev !== true && process.env.NODE_ENV === 'production');
 
   if (endpoint && bucket && accessKeyId && secretAccessKey) {
     return createS3Storage({
@@ -420,6 +428,7 @@ export function createStorage(options = {}) {
       prefix,
       virtualHostedStyle,
       signingSecret,
+      requireSigningSecret,
       forceFetchClient: Boolean(options.forceFetchClient),
     });
   }
@@ -427,5 +436,6 @@ export function createStorage(options = {}) {
   return createLocalStorage({
     uploadDir: options.uploadDir ?? process.env.UPLOAD_DIR,
     signingSecret,
+    requireSigningSecret,
   });
 }

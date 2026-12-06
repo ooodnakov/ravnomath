@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { runMigrations } from './migrate.js';
 import { createLogger } from './shared/logger.js';
 import { createStorage } from './shared/storage.js';
 import { createJobQueue } from './shared/jobs.js';
 import { checkAccess } from './shared/entitlements.js';
+import { rateLimit } from './shared/rate-limit.js';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
 import { registerCurriculumRoutes } from './modules/curriculum.js';
 import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
@@ -13,6 +15,7 @@ import { registerReviewRoutes } from './modules/review.js';
 import { registerMasteryRoutes } from './modules/mastery.js';
 import { registerNotificationRoutes } from './modules/notifications.js';
 import { registerBankRoutes } from './modules/bank.js';
+import { registerLessonNotesRoutes } from './modules/lesson-notes.js';
 import { handleMcpWebRequest } from './mcp.js';
 
 export function registerModule(app, registerFn, customDeps = null) {
@@ -44,6 +47,7 @@ export function createApp({
     storage ||
     createStorage({
       uploadDir,
+      isDev,
       signingSecret: process.env.MEDIA_SIGNING_SECRET || adminSecret || tutorSecret,
     });
   const resolvedJobs = jobs || createJobQueue({ sql, logger });
@@ -88,7 +92,18 @@ export function createApp({
   app.ensureInitialized = ensureInitialized;
   app.registerModule = (registerFn) => registerModule(app, registerFn, deps);
 
-  // Request ID, no-store on API, and structured access logging
+  // Body size limits: 16 MB for media uploads, 200 KB for MCP, 512 KB for JSON API
+  const jsonBodyLimit = bodyLimit({
+    maxSize: 512 * 1024,
+    onError: (c) => c.json({ error: 'Слишком большое тело запроса' }, 413),
+  });
+  const uploadBodyLimit = bodyLimit({
+    maxSize: 16 * 1024 * 1024,
+    onError: (c) => c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413),
+  });
+  const mcpLimiter = rateLimit({ windowMs: 60_000, max: 180 });
+
+  // Request ID, no-store on API, body size limits, and structured access logging
   app.use('/api/*', async (c, next) => {
     const requestId = c.req.header('x-request-id') || randomUUID();
     const start = Date.now();
@@ -105,26 +120,38 @@ export function createApp({
     });
   });
 
-  // Health check (lightweight DB + storage check)
+  app.use('/api/*', async (c, next) => {
+    const p = c.req.path;
+    if (p === '/api/media/upload' || /^\/api\/media\/qr\/[^/]+\/upload$/.test(p)) {
+      return uploadBodyLimit(c, next);
+    }
+    if (p === '/api/mcp') return next();
+    return jsonBodyLimit(c, next);
+  });
+
+  // Health check (lightweight DB + storage check; sanitized for public access)
   app.get('/api/health', async (c) => {
     let dbOk = false;
-    let dbError = null;
     try {
       await sql`SELECT 1 AS ok`;
       dbOk = true;
-    } catch (error) {
-      dbError = error.message;
+    } catch {
+      dbOk = false;
     }
 
     const storageHealth = await resolvedStorage.checkHealth();
-    const ok = dbOk && storageHealth.ok;
+    const ok = dbOk && Boolean(storageHealth.ok);
 
     return c.json(
       {
         ok,
         runtime: typeof globalThis.Bun !== 'undefined' ? 'bun' : 'node',
-        db: dbOk ? 'ok' : dbError || 'error',
-        storage: storageHealth,
+        db: dbOk ? 'ok' : 'error',
+        storage: {
+          ok: Boolean(storageHealth.ok),
+          driver: storageHealth.driver || 'unknown',
+          ...(storageHealth.engine ? { engine: storageHealth.engine } : {}),
+        },
         uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
       },
       ok ? 200 : 503,
@@ -139,11 +166,12 @@ export function createApp({
   });
 
   // MCP Streamable HTTP endpoint (Web Standard transport: works on Bun & Node)
-  app.all('/api/mcp', async (c) => {
+  app.all('/api/mcp', mcpLimiter, async (c) => {
     return handleMcpWebRequest({
       request: c.req.raw,
       sql,
       key: tutorSecret,
+      storage: resolvedStorage,
     });
   });
 
@@ -156,6 +184,7 @@ export function createApp({
   registerMasteryRoutes(app, deps);
   registerNotificationRoutes(app, deps);
   registerBankRoutes(app, deps);
+  registerLessonNotesRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {

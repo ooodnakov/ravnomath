@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readJsonBody, runInTx } from '../shared/http.js';
 import { canAccessStudent, writeAuditLog } from './auth.js';
 import { formatAttachment } from './media.js';
 import { updateTopicMastery } from './mastery.js';
@@ -8,15 +9,6 @@ const NO_TOPIC = 'Без темы';
 const VALID_VERDICTS = new Set(['correct', 'partial', 'incorrect', 'revision']);
 const VALID_FINAL_STATUSES = new Set(['reviewed', 'needs_revision']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
 
 function extractTopics(homeworkData) {
   const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
@@ -67,7 +59,8 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
     SELECT s.*,
            h.title AS homework_title, h.data AS homework_data,
            a.title_override,
-           u.full_name AS student_name, u.email AS student_email
+           u.full_name AS student_name, u.email AS student_email,
+           u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade
     FROM submissions s
     JOIN homework h ON h.id = s.homework_id
     LEFT JOIN assignments a ON a.id = s.assignment_id
@@ -127,6 +120,17 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
       studentId: sub.student_id || null,
       studentName: sub.student_name || '',
       studentEmail: sub.student_email || '',
+      studentGrammaticalGender: sub.student_grammatical_gender || 'neutral',
+      studentGrade: sub.student_grade || '',
+      student: sub.student_id
+        ? {
+            id: sub.student_id,
+            fullName: sub.student_name || '',
+            email: sub.student_email || '',
+            grammaticalGender: sub.student_grammatical_gender || 'neutral',
+            grade: sub.student_grade || '',
+          }
+        : null,
       attemptNo: Number(sub.attempt_no || 1),
       status: sub.status,
       answers: sub.answers && typeof sub.answers === 'object' ? sub.answers : {},
@@ -203,6 +207,25 @@ export function registerReviewRoutes(app, deps) {
       }
     }
 
+    let statusList = null;
+    if (statusParam) {
+      const parts = statusParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const expanded = new Set();
+      for (const p of parts) {
+        if (p === 'pending') {
+          expanded.add('submitted');
+          expanded.add('in_review');
+        } else {
+          expanded.add(p);
+        }
+      }
+      if (expanded.size > 0) statusList = [...expanded];
+    }
+
+    const filterStudent = studentId || null;
     const rows = isAdmin
       ? await sql`
           SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
@@ -210,11 +233,14 @@ export function registerReviewRoutes(app, deps) {
                  h.title AS homework_title, h.data AS homework_data,
                  a.title_override,
                  u.full_name AS student_name, u.email AS student_email,
+                 u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
                  (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
           FROM submissions s
           JOIN homework h ON h.id = s.homework_id
           LEFT JOIN assignments a ON a.id = s.assignment_id
           LEFT JOIN users u ON u.id = s.student_id
+          WHERE (${filterStudent}::text IS NULL OR s.student_id = ${filterStudent})
+            AND (${statusList}::text[] IS NULL OR s.status = ANY(${statusList}::text[]))
           ORDER BY
             CASE
               WHEN s.status IN ('submitted', 'in_review') THEN 0
@@ -230,12 +256,15 @@ export function registerReviewRoutes(app, deps) {
                  h.title AS homework_title, h.data AS homework_data,
                  a.title_override,
                  u.full_name AS student_name, u.email AS student_email,
+                 u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
                  (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
           FROM submissions s
           JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user.id}
           JOIN homework h ON h.id = s.homework_id
           LEFT JOIN assignments a ON a.id = s.assignment_id
           LEFT JOIN users u ON u.id = s.student_id
+          WHERE (${filterStudent}::text IS NULL OR s.student_id = ${filterStudent})
+            AND (${statusList}::text[] IS NULL OR s.status = ANY(${statusList}::text[]))
           ORDER BY
             CASE
               WHEN s.status IN ('submitted', 'in_review') THEN 0
@@ -246,29 +275,8 @@ export function registerReviewRoutes(app, deps) {
           LIMIT 200
         `;
 
-    let allowedStatuses = null;
-    if (statusParam) {
-      const parts = statusParam
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const expanded = new Set();
-      for (const p of parts) {
-        if (p === 'pending') {
-          expanded.add('submitted');
-          expanded.add('in_review');
-        } else {
-          expanded.add(p);
-        }
-      }
-      if (expanded.size > 0) allowedStatuses = expanded;
-    }
-
     const items = [];
     for (const row of rows) {
-      if (studentId && row.student_id !== studentId) continue;
-      if (allowedStatuses && !allowedStatuses.has(row.status)) continue;
-
       const topics = extractTopics(row.homework_data);
       if (topicParam && !topics.some((t) => t.toLowerCase() === topicParam)) continue;
 
@@ -280,6 +288,8 @@ export function registerReviewRoutes(app, deps) {
         studentId: row.student_id || null,
         studentName: row.student_name || '',
         studentEmail: row.student_email || '',
+        studentGrammaticalGender: row.student_grammatical_gender || 'neutral',
+        studentGrade: row.student_grade || '',
         attemptNo: Number(row.attempt_no || 1),
         status: row.status,
         autoScore: row.auto_score !== null && row.auto_score !== undefined ? Number(row.auto_score) : null,
@@ -368,6 +378,9 @@ export function registerReviewRoutes(app, deps) {
     if (!Number.isFinite(maxPoints) || maxPoints <= 0 || maxPoints > 1000) {
       return c.json({ error: 'Максимум баллов должен быть положительным числом' }, 400);
     }
+    if (points > maxPoints) {
+      return c.json({ error: 'Баллы не могут превышать максимум за задание' }, 400);
+    }
 
     if (body.commentMd !== undefined && typeof body.commentMd !== 'string') {
       return c.json({ error: 'Комментарий должен быть строкой' }, 400);
@@ -422,24 +435,6 @@ export function registerReviewRoutes(app, deps) {
     const user = c.get('user');
     const isAdminSecret = Boolean(c.get('isAdminSecret'));
 
-    const subRows = await sql`
-      SELECT s.*, h.title AS homework_title, h.data AS homework_data, a.title_override
-      FROM submissions s
-      JOIN homework h ON h.id = s.homework_id
-      LEFT JOIN assignments a ON a.id = s.assignment_id
-      WHERE s.id = ${submissionId}
-      LIMIT 1
-    `;
-    if (!subRows.length) {
-      return c.json({ error: 'Работа не найдена' }, 404);
-    }
-    const sub = subRows[0];
-
-    const allowed = await canAccessSubmissionRow(sql, user, sub, isAdminSecret);
-    if (!allowed) {
-      return c.json({ error: 'Нет доступа к этой работе' }, 403);
-    }
-
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
@@ -451,104 +446,133 @@ export function registerReviewRoutes(app, deps) {
     if (body.summaryComment !== undefined && typeof body.summaryComment !== 'string') {
       return c.json({ error: 'Итоговый комментарий должен быть строкой' }, 400);
     }
-    const summaryComment =
-      body.summaryComment !== undefined ? body.summaryComment.trim() : sub.summary_comment || '';
-    if (summaryComment.length > 4000) {
+    const rawSummary = body.summaryComment !== undefined ? body.summaryComment.trim() : undefined;
+    if (rawSummary !== undefined && rawSummary.length > 4000) {
       return c.json({ error: 'Итоговый комментарий не должен превышать 4000 символов' }, 400);
     }
 
-    const reviewRows = await sql`
-      SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}
-    `;
-    const reviewByQuestion = new Map(reviewRows.map((r) => [r.question_id, r]));
+    const finResult = await runInTx(sql, async (txSql) => {
+      const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
+      if (!lockedRows.length) return { error: 'Работа не найдена', status: 404 };
+      const lockedSub = lockedRows[0];
 
-    const questions = Array.isArray(sub.homework_data?.questions) ? sub.homework_data.questions : [];
-    const autoResults = sub.results && typeof sub.results === 'object' ? sub.results : {};
-    const skippedSet = new Set(Array.isArray(sub.skipped) ? sub.skipped : []);
-    const selfChecks = sub.self_checks && typeof sub.self_checks === 'object' ? sub.self_checks : {};
-    const isFirstFinalization = !VALID_FINAL_STATUSES.has(sub.status) && !sub.reviewed_at;
+      const allowed = await canAccessSubmissionRow(txSql, user, lockedSub, isAdminSecret);
+      if (!allowed) return { error: 'Нет доступа к этой работе', status: 403 };
 
-    let manualScore = 0;
-    let maxScore = 0;
-    const manualOutcomes = [];
-    const autoOutcomes = [];
+      const [hwRows, assignRows, reviewRows] = await Promise.all([
+        txSql`SELECT title AS homework_title, data AS homework_data FROM homework WHERE id = ${lockedSub.homework_id} LIMIT 1`,
+        lockedSub.assignment_id
+          ? txSql`SELECT title_override FROM assignments WHERE id = ${lockedSub.assignment_id} LIMIT 1`
+          : Promise.resolve([]),
+        txSql`SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}`,
+      ]);
+      const hwTitle = assignRows[0]?.title_override || hwRows[0]?.homework_title || 'Работа';
+      const homeworkData = hwRows[0]?.homework_data || {};
+      const summaryComment = rawSummary !== undefined ? rawSummary : lockedSub.summary_comment || '';
+      const reviewByQuestion = new Map(reviewRows.map((r) => [r.question_id, r]));
 
-    for (const q of questions) {
-      const rev = reviewByQuestion.get(q.id);
-      const qMax = rev
-        ? Number(rev.max_points)
-        : Number.isInteger(q.maxPoints)
-          ? q.maxPoints
-          : 1;
-      maxScore += qMax;
+      const questions = Array.isArray(homeworkData?.questions) ? homeworkData.questions : [];
+      const autoResults = lockedSub.results && typeof lockedSub.results === 'object' ? lockedSub.results : {};
+      const skippedSet = new Set(Array.isArray(lockedSub.skipped) ? lockedSub.skipped : []);
+      const selfChecks = lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};
 
-      const wasAutoGraded = autoResults[q.id] === true || autoResults[q.id] === false;
+      // Only update open-question FSRS mastery on the first transition to 'reviewed',
+      // so finalizing 'needs_revision' never blocks mastery updates on later 'reviewed'.
+      const shouldUpdateMastery = status === 'reviewed' && lockedSub.status !== 'reviewed';
+      const shouldNotify =
+        lockedSub.status !== status ||
+        !lockedSub.reviewed_at ||
+        summaryComment !== (lockedSub.summary_comment || '');
 
-      if (rev) {
-        manualScore += Number(rev.points);
-        if (!wasAutoGraded && !skippedSet.has(q.id)) {
-          manualOutcomes.push({
+      let manualScore = 0;
+      let maxScore = 0;
+      const manualOutcomes = [];
+      const autoOutcomes = [];
+
+      for (const q of questions) {
+        const rev = reviewByQuestion.get(q.id);
+        const qMax = rev
+          ? Number(rev.max_points)
+          : Number.isInteger(q.maxPoints)
+            ? q.maxPoints
+            : 1;
+        maxScore += qMax;
+
+        const wasAutoGraded = autoResults[q.id] === true || autoResults[q.id] === false;
+
+        if (rev) {
+          manualScore += Number(rev.points);
+          if (!wasAutoGraded && !skippedSet.has(q.id)) {
+            manualOutcomes.push({
+              topic: q.topic || NO_TOPIC,
+              correct: rev.verdict === 'correct',
+              partial: rev.verdict === 'partial',
+              selfCheck: selfChecks[q.id],
+            });
+          }
+        } else if (!skippedSet.has(q.id) && wasAutoGraded) {
+          if (autoResults[q.id] === true) manualScore += qMax;
+          autoOutcomes.push({
             topic: q.topic || NO_TOPIC,
-            correct: rev.verdict === 'correct',
-            partial: rev.verdict === 'partial',
+            correct: autoResults[q.id] === true,
+            partial: false,
             selfCheck: selfChecks[q.id],
           });
         }
-      } else if (!skippedSet.has(q.id) && wasAutoGraded) {
-        if (autoResults[q.id] === true) {
-          manualScore += qMax;
-        }
-        autoOutcomes.push({
-          topic: q.topic || NO_TOPIC,
-          correct: autoResults[q.id] === true,
-          partial: false,
-          selfCheck: selfChecks[q.id],
-        });
       }
-    }
 
-    manualScore = Math.round(manualScore * 100) / 100;
-    maxScore = Math.round(maxScore * 100) / 100;
+      manualScore = Math.round(manualScore * 100) / 100;
+      maxScore = Math.round(maxScore * 100) / 100;
 
-    await sql`
-      UPDATE submissions
-      SET status = ${status},
-          manual_score = ${manualScore},
-          max_score = ${maxScore},
-          summary_comment = ${summaryComment},
-          reviewed_at = now()
-      WHERE id = ${submissionId}
-    `;
-
-    if (sub.assignment_id) {
-      const planItemStatus = status === 'reviewed' ? 'done' : 'needs_revision';
-      await sql`
-        UPDATE assignments
-        SET status = ${status}
-        WHERE id = ${sub.assignment_id}
+      await txSql`
+        UPDATE submissions
+        SET status = ${status},
+            manual_score = ${manualScore},
+            max_score = ${maxScore},
+            summary_comment = ${summaryComment},
+            reviewed_at = now()
+        WHERE id = ${submissionId}
       `;
-      await sql`
-        UPDATE plan_items
-        SET status = ${planItemStatus}
-        WHERE assignment_id = ${sub.assignment_id}
-      `;
-    }
 
-    if (sub.student_id) {
-      if (isFirstFinalization) {
+      if (lockedSub.assignment_id) {
+        const newerRows = await txSql`
+          SELECT 1 FROM submissions
+          WHERE assignment_id = ${lockedSub.assignment_id}
+            AND student_id = ${lockedSub.student_id}
+            AND id <> ${submissionId}
+            AND (
+              attempt_no > ${lockedSub.attempt_no}
+              OR (attempt_no = ${lockedSub.attempt_no} AND created_at > ${lockedSub.created_at}::timestamptz)
+            )
+          LIMIT 1
+        `;
+        if (!newerRows.length) {
+          const planItemStatus = status === 'reviewed' ? 'done' : 'needs_revision';
+          await txSql`UPDATE assignments SET status = ${status} WHERE id = ${lockedSub.assignment_id}`;
+          await txSql`UPDATE plan_items SET status = ${planItemStatus} WHERE assignment_id = ${lockedSub.assignment_id}`;
+        }
+      }
+
+      if (lockedSub.student_id && shouldUpdateMastery) {
         if (manualOutcomes.length > 0) {
-          await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: manualOutcomes });
+          await updateTopicMastery({ sql: txSql, studentId: lockedSub.student_id, outcomes: manualOutcomes });
         } else if (autoOutcomes.length > 0) {
-          const existingMastery = await sql`
-            SELECT 1 FROM topic_mastery WHERE user_id = ${sub.student_id} LIMIT 1
+          const existingMastery = await txSql`
+            SELECT 1 FROM topic_mastery WHERE user_id = ${lockedSub.student_id} LIMIT 1
           `;
           if (!existingMastery.length) {
-            await updateTopicMastery({ sql, studentId: sub.student_id, outcomes: autoOutcomes });
+            await updateTopicMastery({ sql: txSql, studentId: lockedSub.student_id, outcomes: autoOutcomes });
           }
         }
       }
 
-      const hwTitle = sub.title_override || sub.homework_title || 'Работа';
+      return { sub: lockedSub, hwTitle, manualScore, maxScore, shouldNotify };
+    });
+
+    if (finResult.error) return c.json({ error: finResult.error }, finResult.status);
+
+    const { sub: finSub, hwTitle, manualScore, maxScore, shouldNotify } = finResult;
+    if (finSub.student_id && shouldNotify) {
       const notifKind = status === 'reviewed' ? 'submission_reviewed' : 'submission_needs_revision';
       const notifTitle = status === 'reviewed' ? 'Работа проверена' : 'Работа возвращена на доработку';
       const notifBody =
@@ -559,14 +583,14 @@ export function registerReviewRoutes(app, deps) {
       await createNotification({
         sql,
         jobs,
-        userId: sub.student_id,
+        userId: finSub.student_id,
         kind: notifKind,
         title: notifTitle,
         body: notifBody,
         link: `/submission/${submissionId}`,
         payload: {
           submissionId,
-          assignmentId: sub.assignment_id || null,
+          assignmentId: finSub.assignment_id || null,
           status,
           manualScore,
           maxScore,

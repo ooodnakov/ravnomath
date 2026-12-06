@@ -1,16 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { validateHomework } from '../../lib.js';
 import { sha256Hex } from '../shared/crypto.js';
+import { readJsonBody } from '../shared/http.js';
 import { writeAuditLog } from './auth.js';
-
-async function readJsonBody(c) {
-  try {
-    const body = await c.req.json();
-    return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
-  } catch {
-    return null;
-  }
-}
 
 function formatBankItem(row) {
   return {
@@ -155,7 +147,7 @@ export function registerBankRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && cur.created_by && cur.created_by !== user.id) {
+    if (!isAdmin && cur.created_by !== user.id) {
       return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
     }
 
@@ -197,7 +189,7 @@ export function registerBankRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && existing[0].created_by && existing[0].created_by !== user.id) {
+    if (!isAdmin && existing[0].created_by !== user.id) {
       return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
     }
 
