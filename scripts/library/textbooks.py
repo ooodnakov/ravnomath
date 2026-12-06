@@ -423,12 +423,10 @@ def write_readme() -> None:
             status = f"GPU-OCR, страниц {pages}"
         elif not md.exists():
             status = "нужен GPU-OCR"
-        err = OUT / f"{book['slug']}.ocr-error.txt"
-        pending = OUT / f"{book['slug']}.ocr-pending.txt"
-        if not md.exists() and err.exists():
-            status = f"нет ({err.read_text(encoding='utf-8').strip()})"
-        elif not md.exists() and pending.exists():
-            status = "нужен GPU-OCR"
+        if not gpu.exists() and not md.exists():
+            pending = OUT / f"{book['slug']}.ocr-pending.txt"
+            if pending.exists():
+                status = "нужен GPU-OCR"
         author = f"{book['author']} — {book['grade']}, {book['year']}"
         host = book["page"].split("/")[2]
         lines.append(
@@ -469,9 +467,9 @@ def write_readme() -> None:
         "- Вторые варианты учебников брались у другого автора: алгебра 7 и 9 — "
         "Никольский (плюс алгебра 8 Мерзляка углублённого уровня), геометрия "
         "7–9 — Погорелов, алгебра 10–11 — Никольский.",
-        "- Никольский 7/9/10–11, Мерзляк 8 и Смирнов 10–11 отдаются сканами "
-        "без текстового слоя: у них стоит статус «нужен GPU-OCR», распознавание "
-        "делает `scripts/library/gpu_ocr.py` в WSL.",
+        "- Сканы без текстового слоя распознаны через `scripts/library/gpu_ocr.py` "
+        "(GLM-OCR в Ollama, ~4 с/страница): результат лежит рядом как "
+        "`<slug>-gpu-ocr.md`, постранично и с формулами в LaTeX.",
         "",
     ]
     (OUT / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
