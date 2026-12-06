@@ -31,22 +31,30 @@ const CONTENT_NOTES_DIR = fileURLToPath(new URL('./content/notes', import.meta.u
 
 test('loads, validates, and sorts all markdown notes from content/notes', () => {
   const loaded = loadMarkdownNotes(CONTENT_NOTES_DIR);
-  assert.equal(loaded.length, 4);
+  assert.ok(loaded.length >= 14, `expected at least 14 notes, got ${loaded.length}`);
+  const seenIds = new Set();
   for (const note of loaded) {
     assert.equal(validateNote(note), null);
     assert.ok(note.id.length > 0);
+    assert.equal(seenIds.has(note.id), false, `duplicate note id: ${note.id}`);
+    seenIds.add(note.id);
     assert.ok(note.title.length > 0);
     assert.ok(note.topic.length > 0);
     assert.match(note.hash, /^[0-9a-f]{64}$/);
   }
   const sorted = [...loaded].sort((a, b) => a.order - b.order);
+  for (let i = 1; i < sorted.length; i += 1) {
+    assert.ok(sorted[i - 1].order <= sorted[i].order);
+  }
+  const initialIds = ['initial-note-01', 'initial-note-03', 'initial-note-02', 'initial-note-04'];
+  const initialSubset = sorted.filter(n => initialIds.includes(n.id));
   assert.deepEqual(
-    sorted.map(n => n.order),
+    initialSubset.map(n => n.order),
     [10, 20, 30, 40],
   );
   assert.deepEqual(
-    sorted.map(n => n.id),
-    ['initial-note-01', 'initial-note-03', 'initial-note-02', 'initial-note-04'],
+    initialSubset.map(n => n.id),
+    initialIds,
   );
 });
 

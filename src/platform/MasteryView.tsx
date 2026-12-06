@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { BookOpen, RefreshCw } from 'lucide-react';
+import { BookOpen, Play, RefreshCw } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, plural } from '../format';
 import { isPlainLeftClick } from '../navigation';
 import type { Note } from '../types';
+import { generatePractice } from './practiceApi';
 import { fetchMyMastery } from './studentApi';
 import type { PlatformUser, TopicMastery } from './studentTypes';
 
@@ -13,6 +14,7 @@ export interface MasteryViewProps {
   notes: Note[];
   onOpenNote: (noteId: string) => void;
   onNavigate: (to: string) => void;
+  onOpenAssignment?: (assignmentId: string) => void;
 }
 
 function attemptCountLabel(count: number): string {
@@ -24,11 +26,14 @@ export function MasteryView({
   notes,
   onOpenNote,
   onNavigate,
+  onOpenAssignment,
 }: MasteryViewProps) {
   const [status, setStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const [topics, setTopics] = useState<TopicMastery[]>([]);
   const [error, setError] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
+  const [generatingKey, setGeneratingKey] = useState<string | null>(null);
+  const [practiceError, setPracticeError] = useState('');
 
   useEffect(() => {
     if (!user) {
@@ -90,6 +95,32 @@ export function MasteryView({
     onNavigate(`/notes?topic=${encodeURIComponent(topic)}`);
   };
 
+  const handleStartPractice = async (topic?: string) => {
+    if (generatingKey !== null) return;
+    const key = topic ?? '__weak__';
+    setGeneratingKey(key);
+    setPracticeError('');
+
+    try {
+      const res = await generatePractice({
+        ...(topic ? { topics: [topic] } : {}),
+        count: 5,
+      });
+      if (onOpenAssignment) {
+        onOpenAssignment(res.assignmentId);
+      } else {
+        onNavigate(`/assignment/${res.assignmentId}`);
+      }
+    } catch (err: unknown) {
+      setPracticeError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось подобрать задания. Попробуйте ещё раз.',
+      );
+      setGeneratingKey(null);
+    }
+  };
+
   const handleNavClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainLeftClick(event)) return;
     event.preventDefault();
@@ -122,6 +153,16 @@ export function MasteryView({
     );
   }
 
+  const ctaSubtitle =
+    dueTopics.length > 0
+      ? `Подборка из 5 заданий по темам для повторения: ${dueTopics
+          .slice(0, 3)
+          .map((item) => item.topic)
+          .join(', ')}.`
+      : topics.length > 0
+        ? 'Подборка из 5 заданий по темам с наименьшим уровнем освоения.'
+        : 'Диагностическая подборка из 5 заданий по основным темам курса.';
+
   return (
     <div className="page page-enter student-catalog--embedded">
       <div className="wrap">
@@ -147,103 +188,169 @@ export function MasteryView({
               Повторить
             </button>
           </div>
-        ) : topics.length === 0 ? (
-          <div className="sheet student-empty">
-            <p className="student-empty__title">Пока нет данных по темам</p>
-            <p className="meta">
-              Прогресс появится после первых выполненных заданий из учебного плана.
-            </p>
-            <div className="plan-guest__actions">
-              <a href="/plan" className="btn btn--secondary" onClick={handleNavClick('/plan')}>
-                К учебному плану
-              </a>
-            </div>
-          </div>
         ) : (
           <div className="mastery-sections">
-            {dueTopics.length > 0 ? (
-              <section className="plan-group" aria-label="Пора повторить">
-                <header className="plan-group__head">
-                  <h2 className="plan-group__title">Пора повторить</h2>
-                  <span className="plan-group__rule" aria-hidden="true" />
-                  <span className="meta num">{dueTopics.length}</span>
-                </header>
-                <div className="sheet mastery-due-list">
-                  {dueTopics.map((item) => {
-                    const score = Math.round(item.masteryScore);
-                    const matchedNote = findNoteForTopic(item.topic);
-                    return (
-                      <div key={item.topic} className="mastery-due-row">
-                        <div className="mastery-due-row__info">
-                          <div className="mastery-due-row__head">
-                            <RefreshCw size={15} className="mastery-due-row__icon" aria-hidden="true" />
-                            <span className="mastery-due-row__topic">{item.topic}</span>
-                            <span className="mastery-score-tag num">{score}%</span>
-                          </div>
-                          <p className="meta num">
-                            Точность {Math.round(item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy)}% · {attemptCountLabel(item.attempts)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className="btn btn--secondary mastery-due-row__btn"
-                          onClick={() => handleOpenTopicNotes(item.topic)}
-                        >
-                          <BookOpen size={16} aria-hidden="true" />
-                          <span>{matchedNote ? 'Открыть урок' : 'К урокам'}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+            <section className="sheet mastery-cta" aria-label="Быстрая тренировка">
+              <div className="mastery-cta__copy">
+                <h2 className="mastery-cta__title">Потренировать слабые темы</h2>
+                <p className="meta">{ctaSubtitle}</p>
+              </div>
+              <button
+                type="button"
+                className="btn mastery-cta__btn"
+                disabled={generatingKey !== null}
+                onClick={() => handleStartPractice()}
+              >
+                <Play size={16} aria-hidden="true" />
+                <span>
+                  {generatingKey === '__weak__'
+                    ? 'Подбираем задания…'
+                    : 'Потренировать слабые темы'}
+                </span>
+              </button>
+            </section>
+
+            {practiceError ? (
+              <div className="notice notice--error" role="alert">
+                {practiceError}
+              </div>
             ) : null}
 
-            <section className="plan-group" aria-label="Все темы">
-              <header className="plan-group__head">
-                <h2 className="plan-group__title">Все темы</h2>
-                <span className="plan-group__rule" aria-hidden="true" />
-                <span className="meta num">{sortedTopics.length}</span>
-              </header>
-              <div className="sheet mastery-list">
-                {sortedTopics.map((item) => {
-                  const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
-                  const accuracyPct = Math.round(
-                    (item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy),
-                  );
-                  const strong = score >= 80 && !item.dueForReview;
-                  const nextDate = item.nextReviewAt ? formatDate(item.nextReviewAt) : '';
-
-                  return (
-                    <div key={item.topic} className="mastery-row">
-                      <div className="mastery-row__top">
-                        <div className="mastery-row__name-wrap">
-                          <span className="mastery-row__topic">{item.topic}</span>
-                          {item.dueForReview ? (
-                            <span className="status-pill status-pill--warn">
-                              Пора повторить
-                            </span>
-                          ) : null}
-                        </div>
-                        <span className="mastery-row__score num">{score}%</span>
-                      </div>
-                      <div className="mastery-bar" aria-hidden="true">
-                        <div
-                          className={`mastery-bar__fill${strong ? ' mastery-bar__fill--strong' : ''}`}
-                          style={{ width: `${score}%` }}
-                        />
-                      </div>
-                      <div className="mastery-row__meta meta num">
-                        <span>
-                          Точность {accuracyPct}% · {attemptCountLabel(item.attempts)}
-                        </span>
-                        {nextDate ? <span>Повторение {nextDate}</span> : null}
-                      </div>
-                    </div>
-                  );
-                })}
+            {topics.length === 0 ? (
+              <div className="sheet student-empty">
+                <p className="student-empty__title">Пока нет данных по темам</p>
+                <p className="meta">
+                  Начните быструю тренировку выше или откройте задания из учебного плана.
+                </p>
+                <div className="plan-guest__actions">
+                  <a
+                    href="/plan"
+                    className="btn btn--secondary"
+                    onClick={handleNavClick('/plan')}
+                  >
+                    К учебному плану
+                  </a>
+                </div>
               </div>
-            </section>
+            ) : (
+              <>
+                {dueTopics.length > 0 ? (
+                  <section className="plan-group" aria-label="Пора повторить">
+                    <header className="plan-group__head">
+                      <h2 className="plan-group__title">Пора повторить</h2>
+                      <span className="plan-group__rule" aria-hidden="true" />
+                      <span className="meta num">{dueTopics.length}</span>
+                    </header>
+                    <div className="sheet mastery-due-list">
+                      {dueTopics.map((item) => {
+                        const score = Math.round(item.masteryScore);
+                        const matchedNote = findNoteForTopic(item.topic);
+                        const isBusy = generatingKey === item.topic;
+                        return (
+                          <div key={item.topic} className="mastery-due-row">
+                            <div className="mastery-due-row__info">
+                              <div className="mastery-due-row__head">
+                                <RefreshCw
+                                  size={15}
+                                  className="mastery-due-row__icon"
+                                  aria-hidden="true"
+                                />
+                                <span className="mastery-due-row__topic">{item.topic}</span>
+                                <span className="mastery-score-tag num">{score}%</span>
+                              </div>
+                              <p className="meta num">
+                                Точность{' '}
+                                {Math.round(
+                                  item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
+                                )}
+                                % · {attemptCountLabel(item.attempts)}
+                              </p>
+                            </div>
+                            <div className="mastery-due-row__actions">
+                              <button
+                                type="button"
+                                className="btn btn--secondary mastery-due-row__btn"
+                                disabled={generatingKey !== null}
+                                onClick={() => handleStartPractice(item.topic)}
+                              >
+                                <RefreshCw size={15} aria-hidden="true" />
+                                <span>{isBusy ? 'Создаём…' : 'Повторить'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn--quiet mastery-due-row__btn"
+                                onClick={() => handleOpenTopicNotes(item.topic)}
+                              >
+                                <BookOpen size={16} aria-hidden="true" />
+                                <span>{matchedNote ? 'Открыть урок' : 'К урокам'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
+
+                <section className="plan-group" aria-label="Все темы">
+                  <header className="plan-group__head">
+                    <h2 className="plan-group__title">Все темы</h2>
+                    <span className="plan-group__rule" aria-hidden="true" />
+                    <span className="meta num">{sortedTopics.length}</span>
+                  </header>
+                  <div className="sheet mastery-list">
+                    {sortedTopics.map((item) => {
+                      const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
+                      const accuracyPct = Math.round(
+                        item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
+                      );
+                      const strong = score >= 80 && !item.dueForReview;
+                      const nextDate = item.nextReviewAt ? formatDate(item.nextReviewAt) : '';
+                      const isBusy = generatingKey === item.topic;
+
+                      return (
+                        <div key={item.topic} className="mastery-row">
+                          <div className="mastery-row__top">
+                            <div className="mastery-row__name-wrap">
+                              <span className="mastery-row__topic">{item.topic}</span>
+                              {item.dueForReview ? (
+                                <span className="status-pill status-pill--warn">
+                                  Пора повторить
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="mastery-row__right">
+                              <span className="mastery-row__score num">{score}%</span>
+                              <button
+                                type="button"
+                                className="btn btn--quiet mastery-row__repeat"
+                                disabled={generatingKey !== null}
+                                onClick={() => handleStartPractice(item.topic)}
+                              >
+                                <RefreshCw size={14} aria-hidden="true" />
+                                <span>{isBusy ? 'Создаём…' : 'Повторить'}</span>
+                              </button>
+                            </div>
+                          </div>
+                          <div className="mastery-bar" aria-hidden="true">
+                            <div
+                              className={`mastery-bar__fill${strong ? ' mastery-bar__fill--strong' : ''}`}
+                              style={{ width: `${score}%` }}
+                            />
+                          </div>
+                          <div className="mastery-row__meta meta num">
+                            <span>
+                              Точность {accuracyPct}% · {attemptCountLabel(item.attempts)}
+                            </span>
+                            {nextDate ? <span>Повторение {nextDate}</span> : null}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              </>
+            )}
           </div>
         )}
       </div>

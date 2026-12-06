@@ -1,5 +1,9 @@
+import { randomBytes, randomInt, randomUUID } from 'node:crypto';
+import { validateHomework } from '../../lib.js';
 import { runInTx } from '../shared/http.js';
+import { rateLimit } from '../shared/rate-limit.js';
 import { canAccessStudent } from './auth.js';
+import { seedStarterBankIfEmpty } from './bank-seed.js';
 
 const NO_TOPIC = 'Без темы';
 const DAY_MS = 86_400_000;
@@ -203,9 +207,164 @@ export async function updateTopicMastery({ sql, studentId, outcomes }) {
   });
 }
 
+function shuffleWithCrypto(list) {
+  const copy = [...list];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = randomInt(i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function isAutoGradable(row) {
+  return row?.question?.type && row.question.type !== 'open';
+}
+
+function pickRoundRobin(pool, limit, selectedIds, preferredTopicOrder = []) {
+  if (limit <= 0 || pool.length === 0) return [];
+  const byTopic = new Map();
+  for (const row of pool) {
+    if (selectedIds.has(row.id)) continue;
+    const topicKey = normalizeTopic(row.topic || row.question?.topic);
+    const list = byTopic.get(topicKey) || [];
+    list.push(row);
+    byTopic.set(topicKey, list);
+  }
+  if (byTopic.size === 0) return [];
+
+  for (const [key, list] of byTopic.entries()) {
+    byTopic.set(key, shuffleWithCrypto(list));
+  }
+
+  const preferredLower = preferredTopicOrder.map((t) => t.toLowerCase());
+  const topicKeys = [...byTopic.keys()].sort((a, b) => {
+    const ia = preferredLower.indexOf(a.toLowerCase());
+    const ib = preferredLower.indexOf(b.toLowerCase());
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b, 'ru');
+  });
+
+  const picked = [];
+  let progressed = true;
+  while (picked.length < limit && progressed) {
+    progressed = false;
+    for (const key of topicKeys) {
+      if (picked.length >= limit) break;
+      const bucket = byTopic.get(key);
+      if (!bucket || bucket.length === 0) continue;
+      const item = bucket.shift();
+      if (!selectedIds.has(item.id)) {
+        selectedIds.add(item.id);
+        picked.push(item);
+        progressed = true;
+      }
+    }
+  }
+  return picked;
+}
+
+function selectPracticeRows(bankRows, targetTopics, count, isDiagnostic) {
+  const selectedIds = new Set();
+  const picked = [];
+
+  if (isDiagnostic || targetTopics.length === 0) {
+    const autoPool = bankRows.filter(isAutoGradable);
+    const openPool = bankRows.filter((row) => !isAutoGradable(row));
+    picked.push(...pickRoundRobin(autoPool, count, selectedIds));
+    if (picked.length < count) {
+      picked.push(...pickRoundRobin(openPool, count - picked.length, selectedIds));
+    }
+    return picked;
+  }
+
+  const targetLowers = targetTopics.map((t) => t.toLowerCase());
+  const targetSet = new Set(targetLowers);
+
+  const exactMatches = [];
+  const softMatches = [];
+  const otherRows = [];
+
+  for (const row of bankRows) {
+    const rowTopic = normalizeTopic(row.topic || row.question?.topic).toLowerCase();
+    if (targetSet.has(rowTopic)) {
+      exactMatches.push(row);
+    } else if (
+      targetLowers.some(
+        (target) =>
+          target.length >= 4 &&
+          rowTopic.length >= 4 &&
+          (rowTopic.includes(target) || target.includes(rowTopic)),
+      )
+    ) {
+      softMatches.push(row);
+    } else {
+      otherRows.push(row);
+    }
+  }
+
+  // Prioritize auto-gradable questions on target topics first for instant FSRS feedback
+  picked.push(
+    ...pickRoundRobin(exactMatches.filter(isAutoGradable), count, selectedIds, targetTopics),
+  );
+  if (picked.length < count) {
+    picked.push(
+      ...pickRoundRobin(softMatches.filter(isAutoGradable), count - picked.length, selectedIds, targetTopics),
+    );
+  }
+  if (picked.length < count) {
+    picked.push(
+      ...pickRoundRobin(exactMatches.filter((r) => !isAutoGradable(r)), count - picked.length, selectedIds, targetTopics),
+    );
+  }
+  if (picked.length < count) {
+    picked.push(
+      ...pickRoundRobin(softMatches.filter((r) => !isAutoGradable(r)), count - picked.length, selectedIds, targetTopics),
+    );
+  }
+
+  // Pad from other bank topics if fewer than 3 target-topic questions matched
+  const minDesired = Math.min(3, count);
+  if (picked.length < minDesired && otherRows.length > 0) {
+    picked.push(
+      ...pickRoundRobin(otherRows.filter(isAutoGradable), count - picked.length, selectedIds),
+    );
+    if (picked.length < count) {
+      picked.push(
+        ...pickRoundRobin(otherRows.filter((r) => !isAutoGradable(r)), count - picked.length, selectedIds),
+      );
+    }
+  }
+
+  return picked;
+}
+
+function buildPracticeTitle(topics, isDiagnostic) {
+  if (isDiagnostic) return 'Диагностическая тренировка';
+  if (topics.length === 1) return `Тренировка: ${topics[0]}`.slice(0, 160);
+  if (topics.length === 2) return `Тренировка: ${topics[0]} и ${topics[1]}`.slice(0, 160);
+  return `Тренировка по ${topics.length} темам`;
+}
+
+async function readOptionalJsonObject(c) {
+  const raw = await c.req.text();
+  if (!raw || !raw.trim()) return { ok: true, body: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, body: null };
+    }
+    return { ok: true, body: parsed };
+  } catch {
+    return { ok: false, body: null };
+  }
+}
+
 export function registerMasteryRoutes(app, deps) {
   const { sql, auth } = deps;
   const { requireUser, requireRole } = auth;
+  const practiceLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
 
   // GET /api/me/mastery
   app.get('/api/me/mastery', requireUser, async (c) => {
@@ -217,6 +376,161 @@ export function registerMasteryRoutes(app, deps) {
     `;
     const nowMs = Date.now();
     return c.json({ topics: rows.map((row) => formatMasteryRow(row, nowMs)) });
+  });
+
+  // POST /api/me/practice/generate
+  app.post('/api/me/practice/generate', practiceLimiter, requireUser, async (c) => {
+    const user = c.get('user');
+    if (!user) {
+      return c.json({ error: 'Войдите под учётной записью для запуска тренировки' }, 401);
+    }
+
+    const parsedBody = await readOptionalJsonObject(c);
+    if (!parsedBody.ok) {
+      return c.json({ error: 'Некорректные данные' }, 400);
+    }
+    const body = parsedBody.body;
+
+    let count = 5;
+    if (body.count !== undefined && body.count !== null) {
+      const num = Number(body.count);
+      if (!Number.isFinite(num)) {
+        return c.json({ error: 'Количество заданий должно быть числом от 3 до 10' }, 400);
+      }
+      count = clamp(Math.round(num), 3, 10);
+    }
+
+    let requestedTopics = [];
+    if (body.topics !== undefined && body.topics !== null) {
+      if (!Array.isArray(body.topics)) {
+        return c.json({ error: 'Поле topics должно быть списком тем' }, 400);
+      }
+      const seen = new Set();
+      for (const rawTopic of body.topics) {
+        if (typeof rawTopic !== 'string') continue;
+        const clean = rawTopic.trim().slice(0, 60);
+        const key = clean.toLowerCase();
+        if (clean && !seen.has(key)) {
+          seen.add(key);
+          requestedTopics.push(clean);
+          if (requestedTopics.length >= 10) break;
+        }
+      }
+    }
+
+    await seedStarterBankIfEmpty(sql);
+
+    const bankRows = await sql`
+      SELECT id, topic, difficulty, question
+      FROM question_bank
+      ORDER BY difficulty ASC, id ASC
+      LIMIT 500
+    `;
+    if (!bankRows.length) {
+      return c.json({ error: 'В банке заданий пока нет подходящих задач' }, 404);
+    }
+
+    let targetTopics = requestedTopics;
+    let isDiagnostic = false;
+
+    if (targetTopics.length === 0) {
+      const masteryRows = await sql`
+        SELECT * FROM topic_mastery
+        WHERE user_id = ${user.id}
+      `;
+      if (masteryRows.length === 0) {
+        isDiagnostic = true;
+      } else {
+        const nowMs = Date.now();
+        const ranked = masteryRows
+          .map((row) => formatMasteryRow(row, nowMs))
+          .sort((a, b) => {
+            if (a.dueForReview !== b.dueForReview) return a.dueForReview ? -1 : 1;
+            if (a.masteryScore !== b.masteryScore) return a.masteryScore - b.masteryScore;
+            if (a.retrievability !== b.retrievability) return a.retrievability - b.retrievability;
+            return a.topic.localeCompare(b.topic, 'ru');
+          });
+        const dueOnly = ranked.filter((row) => row.dueForReview);
+        const focus = (dueOnly.length > 0 ? dueOnly : ranked).slice(0, 3);
+        targetTopics = focus.map((row) => row.topic);
+      }
+    }
+
+    const chosenRows = selectPracticeRows(bankRows, targetTopics, count, isDiagnostic);
+    if (!chosenRows.length) {
+      return c.json({ error: 'Не удалось подобрать задания для тренировки' }, 404);
+    }
+
+    const questions = chosenRows.map((row, index) => {
+      const q = row.question || {};
+      const topic = normalizeTopic(row.topic || q.topic);
+      return {
+        id: `q${index + 1}`,
+        type: q.type,
+        topic,
+        prompt: q.prompt,
+        ...(Array.isArray(q.options) ? { options: q.options } : {}),
+        ...(q.answer !== undefined ? { answer: q.answer } : {}),
+        ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
+        ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
+        ...(Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
+      };
+    });
+
+    const selectedTopics = [...new Set(questions.map((q) => q.topic))];
+    const title = buildPracticeTitle(selectedTopics, isDiagnostic);
+    const description = isDiagnostic
+      ? 'Подборка заданий из разных тем для первичной оценки уровня.'
+      : `Персональная тренировка по темам: ${selectedTopics.join(', ')}.`;
+
+    const hwData = { title, description, questions };
+    const validationError = validateHomework(hwData);
+    if (validationError) {
+      return c.json({ error: validationError }, 500);
+    }
+
+    const hasOpen = questions.some((q) => q.type === 'open');
+    const hasAuto = questions.some((q) => q.type !== 'open');
+    const gradingMode = hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
+
+    const homeworkId = `prac-${randomBytes(8).toString('hex')}`;
+    const assignmentId = randomUUID();
+
+    await runInTx(sql, async (txSql) => {
+      await txSql`
+        INSERT INTO homework (id, title, data, grading_mode, allow_attachments, created_by)
+        VALUES (${homeworkId}, ${title}, ${JSON.stringify(hwData)}::jsonb, ${gradingMode}, true, ${user.id})
+      `;
+      await txSql`
+        INSERT INTO assignments (
+          id, student_id, homework_id, teacher_id, title_override,
+          max_attempts, status, show_answers_after_review, source_kind
+        )
+        VALUES (
+          ${assignmentId},
+          ${user.id},
+          ${homeworkId},
+          ${null},
+          ${''},
+          3,
+          'todo',
+          true,
+          'fsrs_practice'
+        )
+      `;
+    });
+
+    return c.json(
+      {
+        ok: true,
+        assignmentId,
+        homeworkId,
+        title,
+        topics: selectedTopics,
+        questionCount: questions.length,
+      },
+      201,
+    );
   });
 
   // GET /api/teacher/students/:id/mastery

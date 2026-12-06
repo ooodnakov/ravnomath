@@ -661,7 +661,10 @@ test('legacy /api/homework, /api/notes, /api/admin/notes, /api/submit, /api/tuto
     // Public /api/notes returns synced markdown notes
     const notesList = await req('GET', '/api/notes');
     assert.equal(notesList.status, 200);
-    assert.equal(notesList.json.notes.length, 4);
+    assert.ok(notesList.json.notes.length >= 14);
+    for (const id of ['initial-note-01', 'initial-note-02', 'initial-note-03', 'initial-note-04']) {
+      assert.ok(notesList.json.notes.some((n) => n.id === id));
+    }
 
     // Legacy /api/admin/notes requires ADMIN_SECRET (or admin session)
     assert.equal((await req('GET', '/api/admin/notes')).status, 401);

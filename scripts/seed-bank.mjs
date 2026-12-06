@@ -1,0 +1,82 @@
+#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+import { createPool, createSql } from '../server/db.js';
+import { runMigrations } from '../server/migrate.js';
+import { loadStarterBank, seedStarterBankIfEmpty } from '../server/modules/bank-seed.js';
+
+function loadEnv() {
+  const env = { ...process.env };
+  for (const file of ['.env.local', '.env']) {
+    let raw;
+    try {
+      raw = readFileSync(file, 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of raw.split(/\r?\n/)) {
+      const match = /^([A-Za-z0-9_]+)=(.*)$/.exec(line.trim());
+      if (!match) continue;
+      let value = match[2].trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (!(match[1] in env)) env[match[1]] = value;
+    }
+  }
+  return env;
+}
+
+const args = process.argv.slice(2);
+const help = args.includes('--help') || args.includes('-h');
+const force = args.includes('--force');
+const dryRun = args.includes('--dry-run');
+
+if (help) {
+  console.log(`Использование:
+  bun scripts/seed-bank.mjs [--force] [--dry-run]
+
+Наполняет таблицу question_bank стартовым набором заданий из content/bank/starter-bank.json.
+По умолчанию вставка выполняется, если в question_bank меньше 10 записей.
+Ключ --force добавляет недостающие стартовые задания (ON CONFLICT DO NOTHING).
+Переменные окружения (.env.local / .env):
+  DATABASE_URL   строка подключения к PostgreSQL`);
+  process.exit(0);
+}
+
+const items = loadStarterBank();
+const topics = [...new Set(items.map((item) => item.topic))];
+if (dryRun) {
+  console.log(
+    `[dry-run] Стартовый банк прошёл проверку: ${items.length} заданий, тем: ${topics.length} (${topics.join(', ')}).`,
+  );
+  process.exit(0);
+}
+
+const env = loadEnv();
+const databaseUrl = env.DATABASE_URL;
+if (!databaseUrl) {
+  console.error('DATABASE_URL не задан. Укажите его в окружении или в .env.local.');
+  process.exit(1);
+}
+
+const pool = createPool(databaseUrl);
+const sql = createSql(pool);
+
+try {
+  await runMigrations(sql);
+  const result = await seedStarterBankIfEmpty(sql, { force });
+  if (!result.seeded) {
+    console.log(
+      `Пропущено: в question_bank уже ${result.existing} заданий (для дозагрузки используйте --force).`,
+    );
+  } else {
+    console.log(
+      `Готово: добавлено ${result.inserted} из ${result.total} стартовых заданий (ранее было ${result.existing}).`,
+    );
+  }
+} finally {
+  await pool.end();
+}
