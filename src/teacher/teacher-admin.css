@@ -558,7 +558,7 @@
 
 /* Homework Builder from Question Bank Dialog */
 
-.hw-builder-popup {
+.teacher-dialog-popup.hw-builder-popup {
   max-width: 780px;
   max-height: calc(100dvh - 32px);
   padding: 0;
