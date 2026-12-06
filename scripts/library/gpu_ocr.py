@@ -2,12 +2,12 @@
 
 Windows-сборка onnxruntime не видит CUDA, а vLLM под CUDA 12 не знает
 архитектуру qwen3_5. Ollama 0.40+ работает с нативным CUDA драйвера напрямую
-и держит GLM-OCR (1.33B, MIT) на ~5 с/страница на GPU.
+и держит GLM-OCR (1.33B, MIT) на ~3 с/страница на GPU.
 
 Запуск (Windows, при работающем `ollama serve`):
     .venv/Scripts/python.exe scripts/library/gpu_ocr.py --pdf makarychev-7.pdf
     .venv/Scripts/python.exe scripts/library/gpu_ocr.py --pdf makarychev-7.pdf --pages 1-40
-    .venv/Scripts/python.exe scripts/library/gpu_ocr.py --pdf makarychev-7.pdf --model glm-ocr
+    .venv/Scripts/python.exe scripts/library/gpu_ocr.py --all        # все сканы без текста
 
 Модель ставится один раз: `ollama pull glm-ocr`.
 
@@ -86,15 +86,33 @@ def existing_pages(path: Path) -> set[int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pdf", required=True, help="имя PDF в library/01-uchebniki")
+    parser.add_argument("--pdf", action="append", default=[], help="имя PDF в library/01-uchebniki (можно несколько)")
+    parser.add_argument("--all", action="store_true", help="все PDF без текстового слоя и без готового OCR")
     parser.add_argument("--pages", default="", help="1-40 или 20,60")
     parser.add_argument("--model", default="glm-ocr")
     parser.add_argument("--host", default=HOST)
     args = parser.parse_args()
 
-    pdf = DEST / args.pdf
-    if not pdf.exists():
-        raise SystemExit(f"нет файла {pdf}")
+    names = list(args.pdf)
+    if args.all:
+        names = [
+            pdf.name
+            for pdf in sorted(DEST.glob("*.pdf"))
+            if not pdf.with_suffix(".md").exists()
+            and not (DEST / f"{pdf.stem}-gpu-ocr.md").exists()
+        ]
+        print(f"без текста и без OCR: {', '.join(names) or 'нет'}", flush=True)
+    if not names:
+        raise SystemExit("укажите --pdf <файл> или --all")
+
+    for name in names:
+        pdf = DEST / name
+        if not pdf.exists():
+            raise SystemExit(f"нет файла {pdf}")
+        ocr_book(pdf, args)
+
+
+def ocr_book(pdf: Path, args) -> None:
     slug = pdf.stem
     out = DEST / f"{slug}-gpu-ocr.md"
 
