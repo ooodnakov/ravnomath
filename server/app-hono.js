@@ -13,6 +13,7 @@ import { registerReviewRoutes } from './modules/review.js';
 import { registerMasteryRoutes } from './modules/mastery.js';
 import { registerNotificationRoutes } from './modules/notifications.js';
 import { registerBankRoutes } from './modules/bank.js';
+import { registerLessonNotesRoutes } from './modules/lesson-notes.js';
 import { handleMcpWebRequest } from './mcp.js';
 
 export function registerModule(app, registerFn, customDeps = null) {
@@ -156,6 +157,7 @@ export function createApp({
   registerMasteryRoutes(app, deps);
   registerNotificationRoutes(app, deps);
   registerBankRoutes(app, deps);
+  registerLessonNotesRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {

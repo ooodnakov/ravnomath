@@ -1,0 +1,440 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { formatMasteryRow } from './modules/mastery.js';
+
+const NO_TOPIC = 'Без темы';
+
+function parseIsoDate(raw) {
+  if (!raw) return { ok: true, value: null };
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return { ok: false, value: null };
+  return { ok: true, value: parsed.toISOString() };
+}
+
+function formatPlanItemRow(it, iso) {
+  return {
+    id: it.id,
+    plan_id: it.plan_id,
+    kind: it.kind,
+    lesson_id: it.lesson_id,
+    assignment_id: it.assignment_id,
+    title: it.title,
+    due_at: it.due_at ? iso(it.due_at) : null,
+    sort_order: Number(it.sort_order),
+    status: it.status,
+  };
+}
+
+export function registerPlatformMcpTools(server, ctx) {
+  const { sql, isAdminActor, actorUserId, canAccessStudentMcp, iso, okResult, errResult, annotations } = ctx;
+
+  server.registerTool(
+    'list_students',
+    {
+      title: 'Список учеников',
+      description: 'Показывает список доступных преподавателю учеников с количеством назначенных работ и отправленных решений.',
+      outputSchema: {
+        students: z.array(z.object({
+          id: z.string(), email: z.string(), full_name: z.string(), notes: z.string(),
+          assignments_count: z.number().int(), submissions_count: z.number().int(), created_at: z.string(),
+        })),
+      },
+      annotations: annotations.read,
+    },
+    async () => {
+      const rows = isAdminActor
+        ? await sql`
+            SELECT u.id, u.email, u.full_name, u.created_at, '' AS teacher_notes,
+              (SELECT COUNT(*)::int FROM assignments a WHERE a.student_id = u.id) AS assignments_count,
+              (SELECT COUNT(*)::int FROM submissions s WHERE s.student_id = u.id) AS submissions_count
+            FROM users u
+            WHERE u.role = 'student'
+            ORDER BY u.created_at DESC
+            LIMIT 200
+          `
+        : await sql`
+            SELECT u.id, u.email, u.full_name, u.created_at, ts.notes AS teacher_notes,
+              (SELECT COUNT(*)::int FROM assignments a WHERE a.student_id = u.id) AS assignments_count,
+              (SELECT COUNT(*)::int FROM submissions s WHERE s.student_id = u.id) AS submissions_count
+            FROM teacher_students ts
+            JOIN users u ON u.id = ts.student_id
+            WHERE ts.teacher_id = ${actorUserId} AND u.role = 'student'
+            ORDER BY u.full_name ASC
+            LIMIT 200
+          `;
+
+      const students = rows.map((row) => ({
+        id: row.id,
+        email: row.email,
+        full_name: row.full_name,
+        notes: row.teacher_notes || '',
+        assignments_count: Number(row.assignments_count || 0),
+        submissions_count: Number(row.submissions_count || 0),
+        created_at: iso(row.created_at),
+      }));
+      const lines = students.map(
+        (s) => `- ${s.full_name} (${s.id}, ${s.email}): заданий ${s.assignments_count}, решений ${s.submissions_count}`,
+      );
+      return okResult(students.length ? `Учеников: ${students.length}\n${lines.join('\n')}` : 'Учеников пока нет.', { students });
+    },
+  );
+
+  server.registerTool(
+    'get_student_mastery',
+    {
+      title: 'Освоение тем учеником',
+      description: 'Возвращает показатели освоения тем (FSRS-стабильность, точность, забывание, флаг повторения) для выбранного ученика.',
+      inputSchema: { student_id: z.string().min(1).describe('id ученика из list_students') },
+      outputSchema: {
+        student_id: z.string(),
+        topics: z.array(z.object({
+          topic: z.string(), attempts: z.number().int(), correct: z.number().int(),
+          accuracy: z.number(), stability: z.number(), difficulty: z.number(),
+          masteryScore: z.number(), retrievability: z.number(), dueForReview: z.boolean(),
+          lastPracticedAt: z.string(), nextReviewAt: z.string().nullable(),
+        })),
+      },
+      annotations: annotations.read,
+    },
+    async ({ student_id }) => {
+      if (!(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
+      const userRows = await sql`SELECT id, full_name FROM users WHERE id = ${student_id} AND role = 'student' LIMIT 1`;
+      if (!userRows.length) return errResult('Ученик не найден');
+
+      const rows = await sql`SELECT * FROM topic_mastery WHERE user_id = ${student_id} ORDER BY mastery_score ASC, topic ASC`;
+      const nowMs = Date.now();
+      const topics = rows.map((row) => {
+        const formatted = formatMasteryRow(row, nowMs);
+        return {
+          ...formatted,
+          lastPracticedAt: iso(formatted.lastPracticedAt),
+          nextReviewAt: formatted.nextReviewAt ? iso(formatted.nextReviewAt) : null,
+        };
+      });
+      const lines = topics.map(
+        (t) => `- ${t.topic}: освоение ${t.masteryScore}%, точность ${Math.round(t.accuracy * 100)}% (${t.correct}/${t.attempts})${t.dueForReview ? ', пора повторить' : ''}`,
+      );
+      return okResult(
+        topics.length ? `Темы ученика ${userRows[0].full_name}:\n${lines.join('\n')}` : `У ученика ${userRows[0].full_name} пока нет данных по темам.`,
+        { student_id, topics },
+      );
+    },
+  );
+
+  server.registerTool(
+    'list_review_queue',
+    {
+      title: 'Очередь проверки работ',
+      description: 'Показывает работы учеников в очереди проверки с фильтрами по статусу и ученику.',
+      inputSchema: {
+        status: z.string().optional().describe('Фильтр статуса: submitted, in_review, needs_revision, reviewed или pending'),
+        student_id: z.string().optional().describe('Необязательный фильтр по id ученика'),
+        limit: z.number().int().min(1).max(100).optional().describe('Максимум записей, по умолчанию 30'),
+      },
+      outputSchema: {
+        items: z.array(z.object({
+          id: z.string(), assignment_id: z.string().nullable(), homework_id: z.string(), homework_title: z.string(),
+          student_id: z.string().nullable(), student_name: z.string(), attempt_no: z.number().int(), status: z.string(),
+          auto_score: z.number().nullable(), manual_score: z.number().nullable(), max_score: z.number().nullable(),
+          attachment_count: z.number().int(), submitted_at: z.string(), reviewed_at: z.string().nullable(),
+        })),
+      },
+      annotations: annotations.read,
+    },
+    async ({ status, student_id, limit }) => {
+      if (student_id && !(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
+
+      const capped = Math.min(Math.max(Math.trunc(limit ?? 30), 1), 100);
+      const rows = isAdminActor
+        ? await sql`
+            SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
+                   s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
+                   h.title AS homework_title, a.title_override, u.full_name AS student_name,
+                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
+            FROM submissions s
+            JOIN homework h ON h.id = s.homework_id
+            LEFT JOIN assignments a ON a.id = s.assignment_id
+            LEFT JOIN users u ON u.id = s.student_id
+            ORDER BY CASE WHEN s.status IN ('submitted', 'in_review') THEN 0 WHEN s.status = 'needs_revision' THEN 1 ELSE 2 END ASC, s.created_at DESC
+            LIMIT 200
+          `
+        : await sql`
+            SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
+                   s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
+                   h.title AS homework_title, a.title_override, u.full_name AS student_name,
+                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
+            FROM submissions s
+            JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${actorUserId}
+            JOIN homework h ON h.id = s.homework_id
+            LEFT JOIN assignments a ON a.id = s.assignment_id
+            LEFT JOIN users u ON u.id = s.student_id
+            ORDER BY CASE WHEN s.status IN ('submitted', 'in_review') THEN 0 WHEN s.status = 'needs_revision' THEN 1 ELSE 2 END ASC, s.created_at DESC
+            LIMIT 200
+          `;
+
+      let statusSet = null;
+      if (typeof status === 'string' && status.trim()) {
+        statusSet = new Set();
+        for (const p of status.split(',').map((x) => x.trim()).filter(Boolean)) {
+          if (p === 'pending') { statusSet.add('submitted'); statusSet.add('in_review'); } else statusSet.add(p);
+        }
+      }
+
+      const toNum = (v) => (v !== null && v !== undefined ? Number(v) : null);
+      const items = rows
+        .filter((row) => (!student_id || row.student_id === student_id) && (!statusSet || statusSet.has(row.status)))
+        .slice(0, capped)
+        .map((row) => ({
+          id: row.id,
+          assignment_id: row.assignment_id || null,
+          homework_id: row.homework_id,
+          homework_title: row.title_override || row.homework_title || '',
+          student_id: row.student_id || null,
+          student_name: row.student_name || '',
+          attempt_no: Number(row.attempt_no || 1),
+          status: row.status,
+          auto_score: toNum(row.auto_score),
+          manual_score: toNum(row.manual_score),
+          max_score: toNum(row.max_score),
+          attachment_count: Number(row.attachment_count || 0),
+          submitted_at: iso(row.created_at),
+          reviewed_at: row.reviewed_at ? iso(row.reviewed_at) : null,
+        }));
+
+      const lines = items.map(
+        (it) => `- ${it.student_name || 'Ученик'} · ${it.homework_title} (${it.id}): ${it.status}, попытка ${it.attempt_no}, вложений ${it.attachment_count}`,
+      );
+      return okResult(items.length ? `Работ в очереди: ${items.length}\n${lines.join('\n')}` : 'Очередь проверки пуста.', { items });
+    },
+  );
+
+  server.registerTool(
+    'create_assignment',
+    {
+      title: 'Назначить домашнюю работу ученику',
+      description: 'Создаёт персональное назначение домашней работы для ученика и отправляет ему уведомление.',
+      inputSchema: {
+        student_id: z.string().min(1).describe('id ученика из list_students'),
+        homework_id: z.string().min(1).describe('id работы из list_homeworks'),
+        title_override: z.string().max(160).optional().describe('Необязательное индивидуальное название'),
+        due_at: z.string().optional().describe('Необязательный срок сдачи в ISO-формате'),
+        max_attempts: z.number().int().min(1).max(50).optional().describe('Максимум попыток, по умолчанию 3'),
+        show_answers_after_review: z.boolean().optional().describe('Показывать ли ответы после проверки'),
+      },
+      outputSchema: {
+        assignment: z.object({
+          id: z.string(), student_id: z.string(), homework_id: z.string(), title: z.string(),
+          due_at: z.string().nullable(), max_attempts: z.number().int(), status: z.string(), created_at: z.string(),
+        }),
+      },
+      annotations: annotations.write,
+    },
+    async ({ student_id, homework_id, title_override, due_at, max_attempts, show_answers_after_review }) => {
+      if (!(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
+
+      const [studentRows, hwRows] = await Promise.all([
+        sql`SELECT id, full_name FROM users WHERE id = ${student_id} AND role = 'student' LIMIT 1`,
+        sql`SELECT id, title FROM homework WHERE id = ${homework_id} LIMIT 1`,
+      ]);
+      if (!studentRows.length) return errResult('Ученик не найден');
+      if (!hwRows.length) return errResult('Работа не найдена');
+
+      const due = parseIsoDate(due_at);
+      if (!due.ok) return errResult('Некорректная дата due_at');
+
+      const titleOverride = typeof title_override === 'string' ? title_override.trim().slice(0, 160) : '';
+      const id = randomUUID();
+      const rows = await sql`
+        INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
+        VALUES (${id}, ${student_id}, ${homework_id}, ${actorUserId}, ${titleOverride}, ${due.value}::timestamptz, ${max_attempts ?? 3}, 'todo', ${show_answers_after_review ?? true})
+        RETURNING *
+      `;
+
+      const displayTitle = titleOverride || hwRows[0].title;
+      await sql`
+        INSERT INTO notifications (id, user_id, kind, title, body, link, payload)
+        VALUES (${randomUUID()}, ${student_id}, 'assignment_assigned', 'Новое задание', ${displayTitle}, ${`/assignment/${id}`}, ${JSON.stringify({ assignmentId: id, homeworkId: homework_id })}::jsonb)
+      `;
+
+      const assignment = {
+        id: rows[0].id,
+        student_id: rows[0].student_id,
+        homework_id: rows[0].homework_id,
+        title: displayTitle,
+        due_at: rows[0].due_at ? iso(rows[0].due_at) : null,
+        max_attempts: Number(rows[0].max_attempts),
+        status: rows[0].status,
+        created_at: iso(rows[0].created_at),
+      };
+      return okResult(`Назначение «${displayTitle}» создано для ${studentRows[0].full_name}. id: ${id}`, { assignment });
+    },
+  );
+
+  server.registerTool(
+    'manage_study_plan',
+    {
+      title: 'Управление учебным планом ученика',
+      description: 'Позволяет просматривать учебные планы ученика, создавать план, добавлять, обновлять или удалять шаги плана.',
+      inputSchema: {
+        action: z.enum(['list', 'create_plan', 'add_item', 'update_item', 'delete_item']).describe('Действие над учебным планом'),
+        student_id: z.string().min(1).optional().describe('id ученика (для list, create_plan)'),
+        plan_id: z.string().min(1).optional().describe('id плана (для add_item, update_item, delete_item)'),
+        item_id: z.string().min(1).optional().describe('id пункта плана (для update_item, delete_item)'),
+        title: z.string().max(160).optional().describe('Название плана или пункта'),
+        kind: z.enum(['lesson', 'assignment', 'milestone']).optional().describe('Тип пункта для add_item'),
+        lesson_id: z.string().optional().describe('id конспекта для kind=lesson'),
+        assignment_id: z.string().optional().describe('id назначения для kind=assignment'),
+        due_at: z.string().optional().describe('Срок в ISO-формате'),
+        sort_order: z.number().int().optional().describe('Порядок сортировки'),
+        status: z.enum(['todo', 'in_progress', 'submitted', 'needs_revision', 'done']).optional().describe('Статус пункта плана'),
+      },
+      outputSchema: {
+        action: z.string(),
+        plans: z.array(z.record(z.string(), z.unknown())).optional(),
+        plan: z.record(z.string(), z.unknown()).optional(),
+        item: z.record(z.string(), z.unknown()).optional(),
+        deleted: z.number().int().optional(),
+      },
+      annotations: annotations.write,
+    },
+    async ({ action, student_id, plan_id, item_id, title, kind, lesson_id, assignment_id, due_at, sort_order, status }) => {
+      if (action === 'list') {
+        if (student_id && !(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
+        const planRows = student_id
+          ? await sql`SELECT * FROM study_plans WHERE student_id = ${student_id} ORDER BY active DESC, created_at DESC LIMIT 50`
+          : isAdminActor
+            ? await sql`SELECT * FROM study_plans ORDER BY created_at DESC LIMIT 50`
+            : await sql`SELECT sp.* FROM study_plans sp JOIN teacher_students ts ON ts.student_id = sp.student_id AND ts.teacher_id = ${actorUserId} ORDER BY sp.created_at DESC LIMIT 50`;
+        const itemRows = planRows.length ? await sql`SELECT * FROM plan_items ORDER BY sort_order ASC, created_at ASC` : [];
+        const byPlan = new Map();
+        for (const it of itemRows) {
+          const list = byPlan.get(it.plan_id) || [];
+          list.push(formatPlanItemRow(it, iso));
+          byPlan.set(it.plan_id, list);
+        }
+        const plans = planRows.map((p) => ({
+          id: p.id,
+          student_id: p.student_id,
+          title: p.title,
+          active: p.active,
+          created_at: iso(p.created_at),
+          items: byPlan.get(p.id) || [],
+        }));
+        return okResult(`Найдено планов: ${plans.length}`, { action, plans });
+      }
+
+      if (action === 'create_plan') {
+        if (!student_id || !title?.trim()) return errResult('Укажите student_id и title');
+        if (!(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
+        const studentRows = await sql`SELECT id FROM users WHERE id = ${student_id} AND role = 'student' LIMIT 1`;
+        if (!studentRows.length) return errResult('Ученик не найден');
+        const id = randomUUID();
+        const rows = await sql`INSERT INTO study_plans (id, student_id, teacher_id, title, active) VALUES (${id}, ${student_id}, ${actorUserId}, ${title.trim()}, true) RETURNING *`;
+        const plan = { id: rows[0].id, student_id: rows[0].student_id, title: rows[0].title, active: rows[0].active, created_at: iso(rows[0].created_at), items: [] };
+        return okResult(`Учебный план «${plan.title}» создан. id: ${plan.id}`, { action, plan });
+      }
+
+      if (!plan_id) return errResult('Укажите plan_id');
+      const planRows = await sql`SELECT * FROM study_plans WHERE id = ${plan_id} LIMIT 1`;
+      if (!planRows.length) return errResult('План не найден');
+      if (!(await canAccessStudentMcp(planRows[0].student_id))) return errResult('Нет доступа к этому плану');
+
+      if (action === 'add_item') {
+        if (!kind || !title?.trim()) return errResult('Укажите kind и title');
+        const due = parseIsoDate(due_at);
+        if (!due.ok) return errResult('Некорректная дата due_at');
+        const rows = await sql`
+          INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
+          VALUES (${randomUUID()}, ${plan_id}, ${kind}, ${lesson_id?.trim() || null}, ${assignment_id?.trim() || null}, ${title.trim()}, ${due.value}::timestamptz, ${sort_order ?? 100}, ${status ?? 'todo'})
+          RETURNING *
+        `;
+        const item = formatPlanItemRow(rows[0], iso);
+        return okResult(`Шаг «${item.title}» добавлен в план.`, { action, item });
+      }
+
+      if (action === 'update_item') {
+        if (!item_id) return errResult('Укажите item_id');
+        const existing = await sql`SELECT * FROM plan_items WHERE id = ${item_id} AND plan_id = ${plan_id} LIMIT 1`;
+        if (!existing.length) return errResult('Пункт плана не найден');
+        const cur = existing[0];
+        const due = due_at !== undefined ? parseIsoDate(due_at) : { ok: true, value: cur.due_at ? iso(cur.due_at) : null };
+        if (!due.ok) return errResult('Некорректная дата due_at');
+        const rows = await sql`
+          UPDATE plan_items
+          SET title = ${title !== undefined && title.trim() ? title.trim() : cur.title},
+              due_at = ${due.value}::timestamptz,
+              sort_order = ${sort_order !== undefined ? sort_order : Number(cur.sort_order)},
+              status = ${status !== undefined ? status : cur.status}
+          WHERE id = ${item_id} AND plan_id = ${plan_id}
+          RETURNING *
+        `;
+        const item = formatPlanItemRow(rows[0], iso);
+        return okResult(`Шаг «${item.title}» обновлён.`, { action, item });
+      }
+
+      if (action === 'delete_item') {
+        if (!item_id) return errResult('Укажите item_id');
+        const rows = await sql`DELETE FROM plan_items WHERE id = ${item_id} AND plan_id = ${plan_id} RETURNING id`;
+        if (!rows.length) return errResult('Пункт плана не найден');
+        return okResult('Удалено шагов плана: 1', { action, deleted: 1 });
+      }
+
+      return errResult('Неизвестное действие');
+    },
+  );
+
+  server.registerTool(
+    'list_question_bank',
+    {
+      title: 'Банк заданий',
+      description: 'Показывает задания из переиспользуемого банка с необязательными фильтрами по теме, сложности и поисковой строке.',
+      inputSchema: {
+        topic: z.string().optional().describe('Фильтр по теме'),
+        q: z.string().optional().describe('Поиск по тексту условия или подсказки'),
+        difficulty: z.number().int().min(1).max(5).optional().describe('Сложность от 1 до 5'),
+        limit: z.number().int().min(1).max(100).optional().describe('Максимум заданий, по умолчанию 50'),
+      },
+      outputSchema: {
+        items: z.array(z.object({
+          id: z.string(), topic: z.string(), difficulty: z.number().int(),
+          question: z.record(z.string(), z.unknown()), created_by: z.string().nullable(),
+          created_at: z.string(), updated_at: z.string(),
+        })),
+      },
+      annotations: annotations.read,
+    },
+    async ({ topic, q, difficulty, limit }) => {
+      const capped = Math.min(Math.max(Math.trunc(limit ?? 50), 1), 100);
+      const rows = await sql`SELECT * FROM question_bank ORDER BY updated_at DESC, created_at DESC LIMIT 300`;
+      const topicNorm = typeof topic === 'string' ? topic.trim().toLowerCase() : '';
+      const qNorm = typeof q === 'string' ? q.trim().toLowerCase() : '';
+
+      const items = rows
+        .filter((row) => {
+          if (topicNorm && String(row.topic || '').toLowerCase() !== topicNorm) return false;
+          if (difficulty !== undefined && Number(row.difficulty) !== difficulty) return false;
+          if (qNorm) {
+            const qObj = row.question || {};
+            const hay = [row.topic || '', qObj.prompt || '', qObj.hint || '', qObj.rubric || ''].join('\n').toLowerCase();
+            if (!hay.includes(qNorm)) return false;
+          }
+          return true;
+        })
+        .slice(0, capped)
+        .map((row) => ({
+          id: row.id,
+          topic: row.topic || '',
+          difficulty: Number(row.difficulty ?? 2),
+          question: row.question && typeof row.question === 'object' ? row.question : {},
+          created_by: row.created_by || null,
+          created_at: iso(row.created_at),
+          updated_at: iso(row.updated_at),
+        }));
+
+      const lines = items.map(
+        (it) => `- [${it.topic || NO_TOPIC}, сложность ${it.difficulty}] (${it.id}): ${String(it.question.prompt || '').slice(0, 80)}`,
+      );
+      return okResult(items.length ? `Заданий в банке: ${items.length}\n${lines.join('\n')}` : 'Подходящих заданий в банке нет.', { items });
+    },
+  );
+}

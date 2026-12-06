@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
 import { validateHomework, sanitizeHomework, grade } from './lib.js';
 import { createPgliteSql } from './server/db.js';
-import { runMigrations, getAppliedMigrations } from './server/migrate.js';
+import { runMigrations, getAppliedMigrations, splitSqlStatements } from './server/migrate.js';
 import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/shared/password.js';
 import { createStorage, normalizeStorageKey } from './server/shared/storage.js';
 import { renderHtmlForMode, resolveHostAction } from './server/shared/host-routing.js';
@@ -108,18 +108,32 @@ test('lib.js supports open question type while preserving sanitization and gradi
   assert.ok(grade(openHw, { q1: 4, q2: 123 }).error);
 });
 
-test('SQL migrations 0001..0005 run idempotently twice on PGlite', async () => {
+test('SQL migrations 0001..0006 run idempotently twice on PGlite', async () => {
   const db = new PGlite();
   await db.waitReady;
   try {
     const sql = createPgliteSql(db);
     const first = await runMigrations(sql);
-    assert.equal(first.total, 5);
-    assert.equal(first.applied.length, 5);
+    assert.equal(first.total, 6);
+    assert.equal(first.applied.length, 6);
 
     const second = await runMigrations(sql);
-    assert.equal(second.total, 5);
+    assert.equal(second.total, 6);
     assert.equal(second.applied.length, 0);
+
+    // Re-running raw 0006 DDL statements directly must remain idempotent
+    const mig0006 = readFileSync(new URL('./server/migrations/0006_profile_and_lesson_notes.sql', import.meta.url), 'utf8');
+    for (const stmt of splitSqlStatements(mig0006)) {
+      await sql.query(stmt, []);
+    }
+
+    // Verify grammatical_gender check constraint rejects invalid values
+    await assert.rejects(
+      () => sql`
+        INSERT INTO users (id, email, password_hash, full_name, role, grammatical_gender)
+        VALUES ('bad-gender', 'bad@example.com', 'hash', 'Test', 'student', 'other')
+      `,
+    );
 
     const applied = await getAppliedMigrations(sql);
     assert.deepEqual(
@@ -130,6 +144,7 @@ test('SQL migrations 0001..0005 run idempotently twice on PGlite', async () => {
         '0003_courses_plans_assignments',
         '0004_media_reviews_annotations',
         '0005_mastery_notifications_jobs_bank',
+        '0006_profile_and_lesson_notes',
       ],
     );
   } finally {
@@ -684,6 +699,27 @@ test('dev bootstrap seeds demo accounts, course, modules, open homework, plan, a
     });
     assert.equal(login.status, 200);
     assert.equal(login.json.user.role, 'student');
+    assert.equal(login.json.user.grammaticalGender, 'female');
+    assert.equal(login.json.user.grade, '6 класс');
+
+    const student2Login = await req('POST', '/api/auth/login', {
+      body: { email: 'student2@math.local', password: 'demo1234' },
+    });
+    assert.equal(student2Login.status, 200);
+    assert.equal(student2Login.json.user.grammaticalGender, 'male');
+    assert.equal(student2Login.json.user.grade, '7 класс');
+
+    const teacherLogin = await req('POST', '/api/auth/login', {
+      body: { email: 'teacher@math.local', password: 'demo1234' },
+    });
+    assert.equal(teacherLogin.status, 200);
+    assert.equal(teacherLogin.json.user.grammaticalGender, 'female');
+
+    const adminLogin = await req('POST', '/api/auth/login', {
+      body: { email: 'admin@math.local', password: 'demo1234' },
+    });
+    assert.equal(adminLogin.status, 200);
+    assert.equal(adminLogin.json.user.grammaticalGender, 'neutral');
 
     const ping = await req('GET', '/api/ext/ping', { cookie: login.cookie });
     assert.equal(ping.status, 200);
@@ -872,9 +908,178 @@ test('host routing separates legacy.example.com landing from app.legacy.example.
   assert.ok(landingHtml.includes('<meta name="anymath-mode" content="landing" />'));
   assert.ok(landingHtml.includes('https://app.legacy.example.com'));
   assert.ok(landingHtml.includes('property="og:title"'));
+  assert.ok(landingHtml.includes('уроки в KaTeX'));
+  assert.ok(!landingHtml.includes('конспекты в KaTeX'));
   assert.ok(landingHtml.includes('rel="canonical" href="https://legacy.example.com/"'));
 
   const appHtml = renderHtmlForMode(baseHtml, { ...cfg, mode: 'app' });
   assert.ok(appHtml.includes('<meta name="anymath-mode" content="app" />'));
   assert.ok(!appHtml.includes('property="og:title"'));
+});
+
+test('profile GET/PATCH with grammaticalGender & grade and password change session revocation', async () => {
+  const env = await makeTestEnv({ isDev: false });
+  const { req, sql } = env;
+
+  try {
+    // Unauthenticated profile and password endpoints require login
+    assert.equal((await req('GET', '/api/me/profile')).status, 401);
+    assert.equal((await req('PATCH', '/api/me/profile', { body: { fullName: 'Тест' } })).status, 401);
+    assert.equal((await req('POST', '/api/auth/change-password', { body: { currentPassword: 'a', newPassword: 'abcdef' } })).status, 401);
+
+    // Register first user (admin) with custom gender & grade
+    const adminReg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 'admin@profile.test',
+        password: 'password123',
+        fullName: 'Админ Профиль',
+        grammaticalGender: 'male',
+        grade: '',
+      },
+    });
+    assert.equal(adminReg.status, 201);
+    assert.equal(adminReg.json.user.grammaticalGender, 'male');
+    assert.equal(adminReg.json.user.grade, '');
+
+    // Create student invite and validate invalid register gender / grade rejected
+    const inv = await req('POST', '/api/teacher/invites', {
+      cookie: adminReg.cookie,
+      body: { role: 'student', maxUses: 3 },
+    });
+    assert.equal(inv.status, 201);
+
+    assert.equal(
+      (await req('POST', '/api/auth/register', {
+        body: {
+          email: 'bad@profile.test',
+          password: 'password123',
+          fullName: 'Ошибочный',
+          inviteCode: inv.json.code,
+          grammaticalGender: 'unknown',
+        },
+      })).status,
+      400,
+    );
+    assert.equal(
+      (await req('POST', '/api/auth/register', {
+        body: {
+          email: 'bad2@profile.test',
+          password: 'password123',
+          fullName: 'Ошибочный',
+          inviteCode: inv.json.code,
+          grade: 'x'.repeat(61),
+        },
+      })).status,
+      400,
+    );
+
+    // Register student with female gender and 8 класс
+    const stuReg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 'sofia@profile.test',
+        password: 'oldpassword1',
+        fullName: 'Софья Тестова',
+        inviteCode: inv.json.code,
+        grammaticalGender: 'female',
+        grade: '8 класс',
+      },
+    });
+    assert.equal(stuReg.status, 201);
+    assert.equal(stuReg.json.user.grammaticalGender, 'female');
+    assert.equal(stuReg.json.user.grade, '8 класс');
+    const studentId = stuReg.json.user.id;
+
+    // GET /api/me/profile
+    const profGet = await req('GET', '/api/me/profile', { cookie: stuReg.cookie });
+    assert.equal(profGet.status, 200);
+    assert.equal(profGet.json.user.fullName, 'Софья Тестова');
+    assert.equal(profGet.json.user.grammaticalGender, 'female');
+    assert.equal(profGet.json.user.grade, '8 класс');
+
+    // PATCH /api/me/profile validation rejections
+    assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { fullName: '   ' } })).status, 400);
+    assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { grammaticalGender: 'robot' } })).status, 400);
+    assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { grade: 'a'.repeat(61) } })).status, 400);
+    assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { telegramId: 't'.repeat(65) } })).status, 400);
+
+    // PATCH /api/me/profile valid update
+    const profPatch = await req('PATCH', '/api/me/profile', {
+      cookie: stuReg.cookie,
+      body: {
+        fullName: 'Софья Орлова',
+        grammaticalGender: 'neutral',
+        grade: '9 класс',
+        telegramId: '@sofia9',
+        timezone: 'Asia/Yekaterinburg',
+      },
+    });
+    assert.equal(profPatch.status, 200);
+    assert.equal(profPatch.json.user.fullName, 'Софья Орлова');
+    assert.equal(profPatch.json.user.grammaticalGender, 'neutral');
+    assert.equal(profPatch.json.user.grade, '9 класс');
+    assert.equal(profPatch.json.user.telegramId, '@sofia9');
+    assert.equal(profPatch.json.user.timezone, 'Asia/Yekaterinburg');
+
+    // Teacher list & detail reflect student's grammaticalGender and grade
+    const studentsList = await req('GET', '/api/teacher/students', { cookie: adminReg.cookie });
+    assert.equal(studentsList.status, 200);
+    const listedStu = studentsList.json.students.find((s) => s.id === studentId);
+    assert.equal(listedStu.grammaticalGender, 'neutral');
+    assert.equal(listedStu.grade, '9 класс');
+
+    const studentDetail = await req('GET', `/api/teacher/students/${studentId}`, { cookie: adminReg.cookie });
+    assert.equal(studentDetail.status, 200);
+    assert.equal(studentDetail.json.student.grammaticalGender, 'neutral');
+    assert.equal(studentDetail.json.student.grade, '9 класс');
+
+    // Open a second session for the same student
+    const secondLogin = await req('POST', '/api/auth/login', {
+      body: { email: 'sofia@profile.test', password: 'oldpassword1' },
+    });
+    assert.equal(secondLogin.status, 200);
+    const otherSessionCookie = secondLogin.cookie;
+    assert.notEqual(otherSessionCookie, stuReg.cookie);
+
+    // Wrong current password and short new password rejected
+    assert.equal(
+      (await req('POST', '/api/auth/change-password', {
+        cookie: stuReg.cookie,
+        body: { currentPassword: 'wrong-password', newPassword: 'newpassword2' },
+      })).status,
+      400,
+    );
+    assert.equal(
+      (await req('POST', '/api/auth/change-password', {
+        cookie: stuReg.cookie,
+        body: { currentPassword: 'oldpassword1', newPassword: '123' },
+      })).status,
+      400,
+    );
+
+    // Valid password change preserves current session & revokes other sessions
+    const changed = await req('POST', '/api/auth/change-password', {
+      cookie: stuReg.cookie,
+      body: { currentPassword: 'oldpassword1', newPassword: 'newpassword2' },
+    });
+    assert.equal(changed.status, 200);
+    assert.equal(changed.json.ok, true);
+
+    assert.equal((await req('GET', '/api/me/profile', { cookie: stuReg.cookie })).status, 200);
+    assert.equal((await req('GET', '/api/me/profile', { cookie: otherSessionCookie })).status, 401);
+
+    // Old password fails login; new password succeeds
+    assert.equal(
+      (await req('POST', '/api/auth/login', { body: { email: 'sofia@profile.test', password: 'oldpassword1' } })).status,
+      401,
+    );
+    assert.equal(
+      (await req('POST', '/api/auth/login', { body: { email: 'sofia@profile.test', password: 'newpassword2' } })).status,
+      200,
+    );
+
+    const auditRows = await sql`SELECT action FROM audit_log WHERE entity_id = ${studentId} AND action = 'auth.change_password'`;
+    assert.equal(auditRows.length, 1);
+  } finally {
+    await env.cleanup();
+  }
 });

@@ -67,7 +67,8 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
     SELECT s.*,
            h.title AS homework_title, h.data AS homework_data,
            a.title_override,
-           u.full_name AS student_name, u.email AS student_email
+           u.full_name AS student_name, u.email AS student_email,
+           u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade
     FROM submissions s
     JOIN homework h ON h.id = s.homework_id
     LEFT JOIN assignments a ON a.id = s.assignment_id
@@ -127,6 +128,17 @@ async function loadDetailedSubmission({ sql, storage, submissionId }) {
       studentId: sub.student_id || null,
       studentName: sub.student_name || '',
       studentEmail: sub.student_email || '',
+      studentGrammaticalGender: sub.student_grammatical_gender || 'neutral',
+      studentGrade: sub.student_grade || '',
+      student: sub.student_id
+        ? {
+            id: sub.student_id,
+            fullName: sub.student_name || '',
+            email: sub.student_email || '',
+            grammaticalGender: sub.student_grammatical_gender || 'neutral',
+            grade: sub.student_grade || '',
+          }
+        : null,
       attemptNo: Number(sub.attempt_no || 1),
       status: sub.status,
       answers: sub.answers && typeof sub.answers === 'object' ? sub.answers : {},
@@ -210,6 +222,7 @@ export function registerReviewRoutes(app, deps) {
                  h.title AS homework_title, h.data AS homework_data,
                  a.title_override,
                  u.full_name AS student_name, u.email AS student_email,
+                 u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
                  (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
           FROM submissions s
           JOIN homework h ON h.id = s.homework_id
@@ -230,6 +243,7 @@ export function registerReviewRoutes(app, deps) {
                  h.title AS homework_title, h.data AS homework_data,
                  a.title_override,
                  u.full_name AS student_name, u.email AS student_email,
+                 u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
                  (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
           FROM submissions s
           JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user.id}
@@ -280,6 +294,8 @@ export function registerReviewRoutes(app, deps) {
         studentId: row.student_id || null,
         studentName: row.student_name || '',
         studentEmail: row.student_email || '',
+        studentGrammaticalGender: row.student_grammatical_gender || 'neutral',
+        studentGrade: row.student_grade || '',
         attemptNo: Number(row.attempt_no || 1),
         status: row.status,
         autoScore: row.auto_score !== null && row.auto_score !== undefined ? Number(row.auto_score) : null,

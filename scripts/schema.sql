@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0005)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0006)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -320,3 +320,23 @@ CREATE TABLE IF NOT EXISTS audit_log (
   meta jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- 0006_profile_and_lesson_notes
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS grammatical_gender text NOT NULL DEFAULT 'neutral'
+  CHECK (grammatical_gender IN ('female', 'male', 'neutral'));
+
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS grade text NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS lesson_notes (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  note_id text NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  content text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_lesson_notes_user_note
+  ON lesson_notes(user_id, note_id, updated_at DESC);
