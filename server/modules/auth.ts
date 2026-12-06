@@ -1,37 +1,96 @@
 import { randomUUID } from 'node:crypto';
+import type { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.js';
-import { readJsonBody, runInTx } from '../shared/http.js';
-import { hashPassword, verifyPassword } from '../shared/password.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.js';
-import { seedDevPlatform } from './auth-dev-seed.js';
-import { issueEmailVerification, resolveAppOrigin } from './email-verification.js';
-import { createNotification } from './notifications.js';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type {
+  AppContext,
+  AppDeps,
+  AppEnv,
+  AppMiddleware,
+  AuditLogEntry,
+  AuthMiddlewareSet,
+  AuthRole,
+  AuthUser,
+  CanAccessStudentOptions,
+  DbRow,
+  GrammaticalGender,
+  PublicUser,
+  SqlClient,
+} from '../types.ts';
+import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
+import { hashPassword, verifyPassword } from '../shared/password.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.ts';
+import { seedDevPlatform } from './auth-dev-seed.ts';
+import { issueEmailVerification, resolveAppOrigin } from './email-verification.ts';
+import { createNotification } from './notifications.ts';
 
 export { deleteUserCompletely, seedDevPlatform };
 
 export const SESSION_COOKIE = 'math_session';
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
+const VALID_GENDERS: ReadonlySet<string> = new Set<GrammaticalGender>(['female', 'male', 'neutral']);
 const REGISTER_LOCK_KEY = 7281901;
 
-function isPublicSignupEnabled(deps) {
+export interface CreateAuthHelpersOptions {
+  sql: SqlClient;
+  adminSecret?: string;
+  tutorSecret?: string;
+}
+
+export interface SessionInfo {
+  sessionId: string;
+  expiresAt: string;
+}
+
+type ProfilePatchResult =
+  | { error: string }
+  | {
+      error?: undefined;
+      fullName: string;
+      grammaticalGender: GrammaticalGender;
+      grade: string;
+      telegramId: string | null;
+      timezone: string;
+      emailNotifications: boolean;
+    };
+
+type RegisterTxResult =
+  | { error: string; status: ContentfulStatusCode }
+  | {
+      error?: undefined;
+      user: DbRow;
+      role: AuthRole;
+      viaInvite: boolean;
+      isFirstUser: boolean;
+      invitedTeacherId: string | null;
+    };
+
+type BootstrapTxResult =
+  | { error: string; status: ContentfulStatusCode }
+  | { error?: undefined; user: DbRow };
+
+function isGrammaticalGender(value: unknown): value is GrammaticalGender {
+  return typeof value === 'string' && VALID_GENDERS.has(value);
+}
+
+function isPublicSignupEnabled(deps?: Pick<AppDeps, 'publicSignupEnabled'>): boolean {
   if (typeof deps?.publicSignupEnabled === 'boolean') return deps.publicSignupEnabled;
   const raw = String(process.env.PUBLIC_SIGNUP_ENABLED ?? '').trim().toLowerCase();
   return raw !== 'false' && raw !== '0';
 }
 
-export function publicUser(row) {
+export function publicUser(row: AuthUser | DbRow | null | undefined): PublicUser | null {
   if (!row) return null;
   const gender = row.grammatical_gender;
   return {
-    id: row.id,
-    email: row.email,
-    fullName: row.full_name,
-    role: row.role,
-    grammaticalGender: VALID_GENDERS.has(gender) ? gender : 'neutral',
+    id: String(row.id),
+    email: String(row.email),
+    fullName: String(row.full_name),
+    role: row.role as AuthRole,
+    grammaticalGender: isGrammaticalGender(gender) ? gender : 'neutral',
     grade: typeof row.grade === 'string' ? row.grade : '',
     telegramId: row.telegram_id || null,
     telegramUsername: typeof row.telegram_username === 'string' ? row.telegram_username : '',
@@ -44,7 +103,10 @@ export function publicUser(row) {
   };
 }
 
-export async function writeAuditLog(sql, { actorId = null, action, entityType, entityId = '', meta = {} }) {
+export async function writeAuditLog(
+  sql: SqlClient,
+  { actorId = null, action, entityType, entityId = '', meta = {} }: AuditLogEntry,
+): Promise<void> {
   try {
     await sql`
       INSERT INTO audit_log (id, actor_id, action, entity_type, entity_id, meta)
@@ -55,7 +117,12 @@ export async function writeAuditLog(sql, { actorId = null, action, entityType, e
   }
 }
 
-export async function canAccessStudent(sql, actor, studentId, { isAdminSecret = false } = {}) {
+export async function canAccessStudent(
+  sql: SqlClient,
+  actor: AuthUser | null | undefined,
+  studentId: string | null | undefined,
+  { isAdminSecret = false }: CanAccessStudentOptions = {},
+): Promise<boolean> {
   if (isAdminSecret || actor?.role === 'admin') return true;
   if (!actor || !studentId) return false;
   if (actor.role === 'student') return actor.id === studentId;
@@ -70,7 +137,7 @@ export async function canAccessStudent(sql, actor, studentId, { isAdminSecret = 
   return false;
 }
 
-function isSecureRequest(c, isDev) {
+function isSecureRequest(c: AppContext, isDev: boolean): boolean {
   if (isDev) return false;
   const proto = c.req.header('x-forwarded-proto');
   if (proto) return proto.split(',')[0].trim() === 'https';
@@ -78,13 +145,18 @@ function isSecureRequest(c, isDev) {
   return process.env.NODE_ENV === 'production';
 }
 
-function extractBearer(c) {
+function extractBearer(c: AppContext): string {
   const auth = c.req.header('authorization') || '';
   const match = /^Bearer\s+(.+)$/i.exec(auth);
   return match ? match[1].trim() : '';
 }
 
-export async function createSession(sql, c, userId, isDev) {
+export async function createSession(
+  sql: SqlClient,
+  c: AppContext,
+  userId: string,
+  isDev: boolean,
+): Promise<SessionInfo> {
   const token = randomToken(32);
   const tokenHash = sha256Hex(token);
   const sessionId = randomUUID();
@@ -97,40 +169,48 @@ export async function createSession(sql, c, userId, isDev) {
   `;
 
   setCookie(c, SESSION_COOKIE, token, {
-    httpOnly: true, sameSite: 'Lax', path: '/', maxAge: SESSION_TTL_SEC, secure: isSecureRequest(c, isDev),
+    httpOnly: true,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: SESSION_TTL_SEC,
+    secure: isSecureRequest(c, isDev),
   });
   return { sessionId, expiresAt };
 }
 
-function validateProfilePatch(body, cur) {
-  let fullName = cur.full_name;
+function validateProfilePatch(body: Record<string, unknown>, cur: DbRow): ProfilePatchResult {
+  let fullName = String(cur.full_name ?? '');
   if (body.fullName !== undefined) {
     const t = typeof body.fullName === 'string' ? body.fullName.trim() : '';
     if (!t || t.length > 120) return { error: 'Укажите имя от 1 до 120 символов' };
     fullName = t;
   }
-  let grammaticalGender = cur.grammatical_gender || 'neutral';
+  let grammaticalGender: GrammaticalGender = isGrammaticalGender(cur.grammatical_gender)
+    ? cur.grammatical_gender
+    : 'neutral';
   if (body.grammaticalGender !== undefined) {
-    if (typeof body.grammaticalGender !== 'string' || !VALID_GENDERS.has(body.grammaticalGender)) {
+    if (!isGrammaticalGender(body.grammaticalGender)) {
       return { error: 'Некорректное значение grammaticalGender' };
     }
     grammaticalGender = body.grammaticalGender;
   }
-  let grade = cur.grade || '';
+  let grade = typeof cur.grade === 'string' ? cur.grade : '';
   if (body.grade !== undefined) {
     if (body.grade !== null && typeof body.grade !== 'string') return { error: 'Класс должен быть строкой' };
     const t = body.grade === null ? '' : body.grade.trim();
     if (t.length > 60) return { error: 'Класс не должен превышать 60 символов' };
     grade = t;
   }
-  let telegramId = cur.telegram_id || null;
+  let telegramId: string | null = cur.telegram_id || null;
   if (body.telegramId !== undefined) {
-    if (body.telegramId !== null && typeof body.telegramId !== 'string') return { error: 'Telegram ID должен быть строкой' };
+    if (body.telegramId !== null && typeof body.telegramId !== 'string') {
+      return { error: 'Telegram ID должен быть строкой' };
+    }
     const t = body.telegramId === null ? '' : body.telegramId.trim();
     if (t.length > 64) return { error: 'Telegram ID не должен превышать 64 символа' };
     telegramId = t || null;
   }
-  let timezone = cur.timezone || 'Europe/Moscow';
+  let timezone = typeof cur.timezone === 'string' && cur.timezone ? cur.timezone : 'Europe/Moscow';
   if (body.timezone !== undefined) {
     const t = typeof body.timezone === 'string' ? body.timezone.trim() : '';
     if (!t || t.length > 64) return { error: 'Часовой пояс должен содержать от 1 до 64 символов' };
@@ -146,8 +226,12 @@ function validateProfilePatch(body, cur) {
   return { fullName, grammaticalGender, grade, telegramId, timezone, emailNotifications };
 }
 
-export function createAuthHelpers({ sql, adminSecret, tutorSecret }) {
-  async function resolveActor(c, next) {
+export function createAuthHelpers({
+  sql,
+  adminSecret,
+  tutorSecret,
+}: CreateAuthHelpersOptions): AuthMiddlewareSet {
+  const resolveActor: AppMiddleware = async (c, next) => {
     const bearer = extractBearer(c);
     const isAdminSecret = Boolean(bearer && safeEqualSecret(bearer, adminSecret));
     const isTutorSecret = Boolean(bearer && safeEqualSecret(bearer, tutorSecret));
@@ -171,20 +255,20 @@ export function createAuthHelpers({ sql, adminSecret, tutorSecret }) {
       `;
       if (rows.length) {
         const { session_id: sessionId, ...userRow } = rows[0];
-        c.set('user', userRow);
-        c.set('sessionId', sessionId);
+        c.set('user', userRow as AuthUser);
+        c.set('sessionId', String(sessionId));
       }
     }
 
     await next();
-  }
+  };
 
-  async function requireUser(c, next) {
+  const requireUser: AppMiddleware = async (c, next) => {
     if (!c.get('user')) return c.json({ error: 'Требуется вход в систему' }, 401);
     await next();
-  }
+  };
 
-  function requireRole(...roles) {
+  function requireRole(...roles: AuthRole[]): AppMiddleware {
     return async (c, next) => {
       const user = c.get('user');
       if (roles.includes('admin') && Boolean(c.get('isAdminSecret'))) {
@@ -198,13 +282,16 @@ export function createAuthHelpers({ sql, adminSecret, tutorSecret }) {
   }
 
   return {
-    resolveActor, requireUser, requireRole, publicUser,
+    resolveActor,
+    requireUser,
+    requireRole,
+    publicUser,
     canAccessStudent: (actor, studentId, opts) => canAccessStudent(sql, actor, studentId, opts),
     writeAuditLog: (entry) => writeAuditLog(sql, entry),
   };
 }
 
-export function registerAuthRoutes(app, deps) {
+export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, isDev, auth, mailer, jobs, logger, appUrl = process.env.APP_URL || '' } = deps;
   const { requireUser } = auth;
 
@@ -248,8 +335,8 @@ export function registerAuthRoutes(app, deps) {
       return c.json({ error: 'Неверный email или пароль' }, 401);
     }
 
-    await createSession(sql, c, rows[0].id, isDev);
-    await writeAuditLog(sql, { actorId: rows[0].id, action: 'auth.login', entityType: 'user', entityId: rows[0].id });
+    await createSession(sql, c, String(rows[0].id), isDev);
+    await writeAuditLog(sql, { actorId: String(rows[0].id), action: 'auth.login', entityType: 'user', entityId: String(rows[0].id) });
     return c.json({ user: publicUser(rows[0]) });
   });
 
@@ -273,13 +360,14 @@ export function registerAuthRoutes(app, deps) {
     const rawName = typeof body.fullName === 'string' ? body.fullName : body.full_name;
     const fullName = typeof rawName === 'string' ? rawName.trim() : '';
     const inviteCode = typeof body.inviteCode === 'string' ? body.inviteCode.trim() : '';
-    const timezone = typeof body.timezone === 'string' && body.timezone.trim().length <= 64
-      ? body.timezone.trim() || 'Europe/Moscow'
-      : 'Europe/Moscow';
+    const timezone =
+      typeof body.timezone === 'string' && body.timezone.trim().length <= 64
+        ? body.timezone.trim() || 'Europe/Moscow'
+        : 'Europe/Moscow';
 
-    let grammaticalGender = 'neutral';
+    let grammaticalGender: GrammaticalGender = 'neutral';
     if (body.grammaticalGender !== undefined && body.grammaticalGender !== null && body.grammaticalGender !== '') {
-      if (typeof body.grammaticalGender !== 'string' || !VALID_GENDERS.has(body.grammaticalGender)) {
+      if (!isGrammaticalGender(body.grammaticalGender)) {
         return c.json({ error: 'Некорректное значение grammaticalGender' }, 400);
       }
       grammaticalGender = body.grammaticalGender;
@@ -301,7 +389,7 @@ export function registerAuthRoutes(app, deps) {
     const userId = randomUUID();
     const publicSignupEnabled = isPublicSignupEnabled(deps);
 
-    const result = await runInTx(sql, async (txSql) => {
+    const result = await runInTx<RegisterTxResult>(sql, async (txSql) => {
       await txSql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`;
 
       const existing = await txSql`SELECT id FROM users WHERE LOWER(email) = ${email} LIMIT 1`;
@@ -309,8 +397,8 @@ export function registerAuthRoutes(app, deps) {
 
       const countRows = await txSql`SELECT COUNT(*)::int AS cnt FROM users`;
       const isFirstUser = Number(countRows[0]?.cnt || 0) === 0;
-      let role = 'admin';
-      let invite = null;
+      let role: AuthRole = 'admin';
+      let invite: DbRow | null = null;
 
       if (!isFirstUser) {
         if (inviteCode) {
@@ -321,7 +409,7 @@ export function registerAuthRoutes(app, deps) {
           if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
             return { error: 'Срок действия приглашения истёк', status: 400 };
           }
-          role = invite.role;
+          role = invite.role as AuthRole;
 
           const updated = await txSql`
             UPDATE invites SET used_count = used_count + 1
@@ -357,14 +445,14 @@ export function registerAuthRoutes(app, deps) {
           `;
         }
       }
-      const invitedTeacherId =
-        invite && role === 'student' && invite.teacher_id ? invite.teacher_id : null;
+      const invitedTeacherId: string | null =
+        invite && role === 'student' && invite.teacher_id ? String(invite.teacher_id) : null;
       return { user: inserted[0], role, viaInvite: Boolean(invite), isFirstUser, invitedTeacherId };
     });
 
-    if (result.error) return c.json({ error: result.error }, result.status);
+    if (result.error !== undefined) return c.json({ error: result.error }, result.status);
 
-    await createSession(sql, c, result.user.id, isDev);
+    await createSession(sql, c, String(result.user.id), isDev);
     let verificationEmailSent = false;
     if (mailer?.enabled) {
       try {
@@ -373,9 +461,9 @@ export function registerAuthRoutes(app, deps) {
           mailer,
           jobs,
           logger,
-          userId: result.user.id,
-          email: result.user.email,
-          fullName: result.user.full_name,
+          userId: String(result.user.id),
+          email: String(result.user.email),
+          fullName: String(result.user.full_name || ''),
           appOrigin: resolveAppOrigin(c, { isDev, appUrl }),
         });
         verificationEmailSent = Boolean(issued.sent);
@@ -386,7 +474,7 @@ export function registerAuthRoutes(app, deps) {
     if (result.invitedTeacherId) {
       const studentLabel = result.user.grade
         ? `${result.user.full_name} (${result.user.grade})`
-        : result.user.full_name;
+        : String(result.user.full_name || '');
       await createNotification({
         sql,
         jobs,
@@ -403,15 +491,18 @@ export function registerAuthRoutes(app, deps) {
           studentName: result.user.full_name,
         },
         enqueueTelegram: true,
-      }).catch((err) => {
+      }).catch((err: unknown) => {
         logger?.warn?.('student_joined_notification_failed', {
           error: err instanceof Error ? err.message : String(err),
         });
       });
     }
     await writeAuditLog(sql, {
-      actorId: result.user.id, action: 'auth.register', entityType: 'user',
-      entityId: result.user.id, meta: { role: result.role, viaInvite: result.viaInvite, isFirstUser: result.isFirstUser, verificationEmailSent },
+      actorId: String(result.user.id),
+      action: 'auth.register',
+      entityType: 'user',
+      entityId: String(result.user.id),
+      meta: { role: result.role, viaInvite: result.viaInvite, isFirstUser: result.isFirstUser, verificationEmailSent },
     });
     return c.json({ user: publicUser(result.user), verificationEmailSent }, 201);
   });
@@ -432,7 +523,7 @@ export function registerAuthRoutes(app, deps) {
 
     const passwordHash = await hashPassword(password);
     const id = randomUUID();
-    const result = await runInTx(sql, async (txSql) => {
+    const result = await runInTx<BootstrapTxResult>(sql, async (txSql) => {
       await txSql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`;
       const existingAdmin = await txSql`SELECT id FROM users WHERE role = 'admin' LIMIT 1`;
       if (existingAdmin.length) return { error: 'Администратор уже создан', status: 409 };
@@ -445,7 +536,7 @@ export function registerAuthRoutes(app, deps) {
       return { user: rows[0] };
     });
 
-    if (result.error) return c.json({ error: result.error }, result.status);
+    if (result.error !== undefined) return c.json({ error: result.error }, result.status);
 
     await createSession(sql, c, id, isDev);
     await writeAuditLog(sql, { actorId: id, action: 'auth.bootstrap_admin', entityType: 'user', entityId: id });
@@ -454,7 +545,7 @@ export function registerAuthRoutes(app, deps) {
 
   // GET /api/me/profile
   app.get('/api/me/profile', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const rows = await sql`SELECT * FROM users WHERE id = ${user.id} LIMIT 1`;
     if (!rows.length) return c.json({ error: 'Пользователь не найден' }, 404);
     return c.json({
@@ -465,7 +556,7 @@ export function registerAuthRoutes(app, deps) {
 
   // PATCH /api/me/profile
   app.patch('/api/me/profile', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
@@ -473,7 +564,7 @@ export function registerAuthRoutes(app, deps) {
     if (!existing.length) return c.json({ error: 'Пользователь не найден' }, 404);
 
     const parsed = validateProfilePatch(body, existing[0]);
-    if (parsed.error) return c.json({ error: parsed.error }, 400);
+    if (parsed.error !== undefined) return c.json({ error: parsed.error }, 400);
 
     if (parsed.telegramId) {
       const dup = await sql`
@@ -502,7 +593,9 @@ export function registerAuthRoutes(app, deps) {
     `;
 
     await writeAuditLog(sql, {
-      actorId: user.id, action: 'profile.update', entityType: 'user',
+      actorId: user.id,
+      action: 'profile.update',
+      entityType: 'user',
       entityId: user.id,
       meta: {
         grammaticalGender: parsed.grammaticalGender,
@@ -515,7 +608,7 @@ export function registerAuthRoutes(app, deps) {
 
   // POST /api/me/email
   app.post('/api/me/email', requireUser, emailChangeLimiter, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
@@ -544,7 +637,7 @@ export function registerAuthRoutes(app, deps) {
       return c.json({ error: 'Этот адрес электронной почты уже занят' }, 409);
     }
 
-    let updatedRow = null;
+    let updatedRow: DbRow | null = null;
     try {
       const updated = await sql`
         UPDATE users
@@ -553,8 +646,8 @@ export function registerAuthRoutes(app, deps) {
         RETURNING *
       `;
       updatedRow = updated[0] || null;
-    } catch (err) {
-      if (err?.code === '23505') {
+    } catch (err: unknown) {
+      if (typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === '23505') {
         return c.json({ error: 'Этот адрес электронной почты уже занят' }, 409);
       }
       throw err;
@@ -577,7 +670,7 @@ export function registerAuthRoutes(app, deps) {
           logger,
           userId: user.id,
           email: cleanEmail,
-          fullName: updatedRow.full_name || '',
+          fullName: String(updatedRow.full_name || ''),
           appOrigin: resolveAppOrigin(c, { isDev, appUrl }),
           deliverImmediately: true,
         });
@@ -605,7 +698,7 @@ export function registerAuthRoutes(app, deps) {
 
   // POST /api/auth/change-password
   app.post('/api/auth/change-password', requireUser, passwordLimiter, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 

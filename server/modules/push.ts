@@ -1,14 +1,33 @@
 import { randomUUID } from 'node:crypto';
-import { readJsonBody } from '../shared/http.js';
-import { rateLimit } from '../shared/rate-limit.js';
+import type { Hono } from 'hono';
+import type { AppDeps, AppEnv, DbRow } from '../types.ts';
+import { readJsonBody } from '../shared/http.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
 import {
   ensureVapidConfig,
   isValidAuthSecret,
   isValidP256PublicKey,
   sendWebPushNotification,
-} from '../shared/web-push.js';
+} from '../shared/web-push.ts';
 
-export const DEFAULT_NOTIFICATION_PREFS = Object.freeze({
+export type NotificationCategory =
+  | 'review'
+  | 'assignments'
+  | 'reminders'
+  | 'submissions'
+  | 'students';
+
+export type NotificationPrefs = Record<NotificationCategory, boolean>;
+
+export interface SafePushSubscription {
+  id: string;
+  endpointHost: string;
+  userAgent: string;
+  createdAt: string | Date;
+  lastUsedAt: string | Date | null;
+}
+
+export const DEFAULT_NOTIFICATION_PREFS: Readonly<NotificationPrefs> = Object.freeze({
   review: true,
   assignments: true,
   reminders: true,
@@ -16,11 +35,11 @@ export const DEFAULT_NOTIFICATION_PREFS = Object.freeze({
   students: true,
 });
 
-const PREF_KEYS = Object.keys(DEFAULT_NOTIFICATION_PREFS);
-const PREF_KEY_SET = new Set(PREF_KEYS);
+const PREF_KEYS = Object.keys(DEFAULT_NOTIFICATION_PREFS) as NotificationCategory[];
+const PREF_KEY_SET: ReadonlySet<string> = new Set(PREF_KEYS);
 const MAX_SUBSCRIPTIONS_PER_USER = 10;
 
-const KIND_TO_CATEGORY = Object.freeze({
+const KIND_TO_CATEGORY: Readonly<Record<string, NotificationCategory>> = Object.freeze({
   submission_reviewed: 'review',
   submission_needs_revision: 'review',
   needs_revision: 'review',
@@ -35,21 +54,28 @@ const KIND_TO_CATEGORY = Object.freeze({
   student_joined: 'students',
 });
 
-export function normalizeNotificationPrefs(raw) {
-  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const result = {};
+function isPrefKey(key: string): key is NotificationCategory {
+  return PREF_KEY_SET.has(key);
+}
+
+export function normalizeNotificationPrefs(raw: unknown): NotificationPrefs {
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const result = {} as NotificationPrefs;
   for (const key of PREF_KEYS) {
     result[key] = typeof src[key] === 'boolean' ? src[key] : DEFAULT_NOTIFICATION_PREFS[key];
   }
   return result;
 }
 
-export function notificationCategoryForKind(kind) {
+export function notificationCategoryForKind(kind: unknown): NotificationCategory | null {
   if (typeof kind !== 'string') return null;
   return KIND_TO_CATEGORY[kind] || null;
 }
 
-function extractEndpointHost(endpoint) {
+function extractEndpointHost(endpoint: string): string {
   try {
     return new URL(endpoint).host;
   } catch {
@@ -57,21 +83,21 @@ function extractEndpointHost(endpoint) {
   }
 }
 
-function formatSafeSubscription(row) {
+function formatSafeSubscription(row: DbRow): SafePushSubscription {
   return {
-    id: row.id,
-    endpointHost: extractEndpointHost(row.endpoint),
+    id: String(row.id),
+    endpointHost: extractEndpointHost(String(row.endpoint || '')),
     userAgent: typeof row.user_agent === 'string' ? row.user_agent : '',
     createdAt: row.created_at,
     lastUsedAt: row.last_used_at || null,
   };
 }
 
-function validateHttpsEndpoint(endpoint) {
+function validateHttpsEndpoint(endpoint: unknown): string | null {
   if (typeof endpoint !== 'string') return null;
   const trimmed = endpoint.trim();
   if (!trimmed || trimmed.length > 2000) return null;
-  let parsed;
+  let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
@@ -81,7 +107,7 @@ function validateHttpsEndpoint(endpoint) {
   return parsed.toString();
 }
 
-export function registerPushRoutes(app, deps) {
+export function registerPushRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, logger = null, fetchImpl = globalThis.fetch } = deps;
   const { requireUser } = auth;
 
@@ -103,7 +129,7 @@ export function registerPushRoutes(app, deps) {
 
   // GET /api/me/push-subscriptions
   app.get('/api/me/push-subscriptions', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const [subRows, userRows] = await Promise.all([
       sql`
         SELECT id, endpoint, user_agent, created_at, last_used_at
@@ -132,7 +158,7 @@ export function registerPushRoutes(app, deps) {
 
   // POST /api/me/push-subscriptions
   app.post('/api/me/push-subscriptions', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: 'Некорректные данные подписки' }, 400);
@@ -143,7 +169,10 @@ export function registerPushRoutes(app, deps) {
       return c.json({ error: 'Укажите корректный HTTPS-адрес push-сервиса' }, 400);
     }
 
-    const keys = body.keys && typeof body.keys === 'object' && !Array.isArray(body.keys) ? body.keys : null;
+    const keys =
+      body.keys && typeof body.keys === 'object' && !Array.isArray(body.keys)
+        ? (body.keys as Record<string, unknown>)
+        : null;
     const p256dh = typeof keys?.p256dh === 'string' ? keys.p256dh.trim() : '';
     const authSecret = typeof keys?.auth === 'string' ? keys.auth.trim() : '';
 
@@ -206,7 +235,7 @@ export function registerPushRoutes(app, deps) {
 
   // POST /api/me/push-subscriptions/unsubscribe
   app.post('/api/me/push-subscriptions/unsubscribe', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: 'Некорректные данные' }, 400);
@@ -230,7 +259,7 @@ export function registerPushRoutes(app, deps) {
 
   // DELETE /api/me/push-subscriptions/:id
   app.delete('/api/me/push-subscriptions/:id', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const id = (c.req.param('id') || '').trim();
     if (!id) return c.json({ error: 'Подписка не найдена' }, 404);
 
@@ -248,7 +277,7 @@ export function registerPushRoutes(app, deps) {
 
   // PATCH /api/me/notification-prefs
   app.patch('/api/me/notification-prefs', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({ error: 'Некорректные настройки уведомлений' }, 400);
@@ -259,9 +288,9 @@ export function registerPushRoutes(app, deps) {
       return c.json({ error: 'Укажите хотя бы одну категорию уведомлений' }, 400);
     }
 
-    const patch = {};
+    const patch: Partial<NotificationPrefs> = {};
     for (const [key, value] of entries) {
-      if (!PREF_KEY_SET.has(key)) {
+      if (!isPrefKey(key)) {
         return c.json({ error: `Неизвестная категория уведомлений: ${key}` }, 400);
       }
       if (typeof value !== 'boolean') {
@@ -276,7 +305,7 @@ export function registerPushRoutes(app, deps) {
       WHERE id = ${user.id}
       LIMIT 1
     `;
-    const merged = {
+    const merged: NotificationPrefs = {
       ...normalizeNotificationPrefs(existingRows[0]?.notification_prefs),
       ...patch,
     };
@@ -295,7 +324,7 @@ export function registerPushRoutes(app, deps) {
 
   // POST /api/me/push/test
   app.post('/api/me/push/test', requireUser, testPushLimiter, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const subs = await sql`
       SELECT id, endpoint, p256dh, auth, failed_count
       FROM push_subscriptions

@@ -1,12 +1,40 @@
-import { hashPassword } from '../shared/password.js';
-import { seedStarterBankIfEmpty } from './bank-seed.js';
+import type { AppLogger, AuthRole, GrammaticalGender, SqlClient } from '../types.ts';
+import { hashPassword } from '../shared/password.ts';
+import { seedStarterBankIfEmpty } from './bank-seed.ts';
+
+export interface SeedDevPlatformOptions {
+  logger?: AppLogger | null;
+}
+
+export interface SeedDevPlatformResult {
+  seeded: boolean;
+  bankSeeded?: boolean;
+}
+
+interface BankSeedSummary {
+  seeded: boolean;
+  inserted: number;
+  total: number;
+}
+
+interface DemoUserSeed {
+  id: string;
+  email: string;
+  fullName: string;
+  role: AuthRole;
+  grammaticalGender: GrammaticalGender;
+  grade: string;
+}
 
 /**
  * Dev-only demo data bootstrap. Runs ONLY when `isDev === true` AND `users` is empty
  * (also idempotently seeds the curated starter question bank whenever empty).
  */
-export async function seedDevPlatform(sql, { logger = null } = {}) {
-  const bankSeed = await seedStarterBankIfEmpty(sql);
+export async function seedDevPlatform(
+  sql: SqlClient,
+  { logger = null }: SeedDevPlatformOptions = {},
+): Promise<SeedDevPlatformResult> {
+  const bankSeed: BankSeedSummary = await seedStarterBankIfEmpty(sql);
   if (bankSeed.seeded && bankSeed.inserted > 0) {
     logger?.info?.('dev_starter_bank_seeded', {
       inserted: bankSeed.inserted,
@@ -19,7 +47,7 @@ export async function seedDevPlatform(sql, { logger = null } = {}) {
 
   const demoPasswordHash = await hashPassword('demo1234');
 
-  const demoUsers = [
+  const demoUsers: DemoUserSeed[] = [
     {
       id: 'dev-admin',
       email: 'admin@math.local',

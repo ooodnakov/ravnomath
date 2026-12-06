@@ -1,26 +1,33 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { randomToken, sha256Hex } from '../shared/crypto.js';
-import { readJsonBody, runInTx } from '../shared/http.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { writeAuditLog } from './auth.js';
+import type { Hono } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import type { AppContext, AppDeps, AppEnv, AppMiddleware, AuthRole } from '../types.ts';
+import { randomToken, sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import { writeAuditLog } from './auth.ts';
 
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
 const REFRESH_TOKEN_TTL_SEC = 90 * 24 * 60 * 60; // 90 days
 
-const ALLOWED_AUTH_METHODS = new Set(['none', 'client_secret_post', 'client_secret_basic']);
-const ALLOWED_GRANT_TYPES = new Set(['authorization_code', 'refresh_token']);
+const ALLOWED_AUTH_METHODS: ReadonlySet<string> = new Set([
+  'none',
+  'client_secret_post',
+  'client_secret_basic',
+]);
+const ALLOWED_GRANT_TYPES: ReadonlySet<string> = new Set(['authorization_code', 'refresh_token']);
 const PKCE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 
-const OAUTH_CORS_HEADERS = {
+const OAUTH_CORS_HEADERS: Readonly<Record<string, string>> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
   'Access-Control-Max-Age': '600',
 };
 
-const PERMISSIONS_BY_ROLE = {
+const PERMISSIONS_BY_ROLE: Record<AuthRole, readonly string[]> = {
   student: [
     'Просмотр учебного плана и назначенных заданий без правильных ответов до проверки',
     'Просмотр истории отправленных работ, комментариев преподавателя и освоения тем',
@@ -38,23 +45,56 @@ const PERMISSIONS_BY_ROLE = {
   ],
 };
 
-function applyCors(c) {
+export interface RequestOriginContext {
+  req: {
+    url: string;
+    header(name: string): string | undefined;
+  };
+}
+
+type ClientAuthResult =
+  | {
+      error: string;
+      description?: string;
+      usedBasic?: boolean;
+      clientId?: undefined;
+      clientSecret?: undefined;
+    }
+  | {
+      error?: undefined;
+      clientId: string;
+      clientSecret: string;
+      usedBasic: boolean;
+    };
+
+class RefreshRollbackError extends Error {
+  oauthCode: string;
+  description: string;
+
+  constructor(oauthCode: string, description: string) {
+    super(description);
+    this.oauthCode = oauthCode;
+    this.description = description;
+  }
+}
+
+function applyCors(c: AppContext): void {
   for (const [name, value] of Object.entries(OAUTH_CORS_HEADERS)) {
     c.header(name, value);
   }
 }
 
-function corsMiddleware(c, next) {
+const corsMiddleware: AppMiddleware = (c, next) => {
   applyCors(c);
   return next();
-}
+};
 
-function handlePreflight(c) {
+function handlePreflight(c: AppContext): Response {
   applyCors(c);
   return c.body(null, 204);
 }
 
-export function resolveOrigin(c, appUrl) {
+export function resolveOrigin(c: RequestOriginContext, appUrl?: string): string {
   const raw = appUrl !== undefined ? appUrl : process.env.APP_URL;
   const clean = String(raw || '').trim().replace(/\/+$/, '');
   if (clean) return clean;
@@ -68,16 +108,16 @@ export function resolveOrigin(c, appUrl) {
   return new URL(c.req.url).origin;
 }
 
-function normalizeResource(value) {
+function normalizeResource(value: unknown): string {
   return String(value || '').trim().replace(/\/+$/, '');
 }
 
-function isValidResource(resource, origin) {
+function isValidResource(resource: unknown, origin: string): boolean {
   const clean = normalizeResource(resource);
   if (!clean) return true;
   if (clean.length > 2048) return false;
-  let resourceUrl;
-  let originUrl;
+  let resourceUrl: URL;
+  let originUrl: URL;
   try {
     resourceUrl = new URL(clean);
     originUrl = new URL(origin);
@@ -93,16 +133,16 @@ function isValidResource(resource, origin) {
   );
 }
 
-function isLoopbackHostname(hostname) {
+function isLoopbackHostname(hostname: unknown): boolean {
   const clean = String(hostname || '').toLowerCase();
   return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1' || clean === '[::1]';
 }
 
-function validateRedirectUri(raw) {
+function validateRedirectUri(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return null;
-  let parsed;
+  let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
@@ -118,11 +158,11 @@ function validateRedirectUri(raw) {
   return null;
 }
 
-function parseJsonArray(value) {
+function parseJsonArray(value: unknown): unknown[] {
   if (Array.isArray(value)) return value;
   if (typeof value === 'string') {
     try {
-      const parsed = JSON.parse(value);
+      const parsed: unknown = JSON.parse(value);
       return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
@@ -131,7 +171,7 @@ function parseJsonArray(value) {
   return [];
 }
 
-function normalizeScope(raw) {
+function normalizeScope(raw: unknown): string | null {
   if (typeof raw !== 'string') return 'mcp';
   const cleaned = raw.trim().replace(/\s+/g, ' ');
   if (!cleaned) return 'mcp';
@@ -139,7 +179,7 @@ function normalizeScope(raw) {
   return cleaned;
 }
 
-function timingSafeStringEqual(a, b) {
+function timingSafeStringEqual(a: unknown, b: unknown): boolean {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   const bufA = Buffer.from(a, 'utf8');
   const bufB = Buffer.from(b, 'utf8');
@@ -147,23 +187,23 @@ function timingSafeStringEqual(a, b) {
   return timingSafeEqual(bufA, bufB);
 }
 
-function verifyPkceS256(codeVerifier, codeChallenge) {
+function verifyPkceS256(codeVerifier: unknown, codeChallenge: unknown): boolean {
   if (typeof codeVerifier !== 'string' || !PKCE_VERIFIER_RE.test(codeVerifier)) return false;
   if (typeof codeChallenge !== 'string' || !PKCE_CHALLENGE_RE.test(codeChallenge)) return false;
   const computed = createHash('sha256').update(codeVerifier, 'utf8').digest('base64url');
   return timingSafeStringEqual(computed, codeChallenge);
 }
 
-async function readOAuthBody(c) {
+async function readOAuthBody(c: AppContext): Promise<Record<string, unknown> | null> {
   const contentType = (c.req.header('content-type') || '').toLowerCase();
   if (contentType.includes('application/json')) {
-    return readJsonBody(c);
+    return readJsonBody<Record<string, unknown>>(c);
   }
   if (contentType.includes('application/x-www-form-urlencoded')) {
     try {
       const text = await c.req.text();
       const params = new URLSearchParams(text);
-      const out = {};
+      const out: Record<string, string> = {};
       for (const [k, v] of params.entries()) {
         out[k] = v;
       }
@@ -176,11 +216,13 @@ async function readOAuthBody(c) {
     const text = (await c.req.text()).trim();
     if (!text) return {};
     if (text.startsWith('{')) {
-      const parsed = JSON.parse(text);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+      const parsed: unknown = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
     }
     const params = new URLSearchParams(text);
-    const out = {};
+    const out: Record<string, string> = {};
     for (const [k, v] of params.entries()) {
       out[k] = v;
     }
@@ -190,7 +232,7 @@ async function readOAuthBody(c) {
   }
 }
 
-function decodeFormComponent(value) {
+function decodeFormComponent(value: string): string {
   try {
     return decodeURIComponent(value.replace(/\+/g, ' '));
   } catch {
@@ -198,7 +240,7 @@ function decodeFormComponent(value) {
   }
 }
 
-function extractClientAuth(c, body) {
+function extractClientAuth(c: AppContext, body: Record<string, unknown>): ClientAuthResult {
   const authHeader = c.req.header('authorization') || '';
   const basicMatch = /^Basic\s+(.+)$/i.exec(authHeader.trim());
   let basicClientId = '';
@@ -232,7 +274,13 @@ function extractClientAuth(c, body) {
   };
 }
 
-function oauthError(c, status, error, description, extraHeaders = {}) {
+function oauthError(
+  c: AppContext,
+  status: ContentfulStatusCode,
+  error: string,
+  description: string,
+  extraHeaders: Record<string, string> = {},
+): Response {
   applyCors(c);
   c.header('Cache-Control', 'no-store');
   c.header('Pragma', 'no-cache');
@@ -242,7 +290,7 @@ function oauthError(c, status, error, description, extraHeaders = {}) {
   return c.json({ error, error_description: description }, status);
 }
 
-export function registerOAuthRoutes(app, deps) {
+export function registerOAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, appUrl } = deps;
   const { requireUser } = auth;
 
@@ -258,7 +306,7 @@ export function registerOAuthRoutes(app, deps) {
   });
 
   // RFC 9728 Protected Resource Metadata
-  const protectedResourceHandler = (c) => {
+  const protectedResourceHandler = (c: AppContext) => {
     const origin = resolveOrigin(c, appUrl);
     applyCors(c);
     c.header('Cache-Control', 'public, max-age=300');
@@ -276,7 +324,7 @@ export function registerOAuthRoutes(app, deps) {
   app.get('/.well-known/oauth-protected-resource/api/mcp', protectedResourceHandler);
 
   // RFC 8414 Authorization Server Metadata (+ OIDC discovery alias)
-  const authServerMetadataHandler = (c) => {
+  const authServerMetadataHandler = (c: AppContext) => {
     const origin = resolveOrigin(c, appUrl);
     applyCors(c);
     c.header('Cache-Control', 'public, max-age=300');
@@ -311,8 +359,8 @@ export function registerOAuthRoutes(app, deps) {
       return oauthError(c, 400, 'invalid_redirect_uri', 'redirect_uris must contain between 1 and 10 valid URIs');
     }
 
-    const validatedUris = [];
-    const seen = new Set();
+    const validatedUris: string[] = [];
+    const seen = new Set<string>();
     for (const rawUri of body.redirect_uris) {
       const valid = validateRedirectUri(rawUri);
       if (!valid) {
@@ -342,7 +390,7 @@ export function registerOAuthRoutes(app, deps) {
       if (!Array.isArray(body.grant_types) || body.grant_types.length === 0) {
         return oauthError(c, 400, 'invalid_client_metadata', 'grant_types must be a non-empty array');
       }
-      const uniqueGrants = [...new Set(body.grant_types.map((g) => String(g || '').trim()))];
+      const uniqueGrants = [...new Set(body.grant_types.map((g: unknown) => String(g || '').trim()))];
       if (!uniqueGrants.every((g) => ALLOWED_GRANT_TYPES.has(g)) || !uniqueGrants.includes('authorization_code')) {
         return oauthError(c, 400, 'invalid_client_metadata', 'Unsupported grant_types');
       }
@@ -354,7 +402,7 @@ export function registerOAuthRoutes(app, deps) {
       if (!Array.isArray(body.response_types) || body.response_types.length === 0) {
         return oauthError(c, 400, 'invalid_client_metadata', 'response_types must be a non-empty array');
       }
-      const uniqueResponses = [...new Set(body.response_types.map((r) => String(r || '').trim()))];
+      const uniqueResponses = [...new Set(body.response_types.map((r: unknown) => String(r || '').trim()))];
       if (uniqueResponses.some((r) => r !== 'code')) {
         return oauthError(c, 400, 'invalid_client_metadata', 'Only response_type "code" is supported');
       }
@@ -420,7 +468,7 @@ export function registerOAuthRoutes(app, deps) {
 
   // Authorization info for the consent UI (signed-in user required)
   app.get('/api/oauth/authorize-info', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const origin = resolveOrigin(c, appUrl);
 
     const clientId = (c.req.query('client_id') || '').trim();
@@ -491,7 +539,7 @@ export function registerOAuthRoutes(app, deps) {
 
   // Authorization decision from the consent UI (signed-in user required)
   app.post('/api/oauth/authorize', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const origin = resolveOrigin(c, appUrl);
     const body = await readJsonBody(c);
     if (!body) {
@@ -588,7 +636,7 @@ export function registerOAuthRoutes(app, deps) {
       actorId: user.id,
       action: 'oauth_code_issued',
       entityType: 'oauth_client',
-      entityId: client.client_id,
+      entityId: String(client.client_id),
       meta: { clientName: client.client_name, scope },
     });
 
@@ -608,8 +656,10 @@ export function registerOAuthRoutes(app, deps) {
 
     const clientAuth = extractClientAuth(c, body);
     if (clientAuth.error) {
-      const status = clientAuth.error === 'invalid_client' ? 401 : 400;
-      const extra = clientAuth.usedBasic ? { 'WWW-Authenticate': 'Basic realm="oauth"' } : {};
+      const status: ContentfulStatusCode = clientAuth.error === 'invalid_client' ? 401 : 400;
+      const extra: Record<string, string> = clientAuth.usedBasic
+        ? { 'WWW-Authenticate': 'Basic realm="oauth"' }
+        : {};
       return oauthError(c, status, clientAuth.error, clientAuth.description || 'Invalid client authentication', extra);
     }
 
@@ -624,7 +674,9 @@ export function registerOAuthRoutes(app, deps) {
       LIMIT 1
     `;
     if (!clients.length) {
-      const extra = clientAuth.usedBasic ? { 'WWW-Authenticate': 'Basic realm="oauth"' } : {};
+      const extra: Record<string, string> = clientAuth.usedBasic
+        ? { 'WWW-Authenticate': 'Basic realm="oauth"' }
+        : {};
       return oauthError(c, 401, 'invalid_client', 'Unknown client_id', extra);
     }
 
@@ -632,7 +684,9 @@ export function registerOAuthRoutes(app, deps) {
     if (client.token_endpoint_auth_method !== 'none') {
       const secretHash = clientAuth.clientSecret ? sha256Hex(clientAuth.clientSecret) : '';
       if (!client.client_secret_hash || !timingSafeStringEqual(secretHash, client.client_secret_hash)) {
-        const extra = clientAuth.usedBasic ? { 'WWW-Authenticate': 'Basic realm="oauth"' } : {};
+        const extra: Record<string, string> = clientAuth.usedBasic
+          ? { 'WWW-Authenticate': 'Basic realm="oauth"' }
+          : {};
         return oauthError(c, 401, 'invalid_client', 'Invalid client_secret', extra);
       }
     }
@@ -700,7 +754,7 @@ export function registerOAuthRoutes(app, deps) {
       const nowMs = Date.now();
       const expiresAt = new Date(nowMs + ACCESS_TOKEN_TTL_SEC * 1000).toISOString();
       const refreshExpiresAt = new Date(nowMs + REFRESH_TOKEN_TTL_SEC * 1000).toISOString();
-      const scope = codeRow.scope || 'mcp';
+      const scope = String(codeRow.scope || 'mcp');
       const finalResource = codeResource || reqResource;
 
       await sql`
@@ -754,15 +808,7 @@ export function registerOAuthRoutes(app, deps) {
       const refreshHash = sha256Hex(refreshToken);
       const reqResource = normalizeResource(rawResource);
 
-      class RefreshRollbackError extends Error {
-        constructor(oauthCode, description) {
-          super(description);
-          this.oauthCode = oauthCode;
-          this.description = description;
-        }
-      }
-
-      let rotated;
+      let rotated: { access_token: string; refresh_token: string; scope: string };
       try {
         rotated = await runInTx(sql, async (txSql) => {
           const revoked = await txSql`
@@ -800,7 +846,7 @@ export function registerOAuthRoutes(app, deps) {
           const nowMs = Date.now();
           const expiresAt = new Date(nowMs + ACCESS_TOKEN_TTL_SEC * 1000).toISOString();
           const refreshExpiresAt = new Date(nowMs + REFRESH_TOKEN_TTL_SEC * 1000).toISOString();
-          const scope = oldRow.scope || 'mcp';
+          const scope = String(oldRow.scope || 'mcp');
           const finalResource = oldResource || reqResource;
 
           await txSql`
@@ -883,7 +929,7 @@ export function registerOAuthRoutes(app, deps) {
 
   // User-facing OAuth connections management
   app.get('/api/me/oauth-connections', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const rows = await sql`
       SELECT
         ot.id,
@@ -918,7 +964,7 @@ export function registerOAuthRoutes(app, deps) {
   });
 
   app.delete('/api/me/oauth-connections/:id', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const id = (c.req.param('id') || '').trim();
     if (!id) {
       return c.json({ error: 'Укажите идентификатор подключения.' }, 400);

@@ -1,19 +1,98 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
-import { readJsonBody } from '../shared/http.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { writeAuditLog } from './auth.js';
-import { detectAllowedMedia } from './media.js';
-import { formatMasteryRow } from './mastery.js';
+import type { Hono } from 'hono';
+import type { AppDeps, AppEnv, DbRow } from '../types.ts';
+import { readJsonBody } from '../shared/http.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import { writeAuditLog } from './auth.ts';
+import { detectAllowedMedia } from './media.ts';
+import { formatMasteryRow } from './mastery.ts';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
 const MAX_TELEGRAM_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_DRAFT_ATTACHMENTS_PER_WORK = 20;
 
+interface ParsedTelegramCommand {
+  command: string;
+  args: string;
+}
+
+interface TelegramPhotoSize {
+  file_id?: unknown;
+  file_size?: unknown;
+}
+
+interface TelegramDocument {
+  file_id?: unknown;
+  file_size?: unknown;
+  file_name?: unknown;
+  mime_type?: unknown;
+}
+
+interface TelegramMessage {
+  chat?: {
+    id?: string | number | null;
+    type?: string;
+  };
+  from?: {
+    id?: string | number | null;
+    is_bot?: boolean;
+  };
+  text?: unknown;
+  photo?: TelegramPhotoSize[];
+  document?: TelegramDocument;
+}
+
+interface TelegramFileInfo {
+  file_path: string;
+  file_size?: number;
+}
+
+interface MasterySummaryItem {
+  topic: string;
+  masteryScore: number;
+  retrievability: number;
+  dueForReview: boolean;
+}
+
+interface DetectedMedia {
+  mimeType: string;
+  ext: string;
+}
+
+type TelegramUploadTarget =
+  | {
+      kind: 'assignment';
+      id: string;
+      assignmentId: string;
+      homeworkId: null;
+      title: string;
+      url: string;
+    }
+  | {
+      kind: 'homework';
+      id: string;
+      assignmentId: null;
+      homeworkId: string;
+      title: string;
+      url: string;
+    };
+
+type BoundedDownloadResult =
+  | { tooLarge: true; buffer?: undefined }
+  | { tooLarge?: false; buffer: Buffer };
+
+interface SanitizedTelegramApiResponse {
+  ok: boolean;
+  result?: boolean;
+  description?: string;
+  error_code?: number;
+}
+
 export function computeTelegramWebhookSecret(
   botToken = '',
-  explicitSecret = process.env.TELEGRAM_WEBHOOK_SECRET,
-) {
+  explicitSecret: string | undefined = process.env.TELEGRAM_WEBHOOK_SECRET,
+): string {
   const rawSecret = typeof explicitSecret === 'string' ? explicitSecret.trim() : '';
   const rawToken =
     typeof botToken === 'string' && botToken.trim()
@@ -24,7 +103,7 @@ export function computeTelegramWebhookSecret(
   return createHmac('sha256', source).update('anymath:telegram:webhook:v1', 'utf8').digest('hex');
 }
 
-function verifyWebhookSecret(headerValue, expectedSecret) {
+function verifyWebhookSecret(headerValue: unknown, expectedSecret: unknown): boolean {
   if (typeof headerValue !== 'string' || typeof expectedSecret !== 'string') return false;
   if (!headerValue || !expectedSecret) return false;
   const actual = Buffer.from(headerValue, 'utf8');
@@ -36,14 +115,14 @@ function verifyWebhookSecret(headerValue, expectedSecret) {
   return timingSafeEqual(actual, expected);
 }
 
-function normalizeAppUrl(appUrl) {
+function normalizeAppUrl(appUrl: unknown): string {
   const clean = String(appUrl || process.env.APP_URL || DEFAULT_APP_URL)
     .trim()
     .replace(/\/+$/, '');
   return clean || DEFAULT_APP_URL;
 }
 
-function parseCommand(text) {
+function parseCommand(text: unknown): ParsedTelegramCommand | null {
   if (typeof text !== 'string') return null;
   const trimmed = text.trim();
   if (!trimmed.startsWith('/')) return null;
@@ -55,7 +134,7 @@ function parseCommand(text) {
   };
 }
 
-function pluralRu(count, one, few, many) {
+function pluralRu(count: unknown, one: string, few: string, many: string): string {
   const n = Math.abs(Math.trunc(Number(count) || 0)) % 100;
   const mod10 = n % 10;
   if (n >= 11 && n <= 19) return many;
@@ -64,11 +143,11 @@ function pluralRu(count, one, few, many) {
   return many;
 }
 
-function formatRuDateTime(value, timeZone = 'Europe/Moscow') {
+function formatRuDateTime(value: string | number | Date | null | undefined, timeZone = 'Europe/Moscow'): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  const opts = {
+  const opts: Intl.DateTimeFormatOptions = {
     day: 'numeric',
     month: 'long',
     hour: '2-digit',
@@ -87,7 +166,7 @@ function formatRuDateTime(value, timeZone = 'Europe/Moscow') {
   }
 }
 
-function sanitizeOriginalName(rawName, ext) {
+function sanitizeOriginalName(rawName: unknown, ext: string): string {
   const base =
     typeof rawName === 'string'
       ? path
@@ -99,7 +178,7 @@ function sanitizeOriginalName(rawName, ext) {
   return base.slice(0, 200);
 }
 
-function sanitizeTelegramFilePath(rawPath) {
+function sanitizeTelegramFilePath(rawPath: unknown): string {
   if (typeof rawPath !== 'string') return '';
   const cleaned = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
   if (!cleaned || cleaned.includes('\0')) return '';
@@ -108,13 +187,13 @@ function sanitizeTelegramFilePath(rawPath) {
   return segments.map((seg) => encodeURIComponent(seg)).join('/');
 }
 
-function isAllowedDocumentMime(mimeType) {
+function isAllowedDocumentMime(mimeType: unknown): boolean {
   if (typeof mimeType !== 'string') return false;
   const clean = mimeType.trim().toLowerCase();
   return clean === 'application/pdf' || clean.startsWith('image/');
 }
 
-async function readResponseBounded(response, maxBytes) {
+async function readResponseBounded(response: Response, maxBytes: number): Promise<BoundedDownloadResult> {
   const lenHeader = response.headers?.get?.('content-length');
   if (lenHeader) {
     const parsed = Number(lenHeader);
@@ -124,7 +203,7 @@ async function readResponseBounded(response, maxBytes) {
   }
   if (response.body && typeof response.body.getReader === 'function') {
     const reader = response.body.getReader();
-    const chunks = [];
+    const chunks: Buffer[] = [];
     let total = 0;
     for (;;) {
       const { done, value } = await reader.read();
@@ -143,7 +222,7 @@ async function readResponseBounded(response, maxBytes) {
   return { buffer };
 }
 
-function scrubSecretText(value, secrets) {
+function scrubSecretText(value: unknown, secrets: string[]): string {
   let out = String(value || '');
   for (const secret of secrets) {
     if (secret && secret.length >= 6) {
@@ -153,26 +232,27 @@ function scrubSecretText(value, secrets) {
   return out;
 }
 
-function sanitizeTelegramApiResponse(data, secrets) {
+function sanitizeTelegramApiResponse(data: unknown, secrets: string[]): SanitizedTelegramApiResponse {
   if (!data || typeof data !== 'object') {
     return { ok: false };
   }
-  const result = {
-    ok: Boolean(data.ok),
+  const record = data as Record<string, unknown>;
+  const result: SanitizedTelegramApiResponse = {
+    ok: Boolean(record.ok),
   };
-  if (typeof data.result === 'boolean') {
-    result.result = data.result;
+  if (typeof record.result === 'boolean') {
+    result.result = record.result;
   }
-  if (typeof data.description === 'string') {
-    result.description = scrubSecretText(data.description, secrets);
+  if (typeof record.description === 'string') {
+    result.description = scrubSecretText(record.description, secrets);
   }
-  if (typeof data.error_code === 'number') {
-    result.error_code = data.error_code;
+  if (typeof record.error_code === 'number') {
+    result.error_code = record.error_code;
   }
   return result;
 }
 
-export function registerTelegramBotRoutes(app, ctx) {
+export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
   const {
     sql,
     storage,
@@ -187,13 +267,13 @@ export function registerTelegramBotRoutes(app, ctx) {
   const baseUrl = normalizeAppUrl(appUrl);
   const webhookLimiter = rateLimit({ windowMs: 60_000, max: 300 });
 
-  function resolveBotToken() {
+  function resolveBotToken(): string {
     const raw =
       telegramBotToken !== undefined ? telegramBotToken : process.env.TELEGRAM_BOT_TOKEN || '';
     return String(raw || '').trim();
   }
 
-  function resolveWebhookSecret(botToken) {
+  function resolveWebhookSecret(botToken: string): string {
     const explicit =
       telegramWebhookSecret !== undefined
         ? telegramWebhookSecret
@@ -201,7 +281,7 @@ export function registerTelegramBotRoutes(app, ctx) {
     return computeTelegramWebhookSecret(botToken, explicit);
   }
 
-  async function sendTelegramMessage(botToken, chatId, text) {
+  async function sendTelegramMessage(botToken: string, chatId: string, text: string): Promise<boolean> {
     try {
       const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
@@ -225,7 +305,7 @@ export function registerTelegramBotRoutes(app, ctx) {
     }
   }
 
-  async function buildPlanMessage(user) {
+  async function buildPlanMessage(user: DbRow): Promise<string> {
     const [assignments, planItems] = await Promise.all([
       sql`
         SELECT a.id, a.title_override, a.due_at, a.status, h.title AS homework_title
@@ -260,7 +340,7 @@ export function registerTelegramBotRoutes(app, ctx) {
       return `Сейчас нет открытых заданий и незавершённых пунктов плана.\n\nУчебный план: ${baseUrl}/plan`;
     }
 
-    const lines = [];
+    const lines: string[] = [];
     if (assignments.length) {
       lines.push('Открытые задания:');
       for (const row of assignments) {
@@ -290,7 +370,7 @@ export function registerTelegramBotRoutes(app, ctx) {
     return lines.join('\n');
   }
 
-  async function buildDueMessage(user) {
+  async function buildDueMessage(user: DbRow): Promise<string> {
     const rows = await sql`
       SELECT *
       FROM topic_mastery
@@ -303,7 +383,7 @@ export function registerTelegramBotRoutes(app, ctx) {
     }
 
     const nowMs = Date.now();
-    const formatted = rows.map((row) => formatMasteryRow(row, nowMs));
+    const formatted: MasterySummaryItem[] = rows.map((row) => formatMasteryRow(row, nowMs));
     const due = formatted
       .filter((item) => item.dueForReview)
       .sort((a, b) => a.retrievability - b.retrievability || a.masteryScore - b.masteryScore);
@@ -328,7 +408,7 @@ export function registerTelegramBotRoutes(app, ctx) {
     return lines.join('\n');
   }
 
-  async function resolveUploadTarget(userId) {
+  async function resolveUploadTarget(userId: string): Promise<TelegramUploadTarget | null> {
     const draftRows = await sql`
       SELECT a.id, a.title_override, h.title AS homework_title
       FROM drafts d
@@ -343,13 +423,14 @@ export function registerTelegramBotRoutes(app, ctx) {
     `;
     if (draftRows.length) {
       const row = draftRows[0];
+      const id = String(row.id);
       return {
         kind: 'assignment',
-        id: row.id,
-        assignmentId: row.id,
+        id,
+        assignmentId: id,
         homeworkId: null,
-        title: row.title_override || row.homework_title || 'Задание',
-        url: `${baseUrl}/assignment/${row.id}`,
+        title: String(row.title_override || row.homework_title || 'Задание'),
+        url: `${baseUrl}/assignment/${id}`,
       };
     }
 
@@ -365,13 +446,14 @@ export function registerTelegramBotRoutes(app, ctx) {
     `;
     if (assignmentRows.length) {
       const row = assignmentRows[0];
+      const id = String(row.id);
       return {
         kind: 'assignment',
-        id: row.id,
-        assignmentId: row.id,
+        id,
+        assignmentId: id,
         homeworkId: null,
-        title: row.title_override || row.homework_title || 'Задание',
-        url: `${baseUrl}/assignment/${row.id}`,
+        title: String(row.title_override || row.homework_title || 'Задание'),
+        url: `${baseUrl}/assignment/${id}`,
       };
     }
 
@@ -385,22 +467,28 @@ export function registerTelegramBotRoutes(app, ctx) {
     `;
     if (hwRows.length) {
       const row = hwRows[0];
+      const id = String(row.id);
       return {
         kind: 'homework',
-        id: row.id,
+        id,
         assignmentId: null,
-        homeworkId: row.id,
-        title: row.title || 'Домашняя работа',
-        url: `${baseUrl}/homework/${row.id}`,
+        homeworkId: id,
+        title: String(row.title || 'Домашняя работа'),
+        url: `${baseUrl}/homework/${id}`,
       };
     }
 
     return null;
   }
 
-  async function handleMediaUpload(botToken, chatId, user, message) {
+  async function handleMediaUpload(
+    botToken: string,
+    chatId: string,
+    user: DbRow,
+    message: TelegramMessage,
+  ): Promise<void> {
     let fileId = '';
-    let declaredSize = null;
+    let declaredSize: number | null = null;
     let rawFileName = '';
 
     if (Array.isArray(message.photo) && message.photo.length > 0) {
@@ -441,7 +529,8 @@ export function registerTelegramBotRoutes(app, ctx) {
       return;
     }
 
-    const target = await resolveUploadTarget(user.id);
+    const userId = String(user.id);
+    const target = await resolveUploadTarget(userId);
     if (!target) {
       await sendTelegramMessage(
         botToken,
@@ -474,7 +563,7 @@ export function registerTelegramBotRoutes(app, ctx) {
               FROM submission_attachments
               WHERE homework_id = ${target.homeworkId}
                 AND assignment_id IS NULL
-                AND uploader_id = ${user.id}
+                AND uploader_id = ${userId}
                 AND submission_id IS NULL
             `,
             sql`
@@ -482,7 +571,7 @@ export function registerTelegramBotRoutes(app, ctx) {
               FROM submission_attachments
               WHERE homework_id = ${target.homeworkId}
                 AND assignment_id IS NULL
-                AND uploader_id = ${user.id}
+                AND uploader_id = ${userId}
                 AND question_id = ''
                 AND submission_id IS NULL
             `,
@@ -498,7 +587,7 @@ export function registerTelegramBotRoutes(app, ctx) {
       return;
     }
 
-    let tgFileInfo;
+    let tgFileInfo: TelegramFileInfo;
     try {
       const getFileRes = await fetchImpl(`https://api.telegram.org/bot${botToken}/getFile`, {
         method: 'POST',
@@ -509,7 +598,7 @@ export function registerTelegramBotRoutes(app, ctx) {
       if (!getFileRes.ok) {
         throw new Error(`getFile HTTP ${getFileRes.status}`);
       }
-      const data = await getFileRes.json();
+      const data = (await getFileRes.json()) as { ok?: boolean; result?: TelegramFileInfo } | null;
       if (!data?.ok || !data?.result?.file_path) {
         throw new Error('Telegram getFile returned no file_path');
       }
@@ -545,7 +634,7 @@ export function registerTelegramBotRoutes(app, ctx) {
       return;
     }
 
-    let downloaded;
+    let downloaded: BoundedDownloadResult;
     try {
       const dlRes = await fetchImpl(`https://api.telegram.org/file/bot${botToken}/${safePath}`, {
         method: 'GET',
@@ -582,7 +671,7 @@ export function registerTelegramBotRoutes(app, ctx) {
       return;
     }
 
-    const detected = detectAllowedMedia(buffer);
+    const detected: DetectedMedia | null = detectAllowedMedia(buffer);
     if (!detected) {
       await sendTelegramMessage(
         botToken,
@@ -613,7 +702,7 @@ export function registerTelegramBotRoutes(app, ctx) {
           ${target.assignmentId},
           ${target.homeworkId},
           '',
-          ${user.id},
+          ${userId},
           ${storageKey},
           ${originalName},
           ${detected.mimeType},
@@ -627,7 +716,7 @@ export function registerTelegramBotRoutes(app, ctx) {
     }
 
     await writeAuditLog(sql, {
-      actorId: user.id,
+      actorId: userId,
       action: 'media.telegram_upload',
       entityType: 'submission_attachment',
       entityId: id,
@@ -666,7 +755,10 @@ export function registerTelegramBotRoutes(app, ctx) {
       return c.json({ error: 'Некорректный JSON' }, 400);
     }
 
-    const message = update.message && typeof update.message === 'object' ? update.message : null;
+    const message =
+      update.message && typeof update.message === 'object'
+        ? (update.message as TelegramMessage)
+        : null;
     if (!message) {
       return c.json({ ok: true });
     }

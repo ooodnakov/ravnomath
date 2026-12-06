@@ -1,18 +1,59 @@
 import { randomUUID } from 'node:crypto';
-import { buildNotificationEmail } from '../shared/mailer.js';
-import { normalizeNotificationPrefs } from './push.js';
+import type { AppLogger, DbRow, JobQueue, Mailer, SqlClient } from '../types.ts';
+import { buildNotificationEmail } from '../shared/mailer.ts';
+import { normalizeNotificationPrefs } from './push.ts';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function normalizeAppUrl(appUrl) {
+export interface EnqueueDueRemindersInput {
+  sql: SqlClient;
+  jobs?: JobQueue | null;
+  mailer?: Mailer | null;
+  appUrl?: string;
+  now?: Date | string | number;
+  logger?: AppLogger | null;
+}
+
+export interface EnqueueDueRemindersResult {
+  deadlineCount: number;
+  fsrsCount: number;
+  pushEnqueued: number;
+  telegramEnqueued: number;
+  emailEnqueued: number;
+  weekRef: string;
+}
+
+interface DispatchReminderChannelsInput {
+  sql: SqlClient;
+  jobs: JobQueue | null;
+  mailer: Mailer | null;
+  logger: AppLogger | null;
+  row: DbRow;
+  kind: string;
+  title: string;
+  body: string;
+  link: string;
+  ctaLabel: string;
+  ctaUrl: string;
+  payload?: Record<string, unknown>;
+}
+
+interface DispatchReminderChannelsResult {
+  notificationId: string;
+  pushEnqueued: boolean;
+  telegramEnqueued: boolean;
+  emailEnqueued: boolean;
+}
+
+function normalizeAppUrl(appUrl: unknown): string {
   const clean = String(appUrl || process.env.APP_URL || DEFAULT_APP_URL)
     .trim()
     .replace(/\/+$/, '');
   return clean || DEFAULT_APP_URL;
 }
 
-function pluralRu(count, one, few, many) {
+function pluralRu(count: unknown, one: string, few: string, many: string): string {
   const n = Math.abs(Math.trunc(Number(count) || 0)) % 100;
   const mod10 = n % 10;
   if (n >= 11 && n <= 19) return many;
@@ -21,11 +62,11 @@ function pluralRu(count, one, few, many) {
   return many;
 }
 
-function formatRuDateTime(value, timeZone = 'Europe/Moscow') {
+function formatRuDateTime(value: string | number | Date | null | undefined, timeZone = 'Europe/Moscow'): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  const opts = {
+  const opts: Intl.DateTimeFormatOptions = {
     day: 'numeric',
     month: 'long',
     hour: '2-digit',
@@ -44,7 +85,7 @@ function formatRuDateTime(value, timeZone = 'Europe/Moscow') {
   }
 }
 
-function hasVerifiedRealEmail(row) {
+function hasVerifiedRealEmail(row: DbRow | null | undefined): boolean {
   const email = typeof row?.email === 'string' ? row.email.trim().toLowerCase() : '';
   return Boolean(
     email && email.includes('@') && !email.endsWith('@telegram.local') && row?.email_verified_at,
@@ -54,7 +95,7 @@ function hasVerifiedRealEmail(row) {
 /**
  * Formats an ISO-8601 week reference key like `week-2026-W49` (UTC).
  */
-export function formatIsoWeekRef(dateInput = new Date()) {
+export function formatIsoWeekRef(dateInput: Date | string | number = new Date()): string {
   const src = dateInput instanceof Date ? dateInput : new Date(dateInput);
   const utc = new Date(Date.UTC(src.getUTCFullYear(), src.getUTCMonth(), src.getUTCDate()));
   const dayNum = utc.getUTCDay() || 7;
@@ -77,7 +118,7 @@ async function dispatchReminderChannels({
   ctaLabel,
   ctaUrl,
   payload = {},
-}) {
+}: DispatchReminderChannelsInput): Promise<DispatchReminderChannelsResult> {
   const notificationId = randomUUID();
   await sql`
     INSERT INTO notifications (id, user_id, kind, title, body, link, payload)
@@ -171,7 +212,7 @@ async function dispatchReminderChannels({
           ? mailer.buildNotificationEmail
           : buildNotificationEmail;
       const emailContent = buildEmail({
-        fullName: row.full_name || '',
+        fullName: String(row.full_name || ''),
         title,
         body,
         ctaLabel,
@@ -180,7 +221,7 @@ async function dispatchReminderChannels({
       await jobs.enqueueJob({
         queue: 'send_email',
         payload: {
-          to: row.email.trim().toLowerCase(),
+          to: String(row.email).trim().toLowerCase(),
           subject: emailContent.subject,
           text: emailContent.text,
           html: emailContent.html,
@@ -214,7 +255,7 @@ export async function enqueueDueReminders({
   appUrl = process.env.APP_URL || DEFAULT_APP_URL,
   now = new Date(),
   logger = null,
-}) {
+}: EnqueueDueRemindersInput): Promise<EnqueueDueRemindersResult> {
   if (!sql) throw new Error('enqueueDueReminders requires a sql instance');
 
   const nowDate = now instanceof Date ? now : new Date(now);
@@ -367,7 +408,9 @@ export async function enqueueDueReminders({
     if (!claimed.length) continue;
 
     const dueCount = Number(row.due_count || 0);
-    const topics = Array.isArray(row.due_topics) ? row.due_topics.filter((t) => typeof t === 'string' && t) : [];
+    const topics = Array.isArray(row.due_topics)
+      ? row.due_topics.filter((t): t is string => typeof t === 'string' && Boolean(t))
+      : [];
     const sampleTopics = topics.slice(0, 3).join(', ');
     const topicsLabel = pluralRu(dueCount, 'тема', 'темы', 'тем');
     const title = 'Пора повторить изученные темы';

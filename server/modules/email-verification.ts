@@ -1,17 +1,52 @@
+import type { Hono } from 'hono';
 import { deleteCookie } from 'hono/cookie';
-import { randomToken, sha256Hex } from '../shared/crypto.js';
-import { readJsonBody, runInTx } from '../shared/http.js';
-import { buildPasswordResetEmail } from '../shared/mailer.js';
-import { hashPassword } from '../shared/password.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { SESSION_COOKIE, writeAuditLog } from './auth.js';
+import type { AppDeps, AppEnv, AppLogger, JobQueue, Mailer, SqlClient } from '../types.ts';
+import { randomToken, sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
+import { buildPasswordResetEmail } from '../shared/mailer.ts';
+import { hashPassword } from '../shared/password.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import { SESSION_COOKIE, writeAuditLog } from './auth.ts';
 
 const VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
 const RESET_TTL_MS = 60 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 60 * 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function resolveAppOrigin(c, { isDev, appUrl }) {
+export interface RequestOriginContext {
+  req: {
+    url: string;
+    header(name: string): string | undefined;
+  };
+}
+
+export interface IssueEmailVerificationInput {
+  sql: SqlClient;
+  mailer?: Mailer | null;
+  jobs?: JobQueue | null;
+  logger?: AppLogger | null;
+  userId: string;
+  email: string;
+  fullName?: string;
+  appOrigin: string;
+  deliverImmediately?: boolean;
+}
+
+export interface IssueEmailVerificationResult {
+  sent: boolean;
+  token?: string;
+}
+
+type ConsumeVerificationResult =
+  | { ok: false; error: string }
+  | { ok: true; userId: string; email: string };
+
+type ResetPasswordTxResult = { ok: false } | { ok: true; userId: string };
+
+function resolveAppOrigin(
+  c: RequestOriginContext,
+  { isDev, appUrl }: { isDev?: boolean; appUrl?: string },
+): string {
   if (!isDev && appUrl) {
     return appUrl.replace(/\/+$/, '');
   }
@@ -34,7 +69,7 @@ export async function issueEmailVerification({
   fullName = '',
   appOrigin,
   deliverImmediately = false,
-}) {
+}: IssueEmailVerificationInput): Promise<IssueEmailVerificationResult> {
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!userId || !cleanEmail || cleanEmail.endsWith('@telegram.local')) {
     return { sent: false };
@@ -73,8 +108,10 @@ export async function issueEmailVerification({
     });
     // Kick immediate background attempt so confirmation email arrives within ~1s
     if (typeof jobs.processNext === 'function') {
-      void jobs.processNext().catch((err) => {
-        logger?.warn?.('email_verification_kick_failed', { error: err?.message || String(err) });
+      void jobs.processNext().catch((err: unknown) => {
+        logger?.warn?.('email_verification_kick_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
     }
     return { sent: true, token: rawToken };
@@ -84,7 +121,10 @@ export async function issueEmailVerification({
   return { sent: true, token: rawToken };
 }
 
-async function consumeVerificationToken(sql, rawToken) {
+async function consumeVerificationToken(
+  sql: SqlClient,
+  rawToken: unknown,
+): Promise<ConsumeVerificationResult> {
   const token = typeof rawToken === 'string' ? rawToken.trim() : '';
   if (!token || token.length < 16 || token.length > 256) {
     return { ok: false, error: 'Ссылка подтверждения недействительна или устарела' };
@@ -117,17 +157,17 @@ async function consumeVerificationToken(sql, rawToken) {
   }
 
   await writeAuditLog(sql, {
-    actorId: row.user_id,
+    actorId: String(row.user_id),
     action: 'auth.email_verified',
     entityType: 'user',
-    entityId: row.user_id,
+    entityId: String(row.user_id),
     meta: { email: updated[0].email },
   });
 
-  return { ok: true, userId: updated[0].id, email: updated[0].email };
+  return { ok: true, userId: String(updated[0].id), email: String(updated[0].email) };
 }
 
-export function registerEmailVerificationRoutes(app, deps) {
+export function registerEmailVerificationRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, isDev, auth, mailer, jobs, logger, appUrl = process.env.APP_URL || '' } = deps;
   const { requireUser } = auth;
 
@@ -165,7 +205,7 @@ export function registerEmailVerificationRoutes(app, deps) {
     if (!mailer?.enabled) {
       return c.json({ error: 'Отправка писем не настроена на сервере' }, 503);
     }
-    const user = c.get('user');
+    const user = c.get('user')!;
     const rows = await sql`SELECT * FROM users WHERE id = ${user.id} LIMIT 1`;
     if (!rows.length) return c.json({ error: 'Пользователь не найден' }, 404);
     const cur = rows[0];
@@ -196,17 +236,17 @@ export function registerEmailVerificationRoutes(app, deps) {
         sql,
         mailer,
         logger,
-        userId: cur.id,
-        email: cur.email,
-        fullName: cur.full_name,
+        userId: String(cur.id),
+        email: String(cur.email),
+        fullName: String(cur.full_name || ''),
         appOrigin,
         deliverImmediately: true,
       });
       await writeAuditLog(sql, {
-        actorId: cur.id,
+        actorId: String(cur.id),
         action: 'auth.email_verification_sent',
         entityType: 'user',
-        entityId: cur.id,
+        entityId: String(cur.id),
       });
       return c.json({ ok: true, sent: true });
     } catch (err) {
@@ -257,7 +297,7 @@ export function registerEmailVerificationRoutes(app, deps) {
               ? mailer.buildPasswordResetEmail
               : buildPasswordResetEmail;
           const { subject, text, html } = buildReset({
-            fullName: target.full_name || '',
+            fullName: String(target.full_name || ''),
             resetUrl,
           });
 
@@ -274,8 +314,10 @@ export function registerEmailVerificationRoutes(app, deps) {
               },
             });
             if (typeof jobs.processNext === 'function') {
-              void jobs.processNext().catch((err) => {
-                logger?.warn?.('password_reset_kick_failed', { error: err?.message || String(err) });
+              void jobs.processNext().catch((err: unknown) => {
+                logger?.warn?.('password_reset_kick_failed', {
+                  error: err instanceof Error ? err.message : String(err),
+                });
               });
             }
           } else {
@@ -283,10 +325,10 @@ export function registerEmailVerificationRoutes(app, deps) {
           }
 
           await writeAuditLog(sql, {
-            actorId: target.id,
+            actorId: String(target.id),
             action: 'auth.password_reset_requested',
             entityType: 'user',
-            entityId: target.id,
+            entityId: String(target.id),
           });
         }
       } catch (err) {
@@ -317,7 +359,7 @@ export function registerEmailVerificationRoutes(app, deps) {
     const tokenHash = sha256Hex(token);
     const nextHash = await hashPassword(password);
 
-    const result = await runInTx(sql, async (txSql) => {
+    const result = await runInTx<ResetPasswordTxResult>(sql, async (txSql) => {
       const consumed = await txSql`
         UPDATE password_reset_tokens prt
         SET consumed_at = now()
@@ -333,7 +375,7 @@ export function registerEmailVerificationRoutes(app, deps) {
         return { ok: false };
       }
 
-      const userId = consumed[0].user_id;
+      const userId = String(consumed[0].user_id);
       await txSql`
         UPDATE users
         SET password_hash = ${nextHash}

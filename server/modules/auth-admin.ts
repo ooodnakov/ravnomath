@@ -1,14 +1,59 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { sha256Hex } from '../shared/crypto.js';
-import { deleteStorageKeys, readJsonBody, runInTx } from '../shared/http.js';
+import type { Hono } from 'hono';
+import type {
+  AppContext,
+  AppDeps,
+  AppEnv,
+  AuthRole,
+  DbRow,
+  GrammaticalGender,
+  SqlClient,
+  StorageProvider,
+} from '../types.ts';
+import { sha256Hex } from '../shared/crypto.ts';
+import { deleteStorageKeys, readJsonBody, runInTx } from '../shared/http.ts';
 
-const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
+const VALID_GENDERS: ReadonlySet<string> = new Set<GrammaticalGender>(['female', 'male', 'neutral']);
 
-function inviteRow(row) {
+export interface DeleteUserOptions {
+  actorId?: string | null;
+  meta?: Record<string, unknown>;
+}
+
+export interface DeleteUserResult {
+  deleted: boolean;
+  attachmentsDeleted: number;
+}
+
+export interface FormattedInvite {
+  id: string;
+  codePreview: string;
+  role: AuthRole;
+  createdBy: string | null;
+  teacherId: string | null;
+  courseId: string | null;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string | Date | null;
+  createdAt: string | Date;
+}
+
+function isGrammaticalGender(value: unknown): value is GrammaticalGender {
+  return typeof value === 'string' && VALID_GENDERS.has(value);
+}
+
+function inviteRow(row: DbRow): FormattedInvite {
   return {
-    id: row.id, codePreview: row.code_preview, role: row.role,
-    createdBy: row.created_by, teacherId: row.teacher_id, courseId: row.course_id,
-    maxUses: row.max_uses, usedCount: row.used_count, expiresAt: row.expires_at, createdAt: row.created_at,
+    id: row.id,
+    codePreview: row.code_preview,
+    role: row.role as AuthRole,
+    createdBy: row.created_by,
+    teacherId: row.teacher_id,
+    courseId: row.course_id,
+    maxUses: row.max_uses,
+    usedCount: row.used_count,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
   };
 }
 
@@ -16,7 +61,12 @@ function inviteRow(row) {
  * Permanently deletes a user account along with their uploaded media files,
  * submission attachments, submissions, and cascading relations.
  */
-export async function deleteUserCompletely(sql, storage, userId, { actorId = null, meta = {} } = {}) {
+export async function deleteUserCompletely(
+  sql: SqlClient,
+  storage: Pick<StorageProvider, 'delete'> | null | undefined,
+  userId: string,
+  { actorId = null, meta = {} }: DeleteUserOptions = {},
+): Promise<DeleteUserResult> {
   const attachments = await sql`
     SELECT id, storage_key
     FROM submission_attachments
@@ -58,7 +108,7 @@ export async function deleteUserCompletely(sql, storage, userId, { actorId = nul
   return { deleted: deleted.length > 0, attachmentsDeleted: attachments.length };
 }
 
-export function registerAuthAdminRoutes(app, deps) {
+export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, auth } = deps;
   const { requireRole, canAccessStudent, publicUser, writeAuditLog } = auth;
 
@@ -70,7 +120,7 @@ export function registerAuthAdminRoutes(app, deps) {
       ? await sql`SELECT * FROM invites ORDER BY created_at DESC LIMIT 200`
       : await sql`
           SELECT * FROM invites
-          WHERE created_by = ${user.id} OR teacher_id = ${user.id}
+          WHERE created_by = ${user!.id} OR teacher_id = ${user!.id}
           ORDER BY created_at DESC
           LIMIT 200
         `;
@@ -84,7 +134,7 @@ export function registerAuthAdminRoutes(app, deps) {
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    const role = body.role === 'teacher' ? 'teacher' : 'student';
+    const role: AuthRole = body.role === 'teacher' ? 'teacher' : 'student';
 
     if (role === 'teacher' && !isAdmin) {
       return c.json({ error: 'Только администратор может приглашать преподавателей' }, 403);
@@ -95,31 +145,31 @@ export function registerAuthAdminRoutes(app, deps) {
       return c.json({ error: 'maxUses должен быть целым числом от 1 до 100' }, 400);
     }
 
-    let teacherId = null;
+    let teacherId: string | null = null;
     if (role === 'student') {
       if (!isAdmin) {
-        teacherId = user.id;
+        teacherId = user!.id;
       } else if (typeof body.teacherId === 'string' && body.teacherId.trim()) {
         const tRows = await sql`
           SELECT id FROM users WHERE id = ${body.teacherId.trim()} AND role IN ('teacher', 'admin') LIMIT 1
         `;
         if (!tRows.length) return c.json({ error: 'Преподаватель не найден' }, 404);
-        teacherId = tRows[0].id;
+        teacherId = String(tRows[0].id);
       } else {
         teacherId = user?.id || null;
       }
     }
 
-    let courseId = null;
+    let courseId: string | null = null;
     if (typeof body.courseId === 'string' && body.courseId.trim()) {
       const cRows = await sql`SELECT id FROM courses WHERE id = ${body.courseId.trim()} LIMIT 1`;
       if (!cRows.length) return c.json({ error: 'Курс не найден' }, 404);
-      courseId = cRows[0].id;
+      courseId = String(cRows[0].id);
     }
 
-    let expiresAt = null;
+    let expiresAt: string | null = null;
     if (body.expiresAt) {
-      const parsed = new Date(body.expiresAt);
+      const parsed = new Date(body.expiresAt as string | number | Date);
       if (Number.isNaN(parsed.getTime())) return c.json({ error: 'Некорректная дата истечения' }, 400);
       expiresAt = parsed.toISOString();
     } else if (body.expiresInDays !== null) {
@@ -139,21 +189,27 @@ export function registerAuthAdminRoutes(app, deps) {
       VALUES (${id}, ${codeHash}, ${codePreview}, ${role}, ${user?.id || null}, ${teacherId}, ${courseId}, ${maxUses}, ${expiresAt}::timestamptz)
       RETURNING *
     `;
-    await writeAuditLog({ actorId: user?.id || null, action: 'invite.create', entityType: 'invite', entityId: id, meta: { role, maxUses, courseId, teacherId } });
+    await writeAuditLog({
+      actorId: user?.id || null,
+      action: 'invite.create',
+      entityType: 'invite',
+      entityId: id,
+      meta: { role, maxUses, courseId, teacherId },
+    });
     return c.json({ invite: inviteRow(rows[0]), code: rawCode }, 201);
   });
 
   // DELETE /api/teacher/invites/:id (and /api/teacher/invites?id=...)
-  async function deleteInviteHandler(c) {
+  async function deleteInviteHandler(c: AppContext) {
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
     const body = c.req.param('id') ? null : await readJsonBody(c);
-    const id = (c.req.param('id') || c.req.query('id') || body?.id || '').trim();
+    const id = (c.req.param('id') || c.req.query('id') || (typeof body?.id === 'string' ? body.id : '')).trim();
     if (!id) return c.json({ error: 'Приглашение не найдено' }, 404);
 
     const rows = isAdmin
       ? await sql`DELETE FROM invites WHERE id = ${id} RETURNING id`
-      : await sql`DELETE FROM invites WHERE id = ${id} AND (created_by = ${user.id} OR teacher_id = ${user.id}) RETURNING id`;
+      : await sql`DELETE FROM invites WHERE id = ${id} AND (created_by = ${user!.id} OR teacher_id = ${user!.id}) RETURNING id`;
 
     if (!rows.length) return c.json({ error: 'Приглашение не найдено' }, 404);
     return c.json({ ok: true });
@@ -181,7 +237,7 @@ export function registerAuthAdminRoutes(app, deps) {
             (SELECT COUNT(*)::int FROM submissions s WHERE s.student_id = u.id) AS submissions_count
           FROM teacher_students ts
           JOIN users u ON u.id = ts.student_id
-          WHERE ts.teacher_id = ${user.id} AND u.role = 'student'
+          WHERE ts.teacher_id = ${user!.id} AND u.role = 'student'
           ORDER BY u.full_name ASC
         `;
 
@@ -214,7 +270,7 @@ export function registerAuthAdminRoutes(app, deps) {
     const [linkRows, enrollments, plans, assignments, submissions, mastery] = await Promise.all([
       user
         ? sql`SELECT notes FROM teacher_students WHERE teacher_id = ${user.id} AND student_id = ${studentId} LIMIT 1`
-        : Promise.resolve([]),
+        : Promise.resolve<DbRow[]>([]),
       sql`
         SELECT e.*, c.title AS course_title, c.slug AS course_slug
         FROM enrollments e
@@ -270,7 +326,13 @@ export function registerAuthAdminRoutes(app, deps) {
     const mode = (c.req.query('mode') || '').trim().toLowerCase();
     if (mode === 'unlink') {
       if (user?.id) await sql`DELETE FROM teacher_students WHERE teacher_id = ${user.id} AND student_id = ${studentId}`;
-      await writeAuditLog({ actorId: user?.id || null, action: 'teacher.student.unlink', entityType: 'user', entityId: studentId, meta: { mode: 'unlink' } });
+      await writeAuditLog({
+        actorId: user?.id || null,
+        action: 'teacher.student.unlink',
+        entityType: 'user',
+        entityId: studentId,
+        meta: { mode: 'unlink' },
+      });
       return c.json({ ok: true, mode: 'unlinked', studentId });
     }
 
@@ -287,8 +349,14 @@ export function registerAuthAdminRoutes(app, deps) {
       return c.json({ ok: true, mode: 'deleted', deletedUserId: studentId });
     }
 
-    await sql`DELETE FROM teacher_students WHERE teacher_id = ${user.id} AND student_id = ${studentId}`;
-    await writeAuditLog({ actorId: user?.id || null, action: 'teacher.student.unlink', entityType: 'user', entityId: studentId, meta: { reason: 'other_teachers_linked' } });
+    await sql`DELETE FROM teacher_students WHERE teacher_id = ${user!.id} AND student_id = ${studentId}`;
+    await writeAuditLog({
+      actorId: user?.id || null,
+      action: 'teacher.student.unlink',
+      entityType: 'user',
+      entityId: studentId,
+      meta: { reason: 'other_teachers_linked' },
+    });
     return c.json({ ok: true, mode: 'unlinked', studentId });
   });
 
@@ -300,24 +368,32 @@ export function registerAuthAdminRoutes(app, deps) {
     ]);
     return c.json({
       users: users.map(publicUser),
-      teacherStudents: links.map((l) => ({ teacherId: l.teacher_id, studentId: l.student_id, notes: l.notes, createdAt: l.created_at })),
+      teacherStudents: links.map((l) => ({
+        teacherId: l.teacher_id,
+        studentId: l.student_id,
+        notes: l.notes,
+        createdAt: l.created_at,
+      })),
     });
   });
 
   // PATCH /api/admin/users and PATCH /api/admin/users/:id
-  async function patchUserHandler(c) {
+  async function patchUserHandler(c: AppContext) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    const id = (c.req.param('id') || body.id || '').trim();
+    const id = (c.req.param('id') || (typeof body.id === 'string' ? body.id : '')).trim();
     if (!id) return c.json({ error: 'Не указан id пользователя' }, 400);
 
     const existing = await sql`SELECT * FROM users WHERE id = ${id} LIMIT 1`;
     if (!existing.length) return c.json({ error: 'Пользователь не найден' }, 404);
     const current = existing[0];
 
-    const role = body.role !== undefined ? body.role : current.role;
-    if (!['student', 'teacher', 'admin'].includes(role)) return c.json({ error: 'Некорректная роль' }, 400);
+    const rawRole = body.role !== undefined ? body.role : current.role;
+    if (rawRole !== 'student' && rawRole !== 'teacher' && rawRole !== 'admin') {
+      return c.json({ error: 'Некорректная роль' }, 400);
+    }
+    const role: AuthRole = rawRole;
     const active = body.active !== undefined ? Boolean(body.active) : current.active;
 
     if (current.role === 'admin' && current.active !== false && (role !== 'admin' || !active)) {
@@ -328,14 +404,35 @@ export function registerAuthAdminRoutes(app, deps) {
         return c.json({ error: 'Нельзя отключить или понизить последнего администратора' }, 400);
       }
     }
-    const fullName = typeof body.fullName === 'string' && body.fullName.trim() ? body.fullName.trim().slice(0, 120) : current.full_name;
-    const telegramId = body.telegramId === null ? null : typeof body.telegramId === 'string' ? body.telegramId.trim().slice(0, 64) || null : current.telegram_id;
-    const timezone = typeof body.timezone === 'string' && body.timezone.trim() ? body.timezone.trim().slice(0, 64) : current.timezone;
-    const grammaticalGender = body.grammaticalGender !== undefined
-      ? (VALID_GENDERS.has(body.grammaticalGender) ? body.grammaticalGender : null)
-      : current.grammatical_gender || 'neutral';
+    const fullName =
+      typeof body.fullName === 'string' && body.fullName.trim()
+        ? body.fullName.trim().slice(0, 120)
+        : current.full_name;
+    const telegramId =
+      body.telegramId === null
+        ? null
+        : typeof body.telegramId === 'string'
+          ? body.telegramId.trim().slice(0, 64) || null
+          : current.telegram_id;
+    const timezone =
+      typeof body.timezone === 'string' && body.timezone.trim()
+        ? body.timezone.trim().slice(0, 64)
+        : current.timezone;
+    const grammaticalGender: GrammaticalGender | null =
+      body.grammaticalGender !== undefined
+        ? isGrammaticalGender(body.grammaticalGender)
+          ? body.grammaticalGender
+          : null
+        : isGrammaticalGender(current.grammatical_gender)
+          ? current.grammatical_gender
+          : 'neutral';
     if (!grammaticalGender) return c.json({ error: 'Некорректное значение grammaticalGender' }, 400);
-    const grade = body.grade !== undefined ? (typeof body.grade === 'string' ? body.grade.trim().slice(0, 60) : '') : current.grade || '';
+    const grade =
+      body.grade !== undefined
+        ? typeof body.grade === 'string'
+          ? body.grade.trim().slice(0, 60)
+          : ''
+        : current.grade || '';
 
     const rows = await sql`
       UPDATE users
@@ -347,7 +444,13 @@ export function registerAuthAdminRoutes(app, deps) {
     `;
 
     if (!active) await sql`DELETE FROM sessions WHERE user_id = ${id}`;
-    await writeAuditLog({ actorId: c.get('user')?.id || null, action: 'admin.user.update', entityType: 'user', entityId: id, meta: { role, active } });
+    await writeAuditLog({
+      actorId: c.get('user')?.id || null,
+      action: 'admin.user.update',
+      entityType: 'user',
+      entityId: id,
+      meta: { role, active },
+    });
     return c.json({ user: publicUser(rows[0]) });
   }
   app.patch('/api/admin/users', requireRole('admin'), patchUserHandler);
@@ -406,8 +509,8 @@ export function registerAuthAdminRoutes(app, deps) {
   // DELETE /api/admin/teacher-students
   app.delete('/api/admin/teacher-students', requireRole('admin'), async (c) => {
     const body = await readJsonBody(c);
-    const teacherId = (c.req.query('teacherId') || body?.teacherId || '').trim();
-    const studentId = (c.req.query('studentId') || body?.studentId || '').trim();
+    const teacherId = (c.req.query('teacherId') || (typeof body?.teacherId === 'string' ? body.teacherId : '')).trim();
+    const studentId = (c.req.query('studentId') || (typeof body?.studentId === 'string' ? body.studentId : '')).trim();
     if (!teacherId || !studentId) {
       return c.json({ error: 'Укажите teacherId и studentId' }, 400);
     }

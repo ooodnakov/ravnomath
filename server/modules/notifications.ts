@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { readJsonBody } from '../shared/http.js';
-import { buildNotificationEmail } from '../shared/mailer.js';
-import { normalizeNotificationPrefs, notificationCategoryForKind } from './push.js';
+import type { Hono } from 'hono';
+import type {
+  AppDeps,
+  AppEnv,
+  AppLogger,
+  DbRow,
+  JobQueue,
+  Mailer,
+  SqlClient,
+} from '../types.ts';
+import { readJsonBody } from '../shared/http.ts';
+import { buildNotificationEmail } from '../shared/mailer.ts';
+import { normalizeNotificationPrefs, notificationCategoryForKind } from './push.ts';
 
 const DEFAULT_APP_URL = 'https://app.example.com';
-const EMAIL_NOTIFICATION_KINDS = new Set([
+const EMAIL_NOTIFICATION_KINDS: ReadonlySet<string> = new Set([
   'submission_reviewed',
   'submission_needs_revision',
   'needs_revision',
@@ -17,10 +27,42 @@ const EMAIL_NOTIFICATION_KINDS = new Set([
   'student_joined',
 ]);
 
-const notificationContextBySql = new WeakMap();
-const notificationContextByJobs = new WeakMap();
+interface NotificationDispatchContext {
+  mailer: Mailer | null;
+  appUrl: string;
+  logger: AppLogger | null;
+}
 
-function notificationCtaLabel(kind) {
+export interface FormattedNotification {
+  id: string;
+  kind: string;
+  title: string;
+  body: string;
+  link: string;
+  payload: Record<string, unknown>;
+  readAt: string | Date | null;
+  createdAt: string | Date;
+}
+
+export interface CreateNotificationInput {
+  sql: SqlClient;
+  jobs?: JobQueue | null;
+  mailer?: Mailer | null;
+  appUrl?: string;
+  logger?: AppLogger | null;
+  userId: string | null | undefined;
+  kind: string;
+  title: string;
+  body?: string;
+  link?: string;
+  payload?: Record<string, unknown>;
+  enqueueTelegram?: boolean;
+}
+
+const notificationContextBySql = new WeakMap<SqlClient, NotificationDispatchContext>();
+const notificationContextByJobs = new WeakMap<JobQueue, NotificationDispatchContext>();
+
+function notificationCtaLabel(kind: string): string {
   if (kind === 'submission_reviewed') return 'Посмотреть проверку';
   if (kind === 'submission_needs_revision' || kind === 'needs_revision') return 'Открыть замечания';
   if (kind === 'assignment_assigned' || kind === 'assignment_created') return 'Открыть задание';
@@ -32,7 +74,7 @@ function notificationCtaLabel(kind) {
   return 'Открыть в кабинете';
 }
 
-function buildNotificationCtaUrl(appUrl, link) {
+function buildNotificationCtaUrl(appUrl: string, link: unknown): string {
   const base = String(appUrl || DEFAULT_APP_URL).trim().replace(/\/+$/, '') || DEFAULT_APP_URL;
   const cleanLink = typeof link === 'string' ? link.trim() : '';
   if (!cleanLink) return `${base}/`;
@@ -40,14 +82,14 @@ function buildNotificationCtaUrl(appUrl, link) {
   return `${base}${cleanLink.startsWith('/') ? cleanLink : `/${cleanLink}`}`;
 }
 
-function formatNotification(row) {
+function formatNotification(row: DbRow): FormattedNotification {
   return {
-    id: row.id,
-    kind: row.kind,
-    title: row.title,
+    id: String(row.id),
+    kind: String(row.kind),
+    title: String(row.title),
     body: row.body || '',
     link: row.link || '',
-    payload: row.payload && typeof row.payload === 'object' ? row.payload : {},
+    payload: row.payload && typeof row.payload === 'object' ? (row.payload as Record<string, unknown>) : {},
     readAt: row.read_at || null,
     createdAt: row.created_at,
   };
@@ -66,7 +108,7 @@ export async function createNotification({
   link = '',
   payload = {},
   enqueueTelegram = false,
-}) {
+}: CreateNotificationInput): Promise<FormattedNotification | null> {
   if (!userId || !kind || !title) return null;
   const id = randomUUID();
   const rows = await sql`
@@ -138,9 +180,9 @@ export async function createNotification({
               jobsEnqueued += 1;
               shouldKick = true;
             })
-            .catch((err) => {
+            .catch((err: unknown) => {
               resolvedLogger?.warn?.('notification_web_push_enqueue_failed', {
-                error: err?.message || String(err),
+                error: err instanceof Error ? err.message : String(err),
               });
             });
         }
@@ -184,7 +226,7 @@ export async function createNotification({
               ? resolvedMailer.buildNotificationEmail
               : buildNotificationEmail;
           const emailContent = buildEmail({
-            fullName: recipient.full_name || '',
+            fullName: String(recipient.full_name || ''),
             title,
             body,
             ctaLabel: notificationCtaLabel(kind),
@@ -212,16 +254,16 @@ export async function createNotification({
             for (let i = 0; i < maxKicks; i += 1) {
               if (!(await jobs.processNext())) break;
             }
-          })().catch((err) => {
+          })().catch((err: unknown) => {
             resolvedLogger?.warn?.('notification_dispatch_kick_failed', {
-              error: err?.message || String(err),
+              error: err instanceof Error ? err.message : String(err),
             });
           });
         }
       }
     } catch (err) {
       resolvedLogger?.warn?.('notification_fanout_failed', {
-        error: err?.message || String(err),
+        error: err instanceof Error ? err.message : String(err),
       });
     }
   }
@@ -231,11 +273,11 @@ export async function createNotification({
 
 export { createNotification as notifyUser };
 
-export function registerNotificationRoutes(app, deps) {
+export function registerNotificationRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, jobs, mailer, logger, appUrl = process.env.APP_URL || DEFAULT_APP_URL } = deps;
   const { requireUser } = auth;
 
-  const ctx = {
+  const ctx: NotificationDispatchContext = {
     mailer: mailer || null,
     appUrl: appUrl || DEFAULT_APP_URL,
     logger: logger || null,
@@ -249,7 +291,7 @@ export function registerNotificationRoutes(app, deps) {
 
   // GET /api/notifications
   app.get('/api/notifications', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const unreadOnlyParam = (c.req.query('unreadOnly') || '').trim().toLowerCase();
     const unreadOnly = unreadOnlyParam === '1' || unreadOnlyParam === 'true';
 
@@ -282,7 +324,7 @@ export function registerNotificationRoutes(app, deps) {
 
   // POST /api/notifications/read
   app.post('/api/notifications/read', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const body = await readJsonBody(c);
     if (!body) {
       return c.json({ error: 'Некорректные данные' }, 400);

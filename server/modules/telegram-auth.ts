@@ -1,10 +1,26 @@
-import { createHash, createPublicKey, randomUUID, verify as cryptoVerify } from 'node:crypto';
+import {
+  createHash,
+  createPublicKey,
+  randomUUID,
+  verify as cryptoVerify,
+  type JsonWebKeyInput,
+} from 'node:crypto';
+import type { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.js';
-import { readJsonBody, runInTx } from '../shared/http.js';
-import { hashPassword } from '../shared/password.js';
-import { rateLimit } from '../shared/rate-limit.js';
-import { createSession, publicUser, writeAuditLog } from './auth.js';
+import type {
+  AppContext,
+  AppDeps,
+  AppEnv,
+  AuthRole,
+  DbRow,
+  FetchLike,
+  GrammaticalGender,
+} from '../types.ts';
+import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
+import { hashPassword } from '../shared/password.ts';
+import { rateLimit } from '../shared/rate-limit.ts';
+import { createSession, publicUser, writeAuditLog } from './auth.ts';
 
 export const TELEGRAM_OIDC_ISSUER = 'https://oauth.telegram.org';
 export const TELEGRAM_OIDC_AUTH_URL = `${TELEGRAM_OIDC_ISSUER}/auth`;
@@ -16,10 +32,55 @@ const STATE_TTL_SEC = 10 * 60;
 const JWKS_TTL_MS = 60 * 60 * 1000;
 const CLOCK_SKEW_SEC = 60;
 const REGISTER_LOCK_KEY = 7281901;
-const VALID_GENDERS = new Set(['female', 'male', 'neutral']);
-const ALLOWED_ALGS = new Set(['RS256', 'ES256', 'EdDSA']);
+const VALID_GENDERS: ReadonlySet<string> = new Set<GrammaticalGender>(['female', 'male', 'neutral']);
+const ALLOWED_ALGS: ReadonlySet<string> = new Set(['RS256', 'ES256', 'EdDSA']);
+const DEFAULT_APP_URL = 'https://app.example.com';
 
-function base64UrlToBuffer(value) {
+export interface RequestHeaderContext {
+  req: {
+    url: string;
+    header(name: string): string | undefined;
+  };
+}
+
+export type TelegramJwk = JsonWebKeyInput['key'] & {
+  kid?: string;
+  alg?: string;
+};
+
+export interface CreateJwksVerifierOptions {
+  fetchImpl?: FetchLike;
+  jwksUrl?: string;
+}
+
+export interface VerifyIdTokenOptions {
+  clientId: string | number;
+  expectedNonce?: string | null;
+  nowSec?: number;
+}
+
+export interface VerifiedTelegramIdentity {
+  telegramId: string;
+  telegramUsername: string;
+  fullName: string;
+  payload: Record<string, unknown>;
+}
+
+type TelegramRegisterTxResult =
+  | { errorCode: string }
+  | {
+      errorCode?: undefined;
+      user: DbRow;
+      existed: boolean;
+      viaInvite?: boolean;
+      isFirstUser?: boolean;
+    };
+
+function isGrammaticalGender(value: unknown): value is GrammaticalGender {
+  return typeof value === 'string' && VALID_GENDERS.has(value);
+}
+
+function base64UrlToBuffer(value: unknown): Buffer {
   const normalized = String(value || '')
     .replace(/-/g, '+')
     .replace(/_/g, '/');
@@ -27,11 +88,11 @@ function base64UrlToBuffer(value) {
   return Buffer.from(normalized + '='.repeat(padLen), 'base64');
 }
 
-function sha256Base64Url(value) {
+function sha256Base64Url(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('base64url');
 }
 
-function isSecureRequest(c, isDev) {
+function isSecureRequest(c: AppContext, isDev: boolean): boolean {
   if (isDev) return false;
   const proto = c.req.header('x-forwarded-proto');
   if (proto) return proto.split(',')[0].trim() === 'https';
@@ -39,20 +100,21 @@ function isSecureRequest(c, isDev) {
   return process.env.NODE_ENV === 'production';
 }
 
-function sanitizeNextPath(raw) {
+function sanitizeNextPath(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.length > 300) return '';
   return trimmed;
 }
 
-const DEFAULT_APP_URL = 'https://app.example.com';
-
-function isLocalHostHeader(hostHeader) {
+function isLocalHostHeader(hostHeader: unknown): boolean {
   return /^(localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i.test(String(hostHeader || '').trim());
 }
 
-export function resolveRedirectUri(c, { isDev, appUrl }) {
+export function resolveRedirectUri(
+  c: RequestHeaderContext,
+  { isDev, appUrl }: { isDev?: boolean; appUrl?: string },
+): string {
   const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
   const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
   const cleanAppUrl = String(appUrl || '').trim().replace(/\/+$/, '');
@@ -73,22 +135,27 @@ export function resolveRedirectUri(c, { isDev, appUrl }) {
   return `${url.origin}/api/auth/telegram/callback`;
 }
 
-function defaultHomeForRole(role) {
+function defaultHomeForRole(role: unknown): string {
   return role === 'teacher' || role === 'admin' ? '/teacher' : '/plan';
 }
 
-function appendQueryParam(path, key, value) {
+function appendQueryParam(path: string, key: string, value: string): string {
   const sep = path.includes('?') ? '&' : '?';
   return `${path}${sep}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
 }
 
-function fallbackPathForPurpose(purpose) {
+function fallbackPathForPurpose(purpose: unknown): string {
   if (purpose === 'link') return '/profile';
   if (purpose === 'register') return '/register';
   return '/login';
 }
 
-function verifyJwtSignature(alg, signingInputBuf, sigBuf, jwk) {
+function verifyJwtSignature(
+  alg: string,
+  signingInputBuf: Buffer,
+  sigBuf: Buffer,
+  jwk: TelegramJwk,
+): boolean {
   const publicKey = createPublicKey({ key: jwk, format: 'jwk' });
   if (alg === 'RS256') {
     return cryptoVerify('RSA-SHA256', signingInputBuf, publicKey, sigBuf);
@@ -102,10 +169,16 @@ function verifyJwtSignature(alg, signingInputBuf, sigBuf, jwk) {
   return false;
 }
 
-export function createJwksVerifier({ fetchImpl = globalThis.fetch, jwksUrl = TELEGRAM_OIDC_JWKS_URL } = {}) {
-  let cache = { keys: [], fetchedAt: 0 };
+export function createJwksVerifier({
+  fetchImpl = globalThis.fetch,
+  jwksUrl = TELEGRAM_OIDC_JWKS_URL,
+}: CreateJwksVerifierOptions = {}): (
+  idToken: unknown,
+  options: VerifyIdTokenOptions,
+) => Promise<VerifiedTelegramIdentity> {
+  let cache: { keys: TelegramJwk[]; fetchedAt: number } = { keys: [], fetchedAt: 0 };
 
-  async function loadKeys(force = false) {
+  async function loadKeys(force = false): Promise<TelegramJwk[]> {
     if (!force && cache.keys.length && Date.now() - cache.fetchedAt < JWKS_TTL_MS) {
       return cache.keys;
     }
@@ -116,8 +189,8 @@ export function createJwksVerifier({ fetchImpl = globalThis.fetch, jwksUrl = TEL
     if (!res.ok) {
       throw new Error(`JWKS HTTP ${res.status}`);
     }
-    const data = await res.json();
-    const keys = Array.isArray(data?.keys) ? data.keys : [];
+    const data = (await res.json()) as { keys?: unknown } | null;
+    const keys = Array.isArray(data?.keys) ? (data.keys as TelegramJwk[]) : [];
     if (!keys.length) {
       throw new Error('Empty JWKS response');
     }
@@ -125,16 +198,19 @@ export function createJwksVerifier({ fetchImpl = globalThis.fetch, jwksUrl = TEL
     return keys;
   }
 
-  return async function verifyIdToken(idToken, { clientId, expectedNonce, nowSec = Math.floor(Date.now() / 1000) }) {
+  return async function verifyIdToken(
+    idToken: unknown,
+    { clientId, expectedNonce, nowSec = Math.floor(Date.now() / 1000) }: VerifyIdTokenOptions,
+  ): Promise<VerifiedTelegramIdentity> {
     if (typeof idToken !== 'string') throw new Error('Missing id_token');
     const parts = idToken.split('.');
     if (parts.length !== 3) throw new Error('Malformed JWT');
 
-    let header;
-    let payload;
+    let header: Record<string, unknown>;
+    let payload: Record<string, unknown>;
     try {
-      header = JSON.parse(base64UrlToBuffer(parts[0]).toString('utf8'));
-      payload = JSON.parse(base64UrlToBuffer(parts[1]).toString('utf8'));
+      header = JSON.parse(base64UrlToBuffer(parts[0]).toString('utf8')) as Record<string, unknown>;
+      payload = JSON.parse(base64UrlToBuffer(parts[1]).toString('utf8')) as Record<string, unknown>;
     } catch {
       throw new Error('Invalid JWT JSON');
     }
@@ -194,7 +270,7 @@ export function createJwksVerifier({ fetchImpl = globalThis.fetch, jwksUrl = TEL
         : '';
 
     const composedName = [payload?.given_name, payload?.family_name]
-      .filter((v) => typeof v === 'string' && v.trim())
+      .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
       .map((v) => v.trim())
       .join(' ');
     const rawName = typeof payload?.name === 'string' && payload.name.trim() ? payload.name.trim() : composedName;
@@ -204,7 +280,7 @@ export function createJwksVerifier({ fetchImpl = globalThis.fetch, jwksUrl = TEL
   };
 }
 
-export function registerTelegramAuthRoutes(app, deps) {
+export function registerTelegramAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const {
     sql,
     isDev,
@@ -247,15 +323,15 @@ export function registerTelegramAuthRoutes(app, deps) {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
 
-    const purpose =
+    const purpose: 'register' | 'link' | 'login' =
       body.purpose === 'register' || body.purpose === 'link' || body.purpose === 'login'
         ? body.purpose
         : 'login';
     const nextPath = sanitizeNextPath(body.next);
 
-    let targetUserId = null;
-    let inviteCodeHash = null;
-    let grammaticalGender = 'neutral';
+    let targetUserId: string | null = null;
+    let inviteCodeHash: string | null = null;
+    let grammaticalGender: GrammaticalGender = 'neutral';
 
     if (purpose === 'link') {
       const user = c.get('user');
@@ -265,7 +341,7 @@ export function registerTelegramAuthRoutes(app, deps) {
 
     if (purpose === 'register') {
       if (body.grammaticalGender !== undefined && body.grammaticalGender !== null && body.grammaticalGender !== '') {
-        if (typeof body.grammaticalGender !== 'string' || !VALID_GENDERS.has(body.grammaticalGender)) {
+        if (!isGrammaticalGender(body.grammaticalGender)) {
           return c.json({ error: 'Некорректное значение grammaticalGender' }, 400);
         }
         grammaticalGender = body.grammaticalGender;
@@ -354,7 +430,7 @@ export function registerTelegramAuthRoutes(app, deps) {
     }
 
     const stateHash = state ? sha256Hex(state) : '';
-    let stateRow = null;
+    let stateRow: DbRow | null = null;
     if (stateHash) {
       const deleted = await sql`
         DELETE FROM telegram_oidc_states
@@ -375,14 +451,14 @@ export function registerTelegramAuthRoutes(app, deps) {
     }
 
     // Exchange authorization code for id_token
-    let tokenPayload;
+    let tokenPayload: Record<string, unknown> | null;
     try {
       const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
       const form = new URLSearchParams({
         grant_type: 'authorization_code',
         code,
-        redirect_uri: stateRow.redirect_uri,
-        code_verifier: stateRow.code_verifier,
+        redirect_uri: String(stateRow.redirect_uri),
+        code_verifier: String(stateRow.code_verifier),
         client_id: clientId,
       });
       const tokenRes = await fetchImpl(telegramOidcTokenUrl, {
@@ -399,18 +475,18 @@ export function registerTelegramAuthRoutes(app, deps) {
         logger?.warn?.('telegram_oidc_token_failed', { status: tokenRes.status });
         return c.redirect(appendQueryParam(fallback, 'tg_error', 'exchange_failed'), 302);
       }
-      tokenPayload = await tokenRes.json();
+      tokenPayload = (await tokenRes.json()) as Record<string, unknown> | null;
     } catch (err) {
       logger?.warn?.('telegram_oidc_token_error', { error: err instanceof Error ? err.message : String(err) });
       return c.redirect(appendQueryParam(fallback, 'tg_error', 'exchange_failed'), 302);
     }
 
     // Verify signed JWT id_token against Telegram JWKS
-    let identity;
+    let identity: VerifiedTelegramIdentity;
     try {
       identity = await verifyIdToken(tokenPayload?.id_token, {
         clientId,
-        expectedNonce: stateRow.nonce,
+        expectedNonce: stateRow.nonce ? String(stateRow.nonce) : null,
       });
     } catch (err) {
       logger?.warn?.('telegram_oidc_verify_failed', { error: err instanceof Error ? err.message : String(err) });
@@ -459,15 +535,15 @@ export function registerTelegramAuthRoutes(app, deps) {
       if (telegramUsername && user.telegram_username !== telegramUsername) {
         await sql`UPDATE users SET telegram_username = ${telegramUsername} WHERE id = ${user.id}`;
       }
-      await createSession(sql, c, user.id, isDev);
+      await createSession(sql, c, String(user.id), isDev);
       await writeAuditLog(sql, {
-        actorId: user.id,
+        actorId: String(user.id),
         action: 'auth.telegram_login',
         entityType: 'user',
-        entityId: user.id,
+        entityId: String(user.id),
         meta: { telegramId },
       });
-      const dest = stateRow.next_path || defaultHomeForRole(user.role);
+      const dest = stateRow.next_path ? String(stateRow.next_path) : defaultHomeForRole(user.role);
       return c.redirect(dest, 302);
     }
 
@@ -476,7 +552,7 @@ export function registerTelegramAuthRoutes(app, deps) {
     const newUserId = randomUUID();
     const syntheticEmail = `tg_${telegramId}@telegram.local`;
 
-    const regResult = await runInTx(sql, async (txSql) => {
+    const regResult = await runInTx<TelegramRegisterTxResult>(sql, async (txSql) => {
       await txSql`SELECT pg_advisory_xact_lock(${REGISTER_LOCK_KEY})`;
 
       const byTelegram = await txSql`SELECT * FROM users WHERE telegram_id = ${telegramId} LIMIT 1`;
@@ -490,8 +566,8 @@ export function registerTelegramAuthRoutes(app, deps) {
 
       const countRows = await txSql`SELECT COUNT(*)::int AS cnt FROM users`;
       const isFirstUser = Number(countRows[0]?.cnt || 0) === 0;
-      let role = 'admin';
-      let invite = null;
+      let role: AuthRole = 'admin';
+      let invite: DbRow | null = null;
 
       if (!isFirstUser) {
         if (!stateRow.invite_code_hash) return { errorCode: 'invite_invalid' };
@@ -504,7 +580,7 @@ export function registerTelegramAuthRoutes(app, deps) {
         if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
           return { errorCode: 'invite_expired' };
         }
-        role = invite.role;
+        role = invite.role as AuthRole;
         const updated = await txSql`
           UPDATE invites SET used_count = used_count + 1
           WHERE id = ${invite.id} AND used_count < max_uses RETURNING *
@@ -545,26 +621,26 @@ export function registerTelegramAuthRoutes(app, deps) {
       return { user: inserted[0], existed: false, viaInvite: Boolean(invite), isFirstUser };
     });
 
-    if (regResult.errorCode) {
+    if (regResult.errorCode !== undefined) {
       return c.redirect(appendQueryParam('/register', 'tg_error', regResult.errorCode), 302);
     }
 
-    await createSession(sql, c, regResult.user.id, isDev);
+    await createSession(sql, c, String(regResult.user.id), isDev);
     await writeAuditLog(sql, {
-      actorId: regResult.user.id,
+      actorId: String(regResult.user.id),
       action: regResult.existed ? 'auth.telegram_login' : 'auth.telegram_register',
       entityType: 'user',
-      entityId: regResult.user.id,
+      entityId: String(regResult.user.id),
       meta: { telegramId, viaInvite: Boolean(regResult.viaInvite) },
     });
 
-    const dest = stateRow.next_path || defaultHomeForRole(regResult.user.role);
+    const dest = stateRow.next_path ? String(stateRow.next_path) : defaultHomeForRole(regResult.user.role);
     return c.redirect(dest, 302);
   });
 
   // POST /api/auth/telegram/unlink
   app.post('/api/auth/telegram/unlink', requireUser, async (c) => {
-    const user = c.get('user');
+    const user = c.get('user')!;
     const existing = await sql`SELECT * FROM users WHERE id = ${user.id} LIMIT 1`;
     if (!existing.length) return c.json({ error: 'Пользователь не найден' }, 404);
     const cur = existing[0];
@@ -594,7 +670,7 @@ export function registerTelegramAuthRoutes(app, deps) {
     if (!botToken) {
       return c.json({ error: 'Уведомления Telegram не настроены на сервере' }, 503);
     }
-    const user = c.get('user');
+    const user = c.get('user')!;
     const rows = await sql`SELECT telegram_id FROM users WHERE id = ${user.id} LIMIT 1`;
     const chatId = rows[0]?.telegram_id || null;
     if (!chatId) {
@@ -611,7 +687,7 @@ export function registerTelegramAuthRoutes(app, deps) {
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) {
-        const errBody = await response.json().catch(() => null);
+        const errBody = (await response.json().catch(() => null)) as { description?: unknown } | null;
         const desc = typeof errBody?.description === 'string' ? errBody.description : '';
         if (response.status === 403 || /blocked|initiated/i.test(desc)) {
           return c.json(
