@@ -48,6 +48,7 @@ import {
 } from './studentApi';
 import type { LessonNote, PersonalMcpToken, PlatformUser } from './studentTypes';
 import {
+  TelegramBotCapabilitiesNote,
   TelegramIcon,
   isSyntheticTelegramEmail,
   telegramErrorMessage,
@@ -908,6 +909,7 @@ export function ProfileView({
                               : `ID ${user.telegramId} — вход через Telegram и уведомления активны`
                             : 'Подключите в один клик, чтобы входить без пароля и получать уведомления о заданиях и проверках.'}
                         </p>
+                        {user.telegramId ? <TelegramBotCapabilitiesNote /> : null}
                       </div>
                       <div className="profile-telegram-box__actions">
                         {user.telegramId ? (
@@ -964,6 +966,9 @@ export function ProfileView({
                         value={telegramId}
                         onChange={(e) => setTelegramId(e.target.value)}
                       />
+                      {!user.telegramId ? (
+                        <TelegramBotCapabilitiesNote className="field__hint" />
+                      ) : null}
                     </div>
 
                     <div className="field">

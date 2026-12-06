@@ -5,6 +5,7 @@ export function createJobQueue({
   logger = null,
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
   mailer = null,
+  fetchImpl = globalThis.fetch,
 } = {}) {
   async function enqueueJob({ queue, payload = {}, runAt = null, maxAttempts = 5 }) {
     const id = randomUUID();
@@ -103,17 +104,36 @@ export function createJobQueue({
     if (!telegramBotToken) return;
     let chatId = payload?.telegramId || null;
     if (!chatId && payload?.userId) {
-      const rows = await sql`SELECT telegram_id FROM users WHERE id = ${payload.userId} LIMIT 1`;
+      const rows = await sql`
+        SELECT telegram_id, active
+        FROM users
+        WHERE id = ${payload.userId}
+        LIMIT 1
+      `;
+      if (!rows.length || rows[0].active === false) return;
       chatId = rows[0]?.telegram_id || null;
     }
     if (!chatId) return;
-    const text = [payload?.title, payload?.body].filter(Boolean).join('\n\n') || 'Уведомление от Математика';
-    const response = await fetch(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
+    const parts = [payload?.title, payload?.body].filter(Boolean);
+    const url = typeof payload?.url === 'string' ? payload.url.trim() : '';
+    if (url && !parts.some((part) => String(part).includes(url))) {
+      parts.push(url);
+    }
+    const text = parts.join('\n\n') || 'Уведомление от Математика';
+    const response = await fetchImpl(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        disable_web_page_preview: true,
+      }),
       signal: AbortSignal.timeout(10_000),
     });
+    if (response.status === 403) {
+      logger?.warn?.('telegram_notify_blocked', { userId: payload?.userId || null });
+      return;
+    }
     if (!response.ok) {
       throw new Error(`Telegram API ${response.status}`);
     }

@@ -41,3 +41,19 @@ export function telegramErrorMessage(code: string | null): string | null {
 export function isSyntheticTelegramEmail(email: string | undefined | null): boolean {
   return typeof email === 'string' && email.toLowerCase().endsWith('@telegram.local');
 }
+
+export const TELEGRAM_BOT_HANDLE = '@anymath_bot';
+
+export function TelegramBotCapabilitiesNote({
+  className = 'meta field__hint',
+}: {
+  className?: string;
+}) {
+  return (
+    <p className={className}>
+      Бот <span translate="no">{TELEGRAM_BOT_HANDLE}</span> также принимает команды{' '}
+      <code translate="no">/plan</code>, <code translate="no">/due</code> и фото тетради прямо в
+      чате — файл прикрепится к текущей работе.
+    </p>
+  );
+}

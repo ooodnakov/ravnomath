@@ -3,6 +3,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { createApp } from './app-hono.js';
 import { createPool, createSql } from './db.js';
+import { enqueueDueReminders } from './modules/reminders.js';
 import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.js';
 import { createLogger } from './shared/logger.js';
 
@@ -175,8 +176,35 @@ async function handleFetch(request) {
 
 const port = Number(process.env.PORT || 8095);
 const host = process.env.HOST || '0.0.0.0';
+const REMINDER_INTERVAL_MS = 15 * 60 * 1000;
 let jobWorker = null;
+let reminderTimer = null;
+let reminderBusy = false;
 let shuttingDown = false;
+
+async function runRemindersTick() {
+  if (shuttingDown || reminderBusy) return;
+  reminderBusy = true;
+  try {
+    const summary = await enqueueDueReminders({
+      sql,
+      jobs: app.deps.jobs,
+      mailer: app.deps.mailer,
+      appUrl,
+      logger,
+    });
+    if (summary.deadlineCount > 0 || summary.fsrsCount > 0) {
+      logger.info('reminders_enqueued', summary);
+    }
+  } catch (error) {
+    logger.error('reminders_tick_failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    reminderBusy = false;
+  }
+}
+
 void app
   .ensureInitialized()
   .catch((error) => {
@@ -185,6 +213,10 @@ void app
   .finally(() => {
     if (!shuttingDown) {
       jobWorker = app.deps.jobs.startWorker({ intervalMs: 10_000 });
+      reminderTimer = setInterval(() => {
+        void runRemindersTick();
+      }, REMINDER_INTERVAL_MS);
+      if (typeof reminderTimer.unref === 'function') reminderTimer.unref();
     }
   });
 
@@ -219,6 +251,10 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     shuttingDown = true;
     logger.info('server_stopping', { signal });
     jobWorker?.stop();
+    if (reminderTimer) {
+      clearInterval(reminderTimer);
+      reminderTimer = null;
+    }
     try {
       await stopServer();
     } finally {
