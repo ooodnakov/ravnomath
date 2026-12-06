@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,13 +6,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { runMigrations, splitSqlStatements } from './server/migrate.js';
-import { createJobQueue } from './server/shared/jobs.js';
-import { createMailer } from './server/shared/mailer.js';
-import { computeTelegramWebhookSecret } from './server/modules/telegram-bot.js';
-import { enqueueDueReminders, formatIsoWeekRef } from './server/modules/reminders.js';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { runMigrations, splitSqlStatements } from './server/migrate.ts';
+import { createJobQueue } from './server/shared/jobs.ts';
+import { createMailer } from './server/shared/mailer.ts';
+import { computeTelegramWebhookSecret } from './server/modules/telegram-bot.ts';
+import { enqueueDueReminders, formatIsoWeekRef } from './server/modules/reminders.ts';
+import type { FetchLike, SendMailInput } from './server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -27,20 +28,55 @@ const VALID_JPEG = Buffer.from([
 const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
 const FAKE_HTML_BYTES = Buffer.from('<html><script>alert(1)</script></html>');
 
-function createMockTelegramFetch(filesById = {}) {
-  const sentMessages = [];
-  const setWebhookCalls = [];
-  const getFileCalls = [];
-  const filePathToBytes = new Map();
+interface MockTelegramFile {
+  filePath: string;
+  bytes: Buffer;
+  fileSize?: number;
+}
 
-  for (const [fileId, entry] of Object.entries(filesById)) {
+interface MockTelegramMessage {
+  chat_id: string;
+  text: string;
+  [key: string]: unknown;
+}
+
+interface ReqOptions {
+  body?: unknown;
+  headers?: Record<string, string>;
+  cookie?: string;
+  bearer?: string;
+}
+
+interface ReqResult {
+  status: number;
+  headers: Headers;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  buffer: Buffer | null;
+  cookie: string;
+}
+
+interface MakeEnvOptions {
+  botToken?: string;
+  filesById?: Record<string, MockTelegramFile>;
+  sentEmails?: SendMailInput[];
+}
+
+function createMockTelegramFetch(filesById: Record<string, MockTelegramFile> = {}) {
+  const sentMessages: MockTelegramMessage[] = [];
+  const setWebhookCalls: Array<Record<string, unknown>> = [];
+  const getFileCalls: string[] = [];
+  const filePathToBytes = new Map<string, Buffer>();
+
+  for (const [, entry] of Object.entries(filesById)) {
     filePathToBytes.set(entry.filePath, entry.bytes);
   }
 
-  async function fetchImpl(url, options = {}) {
+  const fetchImpl: FetchLike = async (url, options = {}) => {
     const urlStr = String(url);
     const method = (options.method || 'GET').toUpperCase();
-    const jsonBody =
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const jsonBody: any =
       typeof options.body === 'string' && options.body
         ? JSON.parse(options.body)
         : null;
@@ -66,7 +102,7 @@ function createMockTelegramFetch(filesById = {}) {
     }
 
     if (urlStr.endsWith('/getFile') && method === 'POST') {
-      const fileId = jsonBody?.file_id;
+      const fileId = String(jsonBody?.file_id ?? '');
       getFileCalls.push(fileId);
       const entry = filesById[fileId];
       if (!entry) {
@@ -95,7 +131,7 @@ function createMockTelegramFetch(filesById = {}) {
       if (!bytes) {
         return new Response('Not found', { status: 404 });
       }
-      return new Response(bytes, {
+      return new Response(new Uint8Array(bytes), {
         status: 200,
         headers: {
           'Content-Type': 'application/octet-stream',
@@ -105,12 +141,16 @@ function createMockTelegramFetch(filesById = {}) {
     }
 
     throw new Error(`Unexpected mock fetch call: ${method} ${urlStr}`);
-  }
+  };
 
   return { fetchImpl, sentMessages, setWebhookCalls, getFileCalls };
 }
 
-async function makeEnv({ botToken = BOT_TOKEN, filesById = {}, sentEmails = [] } = {}) {
+async function makeEnv({
+  botToken = BOT_TOKEN,
+  filesById = {},
+  sentEmails = [],
+}: MakeEnvOptions = {}) {
   const db = new PGlite();
   await db.waitReady;
   const sql = createPgliteSql(db);
@@ -142,7 +182,11 @@ async function makeEnv({ botToken = BOT_TOKEN, filesById = {}, sentEmails = [] }
     isDev: false,
   });
 
-  async function req(method, urlPath, { body = undefined, headers: extra = {}, cookie = '', bearer = '' } = {}) {
+  async function req(
+    method: string,
+    urlPath: string,
+    { body = undefined, headers: extra = {}, cookie = '', bearer = '' }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers(extra);
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -161,8 +205,9 @@ async function makeEnv({ botToken = BOT_TOKEN, filesById = {}, sentEmails = [] }
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
 
     const contentType = response.headers.get('content-type') || '';
-    let json = null;
-    let buffer = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
+    let buffer: Buffer | null = null;
     if (contentType.includes('application/json')) {
       json = await response.json().catch(() => null);
     } else {
@@ -274,7 +319,7 @@ test('0013_telegram_bot_reminders migration is idempotent and enforces unique re
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 test('computeTelegramWebhookSecret is deterministic and Telegram-safe', () => {
   const s1 = computeTelegramWebhookSecret(BOT_TOKEN, '');
@@ -340,7 +385,7 @@ test('webhook enforces 503 when unconfigured, 401 on missing/bad secret, and ign
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('webhook handles unlinked users and /start, /help, /plan, /due commands for linked students', async () => {
   const env = await makeEnv();
@@ -386,7 +431,7 @@ test('webhook handles unlinked users and /start, /help, /plan, /due commands for
         (${studentId}, 'Проценты', 8, 7, 30.0, 3.0, 88.0, now(), ${futureIso}::timestamptz)
     `;
 
-    const postUpdate = (fromId, text) =>
+    const postUpdate = (fromId: number, text: string) =>
       env.req('POST', '/api/telegram/webhook', {
         headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
         body: {
@@ -403,6 +448,7 @@ test('webhook handles unlinked users and /start, /help, /plan, /due commands for
     const unlinkedRes = await postUpdate(999999, '/start');
     assert.equal(unlinkedRes.status, 200);
     const unlinkedMsg = env.mock.sentMessages.at(-1);
+    assert.ok(unlinkedMsg);
     assert.equal(unlinkedMsg.chat_id, '999999');
     assert.ok(unlinkedMsg.text.includes(`${APP_URL}/profile`));
     assert.ok(!unlinkedMsg.text.includes('!'));
@@ -411,6 +457,7 @@ test('webhook handles unlinked users and /start, /help, /plan, /due commands for
     const startRes = await postUpdate(555001, '/start@anymath_bot');
     assert.equal(startRes.status, 200);
     const startMsg = env.mock.sentMessages.at(-1);
+    assert.ok(startMsg);
     assert.ok(startMsg.text.includes('Софья Орлова'));
     assert.ok(startMsg.text.includes('/plan'));
     assert.ok(startMsg.text.includes('/due'));
@@ -421,6 +468,7 @@ test('webhook handles unlinked users and /start, /help, /plan, /due commands for
     const planCmdRes = await postUpdate(555001, '/plan');
     assert.equal(planCmdRes.status, 200);
     const planMsg = env.mock.sentMessages.at(-1);
+    assert.ok(planMsg);
     assert.ok(planMsg.text.includes('Дроби и уравнения'));
     assert.ok(planMsg.text.includes(`${APP_URL}/assignment/${assignmentId}`));
     assert.ok(planMsg.text.includes('Разобрать текстовые задачи'));
@@ -431,6 +479,7 @@ test('webhook handles unlinked users and /start, /help, /plan, /due commands for
     const dueCmdRes = await postUpdate(555001, '/due@anymath_bot');
     assert.equal(dueCmdRes.status, 200);
     const dueMsg = env.mock.sentMessages.at(-1);
+    assert.ok(dueMsg);
     assert.ok(dueMsg.text.includes('Дроби'));
     assert.ok(dueMsg.text.includes('43%'));
     assert.ok(!dueMsg.text.includes('Проценты'));
@@ -438,7 +487,7 @@ test('webhook handles unlinked users and /start, /help, /plan, /due commands for
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('webhook uploads Telegram photos & PDFs to active assignment draft and rejects spoofed/oversized files', async () => {
   const filesById = {
@@ -490,6 +539,7 @@ test('webhook uploads Telegram photos & PDFs to active assignment draft and reje
     assert.equal(photoRes.status, 200);
     assert.equal(env.mock.getFileCalls.at(-1), 'photo-hd');
     const confirmPhoto = env.mock.sentMessages.at(-1);
+    assert.ok(confirmPhoto);
     assert.ok(confirmPhoto.text.includes('Линейные уравнения'));
     assert.ok(confirmPhoto.text.includes('1 файл'));
     assert.ok(confirmPhoto.text.includes(`${APP_URL}/assignment/${assignmentId}`));
@@ -531,6 +581,7 @@ test('webhook uploads Telegram photos & PDFs to active assignment draft and reje
     });
     assert.equal(pdfRes.status, 200);
     const confirmPdf = env.mock.sentMessages.at(-1);
+    assert.ok(confirmPdf);
     assert.ok(confirmPdf.text.includes('2 файла'));
 
     // 3. Spoofed non-image bytes claiming image/jpeg -> rejected by magic-byte validation!
@@ -552,6 +603,7 @@ test('webhook uploads Telegram photos & PDFs to active assignment draft and reje
     });
     assert.equal(spoofRes.status, 200);
     const spoofMsg = env.mock.sentMessages.at(-1);
+    assert.ok(spoofMsg);
     assert.ok(spoofMsg.text.includes('JPEG, PNG, WebP'));
 
     const draftAfterSpoof = await env.req('GET', `/api/media/draft?assignmentId=${assignmentId}`, {
@@ -579,7 +631,7 @@ test('webhook uploads Telegram photos & PDFs to active assignment draft and reje
     });
     assert.equal(bigRes.status, 200);
     assert.equal(env.mock.getFileCalls.length, getFileCountBefore);
-    assert.ok(env.mock.sentMessages.at(-1).text.includes('10 МБ'));
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('10 МБ'));
 
     // 5. Fallback to general homework when no open assignments exist
     await env.sql`UPDATE assignments SET status = 'submitted' WHERE student_id = ${studentId}`;
@@ -595,7 +647,7 @@ test('webhook uploads Telegram photos & PDFs to active assignment draft and reje
       },
     });
     assert.equal(hwFallbackRes.status, 200);
-    assert.ok(env.mock.sentMessages.at(-1).text.includes(`${APP_URL}/homework/initial-homework-01`));
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes(`${APP_URL}/homework/initial-homework-01`));
     const hwDraftRes = await env.req('GET', '/api/media/draft?homeworkId=initial-homework-01', {
       cookie: student.cookie,
     });
@@ -627,11 +679,11 @@ test('webhook uploads Telegram photos & PDFs to active assignment draft and reje
       },
     });
     assert.equal(capRes.status, 200);
-    assert.ok(env.mock.sentMessages.at(-1).text.includes('20'));
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('20'));
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('POST /api/admin/telegram/set-webhook requires admin and never leaks token or secret', async () => {
   const env = await makeEnv();
@@ -665,10 +717,10 @@ test('POST /api/admin/telegram/set-webhook requires admin and never leaks token 
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('enqueueDueReminders dispatches 24h deadline & weekly FSRS reminders once and deduplicates cleanly', async () => {
-  const sentEmails = [];
+  const sentEmails: SendMailInput[] = [];
   const env = await makeEnv({ sentEmails });
   try {
     const { teacher, student, studentInvCode } = await env.bootstrap();
@@ -796,4 +848,4 @@ test('enqueueDueReminders dispatches 24h deadline & weekly FSRS reminders once a
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);

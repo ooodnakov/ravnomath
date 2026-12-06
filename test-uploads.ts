@@ -1,13 +1,13 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { runMigrations, splitSqlStatements } from './server/migrate.js';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { runMigrations, splitSqlStatements } from './server/migrate.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -19,6 +19,22 @@ const VALID_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 
 const VALID_WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBPVP8 ')]);
 const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
 const FAKE_HTML_AS_JPG = Buffer.from('<html><script>alert(1)</script></html>');
+
+interface ReqOptions {
+  body?: unknown;
+  formData?: FormData;
+  cookie?: string;
+  bearer?: string;
+}
+
+interface ReqResult {
+  status: number;
+  headers: Headers;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  buffer: Buffer | null;
+  cookie: string;
+}
 
 async function makeEnv() {
   const db = new PGlite();
@@ -33,7 +49,11 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req(method, urlPath, { body = undefined, formData = undefined, cookie = '', bearer = '' } = {}) {
+  async function req(
+    method: string,
+    urlPath: string,
+    { body = undefined, formData = undefined, cookie = '', bearer = '' }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers();
     if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -52,8 +72,9 @@ async function makeEnv() {
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
 
     const contentType = response.headers.get('content-type') || '';
-    let json = null;
-    let buffer = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
+    let buffer: Buffer | null = null;
     if (contentType.includes('application/json')) {
       json = await response.json().catch(() => null);
     } else {
@@ -199,7 +220,7 @@ test('0011_homework_uploads migration is idempotent and enforces target CHECK co
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('homeworkId uploads support whole-work and per-question files with strict user RBAC isolation', async () => {
   const env = await makeEnv();
@@ -288,7 +309,7 @@ test('homeworkId uploads support whole-work and per-question files with strict u
     const draftA = await env.req('GET', `/api/media/draft?homeworkId=${homeworkId}`, { cookie: studentA.cookie });
     assert.equal(draftA.status, 200);
     assert.equal(draftA.json.attachments.length, 3);
-    assert.ok(draftA.json.attachments.every((a) => a.id !== bRes.json.attachment.id));
+    assert.ok(draftA.json.attachments.every((a: { id: string }) => a.id !== bRes.json.attachment.id));
 
     const draftB = await env.req('GET', `/api/media/draft?homeworkId=${homeworkId}`, { cookie: studentB.cookie });
     assert.equal(draftB.status, 200);
@@ -312,7 +333,7 @@ test('homeworkId uploads support whole-work and per-question files with strict u
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('QR token flow works for homeworkId (whole-work and per-question) with draft isolation and expiry', async () => {
   const env = await makeEnv();
@@ -390,7 +411,7 @@ test('QR token flow works for homeworkId (whole-work and per-question) with draf
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('POST /api/submit links verified user draft attachments, prevents cross-user hijacking, and exposes signed URLs in admin results', async () => {
   const env = await makeEnv();
@@ -478,11 +499,11 @@ test('POST /api/submit links verified user draft attachments, prevents cross-use
     // 4. GET /api/admin/results includes attachments metadata with signed URLs
     const adminResults = await env.req('GET', '/api/admin/results', { bearer: ADMIN_SECRET });
     assert.equal(adminResults.status, 200);
-    const foundSub = adminResults.json.submissions.find((s) => s.id === subA.json.submissionId);
+    const foundSub = adminResults.json.submissions.find((s: { id: string }) => s.id === subA.json.submissionId);
     assert.ok(foundSub);
     assert.equal(foundSub.student_id, studentA.user.id);
     assert.equal(foundSub.attachments.length, 2);
-    const wholeMeta = foundSub.attachments.find((a) => a.id === attWhole.id);
+    const wholeMeta = foundSub.attachments.find((a: { id: string }) => a.id === attWhole.id);
     assert.ok(wholeMeta);
     assert.equal(wholeMeta.questionId, '');
     assert.ok(wholeMeta.url.startsWith(`/api/media/${attWhole.id}/file?exp=`));
@@ -557,7 +578,7 @@ test('POST /api/submit links verified user draft attachments, prevents cross-use
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('homeworkId uploads enforce max 20 attachments total per work across questions', async () => {
   const env = await makeEnv();
@@ -592,4 +613,4 @@ test('homeworkId uploads enforce max 20 attachments total per work across questi
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);

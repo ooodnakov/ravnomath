@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -6,10 +6,22 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { createMailer } from './server/shared/mailer.js';
-import { detectAllowedMedia } from './server/modules/media.js';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { createMailer, type SendRawEmailPayload } from './server/shared/mailer.ts';
+import { detectAllowedMedia } from './server/modules/media.ts';
+import type { FetchLike } from './server/types.ts';
+
+interface MasteryTopicRow {
+  topic: string;
+  attempts: number;
+  correct: number;
+  accuracy: number;
+  stability: number;
+  masteryScore: number;
+  dueForReview: boolean;
+  retrievability: number;
+}
 
 process.env.NODE_ENV = 'test';
 
@@ -24,7 +36,24 @@ const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
 const FAKE_HTML_AS_JPG = Buffer.from('<html><script>alert(1)</script></html>');
 const FAKE_TXT_AS_JPG = Buffer.from('just plain text pretending to be a jpeg');
 
-async function makeEnv(appOptions = {}) {
+interface ReqOptions {
+  body?: unknown;
+  formData?: FormData;
+  cookie?: string;
+  bearer?: string;
+  headers?: Record<string, string>;
+}
+
+interface ReqResult {
+  status: number;
+  headers: Headers;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  buffer: Buffer | null;
+  cookie: string;
+}
+
+async function makeEnv(appOptions: Record<string, unknown> = {}) {
   const db = new PGlite();
   await db.waitReady;
   const sql = createPgliteSql(db);
@@ -38,7 +67,17 @@ async function makeEnv(appOptions = {}) {
     ...appOptions,
   });
 
-  async function req(method, urlPath, { body = undefined, formData = undefined, cookie = '', bearer = '', headers: extraHeaders = {} } = {}) {
+  async function req(
+    method: string,
+    urlPath: string,
+    {
+      body = undefined,
+      formData = undefined,
+      cookie = '',
+      bearer = '',
+      headers: extraHeaders = {},
+    }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers(extraHeaders);
     if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -57,8 +96,9 @@ async function makeEnv(appOptions = {}) {
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
 
     const contentType = response.headers.get('content-type') || '';
-    let json = null;
-    let buffer = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
+    let buffer: Buffer | null = null;
     if (contentType.includes('application/json')) {
       try {
         json = await response.json();
@@ -72,7 +112,7 @@ async function makeEnv(appOptions = {}) {
     return { status: response.status, headers: response.headers, json, buffer, cookie: nextCookie };
   }
 
-  async function mcpCall(token, method, params = {}) {
+  async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}) {
     const response = await app.fetch(
       new Request('http://localhost/api/mcp', {
         method: 'POST',
@@ -89,7 +129,8 @@ async function makeEnv(appOptions = {}) {
         }),
       }),
     );
-    const json = await response.json().catch(() => null);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json: any = await response.json().catch(() => null);
     return { status: response.status, json };
   }
 
@@ -256,12 +297,13 @@ test('Media uploads reject spoofed magic bytes, enforce limits, serve signed URL
 
     // 4. Upload valid PNG, JPEG, WebP, and PDF as Student A
     const uploaded = [];
-    for (const [buf, name, expectedMime] of [
+    const uploadSamples: ReadonlyArray<[Buffer, string, string]> = [
       [VALID_PNG, 'page1.png', 'image/png'],
       [VALID_JPEG, 'page2.jpg', 'image/jpeg'],
       [VALID_WEBP, 'page3.webp', 'image/webp'],
       [VALID_PDF, 'scan.pdf', 'application/pdf'],
-    ]) {
+    ];
+    for (const [buf, name, expectedMime] of uploadSamples) {
       const fd = new FormData();
       // Deliberately send wrong client MIME to verify server trusts magic bytes, not client header
       fd.append('file', new File([buf], name, { type: 'application/octet-stream' }));
@@ -330,7 +372,7 @@ test('Media uploads reject spoofed magic bytes, enforce limits, serve signed URL
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('QR mobile upload flow: generate token, phone upload without cookie, appears in draft, expired token returns 404', async () => {
   const env = await makeEnv();
@@ -402,7 +444,7 @@ test('QR mobile upload flow: generate token, phone upload without cookie, appear
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Full teacher review queue, SVG annotations, revision loop, notifications, and mastery updates', async () => {
   const env = await makeEnv();
@@ -570,14 +612,14 @@ test('Full teacher review queue, SVG annotations, revision loop, notifications, 
     // Student A receives notification & sees annotations on GET /api/submissions/:id
     const notifA = await env.req('GET', '/api/notifications', { cookie: studentA.cookie });
     assert.equal(notifA.status, 200);
-    const revNotif = notifA.json.notifications.find((n) => n.kind === 'submission_needs_revision');
+    const revNotif = notifA.json.notifications.find((n: { kind: string }) => n.kind === 'submission_needs_revision');
     assert.ok(revNotif);
     assert.ok(notifA.json.unreadCount >= 1);
 
     // Student B cannot mark Student A's notification read
     await env.req('POST', '/api/notifications/read', { cookie: studentB.cookie, body: { id: revNotif.id } });
     const notifStillUnread = await env.req('GET', '/api/notifications?unreadOnly=1', { cookie: studentA.cookie });
-    assert.ok(notifStillUnread.json.notifications.some((n) => n.id === revNotif.id));
+    assert.ok(notifStillUnread.json.notifications.some((n: { id: string }) => n.id === revNotif.id));
 
     // Student A marks one notification read, then marks all read
     const readOne = await env.req('POST', '/api/notifications/read', {
@@ -656,12 +698,15 @@ test('Full teacher review queue, SVG annotations, revision loop, notifications, 
     // FSRS Mastery checks: Уравнения (2/2 alone -> high stability, not dueForReview)
     const masteryRes = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
     assert.equal(masteryRes.status, 200);
-    const byTopic = new Map(masteryRes.json.topics.map((t) => [t.topic, t]));
+    const byTopic = new Map<string, MasteryTopicRow>(
+      (masteryRes.json.topics as MasteryTopicRow[]).map((t) => [t.topic, t]),
+    );
     assert.ok(byTopic.has('Уравнения'));
     assert.ok(byTopic.has('Геометрия'));
     assert.ok(byTopic.has('Дроби'));
 
     const eqTopic = byTopic.get('Уравнения');
+    assert.ok(eqTopic);
     assert.equal(eqTopic.attempts, 2);
     assert.equal(eqTopic.correct, 2);
     assert.equal(eqTopic.accuracy, 1);
@@ -687,13 +732,14 @@ test('Full teacher review queue, SVG annotations, revision loop, notifications, 
       WHERE user_id = ${studentA.user.id} AND topic = 'Уравнения'
     `;
     const agedMastery = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
-    const agedEq = agedMastery.json.topics.find((t) => t.topic === 'Уравнения');
+    const agedEq = (agedMastery.json.topics as MasteryTopicRow[]).find((t) => t.topic === 'Уравнения');
+    assert.ok(agedEq);
     assert.ok(agedEq.retrievability < 0.7);
     assert.equal(agedEq.dueForReview, true);
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict isolation', async () => {
   const env = await makeEnv();
@@ -801,7 +847,7 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
     // MCP tools/list exposes all 17 tools (11 original + 6 new)
     const toolsRes = await env.mcpCall(teacher1Token, 'tools/list');
     assert.equal(toolsRes.status, 200);
-    const toolNames = toolsRes.json.result.tools.map((t) => t.name);
+    const toolNames = toolsRes.json.result.tools.map((t: { name: string }) => t.name);
     for (const requiredTool of [
       'list_students',
       'get_student_mastery',
@@ -820,7 +866,7 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
     });
     assert.equal(t1Students.status, 200);
     assert.equal(t1Students.json.result.isError, undefined);
-    const t1StudentIds = t1Students.json.result.structuredContent.students.map((s) => s.id);
+    const t1StudentIds = t1Students.json.result.structuredContent.students.map((s: { id: string }) => s.id);
     assert.deepEqual(t1StudentIds, [studentA.user.id]);
 
     // Global TUTOR_SECRET sees BOTH Student A and Student B
@@ -919,7 +965,7 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Finalizing reviewed auto-graded questions and re-finalizing never double-counts topic_mastery', async () => {
   const env = await makeEnv();
@@ -943,7 +989,9 @@ test('Finalizing reviewed auto-graded questions and re-finalizing never double-c
 
     const afterSubmit = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
     assert.equal(afterSubmit.status, 200);
-    const submitMap = new Map(afterSubmit.json.topics.map((t) => [t.topic, t]));
+    const submitMap = new Map<string, MasteryTopicRow>(
+      (afterSubmit.json.topics as MasteryTopicRow[]).map((t) => [t.topic, t]),
+    );
     assert.equal(submitMap.get('Уравнения')?.attempts, 1);
     assert.equal(submitMap.get('Дроби')?.attempts, 1);
     assert.equal(submitMap.has('Геометрия'), false);
@@ -974,7 +1022,9 @@ test('Finalizing reviewed auto-graded questions and re-finalizing never double-c
 
     const afterFin1 = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
     assert.equal(afterFin1.status, 200);
-    const fin1Map = new Map(afterFin1.json.topics.map((t) => [t.topic, t]));
+    const fin1Map = new Map<string, MasteryTopicRow>(
+      (afterFin1.json.topics as MasteryTopicRow[]).map((t) => [t.topic, t]),
+    );
     assert.equal(fin1Map.get('Уравнения')?.attempts, 1);
     assert.equal(fin1Map.get('Уравнения')?.correct, 1);
     assert.equal(fin1Map.get('Дроби')?.attempts, 1);
@@ -990,14 +1040,16 @@ test('Finalizing reviewed auto-graded questions and re-finalizing never double-c
 
     const afterFin2 = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
     assert.equal(afterFin2.status, 200);
-    const fin2Map = new Map(afterFin2.json.topics.map((t) => [t.topic, t]));
+    const fin2Map = new Map<string, MasteryTopicRow>(
+      (afterFin2.json.topics as MasteryTopicRow[]).map((t) => [t.topic, t]),
+    );
     assert.equal(fin2Map.get('Уравнения')?.attempts, 1);
     assert.equal(fin2Map.get('Дроби')?.attempts, 1);
     assert.equal(fin2Map.get('Геометрия')?.attempts, 1);
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC isolation', async () => {
   const env = await makeEnv();
@@ -1065,7 +1117,7 @@ test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC i
     const listA = await env.req('GET', '/api/lessons/initial-note-01/notes', { cookie: studentA.cookie });
     assert.equal(listA.status, 200);
     assert.equal(listA.json.notes.length, 2);
-    const anchoredInList = listA.json.notes.find((n) => n.id === note1Id);
+    const anchoredInList = listA.json.notes.find((n: { id: string }) => n.id === note1Id);
     assert.equal(anchoredInList.quote, 'Основное свойство дроби');
 
     const allA = await env.req('GET', '/api/me/lesson-notes', { cookie: studentA.cookie });
@@ -1073,7 +1125,7 @@ test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC i
     assert.equal(allA.json.notes.length, 2);
     assert.ok(allA.json.notes[0].lessonTitle.length > 0);
     assert.equal(typeof allA.json.notes[0].lessonTopic, 'string');
-    assert.equal(allA.json.notes.find((n) => n.id === note1Id).quote, 'Основное свойство дроби');
+    assert.equal(allA.json.notes.find((n: { id: string }) => n.id === note1Id).quote, 'Основное свойство дроби');
 
     // Cross-student RBAC isolation: Student B cannot see, edit, or delete Student A's notes
     const listB = await env.req('GET', '/api/lessons/initial-note-01/notes', { cookie: studentB.cookie });
@@ -1137,7 +1189,7 @@ test('Personal lesson notes CRUD, /api/me/lesson-notes, and cross-student RBAC i
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Student and user deletion cleans up storage media & submissions, protects multi-teacher students, self-delete, and last admin', async () => {
   const env = await makeEnv();
@@ -1290,7 +1342,7 @@ test('Student and user deletion cleans up storage media & submissions, protects 
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & limits, NULL-owner RBAC, PDF CSP, media cleanup, and submit/review races', async () => {
   const env = await makeEnv();
@@ -1353,11 +1405,11 @@ test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & li
     assert.equal(revView.json.submission.autoScore, null);
     assert.equal(revView.json.submission.summaryComment, 'Нужна доработка');
     assert.equal(revView.json.reviews.length, 1);
-    assert.equal(revView.json.homework.questions.every((q) => !('answer' in q)), true);
+    assert.equal(revView.json.homework.questions.every((q: Record<string, unknown>) => !('answer' in q)), true);
 
     // Open-question topic ('Геометрия') NOT finalized into mastery yet on needs_revision
     const masteryBeforeRev = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
-    assert.equal(masteryBeforeRev.json.topics.some((t) => t.topic === 'Геометрия'), false);
+    assert.equal(masteryBeforeRev.json.topics.some((t: { topic: string }) => t.topic === 'Геометрия'), false);
 
     // Transitioning needs_revision -> reviewed reveals answers AND updates open-question mastery ONCE
     assert.equal(
@@ -1381,7 +1433,7 @@ test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & li
     assert.equal(doneView.json.homework.questions[0].answer, 4);
 
     const masteryAfterRev = await env.req('GET', '/api/me/mastery', { cookie: studentA.cookie });
-    const geo = masteryAfterRev.json.topics.find((t) => t.topic === 'Геометрия');
+    const geo = masteryAfterRev.json.topics.find((t: { topic: string }) => t.topic === 'Геометрия');
     assert.ok(geo);
     assert.equal(geo.attempts, 1);
     assert.equal(geo.correct, 1);
@@ -1561,7 +1613,7 @@ test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & li
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CSRF protection, test message, and unlink', async () => {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -1570,7 +1622,7 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
   const clientSecret = 'tg-oidc-test-secret-0123456789abcdef0123456789abcdef';
   const botToken = '123456789:TEST_BOT_TOKEN_0123456789abcdef';
 
-  function signIdToken(claims) {
+  function signIdToken(claims: Record<string, unknown>) {
     const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'test-rsa-1' })).toString('base64url');
     const body = Buffer.from(JSON.stringify({
       iss: 'https://oauth.telegram.org',
@@ -1583,11 +1635,11 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     return `${header}.${body}.${sig}`;
   }
 
-  let nextClaims = null;
-  let lastTokenBody = null;
-  const sentMessages = [];
+  let nextClaims: Record<string, unknown> | null = null;
+  const captured: { tokenBody: URLSearchParams | null } = { tokenBody: null };
+  const sentMessages: Array<{ chat_id: string; [key: string]: unknown }> = [];
 
-  const mockFetch = async (url, opts = {}) => {
+  const mockFetch: FetchLike = async (url, opts = {}) => {
     const u = String(url);
     if (u.endsWith('/.well-known/jwks.json')) {
       return new Response(JSON.stringify({ keys: [publicJwk] }), {
@@ -1596,9 +1648,10 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
       });
     }
     if (u.endsWith('/token')) {
-      lastTokenBody = new URLSearchParams(String(opts.body || ''));
+      captured.tokenBody = new URLSearchParams(String(opts.body || ''));
       const expectedAuth = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
-      assert.equal(opts.headers?.Authorization, expectedAuth);
+      assert.equal(new Headers(opts.headers).get('authorization'), expectedAuth);
+      assert.ok(nextClaims);
       const idToken = signIdToken(nextClaims);
       return new Response(JSON.stringify({ id_token: idToken, token_type: 'Bearer' }), {
         status: 200,
@@ -1623,7 +1676,7 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     fetchImpl: mockFetch,
   });
 
-  function extractCookie(headers, name) {
+  function extractCookie(headers: Headers, name: string): string {
     const raw = headers.get('set-cookie') || '';
     const m = new RegExp(`(${name}=[^;]+)`).exec(raw);
     return m ? m[1] : '';
@@ -1647,9 +1700,9 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     assert.equal(linkAuthUrl.origin, 'https://oauth.telegram.org');
     assert.equal(linkAuthUrl.searchParams.get('redirect_uri'), 'https://app.example.com/api/auth/telegram/callback');
     assert.equal(linkAuthUrl.searchParams.get('code_challenge_method'), 'S256');
-    assert.ok(linkAuthUrl.searchParams.get('scope').includes('telegram:bot_access'));
+    assert.ok(linkAuthUrl.searchParams.get('scope')?.includes('telegram:bot_access'));
     const linkState = linkAuthUrl.searchParams.get('state');
-    const linkNonce = linkAuthUrl.searchParams.get('nonce');
+    assert.ok(linkState);
     const linkChallenge = linkAuthUrl.searchParams.get('code_challenge');
     const linkStateCookie = extractCookie(startLink.headers, 'tg_oidc_state');
     assert.ok(linkStateCookie.startsWith('tg_oidc_state='));
@@ -1668,6 +1721,7 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     });
     const linkUrl2 = new URL(startLink2.json.authorizeUrl);
     const linkState2 = linkUrl2.searchParams.get('state');
+    assert.ok(linkState2);
     const linkNonce2 = linkUrl2.searchParams.get('nonce');
     const linkChallenge2 = linkUrl2.searchParams.get('code_challenge');
     const linkCookie2 = extractCookie(startLink2.headers, 'tg_oidc_state');
@@ -1680,7 +1734,9 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     assert.equal(linkCb.status, 302);
     assert.equal(linkCb.headers.get('location'), '/profile?tg_linked=1');
     // PKCE code_verifier hashes back to code_challenge
-    const verifier = lastTokenBody.get('code_verifier');
+    assert.ok(captured.tokenBody);
+    const verifier = captured.tokenBody.get('code_verifier');
+    assert.ok(verifier);
     assert.equal(createHash('sha256').update(verifier).digest('base64url'), linkChallenge2);
 
     const profA = await env.req('GET', '/api/me/profile', { cookie: studentA.cookie });
@@ -1702,7 +1758,8 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     const uB = new URL(startLinkB.json.authorizeUrl);
     const cB = extractCookie(startLinkB.headers, 'tg_oidc_state');
     nextClaims = { sub: '555111222', id: 555111222, name: 'Другой', nonce: uB.searchParams.get('nonce') };
-    const dupCb = await env.req('GET', `/api/auth/telegram/callback?code=code-dup&state=${encodeURIComponent(uB.searchParams.get('state'))}`, {
+    const dupState = uB.searchParams.get('state') ?? '';
+    const dupCb = await env.req('GET', `/api/auth/telegram/callback?code=code-dup&state=${encodeURIComponent(dupState)}`, {
       cookie: `${studentB.cookie}; ${cB}`,
     });
     assert.equal(dupCb.status, 302);
@@ -1716,7 +1773,8 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     const loginUrl = new URL(startLogin.json.authorizeUrl);
     const loginStateCookie = extractCookie(startLogin.headers, 'tg_oidc_state');
     nextClaims = { sub: '555111222', id: 555111222, name: 'Софья Орлова', preferred_username: 'sofya_new', nonce: loginUrl.searchParams.get('nonce') };
-    const loginCb = await env.req('GET', `/api/auth/telegram/callback?code=code-login&state=${encodeURIComponent(loginUrl.searchParams.get('state'))}`, {
+    const loginState = loginUrl.searchParams.get('state') ?? '';
+    const loginCb = await env.req('GET', `/api/auth/telegram/callback?code=code-login&state=${encodeURIComponent(loginState)}`, {
       cookie: loginStateCookie,
     });
     assert.equal(loginCb.status, 302);
@@ -1753,7 +1811,8 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     const regUrl = new URL(startReg.json.authorizeUrl);
     const regStateCookie = extractCookie(startReg.headers, 'tg_oidc_state');
     nextClaims = { sub: '777888999', id: 777888999, name: 'Дмитрий ТГ', preferred_username: 'dmitry_math', nonce: regUrl.searchParams.get('nonce') };
-    const regCb = await env.req('GET', `/api/auth/telegram/callback?code=code-reg&state=${encodeURIComponent(regUrl.searchParams.get('state'))}`, {
+    const regState = regUrl.searchParams.get('state') ?? '';
+    const regCb = await env.req('GET', `/api/auth/telegram/callback?code=code-reg&state=${encodeURIComponent(regState)}`, {
       cookie: regStateCookie,
     });
     assert.equal(regCb.status, 302);
@@ -1773,10 +1832,10 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('SMTP email confirmation: register dispatches verification email, cooldown, verify link, replay block, and resend', async () => {
-  const sentEmails = [];
+  const sentEmails: SendRawEmailPayload[] = [];
   const mockMailer = createMailer({
     user: 'noreply@example.com',
     from: 'Математика <noreply@example.com>',
@@ -1840,6 +1899,7 @@ test('SMTP email confirmation: register dispatches verification email, cooldown,
     assert.equal(sentEmails.length, 2);
 
     const token2Match = /token=([A-Za-z0-9_-]+)/.exec(sentEmails[1].text);
+    assert.ok(token2Match);
     const secondToken = decodeURIComponent(token2Match[1]);
     assert.notEqual(secondToken, firstToken);
 
@@ -1871,10 +1931,10 @@ test('SMTP email confirmation: register dispatches verification email, cooldown,
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule, session revocation, replay & expiry block', async () => {
-  const sentEmails = [];
+  const sentEmails: SendRawEmailPayload[] = [];
   const mockMailer = createMailer({
     user: 'noreply@example.com',
     from: 'Математика <noreply@example.com>',
@@ -1935,9 +1995,9 @@ test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule,
     while (await env.app.deps.jobs.processNext()) {}
     assert.equal(sentEmails.length, 1);
     assert.equal(sentEmails[0].to, 'studenta@test.local');
-    assert.ok(sentEmails[0].html.includes('background:#1f4fd8;border-radius:7px'));
+    assert.ok(sentEmails[0].html?.includes('background:#1f4fd8;border-radius:7px'));
     assert.ok(!sentEmails[0].text.includes('!'));
-    assert.ok(!sentEmails[0].html.replace(/<[^>]+>/g, '').includes('!'));
+    assert.ok(!(sentEmails[0].html ?? '').replace(/<[^>]+>/g, '').includes('!'));
 
     const tok1Match = /https:\/\/app\.anymath\.ru\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
       sentEmails[0].text,
@@ -2008,6 +2068,7 @@ test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule,
     assert.equal(forgot3.status, 200);
     while (await env.app.deps.jobs.processNext()) {}
     const tok3Match = /token=([A-Za-z0-9_-]+)/.exec(sentEmails[2].text);
+    assert.ok(tok3Match);
     const token3 = decodeURIComponent(tok3Match[1]);
     await env.sql`UPDATE password_reset_tokens SET expires_at = now() - interval '5 minutes'`;
     const expiredReset = await env.req('POST', '/api/auth/reset-password', {
@@ -2017,10 +2078,10 @@ test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule,
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Email binding/change (/api/me/email) resets verification and notification dispatch respects emailVerified & emailNotifications', async () => {
-  const sentEmails = [];
+  const sentEmails: SendRawEmailPayload[] = [];
   const mockMailer = createMailer({
     user: 'noreply@example.com',
     from: 'Математика <noreply@example.com>',
@@ -2112,7 +2173,7 @@ test('Email binding/change (/api/me/email) resets verification and notification 
     assert.equal(sentEmails[0].to, 'updated-student@example.ru');
     assert.ok(sentEmails[0].text.includes('Вторая работа'));
     assert.ok(sentEmails[0].text.includes(`https://app.example.com/assignment/${assignVerified.json.assignment.id}`));
-    assert.ok(sentEmails[0].html.includes('background:#1f4fd8;border-radius:7px'));
+    assert.ok(sentEmails[0].html?.includes('background:#1f4fd8;border-radius:7px'));
     assert.ok(!sentEmails[0].text.includes('!'));
     sentEmails.length = 0;
 
@@ -2166,7 +2227,7 @@ test('Email binding/change (/api/me/email) resets verification and notification 
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scoped MCP tools prevent answer leaks and cross-student access', async () => {
   const env = await makeEnv({ appUrl: 'https://app.example.com' });
@@ -2314,7 +2375,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     // 1. tools/list for student exposes ONLY the 11 student tools (zero teacher/admin tools)
     const toolsList = await env.mcpCall(studentToken, 'tools/list', {});
     assert.equal(toolsList.status, 200);
-    const exposedNames = (toolsList.json?.result?.tools || []).map((t) => t.name).sort();
+    const exposedNames = (toolsList.json?.result?.tools || []).map((t: { name: string }) => t.name).sort();
     assert.deepEqual(exposedNames, [
       'delete_my_lesson_note',
       'get_lesson',
@@ -2359,8 +2420,8 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
       arguments: {},
     });
     const assignList = myAssigns.json?.result?.structuredContent?.assignments || [];
-    assert.ok(assignList.some((a) => a.id === assign1Id));
-    assert.ok(!assignList.some((a) => a.id === assign2Id));
+    assert.ok(assignList.some((a: { id: string }) => a.id === assign1Id));
+    assert.ok(!assignList.some((a: { id: string }) => a.id === assign2Id));
 
     // 5. get_my_assignment sanitizes homework (NO answer, NO rubric, NO modelAnswer)
     const getAssign1 = await env.mcpCall(studentToken, 'tools/call', {
@@ -2444,7 +2505,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
       name: 'list_lessons',
       arguments: { topic: 'Уравнения' },
     });
-    assert.ok(lessonsCall.json?.result?.structuredContent?.lessons.some((l) => l.id === lessonId));
+    assert.ok(lessonsCall.json?.result?.structuredContent?.lessons.some((l: { id: string }) => l.id === lessonId));
 
     const getLessonCall = await env.mcpCall(studentToken, 'tools/call', {
       name: 'get_lesson',
@@ -2512,4 +2573,4 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);

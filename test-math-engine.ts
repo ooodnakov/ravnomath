@@ -1,13 +1,19 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import {
   evaluateExpression,
   expressionToLatex,
   expressionsEquivalent,
   parseExpression,
-} from './src/math/expression.js';
-import { grade, sanitizeHomework, validateHomework } from './lib.js';
-import { parseMarkdown } from './src/math/markdown.js';
+} from './src/math/expression.ts';
+import {
+  grade,
+  isQuestionGroup,
+  sanitizeHomework,
+  validateHomework,
+  type HomeworkData,
+} from './lib.ts';
+import { parseMarkdown } from './src/math/markdown.ts';
 import {
   parseDiagram,
   parseGeometryDiagram,
@@ -16,28 +22,28 @@ import {
 } from './src/math/diagram.ts';
 
 // ---------------------------------------------------------------------------
-// 1. Algebraic Expression Engine (src/math/expression.js)
+// 1. Algebraic Expression Engine (src/math/expression.ts)
 // ---------------------------------------------------------------------------
 
 test('expression: parses arithmetic precedence, unary ops, and right-associative powers', () => {
   const r1 = parseExpression('2 + 3 * 4');
-  assert.equal(r1.ok, true);
+  assert.ok(r1.ok);
   assert.equal(evaluateExpression(r1.ast), 14);
 
   const r2 = parseExpression('-x^2');
-  assert.equal(r2.ok, true);
+  assert.ok(r2.ok);
   assert.equal(evaluateExpression(r2.ast, { x: 3 }), -9);
 
   const r3 = parseExpression('(-x)^2');
-  assert.equal(r3.ok, true);
+  assert.ok(r3.ok);
   assert.equal(evaluateExpression(r3.ast, { x: 3 }), 9);
 
   const r4 = parseExpression('2^3^2');
-  assert.equal(r4.ok, true);
+  assert.ok(r4.ok);
   assert.equal(evaluateExpression(r4.ast), 512);
 
   const r5 = parseExpression('2^-3');
-  assert.equal(r5.ok, true);
+  assert.ok(r5.ok);
   assert.ok(Math.abs(evaluateExpression(r5.ast) - 0.125) < 1e-12);
 });
 
@@ -98,20 +104,20 @@ test('expression: handles poles, domain boundaries, and shifted domains safely',
   assert.equal(expressionsEquivalent('sqrt(x - 5)', '(x - 5)^(1/2)'), true);
 
   const divZero = parseExpression('1/x');
-  assert.equal(divZero.ok, true);
+  assert.ok(divZero.ok);
   assert.equal(Number.isNaN(evaluateExpression(divZero.ast, { x: 0 })), true);
 
   const negSqrt = parseExpression('sqrt(x)');
-  assert.equal(negSqrt.ok, true);
+  assert.ok(negSqrt.ok);
   assert.equal(Number.isNaN(evaluateExpression(negSqrt.ast, { x: -4 })), true);
 
   const badLog = parseExpression('ln(x)');
-  assert.equal(badLog.ok, true);
+  assert.ok(badLog.ok);
   assert.equal(Number.isNaN(evaluateExpression(badLog.ast, { x: 0 })), true);
   assert.equal(Number.isNaN(evaluateExpression(badLog.ast, { x: -1 })), true);
 
   const missingVar = parseExpression('x + y');
-  assert.equal(missingVar.ok, true);
+  assert.ok(missingVar.ok);
   assert.equal(Number.isNaN(evaluateExpression(missingVar.ast, { x: 2 })), true);
 });
 
@@ -160,11 +166,11 @@ test('expression: expressionToLatex formats fractions, powers, pi, and typing fa
 });
 
 // ---------------------------------------------------------------------------
-// 2. lib.js: expression validation, sanitization, and grading
+// 2. lib.ts: expression validation, sanitization, and grading
 // ---------------------------------------------------------------------------
 
 test('lib: validates, sanitizes, and grades expression questions safely', () => {
-  const hw = {
+  const hw: HomeworkData = {
     title: 'Алгебраические выражения',
     questions: [
       {
@@ -191,8 +197,10 @@ test('lib: validates, sanitizes, and grades expression questions safely', () => 
   const clean = sanitizeHomework(hw);
   assert.equal(JSON.stringify(clean).includes('"answer"'), false);
   assert.equal(JSON.stringify(clean).includes('"correct"'), false);
-  assert.equal(clean.questions[0].placeholder, 'Например: 2x + 4');
-  assert.deepEqual(clean.questions[0].variables, ['x']);
+  const firstQ = clean.questions[0];
+  assert.ok(!isQuestionGroup(firstQ));
+  assert.equal(firstQ.placeholder, 'Например: 2x + 4');
+  assert.deepEqual(firstQ.variables, ['x']);
 
   // Invalid expression homework is rejected
   assert.ok(
@@ -258,29 +266,34 @@ test('markdown: emits diagram AST blocks for plot and geometry fences without br
   const blocks = parseMarkdown(md);
   assert.equal(blocks.length, 4);
   assert.equal(blocks[0].type, 'heading');
-  assert.equal(blocks[1].type, 'diagram');
-  assert.equal(blocks[1].kind, 'plot');
-  assert.equal(blocks[1].source.includes('fn: x^2 - 2x - 3'), true);
+  const b1 = blocks[1];
+  assert.ok(b1.type === 'diagram');
+  assert.equal(b1.kind, 'plot');
+  assert.equal(b1.source.includes('fn: x^2 - 2x - 3'), true);
 
-  assert.equal(blocks[2].type, 'diagram');
-  assert.equal(blocks[2].kind, 'geometry');
-  assert.equal(blocks[2].source.includes('right-angle: B A C'), true);
+  const b2 = blocks[2];
+  assert.ok(b2.type === 'diagram');
+  assert.equal(b2.kind, 'geometry');
+  assert.equal(b2.source.includes('right-angle: B A C'), true);
 
-  assert.equal(blocks[3].type, 'code_block');
-  assert.equal(blocks[3].lang, 'js');
+  const b3 = blocks[3];
+  assert.ok(b3.type === 'code_block');
+  assert.equal(b3.lang, 'js');
 });
 
 test('diagram: parses plot specs, supports multiple curves, and breaks polylines at asymptotes/NaN', () => {
-  const parsed = parsePlotDiagram([
-    'x: -5..5',
-    'y: -4..6',
-    'fn: x^2 - 2x - 3',
-    'fn: y = -x + 1 "Прямая"',
-    'point: (1, -4) "Вершина"',
-    'title: Парабола и прямая',
-  ].join('\n'));
+  const parsed = parsePlotDiagram(
+    [
+      'x: -5..5',
+      'y: -4..6',
+      'fn: x^2 - 2x - 3',
+      'fn: y = -x + 1 "Прямая"',
+      'point: (1, -4) "Вершина"',
+      'title: Парабола и прямая',
+    ].join('\n'),
+  );
 
-  assert.equal(parsed.ok, true);
+  assert.ok(parsed.ok);
   assert.deepEqual(parsed.xRange, [-5, 5]);
   assert.deepEqual(parsed.yRange, [-4, 6]);
   assert.equal(parsed.title, 'Парабола и прямая');
@@ -294,7 +307,7 @@ test('diagram: parses plot specs, supports multiple curves, and breaks polylines
 
   // Hyperbola 1/x MUST split into 2 separate polylines on both symmetric (hits x=0) and asymmetric (jumps across x=0) ranges
   const hyperbolaAst = parseExpression('1/x');
-  assert.equal(hyperbolaAst.ok, true);
+  assert.ok(hyperbolaAst.ok);
   const branches = samplePlotFunction(hyperbolaAst.ast, [-5, 5], [-5, 5], 240);
   assert.equal(branches.length, 2);
   assert.ok(branches[0].every(([x]) => x < 0));
@@ -307,13 +320,13 @@ test('diagram: parses plot specs, supports multiple curves, and breaks polylines
 
   // tan(x) across [-4, 4] has vertical asymptotes at -pi/2 and +pi/2 -> 3 branches
   const tanAst = parseExpression('tan(x)');
-  assert.equal(tanAst.ok, true);
+  assert.ok(tanAst.ok);
   const tanBranches = samplePlotFunction(tanAst.ast, [-4, 4], [-5, 5], 240);
   assert.equal(tanBranches.length, 3);
 
   // sqrt(x) on [-5, 5] MUST only sample x >= 0 without NaN points
   const sqrtAst = parseExpression('sqrt(x)');
-  assert.equal(sqrtAst.ok, true);
+  assert.ok(sqrtAst.ok);
   const sqrtBranches = samplePlotFunction(sqrtAst.ast, [-5, 5], [-2, 4], 200);
   assert.equal(sqrtBranches.length, 1);
   assert.ok(sqrtBranches[0].every(([x, y]) => x >= 0 && Number.isFinite(y)));
@@ -323,7 +336,7 @@ test('diagram: parses plot specs, supports multiple curves, and breaks polylines
     'plot',
     JSON.stringify({ x: [-3, 3], y: [-2, 4], fns: ['x^2'], title: 'JSON график' }),
   );
-  assert.equal(jsonPlot.ok, true);
+  assert.ok(jsonPlot.ok);
   assert.equal(jsonPlot.title, 'JSON график');
 
   // Malformed plot specs return calm error without throwing
@@ -335,21 +348,23 @@ test('diagram: parses plot specs, supports multiple curves, and breaks polylines
 });
 
 test('diagram: parses geometry specs with auto-fit, circles, right angles, and angles safely', () => {
-  const geo = parseGeometryDiagram([
-    'title: Прямоугольный треугольник',
-    'circle: O 45',
-    'point: A 30 150',
-    'point: B 210 150',
-    'point: C 30 40',
-    'point: O 120 95',
-    'polygon: A B C',
-    'segment: A B "b = 4"',
-    'segment: B C "c = 5"',
-    'right-angle: C A B',
-    'angle: A B C "37°"',
-  ].join('\n'));
+  const geo = parseGeometryDiagram(
+    [
+      'title: Прямоугольный треугольник',
+      'circle: O 45',
+      'point: A 30 150',
+      'point: B 210 150',
+      'point: C 30 40',
+      'point: O 120 95',
+      'polygon: A B C',
+      'segment: A B "b = 4"',
+      'segment: B C "c = 5"',
+      'right-angle: C A B',
+      'angle: A B C "37°"',
+    ].join('\n'),
+  );
 
-  assert.equal(geo.ok, true);
+  assert.ok(geo.ok);
   assert.equal(geo.title, 'Прямоугольный треугольник');
   assert.equal(geo.points.length, 4);
   assert.equal(geo.polygons.length, 1);
@@ -366,7 +381,7 @@ test('diagram: parses geometry specs with auto-fit, circles, right angles, and a
 
   // Explicit viewBox works
   const withView = parseGeometryDiagram('view: 0 0 260 180\npoint: A 30 150\npoint: B 200 150');
-  assert.equal(withView.ok, true);
+  assert.ok(withView.ok);
   assert.deepEqual(withView.viewBox, [0, 0, 260, 180]);
 
   // Malformed geometry specs fail calmly without throwing

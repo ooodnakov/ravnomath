@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import {
   createDecipheriv,
@@ -7,15 +7,16 @@ import {
   hkdfSync,
   randomBytes,
   verify,
+  type ECDH,
 } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { createJobQueue } from './server/shared/jobs.js';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { createJobQueue } from './server/shared/jobs.ts';
 import {
   createVapidAuthorizationHeader,
   encryptWebPushPayload,
@@ -24,21 +25,58 @@ import {
   generateVapidKeys,
   sendWebPushNotification,
   toBase64Url,
-} from './server/shared/web-push.js';
+} from './server/shared/web-push.ts';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   normalizeNotificationPrefs,
   notificationCategoryForKind,
-  registerPushRoutes,
-} from './server/modules/push.js';
-import { enqueueDueReminders } from './server/modules/reminders.js';
+} from './server/modules/push.ts';
+import { enqueueDueReminders } from './server/modules/reminders.ts';
+import type { FetchLike } from './server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-function makeDeviceSubscription(endpoint) {
+interface DeviceSubscription {
+  endpoint: string;
+  ecdh: ECDH;
+  uaPublic: Buffer;
+  authBuf: Buffer;
+  payload: {
+    endpoint: string;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+  };
+}
+
+interface PushDelivery {
+  endpoint: string;
+  headers: Record<string, string>;
+  body: Buffer;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  decrypted: any;
+  status: number;
+}
+
+interface ReqOptions {
+  body?: unknown;
+  cookie?: string;
+  bearer?: string;
+  userAgent?: string;
+}
+
+interface ReqResult {
+  status: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  cookie: string;
+}
+
+function makeDeviceSubscription(endpoint: string): DeviceSubscription {
   const ecdh = createECDH('prime256v1');
   ecdh.generateKeys();
   const p256dh = toBase64Url(ecdh.getPublicKey());
@@ -59,7 +97,7 @@ function makeDeviceSubscription(endpoint) {
 /**
  * Independent RFC 8291 (aes128gcm) decryptor using the subscriber's private key.
  */
-function decryptAes128Gcm(encryptedBuf, device) {
+function decryptAes128Gcm(encryptedBuf: Uint8Array, device: DeviceSubscription): Buffer {
   const buf = Buffer.from(encryptedBuf);
   assert.ok(buf.length >= 86 + 17, 'Encrypted payload must include 86-byte header + tag + delimiter');
 
@@ -96,7 +134,11 @@ function decryptAes128Gcm(encryptedBuf, device) {
   return plaintext.subarray(0, end);
 }
 
-function verifyVapidHeader(authHeader, expectedPublicKey, expectedAudience) {
+function verifyVapidHeader(
+  authHeader: string | null | undefined,
+  expectedPublicKey: string,
+  expectedAudience?: string,
+) {
   const match = /^vapid t=([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+), k=([A-Za-z0-9_-]+)$/.exec(
     authHeader || '',
   );
@@ -105,16 +147,21 @@ function verifyVapidHeader(authHeader, expectedPublicKey, expectedAudience) {
   assert.equal(keyParam, expectedPublicKey);
 
   const [headerB64, claimsB64, sigB64] = jwt.split('.');
-  const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
-  const claims = JSON.parse(Buffer.from(claimsB64, 'base64url').toString('utf8'));
+  const header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const claims = JSON.parse(Buffer.from(claimsB64, 'base64url').toString('utf8')) as {
+    aud?: string;
+    sub?: string;
+    exp?: number;
+  };
   assert.deepEqual(header, { typ: 'JWT', alg: 'ES256' });
   if (expectedAudience) {
     assert.equal(claims.aud, expectedAudience);
   }
   assert.ok(typeof claims.sub === 'string' && claims.sub.length > 0);
-  assert.ok(Number.isInteger(claims.exp) && claims.exp > Math.floor(Date.now() / 1000));
+  assert.ok(typeof claims.exp === 'number' && Number.isInteger(claims.exp) && claims.exp > Math.floor(Date.now() / 1000));
 
   const pubBuf = fromBase64Url(expectedPublicKey);
+  assert.ok(pubBuf);
   const pubKeyObj = createPublicKey({
     key: {
       kty: 'EC',
@@ -125,6 +172,7 @@ function verifyVapidHeader(authHeader, expectedPublicKey, expectedAudience) {
     format: 'jwk',
   });
   const sigBuf = fromBase64Url(sigB64);
+  assert.ok(sigBuf);
   assert.equal(sigBuf.length, 64, 'ES256 IEEE P1363 signature must be 64 bytes');
 
   const valid = verify(
@@ -143,15 +191,16 @@ async function makePushEnv() {
   const sql = createPgliteSql(db);
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-push-test-'));
 
-  const deliveries = [];
-  const devicesByEndpoint = new Map();
-  const statusByEndpoint = new Map();
+  const deliveries: PushDelivery[] = [];
+  const devicesByEndpoint = new Map<string, DeviceSubscription>();
+  const statusByEndpoint = new Map<string, number>();
 
-  const fetchImpl = async (url, init = {}) => {
+  const fetchImpl: FetchLike = async (url, init = {}) => {
     const endpoint = String(url);
-    const headers = Object.fromEntries(
-      Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v]),
-    );
+    const headers: Record<string, string> = {};
+    new Headers(init.headers).forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
     const bodyBuf = Buffer.isBuffer(init.body)
       ? init.body
       : init.body instanceof Uint8Array
@@ -159,13 +208,14 @@ async function makePushEnv() {
         : Buffer.from(String(init.body || ''), 'utf8');
 
     const device = devicesByEndpoint.get(endpoint);
-    let decrypted = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let decrypted: any = null;
     if (device && bodyBuf.length > 86) {
       const plain = decryptAes128Gcm(bodyBuf, device);
       decrypted = JSON.parse(plain.toString('utf8'));
     }
 
-    const status = statusByEndpoint.has(endpoint) ? statusByEndpoint.get(endpoint) : 201;
+    const status = statusByEndpoint.get(endpoint) ?? 201;
     deliveries.push({
       endpoint,
       headers,
@@ -188,7 +238,11 @@ async function makePushEnv() {
     isDev: false,
   });
 
-  async function req(method, urlPath, { body = undefined, cookie = '', bearer = '', userAgent = '' } = {}) {
+  async function req(
+    method: string,
+    urlPath: string,
+    { body = undefined, cookie = '', bearer = '', userAgent = '' }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -208,7 +262,8 @@ async function makePushEnv() {
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
 
     const contentType = response.headers.get('content-type') || '';
-    let json = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
     if (contentType.includes('application/json')) {
       try {
         json = await response.json();
@@ -233,7 +288,7 @@ async function makePushEnv() {
     await new Promise((r) => setTimeout(r, 25));
   }
 
-  function registerDevice(endpoint, status = 201) {
+  function registerDevice(endpoint: string, status = 201) {
     const dev = makeDeviceSubscription(endpoint);
     devicesByEndpoint.set(endpoint, dev);
     statusByEndpoint.set(endpoint, status);
@@ -298,6 +353,8 @@ test('RFC 8292 VAPID ES256 key generation and Authorization JWT verification', (
   const keys = generateVapidKeys();
   const pubBuf = fromBase64Url(keys.publicKey);
   const privBuf = fromBase64Url(keys.privateKey);
+  assert.ok(pubBuf);
+  assert.ok(privBuf);
   assert.equal(pubBuf.length, 65);
   assert.equal(pubBuf[0], 0x04);
   assert.equal(privBuf.length, 32);
@@ -378,7 +435,9 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
     const vapidRes1 = await req('GET', '/api/push/vapid-public-key');
     assert.equal(vapidRes1.status, 200);
     assert.equal(vapidRes1.json.enabled, true);
-    assert.equal(fromBase64Url(vapidRes1.json.publicKey).length, 65);
+    const vapidPubBuf = fromBase64Url(vapidRes1.json.publicKey);
+    assert.ok(vapidPubBuf);
+    assert.equal(vapidPubBuf.length, 65);
 
     const vapidRes2 = await req('GET', '/api/push/vapid-public-key');
     assert.equal(vapidRes2.json.publicKey, vapidRes1.json.publicKey);
@@ -573,7 +632,7 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('End-to-end event push triggers: invite signup, plan item, submit/resubmit, review, group bulk assign, reminders & pref gating', async () => {
   const env = await makePushEnv();
@@ -824,7 +883,7 @@ test('End-to-end event push triggers: invite signup, plan item, submit/resubmit,
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('Service Worker handles push and notificationclick while preserving /api/ bypass', () => {
   const sw = readFileSync('public/sw.js', 'utf8');

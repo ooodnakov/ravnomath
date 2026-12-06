@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -6,14 +6,31 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { resolveHostAction } from './server/shared/host-routing.js';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { resolveHostAction } from './server/shared/host-routing.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
+
+interface ReqOptions {
+  body?: unknown;
+  form?: Record<string, string>;
+  cookie?: string;
+  bearer?: string;
+  basic?: { clientId: string; clientSecret: string } | null;
+  headers?: Record<string, string>;
+}
+
+interface ReqResult {
+  status: number;
+  headers: Headers;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  cookie: string;
+}
 
 function makePkce() {
   const verifier = randomBytes(32).toString('base64url');
@@ -21,7 +38,7 @@ function makePkce() {
   return { verifier, challenge };
 }
 
-async function makeEnv(appOptions = {}) {
+async function makeEnv(appOptions: Record<string, unknown> = {}) {
   const db = new PGlite();
   await db.waitReady;
   const sql = createPgliteSql(db);
@@ -36,12 +53,19 @@ async function makeEnv(appOptions = {}) {
   });
 
   async function req(
-    method,
-    urlPath,
-    { body = undefined, form = undefined, cookie = '', bearer = '', basic = null, headers: extraHeaders = {} } = {},
-  ) {
+    method: string,
+    urlPath: string,
+    {
+      body = undefined,
+      form = undefined,
+      cookie = '',
+      bearer = '',
+      basic = null,
+      headers: extraHeaders = {},
+    }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers(extraHeaders);
-    let rawBody;
+    let rawBody: string | undefined;
     if (form !== undefined) {
       headers.set('Content-Type', 'application/x-www-form-urlencoded');
       rawBody = new URLSearchParams(form).toString();
@@ -69,7 +93,8 @@ async function makeEnv(appOptions = {}) {
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
 
     const contentType = response.headers.get('content-type') || '';
-    let json = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
     if (contentType.includes('application/json')) {
       try {
         json = await response.json();
@@ -86,8 +111,8 @@ async function makeEnv(appOptions = {}) {
     };
   }
 
-  async function mcpCall(token, method, params = {}) {
-    const headers = {
+  async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}) {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
     };
@@ -105,7 +130,8 @@ async function makeEnv(appOptions = {}) {
         }),
       }),
     );
-    const json = await response.json().catch(() => null);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json: any = await response.json().catch(() => null);
     return { status: response.status, headers: response.headers, json };
   }
 
@@ -258,7 +284,7 @@ test('OAuth discovery metadata (RFC 9728 + RFC 8414), CORS, WWW-Authenticate, an
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, MCP RBAC, and revocation', async () => {
   const env = await makeEnv({ appUrl: 'https://app.example.com' });
@@ -395,7 +421,8 @@ test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, 
     });
     assert.equal(approveWrong.status, 200);
     const badCode = new URL(approveWrong.json.redirectUrl).searchParams.get('code');
-    assert.ok(badCode && badCode.startsWith('amc_'));
+    assert.ok(badCode);
+    assert.ok(badCode.startsWith('amc_'));
 
     const wrongVerifierRes = await req('POST', '/api/oauth/token', {
       form: {
@@ -440,7 +467,8 @@ test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, 
     const studentCbUrl = new URL(approveStudent.json.redirectUrl);
     assert.equal(studentCbUrl.searchParams.get('state'), 'st-student-1');
     const studentCode = studentCbUrl.searchParams.get('code');
-    assert.ok(studentCode && studentCode.startsWith('amc_'));
+    assert.ok(studentCode);
+    assert.ok(studentCode.startsWith('amc_'));
 
     const studentTokenRes = await req('POST', '/api/oauth/token', {
       form: {
@@ -478,7 +506,7 @@ test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, 
     const studentTools = await mcpCall(studentTokenRes.json.access_token, 'tools/list');
     assert.equal(studentTools.status, 200);
     assert.equal(studentTools.headers.get('access-control-allow-origin'), '*');
-    const studentToolNames = (studentTools.json?.result?.tools || []).map((t) => t.name);
+    const studentToolNames = (studentTools.json?.result?.tools || []).map((t: { name: string }) => t.name);
     assert.ok(studentToolNames.includes('get_my_profile_and_plan'));
     assert.ok(studentToolNames.includes('get_my_mastery'));
     assert.equal(studentToolNames.includes('list_students'), false);
@@ -601,7 +629,7 @@ test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, 
 
     const teacherTools = await mcpCall(teacherTokenRes.json.access_token, 'tools/list');
     assert.equal(teacherTools.status, 200);
-    const teacherToolNames = (teacherTools.json?.result?.tools || []).map((t) => t.name);
+    const teacherToolNames = (teacherTools.json?.result?.tools || []).map((t: { name: string }) => t.name);
     assert.ok(teacherToolNames.includes('list_students'));
     assert.ok(teacherToolNames.includes('create_assignment'));
     assert.equal(teacherToolNames.includes('get_my_profile_and_plan'), false);
@@ -625,4 +653,4 @@ test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, 
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);

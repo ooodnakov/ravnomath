@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -7,28 +7,50 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import { PGlite } from '@electric-sql/pglite';
 
-import { validateHomework, sanitizeHomework, grade } from './lib.js';
-import { createPgliteSql } from './server/db.js';
-import { runMigrations, getAppliedMigrations, splitSqlStatements } from './server/migrate.js';
-import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/shared/password.js';
-import { createStorage, normalizeStorageKey } from './server/shared/storage.js';
+import {
+  validateHomework,
+  sanitizeHomework,
+  grade,
+  isQuestionGroup,
+  type HomeworkData,
+} from './lib.ts';
+import { createPgliteSql } from './server/db.ts';
+import { runMigrations, getAppliedMigrations, splitSqlStatements } from './server/migrate.ts';
+import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/shared/password.ts';
+import { createStorage, normalizeStorageKey } from './server/shared/storage.ts';
 import {
   createHostRoutingMiddleware,
   renderHtmlForMode,
   resolveHostAction,
-} from './server/shared/host-routing.js';
-import { resolveRedirectUri } from './server/modules/telegram-auth.js';
-import { createJobQueue } from './server/shared/jobs.js';
-import { checkAccess } from './server/shared/entitlements.js';
-import { extractClientIp, rateLimit } from './server/shared/rate-limit.js';
-import { createApp } from './server/app-hono.js';
+} from './server/shared/host-routing.ts';
+import { resolveRedirectUri } from './server/modules/telegram-auth.ts';
+import { createJobQueue } from './server/shared/jobs.ts';
+import { checkAccess } from './server/shared/entitlements.ts';
+import { extractClientIp, rateLimit } from './server/shared/rate-limit.ts';
+import { createApp } from './server/app-hono.ts';
+import type { AppContext, AppDeps, AppEnv } from './server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-async function makeTestEnv({ isDev = false } = {}) {
+interface ReqOptions {
+  body?: unknown;
+  cookie?: string;
+  bearer?: string;
+}
+
+interface ReqResult {
+  status: number;
+  headers: Headers;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  cookie: string;
+  setCookieHeader: string;
+}
+
+async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
   const db = new PGlite();
   await db.waitReady;
   const sql = createPgliteSql(db);
@@ -41,7 +63,11 @@ async function makeTestEnv({ isDev = false } = {}) {
     isDev,
   });
 
-  async function req(method, urlPath, { body = undefined, cookie = '', bearer = '' } = {}) {
+  async function req(
+    method: string,
+    urlPath: string,
+    { body = undefined, cookie = '', bearer = '' }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -56,7 +82,8 @@ async function makeTestEnv({ isDev = false } = {}) {
     const setCookieHeader = response.headers.get('set-cookie') || '';
     const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    let json = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
     try {
       json = await response.json();
     } catch {
@@ -73,8 +100,8 @@ async function makeTestEnv({ isDev = false } = {}) {
   return { db, sql, app, uploadDir, req, cleanup };
 }
 
-test('lib.js supports open question type while preserving sanitization and grading', () => {
-  const openHw = {
+test('lib.ts supports open question type while preserving sanitization and grading', () => {
+  const openHw: HomeworkData = {
     title: 'Смешанная работа',
     questions: [
       { id: 'q1', type: 'number', prompt: '2+2', answer: 4, maxPoints: 1 },
@@ -97,9 +124,11 @@ test('lib.js supports open question type while preserving sanitization and gradi
   assert.ok(validateHomework({ ...openHw, questions: [{ ...openHw.questions[1], answer: 'a'.repeat(4001) }] }));
 
   const clean = sanitizeHomework(openHw);
-  assert.equal(clean.questions[1].maxPoints, 2);
-  assert.equal('answer' in clean.questions[1], false);
-  assert.equal('rubric' in clean.questions[1], false);
+  const cleanQ2 = clean.questions[1];
+  assert.ok(!isQuestionGroup(cleanQ2));
+  assert.equal(cleanQ2.maxPoints, 2);
+  assert.equal('answer' in cleanQ2, false);
+  assert.equal('rubric' in cleanQ2, false);
 
   const gradedText = grade(openHw, { q1: 4, q2: '  2x = 8, x = 4  ' });
   assert.equal(gradedText.error, undefined);
@@ -160,7 +189,7 @@ test('all SQL migrations run idempotently twice on PGlite', async () => {
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 test('password hashing and verification (scrypt + constant time)', async () => {
   const scryptHash = await hashPasswordScrypt('S3cretPass!');
@@ -191,6 +220,7 @@ test('local storage provider writes, reads, deletes, signs URLs, and blocks trav
     assert.equal(await storage.exists('submissions/att-1.txt'), true);
 
     const got = await storage.get('submissions/att-1.txt');
+    assert.ok(got);
     assert.equal(got.buffer.toString('utf8'), 'hello math');
 
     const signed = storage.signDownloadUrl('att-1', { expiresInSec: 300 });
@@ -209,13 +239,19 @@ test('local storage provider writes, reads, deletes, signs URLs, and blocks trav
 });
 
 test('S3 storage adapter (RustFS path-style + AWS SigV4) handles health, put, exists, get, delete', async () => {
-  const objects = new Map();
-  const seenAuth = [];
+  const objects = new Map<string, { body: Buffer; type: string }>();
+  const seenAuth: Array<{ method?: string; url?: string; auth: string; sha: string }> = [];
   let failList = false;
 
   const server = http.createServer(async (req, res) => {
-    seenAuth.push({ method: req.method, url: req.url, auth: req.headers.authorization || '', sha: req.headers['x-amz-content-sha256'] || '' });
-    const parsed = new URL(req.url, 'http://127.0.0.1');
+    const shaHeader = req.headers['x-amz-content-sha256'];
+    seenAuth.push({
+      method: req.method,
+      url: req.url,
+      auth: req.headers.authorization || '',
+      sha: typeof shaHeader === 'string' ? shaHeader : '',
+    });
+    const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
 
     if (req.method === 'GET' && parsed.searchParams.get('list-type') === '2') {
       if (failList) {
@@ -228,8 +264,10 @@ test('S3 storage adapter (RustFS path-style + AWS SigV4) handles health, put, ex
 
     const key = parsed.pathname;
     if (req.method === 'PUT') {
-      const chunks = [];
-      for await (const chunk of req) chunks.push(chunk);
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
       objects.set(key, {
         body: Buffer.concat(chunks),
         type: req.headers['content-type'] || 'application/octet-stream',
@@ -259,8 +297,10 @@ test('S3 storage adapter (RustFS path-style + AWS SigV4) handles health, put, ex
     res.writeHead(405).end();
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const { port } = addr;
   try {
     const storage = createStorage({
       s3Endpoint: `http://127.0.0.1:${port}`,
@@ -304,9 +344,9 @@ test('S3 storage adapter (RustFS path-style + AWS SigV4) handles health, put, ex
     const healthFail = await storage.checkHealth();
     assert.equal(healthFail.ok, false);
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
-});
+}, 30_000);
 
 test('Postgres jobs queue enqueues, claims with SKIP LOCKED, completes, and retries failures', async () => {
   const db = new PGlite();
@@ -320,6 +360,7 @@ test('Postgres jobs queue enqueues, claims with SKIP LOCKED, completes, and retr
     assert.equal(job.status, 'pending');
 
     const claimed = await jobs.claimNextJob('demo');
+    assert.ok(claimed);
     assert.equal(claimed.id, job.id);
     assert.equal(claimed.status, 'running');
     assert.equal(claimed.attempts, 1);
@@ -329,18 +370,21 @@ test('Postgres jobs queue enqueues, claims with SKIP LOCKED, completes, and retr
 
     // Fail once -> returns to pending for retry
     const retried = await jobs.failJob(job.id, 'temporary glitch', { retryDelaySec: 0 });
+    assert.ok(retried);
     assert.equal(retried.status, 'pending');
     assert.equal(retried.last_error, 'temporary glitch');
 
     // Claim again and complete
     const claimed2 = await jobs.claimNextJob('demo');
+    assert.ok(claimed2);
     assert.equal(claimed2.attempts, 2);
     const done = await jobs.completeJob(job.id);
+    assert.ok(done);
     assert.equal(done.status, 'done');
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 test('auth lifecycle, invites, strict RBAC isolation, curriculum, drafts, open submit, and lesson progress', async () => {
   const env = await makeTestEnv({ isDev: false });
@@ -636,7 +680,7 @@ test('auth lifecycle, invites, strict RBAC isolation, curriculum, drafts, open s
 
     // Plan item for initial-note-01 updated to 'done'
     const mePlanAfter = await req('GET', '/api/me/plan', { cookie: studentAFreshCookie });
-    const lessonItem = mePlanAfter.json.plan.items.find((i) => i.lessonId === 'initial-note-01');
+    const lessonItem = mePlanAfter.json.plan.items.find((i: { lessonId?: string }) => i.lessonId === 'initial-note-01');
     assert.equal(lessonItem.status, 'done');
 
     // 10. Clean up module & course
@@ -645,7 +689,7 @@ test('auth lifecycle, invites, strict RBAC isolation, curriculum, drafts, open s
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('legacy /api/homework, /api/notes, /api/admin/notes, /api/submit, /api/tutor/* remain 100% compatible', async () => {
   const env = await makeTestEnv({ isDev: false });
@@ -655,7 +699,7 @@ test('legacy /api/homework, /api/notes, /api/admin/notes, /api/submit, /api/tuto
     // Public /api/homework returns sanitized seed homework
     const hwList = await req('GET', '/api/homework');
     assert.equal(hwList.status, 200);
-    assert.ok(hwList.json.homeworks.some((h) => h.id === 'initial-homework-01'));
+    assert.ok(hwList.json.homeworks.some((h: { id: string }) => h.id === 'initial-homework-01'));
     assert.equal(JSON.stringify(hwList.json).includes('"answer"'), false);
 
     // Public /api/notes returns synced markdown notes
@@ -663,7 +707,7 @@ test('legacy /api/homework, /api/notes, /api/admin/notes, /api/submit, /api/tuto
     assert.equal(notesList.status, 200);
     assert.ok(notesList.json.notes.length >= 14);
     for (const id of ['initial-note-01', 'initial-note-02', 'initial-note-03', 'initial-note-04']) {
-      assert.ok(notesList.json.notes.some((n) => n.id === id));
+      assert.ok(notesList.json.notes.some((n: { id: string }) => n.id === id));
     }
 
     // Legacy /api/admin/notes requires ADMIN_SECRET (or admin session)
@@ -696,7 +740,7 @@ test('legacy /api/homework, /api/notes, /api/admin/notes, /api/submit, /api/tuto
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('dev bootstrap seeds demo accounts, course, modules, open homework, plan, and registerModule hook works', async () => {
   const env = await makeTestEnv({ isDev: true });
@@ -704,8 +748,8 @@ test('dev bootstrap seeds demo accounts, course, modules, open homework, plan, a
 
   try {
     // Test registerModule extension point
-    app.registerModule((honoApp, deps) => {
-      honoApp.get('/api/ext/ping', deps.auth.requireUser, (c) => c.json({ pong: c.get('user').email }));
+    app.registerModule((honoApp: Hono<AppEnv>, deps: AppDeps) => {
+      honoApp.get('/api/ext/ping', deps.auth.requireUser, (c) => c.json({ pong: c.get('user')?.email }));
     });
 
     const login = await req('POST', '/api/auth/login', {
@@ -750,7 +794,7 @@ test('dev bootstrap seeds demo accounts, course, modules, open homework, plan, a
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('bootstrap-admin, admin user/teacher-student management, teacher isolation, entitlements, and MCP web endpoint', async () => {
   const env = await makeTestEnv({ isDev: false });
@@ -861,12 +905,12 @@ test('bootstrap-admin, admin user/teacher-student management, teacher isolation,
       }),
     );
     assert.equal(mcpInit.status, 200);
-    const mcpJson = await mcpInit.json();
+    const mcpJson = (await mcpInit.json()) as { result: { serverInfo: { name: string } } };
     assert.equal(mcpJson.result.serverInfo.name, 'anymath');
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('host routing uses canonical example.com/app.example.com and 301 redirects legacy domains while preserving /api/*', async () => {
   // Canonical defaults (without passing explicit host config)
@@ -998,12 +1042,13 @@ test('host routing uses canonical example.com/app.example.com and 301 redirects 
   assert.ok(!appHtml.includes('property="og:title"'));
 
   // Telegram OIDC redirect_uri canonicalizes to app.example.com in production and localhost in dev
-  const makeFakeCtx = (url, headers = {}) => ({
-    req: {
-      url,
-      header: (name) => headers[name.toLowerCase()] || '',
-    },
-  });
+  const makeFakeCtx = (url: string, headers: Record<string, string> = {}) =>
+    ({
+      req: {
+        url,
+        header: (name: string) => headers[name.toLowerCase()] || '',
+      },
+    }) as unknown as AppContext;
   assert.equal(
     resolveRedirectUri(
       makeFakeCtx('https://app.legacy.example.com/api/auth/telegram/start', {
@@ -1140,7 +1185,7 @@ test('profile GET/PATCH with grammaticalGender & grade and password change sessi
     // Teacher list & detail reflect student's grammaticalGender and grade
     const studentsList = await req('GET', '/api/teacher/students', { cookie: adminReg.cookie });
     assert.equal(studentsList.status, 200);
-    const listedStu = studentsList.json.students.find((s) => s.id === studentId);
+    const listedStu = studentsList.json.students.find((s: { id: string }) => s.id === studentId);
     assert.equal(listedStu.grammaticalGender, 'neutral');
     assert.equal(listedStu.grade, '9 класс');
 
@@ -1199,33 +1244,34 @@ test('profile GET/PATCH with grammaticalGender & grade and password change sessi
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job recovery, health sanitization, host routing, BigInt fractions, and register race', async () => {
   // 1. BigInt fraction cross-multiplication avoids IEEE-754 precision collision
-  const bigFracHw = {
+  const bigFracHw: HomeworkData = {
     title: 'Большие дроби',
     questions: [{ id: 'q1', type: 'fraction', prompt: 'f', answer: '9007199254740991/9007199254740990' }],
   };
   const bigRes = grade(bigFracHw, { q1: { numerator: 9007199254740990, denominator: 9007199254740989 } });
-  assert.equal(bigRes.results.q1, false);
+  assert.equal(bigRes.results?.q1, false);
   const bigEq = grade(bigFracHw, { q1: { numerator: 9007199254740991, denominator: 9007199254740990 } });
-  assert.equal(bigEq.results.q1, true);
+  assert.equal(bigEq.results?.q1, true);
 
   // 2. extractClientIp prefers x-real-ip or rightmost x-forwarded-for hop
-  const fakeCtx = (headers) => ({ req: { header: (k) => headers[k.toLowerCase()], path: '/api/auth/login' } });
+  const fakeCtx = (headers: Record<string, string>) =>
+    ({ req: { header: (k: string) => headers[k.toLowerCase()], path: '/api/auth/login' } }) as unknown as AppContext;
   assert.equal(extractClientIp(fakeCtx({ 'x-real-ip': '203.0.113.5', 'x-forwarded-for': '1.2.3.4, 5.6.7.8' })), '203.0.113.5');
   assert.equal(extractClientIp(fakeCtx({ 'x-forwarded-for': '9.9.9.9, 198.51.100.2' })), '198.51.100.2');
 
   // 3. rateLimit enforces max and bounds key map size
   const mw = rateLimit({ windowMs: 60_000, max: 2, maxKeys: 3, force: true });
-  const runMw = async (ip) => {
+  const runMw = async (ip: string) => {
     let status = 200;
     const c = {
-      req: { header: (k) => (k === 'x-real-ip' ? ip : undefined), path: '/test' },
+      req: { header: (k: string) => (k === 'x-real-ip' ? ip : undefined), path: '/test' },
       header: () => {},
-      json: (_b, s) => { status = s; return s; },
-    };
+      json: (_b: unknown, s: number) => { status = s; return s; },
+    } as unknown as AppContext;
     await mw(c, async () => {});
     return status;
   };
@@ -1313,11 +1359,11 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
     assert.equal(gatedCreate.status, 201);
 
     const guestNotes = await req('GET', '/api/notes');
-    assert.equal(guestNotes.json.notes.some((n) => n.id === 'gated-note-pub'), false);
+    assert.equal(guestNotes.json.notes.some((n: { id: string }) => n.id === 'gated-note-pub'), false);
     const stuNotes = await req('GET', '/api/notes', { cookie: stu.cookie });
-    assert.equal(stuNotes.json.notes.some((n) => n.id === 'gated-note-pub'), false);
+    assert.equal(stuNotes.json.notes.some((n: { id: string }) => n.id === 'gated-note-pub'), false);
     const adminNotes = await req('GET', '/api/notes', { cookie: adminRes.cookie });
-    assert.equal(adminNotes.json.notes.some((n) => n.id === 'gated-note-pub'), true);
+    assert.equal(adminNotes.json.notes.some((n: { id: string }) => n.id === 'gated-note-pub'), true);
 
     // PUT /api/admin/notes without order still refreshes content_hash
     const hashBefore = (await sql`SELECT content_hash FROM notes WHERE id = 'gated-note-pub'`)[0].content_hash;
@@ -1330,7 +1376,7 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
     assert.notEqual(hashAfter, hashBefore);
 
     // Public POST /api/submit rejects all-skipped submissions
-    const allQIds = (await req('GET', '/api/homework')).json.homeworks[0].questions.map((q) => q.id);
+    const allQIds = (await req('GET', '/api/homework')).json.homeworks[0].questions.map((q: { id: string }) => q.id);
     const allSkipped = await req('POST', '/api/submit', {
       body: { homeworkId: 'initial-homework-01', answers: {}, skipped: allQIds },
     });
@@ -1353,7 +1399,7 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 
 test('grouped subquestions and custom numbering work end-to-end across submit, assignment, review, mastery, and QR upload', async () => {
@@ -1418,7 +1464,7 @@ test('grouped subquestions and custom numbering work end-to-end across submit, a
 
     // Public catalog returns sanitized grouped structure with custom numbers
     const pubList = await req('GET', '/api/homework');
-    const published = pubList.json.homeworks.find((h) => h.id === homeworkId);
+    const published = pubList.json.homeworks.find((h: { id: string }) => h.id === homeworkId);
     assert.ok(published);
     assert.equal(published.gradingMode, 'mixed');
     assert.equal(published.questions[0].number, '1.1');
@@ -1449,7 +1495,7 @@ test('grouped subquestions and custom numbering work end-to-end across submit, a
     const assignmentId = asgn.json.assignment.id;
 
     const myAsgns = await req('GET', '/api/me/assignments', { cookie: student.cookie });
-    const myAsgn = myAsgns.json.assignments.find((a) => a.id === assignmentId);
+    const myAsgn = myAsgns.json.assignments.find((a: { id: string }) => a.id === assignmentId);
     assert.equal(myAsgn.questionCount, 3);
 
     // QR upload token targeting a subquestion ID works and returns parent+sub prompt
@@ -1511,11 +1557,11 @@ test('grouped subquestions and custom numbering work end-to-end across submit, a
 
     // Mastery inherited parent topic "Дроби и проценты" for both g2_a (auto) and g2_b (manual)
     const mastery = await req('GET', '/api/me/mastery', { cookie: student.cookie });
-    const fracTopic = mastery.json.topics.find((t) => t.topic === 'Дроби и проценты');
+    const fracTopic = mastery.json.topics.find((t: { topic: string }) => t.topic === 'Дроби и проценты');
     assert.ok(fracTopic);
     assert.equal(fracTopic.attempts, 2);
     assert.equal(fracTopic.correct, 2);
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);

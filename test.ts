@@ -1,22 +1,22 @@
-import {test} from 'node:test';import assert from 'node:assert/strict';import {validateHomework,grade,sanitizeHomework,flattenQuestions,formatFullQuestionNumber,knownQuestionIds,knownHintIds} from './lib.js';import initialHomework from './homework-01.json' with {type:'json'};
-const h={title:'Проверка',questions:[{id:'a',type:'number',prompt:'2+2',answer:4},{id:'b',type:'choice',prompt:'Дробь',options:['1/2','1/3'],answer:'1/2'}]};
-const f={title:'Дроби',questions:[{id:'f',type:'fraction',prompt:'Сократи 2/4',answer:'1/2'}]};
-test('validates homework and hides correct answers',()=>{assert.equal(validateHomework(h),null);assert.equal(JSON.stringify(sanitizeHomework(h)).includes('"answer"'),false);assert.ok(validateHomework({...h,questions:[h.questions[0],h.questions[0]]}))});
-test('grades typed answers without accepting malformed submissions',()=>{assert.deepEqual(grade(h,{a:4,b:'1/3'}).results,{a:true,b:false});assert.ok(grade(h,{a:4}).error);assert.ok(grade(h,{a:'4',b:'1/2'}).error);assert.ok(grade(h,{a:4,b:'bad'}).error)});
-test('seed homework still validates',()=>{assert.equal(validateHomework(initialHomework),null)});
-test('fraction answers accept equivalent fractions and objects',()=>{assert.equal(validateHomework(f),null);assert.deepEqual(grade(f,{f:{numerator:2,denominator:4}}).results,{f:true});assert.deepEqual(grade(f,{f:{numerator:1,denominator:2}}).results,{f:true});assert.deepEqual(grade(f,{f:{numerator:3,denominator:4}}).results,{f:false});assert.deepEqual(grade(f,{f:{numerator:-1,denominator:-2}}).results,{f:true})});
-test('rejects zero denominators in validation and grading',()=>{assert.ok(validateHomework({...f,questions:[{...f.questions[0],answer:'1/0'}]}));assert.ok(validateHomework({...f,questions:[{...f.questions[0],answer:'1'}]}));assert.ok(grade(f,{f:{numerator:1,denominator:0}}).error);assert.ok(grade(f,{f:{numerator:1.5,denominator:2}}).error)});
-test('skipped questions yield null and need no answer',()=>{const r=grade(h,{a:4,b:'1/3'});assert.deepEqual(r.results,{a:true,b:false});assert.deepEqual(r.skipped,[]);const s=grade(h,{a:4},['b']);assert.deepEqual(s.results,{a:true,b:null});assert.deepEqual(s.answers,{a:4});assert.deepEqual(s.skipped,['b']);assert.deepEqual(grade(h,{},['a','b']).results,{a:null,b:null});assert.deepEqual(grade(h,{},['a','b','unknown','a']).skipped,['a','b'])});
-test('unskipped missing answers still error',()=>{assert.ok(grade(h,{a:4},['unknown']).error);assert.ok(grade(h,{a:4},[]).error);assert.ok(grade(h,{a:4},'b').error)});
-test('topic survives sanitization',()=>{const withTopic={...h,questions:[{...h.questions[0],topic:'  Числа  '},h.questions[1]]};const clean=sanitizeHomework(withTopic);assert.equal(clean.questions[0].topic,'Числа');assert.equal(JSON.stringify(clean).includes('"answer"'),false)});
-
-import { splitMath, hasMath } from './src/math/parse.js';
-test('splits inline and display math',()=>{assert.deepEqual(splitMath('Найди $x^2$ и $$\\frac12$$'),[{type:'text',value:'Найди ',display:false},{type:'math',value:'x^2',display:false},{type:'text',value:' и ',display:false},{type:'math',value:'\\frac12',display:true},{type:'text',value:'',display:false}].filter((p,i,a)=>!(p.type==='text'&&p.value===''&&i===a.length-1)));assert.equal(hasMath('обычный текст'),false);assert.equal(hasMath('$a$'),true)});
-test('keeps escapes, unclosed and empty delimiters as text',()=>{assert.deepEqual(splitMath('цена \\$5 и \\$10'),[{type:'text',value:'цена $5 и $10',display:false}]);assert.deepEqual(splitMath('незакрытая $x'),[{type:'text',value:'незакрытая $x',display:false}]);assert.deepEqual(splitMath('пустые $$ и $'),[{type:'text',value:'пустые $$ и $',display:false}]);assert.deepEqual(splitMath(''),[{type:'text',value:'',display:false}])});
-
+import { test } from 'bun:test';
+import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { validateNote, normalizeNote } from './lib.js';
-import { loadMarkdownNotes } from './server/notes-sync.js';
+import {
+  validateHomework,
+  grade,
+  sanitizeHomework,
+  flattenQuestions,
+  formatFullQuestionNumber,
+  knownQuestionIds,
+  knownHintIds,
+  validateNote,
+  normalizeNote,
+  isQuestionGroup,
+  type HomeworkData,
+} from './lib.ts';
+import initialHomework from './homework-01.json' with { type: 'json' };
+import { splitMath, hasMath } from './src/math/parse.ts';
+import { loadMarkdownNotes } from './server/notes-sync.ts';
 import {
   formatNoteMarkdown,
   humanizeSlug,
@@ -24,15 +24,109 @@ import {
   parseNoteMarkdown,
   slugifyFilename,
   stripNumericPrefix,
-} from './src/math/frontmatter.js';
-import { parseMarkdown, parseInline, extractHeadings } from './src/math/markdown.js';
+} from './src/math/frontmatter.ts';
+import { parseMarkdown, parseInline, extractHeadings } from './src/math/markdown.ts';
+
+const h: HomeworkData = {
+  title: 'Проверка',
+  questions: [
+    { id: 'a', type: 'number', prompt: '2+2', answer: 4 },
+    { id: 'b', type: 'choice', prompt: 'Дробь', options: ['1/2', '1/3'], answer: '1/2' },
+  ],
+};
+const f: HomeworkData = {
+  title: 'Дроби',
+  questions: [{ id: 'f', type: 'fraction', prompt: 'Сократи 2/4', answer: '1/2' }],
+};
+
+test('validates homework and hides correct answers', () => {
+  assert.equal(validateHomework(h), null);
+  assert.equal(JSON.stringify(sanitizeHomework(h)).includes('"answer"'), false);
+  assert.ok(validateHomework({ ...h, questions: [h.questions[0], h.questions[0]] }));
+});
+
+test('grades typed answers without accepting malformed submissions', () => {
+  assert.deepEqual(grade(h, { a: 4, b: '1/3' }).results, { a: true, b: false });
+  assert.ok(grade(h, { a: 4 }).error);
+  assert.ok(grade(h, { a: '4', b: '1/2' }).error);
+  assert.ok(grade(h, { a: 4, b: 'bad' }).error);
+});
+
+test('seed homework still validates', () => {
+  assert.equal(validateHomework(initialHomework), null);
+});
+
+test('fraction answers accept equivalent fractions and objects', () => {
+  assert.equal(validateHomework(f), null);
+  assert.deepEqual(grade(f, { f: { numerator: 2, denominator: 4 } }).results, { f: true });
+  assert.deepEqual(grade(f, { f: { numerator: 1, denominator: 2 } }).results, { f: true });
+  assert.deepEqual(grade(f, { f: { numerator: 3, denominator: 4 } }).results, { f: false });
+  assert.deepEqual(grade(f, { f: { numerator: -1, denominator: -2 } }).results, { f: true });
+});
+
+test('rejects zero denominators in validation and grading', () => {
+  assert.ok(validateHomework({ ...f, questions: [{ ...f.questions[0], answer: '1/0' }] }));
+  assert.ok(validateHomework({ ...f, questions: [{ ...f.questions[0], answer: '1' }] }));
+  assert.ok(grade(f, { f: { numerator: 1, denominator: 0 } }).error);
+  assert.ok(grade(f, { f: { numerator: 1.5, denominator: 2 } }).error);
+});
+
+test('skipped questions yield null and need no answer', () => {
+  const r = grade(h, { a: 4, b: '1/3' });
+  assert.deepEqual(r.results, { a: true, b: false });
+  assert.deepEqual(r.skipped, []);
+  const s = grade(h, { a: 4 }, ['b']);
+  assert.deepEqual(s.results, { a: true, b: null });
+  assert.deepEqual(s.answers, { a: 4 });
+  assert.deepEqual(s.skipped, ['b']);
+  assert.deepEqual(grade(h, {}, ['a', 'b']).results, { a: null, b: null });
+  assert.deepEqual(grade(h, {}, ['a', 'b', 'unknown', 'a']).skipped, ['a', 'b']);
+});
+
+test('unskipped missing answers still error', () => {
+  assert.ok(grade(h, { a: 4 }, ['unknown']).error);
+  assert.ok(grade(h, { a: 4 }, []).error);
+  assert.ok(grade(h, { a: 4 }, 'b').error);
+});
+
+test('topic survives sanitization', () => {
+  const withTopic: HomeworkData = {
+    ...h,
+    questions: [{ ...h.questions[0], topic: '  Числа  ' }, h.questions[1]],
+  };
+  const clean = sanitizeHomework(withTopic);
+  assert.equal(clean.questions[0].topic, 'Числа');
+  assert.equal(JSON.stringify(clean).includes('"answer"'), false);
+});
+
+test('splits inline and display math', () => {
+  assert.deepEqual(
+    splitMath('Найди $x^2$ и $$\\frac12$$'),
+    [
+      { type: 'text', value: 'Найди ', display: false },
+      { type: 'math', value: 'x^2', display: false },
+      { type: 'text', value: ' и ', display: false },
+      { type: 'math', value: '\\frac12', display: true },
+      { type: 'text', value: '', display: false },
+    ].filter((p, i, a) => !(p.type === 'text' && p.value === '' && i === a.length - 1)),
+  );
+  assert.equal(hasMath('обычный текст'), false);
+  assert.equal(hasMath('$a$'), true);
+});
+
+test('keeps escapes, unclosed and empty delimiters as text', () => {
+  assert.deepEqual(splitMath('цена \\$5 и \\$10'), [{ type: 'text', value: 'цена $5 и $10', display: false }]);
+  assert.deepEqual(splitMath('незакрытая $x'), [{ type: 'text', value: 'незакрытая $x', display: false }]);
+  assert.deepEqual(splitMath('пустые $$ и $'), [{ type: 'text', value: 'пустые $$ и $', display: false }]);
+  assert.deepEqual(splitMath(''), [{ type: 'text', value: '', display: false }]);
+});
 
 const CONTENT_NOTES_DIR = fileURLToPath(new URL('./content/notes', import.meta.url));
 
 test('loads, validates, and sorts all markdown notes from content/notes', () => {
   const loaded = loadMarkdownNotes(CONTENT_NOTES_DIR);
   assert.ok(loaded.length >= 14, `expected at least 14 notes, got ${loaded.length}`);
-  const seenIds = new Set();
+  const seenIds = new Set<string>();
   for (const note of loaded) {
     assert.equal(validateNote(note), null);
     assert.ok(note.id.length > 0);
@@ -42,18 +136,18 @@ test('loads, validates, and sorts all markdown notes from content/notes', () => 
     assert.ok(note.topic.length > 0);
     assert.match(note.hash, /^[0-9a-f]{64}$/);
   }
-  const sorted = [...loaded].sort((a, b) => a.order - b.order);
+  const sorted = [...loaded].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   for (let i = 1; i < sorted.length; i += 1) {
-    assert.ok(sorted[i - 1].order <= sorted[i].order);
+    assert.ok((sorted[i - 1].order ?? 0) <= (sorted[i].order ?? 0));
   }
   const initialIds = ['initial-note-01', 'initial-note-03', 'initial-note-02', 'initial-note-04'];
-  const initialSubset = sorted.filter(n => initialIds.includes(n.id));
+  const initialSubset = sorted.filter((n) => initialIds.includes(n.id));
   assert.deepEqual(
-    initialSubset.map(n => n.order),
+    initialSubset.map((n) => n.order),
     [10, 20, 30, 40],
   );
   assert.deepEqual(
-    initialSubset.map(n => n.id),
+    initialSubset.map((n) => n.id),
     initialIds,
   );
 });
@@ -220,18 +314,24 @@ test('markdown parser preserves inline and multi-line KaTeX math without emphasi
   ].join('\n');
   const blocks = parseMarkdown(md);
   assert.equal(blocks.length, 3);
-  assert.equal(blocks[0].type, 'heading');
-  assert.equal(blocks[0].level, 2);
-  assert.deepEqual(extractHeadings(blocks).map(h => h.id), ['sec-1']);
+  const b0 = blocks[0];
+  assert.ok(b0.type === 'heading');
+  assert.equal(b0.level, 2);
+  assert.deepEqual(
+    extractHeadings(blocks).map((heading) => heading.id),
+    ['sec-1'],
+  );
 
-  assert.equal(blocks[1].type, 'paragraph');
-  const strong = blocks[1].children.find(n => n.type === 'strong');
-  assert.ok(strong);
-  assert.ok(strong.children.some(n => n.type === 'math' && n.value === 'x_1 * y_2'));
-  assert.ok(blocks[1].children.some(n => n.type === 'text' && n.value.includes('foo_bar_baz')));
+  const b1 = blocks[1];
+  assert.ok(b1.type === 'paragraph');
+  const strong = b1.children.find((n) => n.type === 'strong');
+  assert.ok(strong && strong.type === 'strong');
+  assert.ok(strong.children.some((n) => n.type === 'math' && n.value === 'x_1 * y_2'));
+  assert.ok(b1.children.some((n) => n.type === 'text' && n.value.includes('foo_bar_baz')));
 
-  assert.equal(blocks[2].type, 'math_block');
-  assert.ok(blocks[2].value.includes('a_1 + b_1 &= c_1 \\\\'));
+  const b2 = blocks[2];
+  assert.ok(b2.type === 'math_block');
+  assert.ok(b2.value.includes('a_1 + b_1 &= c_1 \\\\'));
 });
 
 test('markdown tables keep pipes inside KaTeX and blockquotes detect callout variants', () => {
@@ -248,31 +348,40 @@ test('markdown tables keep pipes inside KaTeX and blockquotes detect callout var
     '> **Важно.** Проверяй знак при переносе.',
   ].join('\n');
   const blocks = parseMarkdown(md);
-  assert.equal(blocks[0].type, 'table');
-  assert.deepEqual(blocks[0].alignments, ['left', 'right']);
-  assert.equal(blocks[0].rows[0].length, 2);
-  assert.deepEqual(blocks[0].rows[0][0], [{ type: 'math', value: '|x|', display: false }]);
-  assert.equal(blocks[1].type, 'blockquote');
-  assert.equal(blocks[1].variant, 'rule');
-  assert.equal(blocks[2].type, 'blockquote');
-  assert.equal(blocks[2].variant, 'example');
-  assert.equal(blocks[2].blocks.some(b => b.type === 'math_block'), true);
-  assert.equal(blocks[3].type, 'blockquote');
-  assert.equal(blocks[3].variant, 'important');
+  const b0 = blocks[0];
+  assert.ok(b0.type === 'table');
+  assert.deepEqual(b0.alignments, ['left', 'right']);
+  assert.equal(b0.rows[0].length, 2);
+  assert.deepEqual(b0.rows[0][0], [{ type: 'math', value: '|x|', display: false }]);
+  const b1 = blocks[1];
+  assert.ok(b1.type === 'blockquote');
+  assert.equal(b1.variant, 'rule');
+  const b2 = blocks[2];
+  assert.ok(b2.type === 'blockquote');
+  assert.equal(b2.variant, 'example');
+  assert.equal(
+    b2.blocks.some((b) => b.type === 'math_block'),
+    true,
+  );
+  const b3 = blocks[3];
+  assert.ok(b3.type === 'blockquote');
+  assert.equal(b3.variant, 'important');
 });
 
 test('markdown inline links reject unsafe schemes and keep raw HTML as plain text', () => {
   const safe = parseInline('Смотри [раздел](/notes) и [сайт](https://legacy.example.com)');
-  assert.equal(safe.filter(n => n.type === 'link').length, 2);
+  assert.equal(safe.filter((n) => n.type === 'link').length, 2);
 
   const unsafe = parseInline('[клик](javascript:alert(1)) и <script>alert(1)</script>');
-  assert.equal(unsafe.some(n => n.type === 'link'), false);
-  assert.ok(unsafe.some(n => n.type === 'text' && n.value.includes('<script>alert(1)</script>')));
+  assert.equal(
+    unsafe.some((n) => n.type === 'link'),
+    false,
+  );
+  assert.ok(unsafe.some((n) => n.type === 'text' && n.value.includes('<script>alert(1)</script>')));
 });
 
-
 test('subquestions and custom numbering validate, flatten, sanitize, and grade cleanly', () => {
-  const hw = {
+  const hw: HomeworkData = {
     title: 'Работа с подзаданиями',
     description: 'Проверка групп и номеров',
     questions: [
@@ -370,14 +479,20 @@ test('subquestions and custom numbering validate, flatten, sanitize, and grade c
   assert.equal(JSON.stringify(clean).includes('"answer"'), false);
   assert.equal(JSON.stringify(clean).includes('"rubric"'), false);
   assert.equal(clean.questions[0].number, '1.1');
-  assert.equal(clean.questions[1].type, 'group');
-  assert.equal(clean.questions[1].number, '1.3');
-  assert.equal(clean.questions[1].subquestions.length, 2);
-  assert.equal(clean.questions[1].subquestions[1].number, 'б');
+  const cleanGroup = clean.questions[1];
+  assert.ok(isQuestionGroup(cleanGroup));
+  assert.equal(cleanGroup.type, 'group');
+  assert.equal(cleanGroup.number, '1.3');
+  assert.equal(cleanGroup.subquestions.length, 2);
+  assert.equal(cleanGroup.subquestions[1].number, 'б');
 
   const withAnswers = sanitizeHomework(hw, { includeAnswers: true });
-  assert.equal(withAnswers.questions[1].subquestions[0].answer, 0.35);
-  assert.equal(withAnswers.questions[2].subquestions[1].answer, 'Эталон');
+  const ansGroup1 = withAnswers.questions[1];
+  const ansGroup2 = withAnswers.questions[2];
+  assert.ok(isQuestionGroup(ansGroup1));
+  assert.ok(isQuestionGroup(ansGroup2));
+  assert.equal(ansGroup1.subquestions[0].answer, 0.35);
+  assert.equal(ansGroup2.subquestions[1].answer, 'Эталон');
   assert.equal(JSON.stringify(withAnswers).includes('"rubric"'), false);
 
   // Grading handles mixed standalone + subquestions and skipped subquestions

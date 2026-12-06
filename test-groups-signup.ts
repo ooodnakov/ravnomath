@@ -1,21 +1,36 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { createMailer } from './server/shared/mailer.js';
-import { resolveHostAction } from './server/shared/host-routing.js';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { createMailer } from './server/shared/mailer.ts';
+import { resolveHostAction } from './server/shared/host-routing.ts';
+import type { SendMailInput } from './server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-async function makeEnv(appOptions = {}) {
+interface ReqOptions {
+  body?: unknown;
+  cookie?: string;
+  bearer?: string;
+}
+
+interface ReqResult {
+  status: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  cookie: string;
+  rawCookie: string;
+}
+
+async function makeEnv(appOptions: Record<string, unknown> = {}) {
   const db = new PGlite();
   await db.waitReady;
   const sql = createPgliteSql(db);
@@ -29,7 +44,11 @@ async function makeEnv(appOptions = {}) {
     ...appOptions,
   });
 
-  async function req(method, urlPath, { body = undefined, cookie = '', bearer = '' } = {}) {
+  async function req(
+    method: string,
+    urlPath: string,
+    { body = undefined, cookie = '', bearer = '' }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -48,7 +67,8 @@ async function makeEnv(appOptions = {}) {
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
 
     const contentType = response.headers.get('content-type') || '';
-    let json = null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let json: any = null;
     if (contentType.includes('application/json')) {
       try {
         json = await response.json();
@@ -303,10 +323,10 @@ test('student groups: CRUD, strict cross-teacher RBAC, member links, and transac
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('open student self-registration forces student role, sends verification email, preserves invites, and respects PUBLIC_SIGNUP_ENABLED=false', async () => {
-  const sentEmails = [];
+  const sentEmails: SendMailInput[] = [];
   const mailer = createMailer({
     user: 'noreply@example.com',
     from: 'Математика <noreply@example.com>',
@@ -412,7 +432,7 @@ test('open student self-registration forces student role, sends verification ema
     else process.env.PUBLIC_SIGNUP_ENABLED = prevEnv;
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('host-routing serves /try, /privacy, /terms on example.com and app.example.com and PWA assets are valid', () => {
   for (const pathname of ['/try', '/try/', '/privacy', '/privacy/', '/terms', '/terms/']) {
@@ -440,7 +460,13 @@ test('host-routing serves /try, /privacy, /terms on example.com and app.example.
   }
 
   // Validate manifest JSON, service worker /api/ bypass, and PNG icons
-  const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8'));
+  const manifest = JSON.parse(readFileSync('public/manifest.webmanifest', 'utf8')) as {
+    short_name: string;
+    display: string;
+    background_color: string;
+    theme_color: string;
+    icons: Array<{ src: string; sizes: string }>;
+  };
   assert.equal(manifest.short_name, 'Математика');
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.background_color, '#eef1f3');
@@ -453,10 +479,11 @@ test('host-routing serves /try, /privacy, /terms on example.com and app.example.
   assert.ok(sw.includes("request.method !== 'GET'"));
 
   const pngSig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  for (const [file, size] of [
+  const iconChecks: ReadonlyArray<[string, number]> = [
     ['public/icon-192.png', 192],
     ['public/icon-512.png', 512],
-  ]) {
+  ];
+  for (const [file, size] of iconChecks) {
     const buf = readFileSync(file);
     assert.deepEqual(buf.subarray(0, 8), pngSig);
     assert.equal(buf.readUInt32BE(16), size);

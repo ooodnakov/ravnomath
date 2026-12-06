@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,18 +6,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 
-import { grade, validateHomework, validateNote } from './lib.js';
-import { createPgliteSql } from './server/db.js';
-import { createApp } from './server/app-hono.js';
-import { runMigrations, splitSqlStatements } from './server/migrate.js';
-import { loadStarterBank, seedStarterBankIfEmpty } from './server/modules/bank-seed.js';
-import { loadMarkdownNotes } from './server/notes-sync.js';
-import { parseNoteMarkdown } from './src/math/frontmatter.js';
-import { parseMarkdown } from './src/math/markdown.js';
+import { grade, validateHomework, validateNote, type AnswerValue, type LeafQuestion } from './lib.ts';
+import { createPgliteSql } from './server/db.ts';
+import { createApp } from './server/app-hono.ts';
+import { runMigrations, splitSqlStatements } from './server/migrate.ts';
+import { loadStarterBank, seedStarterBankIfEmpty } from './server/modules/bank-seed.ts';
+import { loadMarkdownNotes } from './server/notes-sync.ts';
+import { parseNoteMarkdown } from './src/math/frontmatter.ts';
+import { parseMarkdown } from './src/math/markdown.ts';
 import {
   extractQuestionsFromLibraryMd,
   parseLibraryMarkdown,
-} from './scripts/import-library.mjs';
+} from './scripts/import-library.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -52,6 +52,26 @@ const EXPECTED_NEW_LESSON_FILES = [
   '05-geometriya/02-okruzhnost-i-ploshchadi.md',
 ];
 
+interface ReqOptions {
+  body?: unknown;
+  cookie?: string;
+  bearer?: string;
+  rawBody?: string;
+}
+
+interface ReqResult {
+  status: number;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  json: any;
+  cookie: string;
+}
+
+interface StarterBankItem {
+  id: string;
+  topic: string;
+  question: LeafQuestion;
+}
+
 async function makeEnv() {
   const db = new PGlite();
   await db.waitReady;
@@ -66,10 +86,10 @@ async function makeEnv() {
   });
 
   async function req(
-    method,
-    urlPath,
-    { body = undefined, cookie = '', bearer = '', rawBody = undefined } = {},
-  ) {
+    method: string,
+    urlPath: string,
+    { body = undefined, cookie = '', bearer = '', rawBody = undefined }: ReqOptions = {},
+  ): Promise<ReqResult> {
     const headers = new Headers();
     if (body !== undefined) headers.set('Content-Type', 'application/json');
     if (cookie) headers.set('Cookie', cookie);
@@ -86,7 +106,8 @@ async function makeEnv() {
     const setCookieHeader = response.headers.get('set-cookie') || '';
     const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
     const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const json = await response.json().catch(() => null);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json: any = await response.json().catch(() => null);
     return { status: response.status, json, cookie: nextCookie };
   }
 
@@ -98,8 +119,8 @@ async function makeEnv() {
   return { db, sql, app, req, cleanup };
 }
 
-function buildCorrectAnswerForQuestion(q) {
-  if (q.type === 'choice' || q.type === 'number' || q.type === 'expression') return q.answer;
+function buildCorrectAnswerForQuestion(q: LeafQuestion): AnswerValue {
+  if (q.type === 'choice' || q.type === 'number' || q.type === 'expression') return q.answer ?? '';
   if (q.type === 'fraction') {
     const [num, den] = String(q.answer).split('/').map(Number);
     return { numerator: num, denominator: den };
@@ -108,7 +129,7 @@ function buildCorrectAnswerForQuestion(q) {
 }
 
 test('starter question bank validates all 63 questions across 10 topics and seeds idempotently', async () => {
-  const items = loadStarterBank();
+  const items: StarterBankItem[] = loadStarterBank();
   assert.equal(items.length, 63);
 
   const topicsPresent = new Set(items.map((item) => item.topic));
@@ -122,7 +143,7 @@ test('starter question bank validates all 63 questions across 10 topics and seed
     );
   }
 
-  const typesSeen = new Set();
+  const typesSeen = new Set<string>();
   for (const item of items) {
     assert.match(item.id, /^qb-starter-\d{3}$/);
     assert.equal(validateHomework({ title: 'check', questions: [item.question] }), null);
@@ -146,7 +167,7 @@ test('starter question bank validates all 63 questions across 10 topics and seed
         { [item.question.id]: buildCorrectAnswerForQuestion(item.question) },
       );
       assert.equal(graded.error, undefined);
-      assert.equal(graded.results[item.question.id], true, `correct answer failed grade for ${item.id}`);
+      assert.equal(graded.results?.[item.question.id], true, `correct answer failed grade for ${item.id}`);
     }
   }
   assert.deepEqual([...typesSeen].sort(), ['choice', 'expression', 'fraction', 'number', 'open']);
@@ -175,7 +196,7 @@ test('starter question bank validates all 63 questions across 10 topics and seed
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 test('0012_fsrs_practice migration is idempotent and enforces source_kind constraint', async () => {
   const db = new PGlite();
@@ -210,7 +231,7 @@ test('0012_fsrs_practice migration is idempotent and enforces source_kind constr
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 test('all 10 new curated Markdown+KaTeX lessons load, validate, parse, and follow editorial invariants', () => {
   for (const relPath of EXPECTED_NEW_LESSON_FILES) {
@@ -315,14 +336,14 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
     const pubHw = await req('GET', '/api/homework');
     assert.equal(pubHw.status, 200);
     assert.equal(
-      pubHw.json.homeworks.some((h) => h.id === diagRes.json.homeworkId || h.id.startsWith('prac-')),
+      pubHw.json.homeworks.some((h: { id: string }) => h.id === diagRes.json.homeworkId || h.id.startsWith('prac-')),
       false,
       'prac-* workout must not appear in GET /api/homework',
     );
     const teacherHw = await req('GET', '/api/teacher/homework', { cookie: adminReg.cookie });
     assert.equal(teacherHw.status, 200);
     assert.equal(
-      teacherHw.json.homeworks.some((h) => h.id === diagRes.json.homeworkId || h.id.startsWith('prac-')),
+      teacherHw.json.homeworks.some((h: { id: string }) => h.id === diagRes.json.homeworkId || h.id.startsWith('prac-')),
       false,
       'prac-* workout must not appear in GET /api/teacher/homework',
     );
@@ -384,8 +405,8 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
     // Inspect stored homework questions to submit correct answers
     const hwRow = (await sql`SELECT data, grading_mode FROM homework WHERE id = ${dueGen.json.homeworkId}`)[0];
     assert.equal(hwRow.grading_mode, 'auto');
-    const answers = {};
-    for (const q of hwRow.data.questions) {
+    const answers: Record<string, AnswerValue> = {};
+    for (const q of hwRow.data.questions as LeafQuestion[]) {
       assert.notEqual(q.type, 'open', 'auto-gradable questions should be prioritized first');
       answers[q.id] = buildCorrectAnswerForQuestion(q);
     }
@@ -399,7 +420,7 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
 
     const masteryAfter = await req('GET', '/api/me/mastery', { cookie: studentA.cookie });
     assert.equal(masteryAfter.status, 200);
-    const quadMastery = masteryAfter.json.topics.find((t) => t.topic === 'Квадратные уравнения');
+    const quadMastery = masteryAfter.json.topics.find((t: { topic: string }) => t.topic === 'Квадратные уравнения');
     assert.ok(quadMastery);
     assert.equal(quadMastery.attempts, 9);
     assert.equal(quadMastery.correct, 6);
@@ -429,7 +450,7 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
   } finally {
     await env.cleanup();
   }
-});
+}, 30_000);
 
 test('import-library parser extracts clean draft lessons and validated question bank items', () => {
   const sampleMathprosto = [
@@ -456,7 +477,7 @@ test('import-library parser extracts clean draft lessons and validated question 
     sourcePath: 'library/02-drobi/mathprosto-algebraic-fractions.md',
     order: 210,
   });
-  assert.equal(parsedLesson.ok, true);
+  assert.ok(parsedLesson.ok);
   assert.equal(parsedLesson.note.title, 'Сложение алгебраических дробей');
   assert.equal(parsedLesson.note.topic, 'Дроби и проценты');
   assert.equal(parsedLesson.note.content.includes('images/sample-1.png'), false);
