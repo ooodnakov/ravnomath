@@ -107,8 +107,16 @@ export function buildVerificationEmail({ fullName = '', verifyUrl }) {
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #d5dbe1;border-radius:14px;">
     <tr>
       <td style="padding:28px 30px 10px;">
-        <div style="display:inline-block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:7px;background:#1f4fd8;color:#ffffff;font-weight:700;font-size:16px;vertical-align:middle;">=</div>
-        <span style="margin-left:10px;font-family:Georgia,'Times New Roman',serif;font-size:19px;font-weight:600;color:#151b20;vertical-align:middle;">Математика</span>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+          <tr>
+            <td width="28" height="28" align="center" valign="middle" style="width:28px;height:28px;background:#1f4fd8;border-radius:7px;padding:0;vertical-align:middle;text-align:center;">
+              <div style="width:12px;height:2px;background:#ffffff;border-radius:1px;margin:0 auto 4px auto;font-size:0;line-height:0;overflow:hidden;"></div>
+              <div style="width:12px;height:2px;background:#ffffff;border-radius:1px;margin:0 auto;font-size:0;line-height:0;overflow:hidden;"></div>
+            </td>
+            <td width="10" style="width:10px;font-size:0;line-height:0;">&nbsp;</td>
+            <td valign="middle" style="font-family:Georgia,'Times New Roman',serif;font-size:19px;line-height:28px;font-weight:600;color:#151b20;vertical-align:middle;">Математика</td>
+          </tr>
+        </table>
       </td>
     </tr>
     <tr>
