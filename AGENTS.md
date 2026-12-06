@@ -77,8 +77,8 @@ No linter or formatter is configured. Do not add one as a side effect of an unre
 | `server/app.js` | Production server (`Bun.serve` on Bun, `@hono/node-server` fallback on Node), SPA static files, background job worker |
 | `server/app-hono.js`, `server/handler.js` | Hono modular monolith (`createApp`, `registerModule`, sanitized `/api/health`, `/api/mcp`, body limits) and Node `(req, res)` adapter |
 | `server/db.js` | `pg` pool (`createPool`/`createSql`) and PGlite (`createPgliteSql`) template adapters |
-| `server/migrate.js`, `server/migrations/0001..0007` | Versioned SQL migration runner (`schema_migrations`) and idempotent migrations |
-| `server/modules/auth.js`, `auth-admin.js`, `auth-dev-seed.js` | Sessions, login/logout/register/bootstrap-admin, `/api/me/profile`, password change; invites, teacher-student links, student/user deletion with media cleanup, admin users; dev seeding |
+| `server/migrate.js`, `server/migrations/0001..0008` | Versioned SQL migration runner (`schema_migrations`) and idempotent migrations |
+| `server/modules/auth.js`, `auth-admin.js`, `auth-dev-seed.js`, `telegram-auth.js` | Sessions, login/logout/register/bootstrap-admin, `/api/me/profile`, password change; invites, teacher-student links, student/user deletion with media cleanup, admin users; Telegram OpenID Connect (PKCE + JWKS) login/register/link/unlink/test; dev seeding |
 | `server/modules/curriculum.js`, `courses.js`, `plans.js`, `assignments.js`, `submissions.js` | Curriculum router composing courses/modules, study plans & lesson progress, personal assignments & drafts, and assignment submissions |
 | `server/modules/lesson-notes.js` | Per-user personal lesson notes CRUD (`/api/lessons/:id/notes`, `/api/lesson-notes/:id`, `/api/me/lesson-notes`) |
 | `server/modules/media.js` | Magic-byte media upload, HMAC signed downloads, draft listing, 15m QR camera upload tokens |
@@ -109,6 +109,7 @@ Health & MCP:
 Auth, profile & users:
 
 - `GET /api/auth/me`, `POST /api/auth/login`, `POST /api/auth/logout`, `POST /api/auth/register`, `POST /api/auth/bootstrap-admin`, `POST /api/auth/change-password`.
+- `GET /api/auth/telegram/config`, `POST /api/auth/telegram/start`, `GET /api/auth/telegram/callback`, `POST /api/auth/telegram/unlink`, `POST /api/auth/telegram/test` (Telegram OpenID Connect via `oauth.telegram.org`, PKCE `S256`, RS256/ES256/EdDSA JWKS verification, scope `openid profile telegram:bot_access`).
 - `GET|PATCH /api/me/profile` (name, `grade`, `grammaticalGender`, `timezone`, `telegramId`).
 - `GET|POST|DELETE /api/teacher/invites(/:id)`, `GET|DELETE /api/teacher/students/:id` (`DELETE` supports `?mode=delete|unlink`, cleans up RustFS/local media on full deletion, falls back to unlink when other teachers are linked), `GET /api/teacher/students`, `GET /api/teacher/students/:id/mastery`.
 - `GET|PATCH|DELETE /api/admin/users(/:id)`, `POST|DELETE /api/admin/teacher-students`.
@@ -155,6 +156,7 @@ Versioned SQL migrations live in `server/migrations/` and run automatically on s
 5. `0005_mastery_notifications_jobs_bank.sql` — `topic_mastery`, `notifications`, `jobs`, `question_bank`, `entitlements`, `audit_log`.
 6. `0006_profile_and_lesson_notes.sql` — `users.grammatical_gender` (`female` | `male` | `neutral`, default `neutral`), `users.grade`, and `lesson_notes` table.
 7. `0007_lesson_note_anchors.sql` — adds text-selection anchor columns (`quote`, `prefix`, `suffix`) to `lesson_notes`.
+8. `0008_telegram_auth.sql` — adds `users.telegram_username`, partial unique index on `users.telegram_id`, and `telegram_oidc_states` table for PKCE/state verification.
 
 Keep `scripts/schema.sql` mirrored with every new migration. All migrations must be idempotent (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`) and safe on both Postgres 16 and PGlite. Old submissions may lack optional fields; readers must tolerate that.
 

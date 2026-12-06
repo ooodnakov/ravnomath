@@ -33,6 +33,7 @@ import type {
   StudentSubmissionSummary,
   StudyPlan,
   SubmissionAttachment,
+  TelegramAuthConfig,
   SubmissionDetail,
   SubmissionStatus,
   TopicMastery,
@@ -285,6 +286,7 @@ function normalizePlatformUser(raw: unknown): PlatformUser {
     grammaticalGender: normalizeGrammaticalGender(r.grammaticalGender ?? r.grammatical_gender),
     grade: asString(r.grade, ''),
     telegramId: asNullableString(r.telegramId ?? r.telegram_id),
+    telegramUsername: asString(r.telegramUsername ?? r.telegram_username, ''),
     timezone: asString(r.timezone, 'Europe/Moscow'),
     ...(typeof r.active === 'boolean' ? { active: r.active } : {}),
     ...(typeof r.createdAt === 'string' && r.createdAt ? { createdAt: r.createdAt } : {}),
@@ -361,6 +363,47 @@ export async function registerUser(input: {
 
 export function logoutUser(): Promise<{ ok: true }> {
   return platformRequest<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+}
+
+export async function fetchTelegramAuthConfig(signal?: AbortSignal): Promise<TelegramAuthConfig> {
+  const data = await platformRequest<{ enabled?: boolean; botNotificationsEnabled?: boolean }>(
+    '/api/auth/telegram/config',
+    { signal },
+  );
+  return {
+    enabled: Boolean(data.enabled),
+    botNotificationsEnabled: Boolean(data.botNotificationsEnabled),
+  };
+}
+
+export function startTelegramAuth(input: {
+  purpose: 'login' | 'register' | 'link';
+  inviteCode?: string;
+  grammaticalGender?: GrammaticalGender;
+  next?: string;
+}): Promise<{ authorizeUrl: string }> {
+  return platformRequest<{ authorizeUrl: string }>('/api/auth/telegram/start', {
+    method: 'POST',
+    body: {
+      purpose: input.purpose,
+      ...(input.inviteCode?.trim() ? { inviteCode: input.inviteCode.trim() } : {}),
+      ...(input.grammaticalGender ? { grammaticalGender: input.grammaticalGender } : {}),
+      ...(input.next ? { next: input.next } : {}),
+    },
+  });
+}
+
+export async function unlinkTelegram(): Promise<AuthUserResponse> {
+  const data = await platformRequest<{ user: unknown }>('/api/auth/telegram/unlink', {
+    method: 'POST',
+  });
+  return { user: normalizePlatformUser(data.user) };
+}
+
+export function sendTelegramTestMessage(): Promise<{ ok: true }> {
+  return platformRequest<{ ok: true }>('/api/auth/telegram/test', {
+    method: 'POST',
+  });
 }
 
 export async function fetchMyProfile(signal?: AbortSignal): Promise<AuthUserResponse> {

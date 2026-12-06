@@ -7,8 +7,20 @@ import { isPlainLeftClick, navigate } from '../navigation';
 import type { GrammaticalGender } from '../types';
 import { getGuestGender, setGuestGender } from './genderPref';
 import { isLocalHostname } from './hosts';
-import { fetchAuthMe, loginUser, logoutUser, registerUser } from './studentApi';
+import {
+  fetchAuthMe,
+  fetchTelegramAuthConfig,
+  loginUser,
+  logoutUser,
+  registerUser,
+  startTelegramAuth,
+} from './studentApi';
 import type { PlatformUser } from './studentTypes';
+import {
+  TelegramIcon,
+  isSyntheticTelegramEmail,
+  telegramErrorMessage,
+} from './telegramUi';
 import './platform.css';
 
 const GENDER_OPTIONS: ReadonlyArray<{ value: GrammaticalGender; label: string }> = [
@@ -80,6 +92,8 @@ export function AuthView({
   const [showPassword, setShowPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [tgEnabled, setTgEnabled] = useState(false);
+  const [tgStarting, setTgStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
 
@@ -116,6 +130,35 @@ export function AuthView({
       });
     return () => controller.abort();
   }, [initialInviteCode]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchTelegramAuthConfig(controller.signal)
+      .then((cfg) => {
+        if (!controller.signal.aborted) setTgEnabled(cfg.enabled);
+      })
+      .catch(() => {
+        // Hide Telegram button silently if config unavailable.
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tgErr = params.get('tg_error');
+      if (tgErr) {
+        setError(telegramErrorMessage(tgErr));
+        params.delete('tg_error');
+        const nextQuery = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState(null, '', cleanUrl);
+      }
+    } catch {
+      // Ignore malformed search params.
+    }
+  }, []);
 
   const handleModeSwitch = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
@@ -183,6 +226,36 @@ export function AuthView({
     }
   };
 
+  const handleTelegramStart = async () => {
+    if (tgStarting || submitting) return;
+    if (mode === 'register' && hasUsers && !inviteCode.trim()) {
+      setError('Для регистрации через Telegram нужен код приглашения от преподавателя.');
+      return;
+    }
+    setError(null);
+    setTgStarting(true);
+    try {
+      if (mode === 'register') {
+        setGuestGender(grammaticalGender);
+      }
+      const next = safeNextTarget();
+      const res = await startTelegramAuth({
+        purpose: mode,
+        inviteCode: mode === 'register' ? inviteCode.trim() : undefined,
+        grammaticalGender: mode === 'register' ? grammaticalGender : undefined,
+        next: next ?? undefined,
+      });
+      window.location.assign(res.authorizeUrl);
+    } catch (err: unknown) {
+      setTgStarting(false);
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось открыть вход через Telegram. Попробуйте ещё раз.',
+      );
+    }
+  };
+
   const handleLogout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
@@ -233,7 +306,13 @@ export function AuthView({
             <div className="auth-signed">
               <h1 className="auth-title">Вы уже вошли</h1>
               <p className="auth-subtitle">
-                {currentUser.fullName} · {ROLE_LABELS[currentUser.role]} ({currentUser.email})
+                {currentUser.fullName} · {ROLE_LABELS[currentUser.role]} (
+                {isSyntheticTelegramEmail(currentUser.email)
+                  ? currentUser.telegramUsername
+                    ? `@${currentUser.telegramUsername}`
+                    : 'Telegram'
+                  : currentUser.email}
+                )
               </p>
               <div className="auth-signed__actions">
                 <a
@@ -420,7 +499,7 @@ export function AuthView({
                   </div>
                 ) : null}
 
-                <button type="submit" className="btn btn--block" disabled={submitting}>
+                <button type="submit" className="btn btn--block" disabled={submitting || tgStarting}>
                   {submitting
                     ? mode === 'login'
                       ? 'Входим…'
@@ -430,6 +509,29 @@ export function AuthView({
                       : 'Зарегистрироваться'}
                 </button>
               </form>
+
+              {tgEnabled ? (
+                <div className="auth-oauth">
+                  <div className="auth-divider" aria-hidden="true">
+                    <span>или</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--block auth-telegram-btn"
+                    disabled={tgStarting || submitting}
+                    onClick={() => void handleTelegramStart()}
+                  >
+                    <TelegramIcon size={17} />
+                    <span>
+                      {tgStarting
+                        ? 'Переходим в Telegram…'
+                        : mode === 'login'
+                          ? 'Войти через Telegram'
+                          : 'Зарегистрироваться через Telegram'}
+                    </span>
+                  </button>
+                </div>
+              ) : null}
 
               {showDevHint ? (
                 <div className="auth-dev">

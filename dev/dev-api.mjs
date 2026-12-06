@@ -30,6 +30,9 @@ export function devApiPlugin(env) {
               sql,
               adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET,
               tutorSecret: env.TUTOR_SECRET,
+              telegramBotToken: env.TELEGRAM_BOT_TOKEN,
+              telegramLoginClientId: env.TELEGRAM_LOGIN_CLIENT_ID,
+              telegramLoginClientSecret: env.TELEGRAM_LOGIN_CLIENT_SECRET,
               uploadDir,
               isDev: true,
             });

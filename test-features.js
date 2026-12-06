@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
 const FAKE_HTML_AS_JPG = Buffer.from('<html><script>alert(1)</script></html>');
 const FAKE_TXT_AS_JPG = Buffer.from('just plain text pretending to be a jpeg');
 
-async function makeEnv() {
+async function makeEnv(appOptions = {}) {
   const db = new PGlite();
   await db.waitReady;
   const sql = createPgliteSql(db);
@@ -33,6 +34,7 @@ async function makeEnv() {
     tutorSecret: TUTOR_SECRET,
     uploadDir,
     isDev: false,
+    ...appOptions,
   });
 
   async function req(method, urlPath, { body = undefined, formData = undefined, cookie = '', bearer = '', headers: extraHeaders = {} } = {}) {
@@ -1555,6 +1557,218 @@ test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & li
     });
     assert.equal(revPlanItem.status, 201);
     assert.equal(revPlanItem.json.item.status, 'needs_revision');
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CSRF protection, test message, and unlink', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const publicJwk = { ...publicKey.export({ format: 'jwk' }), kid: 'test-rsa-1', alg: 'RS256', use: 'sig' };
+  const clientId = '123456789';
+  const clientSecret = 'tg-oidc-test-secret-0123456789abcdef0123456789abcdef';
+  const botToken = '123456789:TEST_BOT_TOKEN_0123456789abcdef';
+
+  function signIdToken(claims) {
+    const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'test-rsa-1' })).toString('base64url');
+    const body = Buffer.from(JSON.stringify({
+      iss: 'https://oauth.telegram.org',
+      aud: clientId,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 600,
+      ...claims,
+    })).toString('base64url');
+    const sig = cryptoSign('RSA-SHA256', Buffer.from(`${header}.${body}`, 'utf8'), privateKey).toString('base64url');
+    return `${header}.${body}.${sig}`;
+  }
+
+  let nextClaims = null;
+  let lastTokenBody = null;
+  const sentMessages = [];
+
+  const mockFetch = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.endsWith('/.well-known/jwks.json')) {
+      return new Response(JSON.stringify({ keys: [publicJwk] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.endsWith('/token')) {
+      lastTokenBody = new URLSearchParams(String(opts.body || ''));
+      const expectedAuth = `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`;
+      assert.equal(opts.headers?.Authorization, expectedAuth);
+      const idToken = signIdToken(nextClaims);
+      return new Response(JSON.stringify({ id_token: idToken, token_type: 'Bearer' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (u.includes('/sendMessage')) {
+      sentMessages.push(JSON.parse(String(opts.body || '{}')));
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL in test: ${u}`);
+  };
+
+  const env = await makeEnv({
+    telegramBotToken: botToken,
+    telegramLoginClientId: clientId,
+    telegramLoginClientSecret: clientSecret,
+    appUrl: 'https://app.legacy.example.com',
+    fetchImpl: mockFetch,
+  });
+
+  function extractCookie(headers, name) {
+    const raw = headers.get('set-cookie') || '';
+    const m = new RegExp(`(${name}=[^;]+)`).exec(raw);
+    return m ? m[1] : '';
+  }
+
+  try {
+    const { teacher1, studentA, studentB } = await env.bootstrapUsers();
+
+    // 1. Config endpoint reports Telegram OIDC enabled
+    const cfg = await env.req('GET', '/api/auth/telegram/config');
+    assert.equal(cfg.status, 200);
+    assert.deepEqual(cfg.json, { enabled: true, botNotificationsEnabled: true });
+
+    // 2. Link Telegram to Student A
+    const startLink = await env.req('POST', '/api/auth/telegram/start', {
+      cookie: studentA.cookie,
+      body: { purpose: 'link' },
+    });
+    assert.equal(startLink.status, 200);
+    const linkAuthUrl = new URL(startLink.json.authorizeUrl);
+    assert.equal(linkAuthUrl.origin, 'https://oauth.telegram.org');
+    assert.equal(linkAuthUrl.searchParams.get('redirect_uri'), 'https://app.legacy.example.com/api/auth/telegram/callback');
+    assert.equal(linkAuthUrl.searchParams.get('code_challenge_method'), 'S256');
+    assert.ok(linkAuthUrl.searchParams.get('scope').includes('telegram:bot_access'));
+    const linkState = linkAuthUrl.searchParams.get('state');
+    const linkNonce = linkAuthUrl.searchParams.get('nonce');
+    const linkChallenge = linkAuthUrl.searchParams.get('code_challenge');
+    const linkStateCookie = extractCookie(startLink.headers, 'tg_oidc_state');
+    assert.ok(linkStateCookie.startsWith('tg_oidc_state='));
+
+    // Missing CSRF cookie rejected
+    const badCsrf = await env.req('GET', `/api/auth/telegram/callback?code=abc&state=${encodeURIComponent(linkState)}`, {
+      cookie: studentA.cookie,
+    });
+    assert.equal(badCsrf.status, 302);
+    assert.equal(badCsrf.headers.get('location'), '/profile?tg_error=state_invalid');
+
+    // Start again and complete link cleanly
+    const startLink2 = await env.req('POST', '/api/auth/telegram/start', {
+      cookie: studentA.cookie,
+      body: { purpose: 'link' },
+    });
+    const linkUrl2 = new URL(startLink2.json.authorizeUrl);
+    const linkState2 = linkUrl2.searchParams.get('state');
+    const linkNonce2 = linkUrl2.searchParams.get('nonce');
+    const linkChallenge2 = linkUrl2.searchParams.get('code_challenge');
+    const linkCookie2 = extractCookie(startLink2.headers, 'tg_oidc_state');
+    assert.ok(linkChallenge && linkChallenge2);
+
+    nextClaims = { sub: '555111222', id: 555111222, name: 'Софья ТГ', preferred_username: 'sofya_tg', nonce: linkNonce2 };
+    const linkCb = await env.req('GET', `/api/auth/telegram/callback?code=code-link&state=${encodeURIComponent(linkState2)}`, {
+      cookie: `${studentA.cookie}; ${linkCookie2}`,
+    });
+    assert.equal(linkCb.status, 302);
+    assert.equal(linkCb.headers.get('location'), '/profile?tg_linked=1');
+    // PKCE code_verifier hashes back to code_challenge
+    const verifier = lastTokenBody.get('code_verifier');
+    assert.equal(createHash('sha256').update(verifier).digest('base64url'), linkChallenge2);
+
+    const profA = await env.req('GET', '/api/me/profile', { cookie: studentA.cookie });
+    assert.equal(profA.json.user.telegramId, '555111222');
+    assert.equal(profA.json.user.telegramUsername, 'sofya_tg');
+
+    // Replay of consumed state fails
+    const replay = await env.req('GET', `/api/auth/telegram/callback?code=code-link&state=${encodeURIComponent(linkState2)}`, {
+      cookie: `${studentA.cookie}; ${linkCookie2}`,
+    });
+    assert.equal(replay.status, 302);
+    assert.equal(replay.headers.get('location'), '/login?tg_error=state_invalid');
+
+    // 3. Duplicate link by Student B is rejected
+    const startLinkB = await env.req('POST', '/api/auth/telegram/start', {
+      cookie: studentB.cookie,
+      body: { purpose: 'link' },
+    });
+    const uB = new URL(startLinkB.json.authorizeUrl);
+    const cB = extractCookie(startLinkB.headers, 'tg_oidc_state');
+    nextClaims = { sub: '555111222', id: 555111222, name: 'Другой', nonce: uB.searchParams.get('nonce') };
+    const dupCb = await env.req('GET', `/api/auth/telegram/callback?code=code-dup&state=${encodeURIComponent(uB.searchParams.get('state'))}`, {
+      cookie: `${studentB.cookie}; ${cB}`,
+    });
+    assert.equal(dupCb.status, 302);
+    assert.equal(dupCb.headers.get('location'), '/profile?tg_error=already_linked');
+
+    // 4. Login via Telegram creates a valid session cookie for Student A
+    const startLogin = await env.req('POST', '/api/auth/telegram/start', {
+      body: { purpose: 'login', next: '/mastery' },
+    });
+    assert.equal(startLogin.status, 200);
+    const loginUrl = new URL(startLogin.json.authorizeUrl);
+    const loginStateCookie = extractCookie(startLogin.headers, 'tg_oidc_state');
+    nextClaims = { sub: '555111222', id: 555111222, name: 'Софья Орлова', preferred_username: 'sofya_new', nonce: loginUrl.searchParams.get('nonce') };
+    const loginCb = await env.req('GET', `/api/auth/telegram/callback?code=code-login&state=${encodeURIComponent(loginUrl.searchParams.get('state'))}`, {
+      cookie: loginStateCookie,
+    });
+    assert.equal(loginCb.status, 302);
+    assert.equal(loginCb.headers.get('location'), '/mastery');
+    const tgSessionCookie = extractCookie(loginCb.headers, 'math_session');
+    assert.ok(tgSessionCookie.startsWith('math_session='));
+
+    const meAfterLogin = await env.req('GET', '/api/auth/me', { cookie: tgSessionCookie });
+    assert.equal(meAfterLogin.json.user.id, studentA.user.id);
+    assert.equal(meAfterLogin.json.user.telegramUsername, 'sofya_new');
+
+    // 5. Test message & unlink for Student A
+    const testMsg = await env.req('POST', '/api/auth/telegram/test', { cookie: tgSessionCookie });
+    assert.equal(testMsg.status, 200);
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].chat_id, '555111222');
+
+    const unlinked = await env.req('POST', '/api/auth/telegram/unlink', { cookie: tgSessionCookie });
+    assert.equal(unlinked.status, 200);
+    assert.equal(unlinked.json.user.telegramId, null);
+
+    // 6. Invite registration via Telegram creates a student linked to teacher1 and blocks unlink
+    const invRes = await env.req('POST', '/api/teacher/invites', {
+      cookie: teacher1.cookie,
+      body: { role: 'student', maxUses: 1 },
+    });
+    assert.equal(invRes.status, 201);
+    const inviteCode = invRes.json.code;
+
+    const startReg = await env.req('POST', '/api/auth/telegram/start', {
+      body: { purpose: 'register', inviteCode, grammaticalGender: 'male' },
+    });
+    assert.equal(startReg.status, 200);
+    const regUrl = new URL(startReg.json.authorizeUrl);
+    const regStateCookie = extractCookie(startReg.headers, 'tg_oidc_state');
+    nextClaims = { sub: '777888999', id: 777888999, name: 'Дмитрий ТГ', preferred_username: 'dmitry_math', nonce: regUrl.searchParams.get('nonce') };
+    const regCb = await env.req('GET', `/api/auth/telegram/callback?code=code-reg&state=${encodeURIComponent(regUrl.searchParams.get('state'))}`, {
+      cookie: regStateCookie,
+    });
+    assert.equal(regCb.status, 302);
+    assert.equal(regCb.headers.get('location'), '/plan');
+    const regSessionCookie = extractCookie(regCb.headers, 'math_session');
+    assert.ok(regSessionCookie.startsWith('math_session='));
+
+    const meReg = await env.req('GET', '/api/auth/me', { cookie: regSessionCookie });
+    assert.equal(meReg.json.user.fullName, 'Дмитрий ТГ');
+    assert.equal(meReg.json.user.role, 'student');
+    assert.equal(meReg.json.user.grammaticalGender, 'male');
+    assert.equal(meReg.json.user.telegramId, '777888999');
+
+    // Pure Telegram account cannot unlink (would lose access)
+    const blockUnlink = await env.req('POST', '/api/auth/telegram/unlink', { cookie: regSessionCookie });
+    assert.equal(blockUnlink.status, 400);
   } finally {
     await env.cleanup();
   }

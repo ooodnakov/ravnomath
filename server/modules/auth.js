@@ -26,6 +26,7 @@ export function publicUser(row) {
     grammaticalGender: VALID_GENDERS.has(gender) ? gender : 'neutral',
     grade: typeof row.grade === 'string' ? row.grade : '',
     telegramId: row.telegram_id || null,
+    telegramUsername: typeof row.telegram_username === 'string' ? row.telegram_username : '',
     timezone: row.timezone || 'Europe/Moscow',
     active: row.active !== false,
     createdAt: row.created_at,
@@ -72,7 +73,7 @@ function extractBearer(c) {
   return match ? match[1].trim() : '';
 }
 
-async function createSession(sql, c, userId, isDev) {
+export async function createSession(sql, c, userId, isDev) {
   const token = randomToken(32);
   const tokenHash = sha256Hex(token);
   const sessionId = randomUUID();
@@ -393,10 +394,27 @@ export function registerAuthRoutes(app, deps) {
     const parsed = validateProfilePatch(body, existing[0]);
     if (parsed.error) return c.json({ error: parsed.error }, 400);
 
+    if (parsed.telegramId) {
+      const dup = await sql`
+        SELECT id FROM users
+        WHERE telegram_id = ${parsed.telegramId} AND id <> ${user.id}
+        LIMIT 1
+      `;
+      if (dup.length) {
+        return c.json({ error: 'Этот Telegram ID уже привязан к другому аккаунту' }, 409);
+      }
+    }
+
+    const nextUsername =
+      parsed.telegramId === existing[0].telegram_id
+        ? existing[0].telegram_username || ''
+        : '';
+
     const rows = await sql`
       UPDATE users
       SET full_name = ${parsed.fullName}, grammatical_gender = ${parsed.grammaticalGender},
-          grade = ${parsed.grade}, telegram_id = ${parsed.telegramId}, timezone = ${parsed.timezone}
+          grade = ${parsed.grade}, telegram_id = ${parsed.telegramId},
+          telegram_username = ${nextUsername}, timezone = ${parsed.timezone}
       WHERE id = ${user.id}
       RETURNING *
     `;

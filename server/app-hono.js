@@ -8,6 +8,7 @@ import { createJobQueue } from './shared/jobs.js';
 import { checkAccess } from './shared/entitlements.js';
 import { rateLimit } from './shared/rate-limit.js';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
+import { registerTelegramAuthRoutes } from './modules/telegram-auth.js';
 import { registerCurriculumRoutes } from './modules/curriculum.js';
 import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
 import { registerMediaRoutes } from './modules/media.js';
@@ -31,6 +32,13 @@ export function createApp({
   sql,
   adminSecret = process.env.ADMIN_SECRET,
   tutorSecret = process.env.TUTOR_SECRET,
+  telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
+  telegramLoginClientId = process.env.TELEGRAM_LOGIN_CLIENT_ID,
+  telegramLoginClientSecret = process.env.TELEGRAM_LOGIN_CLIENT_SECRET,
+  appUrl = process.env.APP_URL,
+  fetchImpl = globalThis.fetch,
+  telegramOidcTokenUrl = undefined,
+  telegramOidcJwksUrl = undefined,
   storage = null,
   uploadDir = undefined,
   jobs = null,
@@ -50,7 +58,7 @@ export function createApp({
       isDev,
       signingSecret: process.env.MEDIA_SIGNING_SECRET || adminSecret || tutorSecret,
     });
-  const resolvedJobs = jobs || createJobQueue({ sql, logger });
+  const resolvedJobs = jobs || createJobQueue({ sql, logger, telegramBotToken });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
   let initPromise = null;
@@ -81,6 +89,13 @@ export function createApp({
     logger,
     adminSecret,
     tutorSecret,
+    telegramBotToken,
+    telegramLoginClientId,
+    telegramLoginClientSecret,
+    appUrl,
+    fetchImpl,
+    ...(telegramOidcTokenUrl ? { telegramOidcTokenUrl } : {}),
+    ...(telegramOidcJwksUrl ? { telegramOidcJwksUrl } : {}),
     isDev,
     auth,
     checkAccess,
@@ -177,6 +192,7 @@ export function createApp({
 
   // Register core domain modules
   registerAuthRoutes(app, deps);
+  registerTelegramAuthRoutes(app, deps);
   registerCurriculumRoutes(app, deps);
   registerLegacyRoutes(app, deps);
   registerMediaRoutes(app, deps);

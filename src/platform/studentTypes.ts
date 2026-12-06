@@ -20,9 +20,15 @@ export interface PlatformUser {
   grammaticalGender: GrammaticalGender;
   grade: string;
   telegramId?: string | null;
+  telegramUsername?: string;
   timezone: string;
   active?: boolean;
   createdAt?: string;
+}
+
+export interface TelegramAuthConfig {
+  enabled: boolean;
+  botNotificationsEnabled: boolean;
 }
 
 export interface ProfileUpdateInput {

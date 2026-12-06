@@ -110,27 +110,29 @@ test('lib.js supports open question type while preserving sanitization and gradi
   assert.ok(grade(openHw, { q1: 4, q2: 123 }).error);
 });
 
-test('SQL migrations 0001..0007 run idempotently twice on PGlite', async () => {
+test('SQL migrations 0001..0008 run idempotently twice on PGlite', async () => {
   const db = new PGlite();
   await db.waitReady;
   try {
     const sql = createPgliteSql(db);
     const first = await runMigrations(sql);
-    assert.equal(first.total, 7);
-    assert.equal(first.applied.length, 7);
+    assert.equal(first.total, 8);
+    assert.equal(first.applied.length, 8);
 
     const second = await runMigrations(sql);
-    assert.equal(second.total, 7);
+    assert.equal(second.total, 8);
     assert.equal(second.applied.length, 0);
 
-    // Re-running raw 0006 and 0007 DDL statements directly must remain idempotent
-    const mig0006 = readFileSync(new URL('./server/migrations/0006_profile_and_lesson_notes.sql', import.meta.url), 'utf8');
-    for (const stmt of splitSqlStatements(mig0006)) {
-      await sql.query(stmt, []);
-    }
-    const mig0007 = readFileSync(new URL('./server/migrations/0007_lesson_note_anchors.sql', import.meta.url), 'utf8');
-    for (const stmt of splitSqlStatements(mig0007)) {
-      await sql.query(stmt, []);
+    // Re-running raw 0006, 0007, and 0008 DDL statements directly must remain idempotent
+    for (const file of [
+      './server/migrations/0006_profile_and_lesson_notes.sql',
+      './server/migrations/0007_lesson_note_anchors.sql',
+      './server/migrations/0008_telegram_auth.sql',
+    ]) {
+      const ddl = readFileSync(new URL(file, import.meta.url), 'utf8');
+      for (const stmt of splitSqlStatements(ddl)) {
+        await sql.query(stmt, []);
+      }
     }
 
     // Verify grammatical_gender check constraint rejects invalid values
@@ -152,6 +154,7 @@ test('SQL migrations 0001..0007 run idempotently twice on PGlite', async () => {
         '0005_mastery_notifications_jobs_bank',
         '0006_profile_and_lesson_notes',
         '0007_lesson_note_anchors',
+        '0008_telegram_auth',
       ],
     );
   } finally {

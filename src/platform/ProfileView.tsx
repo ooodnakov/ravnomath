@@ -30,9 +30,18 @@ import {
   changePassword,
   fetchMyLessonNotes,
   fetchMyProfile,
+  fetchTelegramAuthConfig,
+  sendTelegramTestMessage,
+  startTelegramAuth,
+  unlinkTelegram,
   updateMyProfile,
 } from './studentApi';
 import type { LessonNote, PlatformUser } from './studentTypes';
+import {
+  TelegramIcon,
+  isSyntheticTelegramEmail,
+  telegramErrorMessage,
+} from './telegramUi';
 import './platform.css';
 import './profile.css';
 
@@ -136,6 +145,8 @@ export function ProfileView({
     tone: 'ok' | 'error';
     text: string;
   } | null>(null);
+  const [tgConfig, setTgConfig] = useState({ enabled: false, botNotificationsEnabled: false });
+  const [tgBusy, setTgBusy] = useState<'link' | 'unlink' | 'test' | null>(null);
 
   // Password form state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -198,6 +209,48 @@ export function ProfileView({
       });
     return () => controller.abort();
   }, [user?.id]);
+
+  // Load Telegram OIDC/bot availability & parse callback query notices
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchTelegramAuthConfig(controller.signal)
+      .then((cfg) => {
+        if (!controller.signal.aborted) setTgConfig(cfg);
+      })
+      .catch(() => {
+        // Ignore non-critical config fetch errors.
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const linked = params.get('tg_linked');
+      const tgErr = params.get('tg_error');
+      if (linked === '1') {
+        setProfileNotice({
+          tone: 'ok',
+          text: 'Telegram подключён. Теперь можно входить через Telegram и получать уведомления.',
+        });
+        params.delete('tg_linked');
+      } else if (tgErr) {
+        setProfileNotice({
+          tone: 'error',
+          text: telegramErrorMessage(tgErr) || 'Не получилось подключить Telegram.',
+        });
+        params.delete('tg_error');
+      } else {
+        return;
+      }
+      const nextQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', cleanUrl);
+    } catch {
+      // Ignore malformed query params.
+    }
+  }, []);
 
   // Load personal lesson notes (API for signed-in users, localStorage for guests)
   useEffect(() => {
@@ -285,6 +338,67 @@ export function ProfileView({
       });
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleLinkTelegram = async () => {
+    if (!user || tgBusy) return;
+    setTgBusy('link');
+    setProfileNotice(null);
+    try {
+      const res = await startTelegramAuth({ purpose: 'link' });
+      window.location.assign(res.authorizeUrl);
+    } catch (err: unknown) {
+      setTgBusy(null);
+      setProfileNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось открыть привязку Telegram. Попробуйте ещё раз.',
+      });
+    }
+  };
+
+  const handleUnlinkTelegram = async () => {
+    if (!user || tgBusy) return;
+    setTgBusy('unlink');
+    setProfileNotice(null);
+    try {
+      const res = await unlinkTelegram();
+      onUserUpdated(res.user);
+      setTelegramId('');
+      setProfileNotice({ tone: 'ok', text: 'Telegram отвязан от аккаунта.' });
+    } catch (err: unknown) {
+      setProfileNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось отвязать Telegram. Попробуйте ещё раз.',
+      });
+    } finally {
+      setTgBusy(null);
+    }
+  };
+
+  const handleTestTelegram = async () => {
+    if (!user || tgBusy) return;
+    setTgBusy('test');
+    setProfileNotice(null);
+    try {
+      await sendTelegramTestMessage();
+      setProfileNotice({ tone: 'ok', text: 'Тестовое уведомление отправлено в Telegram.' });
+    } catch (err: unknown) {
+      setProfileNotice({
+        tone: 'error',
+        text:
+          err instanceof ApiError
+            ? err.message
+            : 'Не получилось отправить тестовое сообщение в Telegram.',
+      });
+    } finally {
+      setTgBusy(null);
     }
   };
 
@@ -398,7 +512,13 @@ export function ProfileView({
                   <div className="profile-identity__info">
                     <span className="profile-identity__name">{user.fullName}</span>
                     <div className="profile-identity__meta meta">
-                      <span translate="no">{user.email}</span>
+                      <span translate="no">
+                        {isSyntheticTelegramEmail(user.email)
+                          ? user.telegramUsername
+                            ? `Telegram · @${user.telegramUsername}`
+                            : 'Вход через Telegram'
+                          : user.email}
+                      </span>
                       {user.grade ? <span>· {user.grade}</span> : null}
                     </div>
                   </div>
@@ -482,6 +602,67 @@ export function ProfileView({
                   </div>
 
                   <GenderPreview gender={gender} />
+
+                  {tgConfig.enabled || user.telegramId ? (
+                    <div className="profile-telegram-box">
+                      <div className="profile-telegram-box__info">
+                        <div className="profile-telegram-box__title-row">
+                          <TelegramIcon size={16} />
+                          <span className="profile-telegram-box__title">Telegram</span>
+                          {user.telegramId ? (
+                            <span className="status-pill status-pill--success">Подключён</span>
+                          ) : (
+                            <span className="status-pill status-pill--neutral">Не подключён</span>
+                          )}
+                        </div>
+                        <p className="meta">
+                          {user.telegramId
+                            ? user.telegramUsername
+                              ? `@${user.telegramUsername} · ID ${user.telegramId}`
+                              : `ID ${user.telegramId} — вход через Telegram и уведомления активны`
+                            : 'Подключите в один клик, чтобы входить без пароля и получать уведомления о заданиях и проверках.'}
+                        </p>
+                      </div>
+                      <div className="profile-telegram-box__actions">
+                        {user.telegramId ? (
+                          <>
+                            {tgConfig.botNotificationsEnabled ? (
+                              <button
+                                type="button"
+                                className="btn btn--secondary profile-tg-btn"
+                                disabled={tgBusy !== null}
+                                onClick={() => void handleTestTelegram()}
+                              >
+                                {tgBusy === 'test' ? 'Отправляем…' : 'Тестовое сообщение'}
+                              </button>
+                            ) : null}
+                            {!isSyntheticTelegramEmail(user.email) ? (
+                              <button
+                                type="button"
+                                className="btn btn--quiet profile-tg-btn"
+                                disabled={tgBusy !== null}
+                                onClick={() => void handleUnlinkTelegram()}
+                              >
+                                {tgBusy === 'unlink' ? 'Отвязываем…' : 'Отвязать'}
+                              </button>
+                            ) : null}
+                          </>
+                        ) : tgConfig.enabled ? (
+                          <button
+                            type="button"
+                            className="btn btn--secondary profile-tg-btn"
+                            disabled={tgBusy !== null}
+                            onClick={() => void handleLinkTelegram()}
+                          >
+                            <TelegramIcon size={16} />
+                            <span>
+                              {tgBusy === 'link' ? 'Переходим в Telegram…' : 'Подключить Telegram'}
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
 
                   <div className="profile-grid">
                     <div className="field">

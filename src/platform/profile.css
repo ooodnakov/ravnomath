@@ -88,6 +88,50 @@
   line-height: 1.4;
 }
 
+.profile-telegram-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.profile-telegram-box__info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.profile-telegram-box__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ink);
+}
+
+.profile-telegram-box__title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.profile-telegram-box__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-tg-btn {
+  min-height: 44px;
+}
+
 .profile-actions {
   display: flex;
   align-items: center;
