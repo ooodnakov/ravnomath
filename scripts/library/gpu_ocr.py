@@ -37,28 +37,51 @@ PROMPT = (
 )
 
 
-def ocr_page(image_bytes: bytes, model: str, host: str, retries: int = 3) -> str:
-    payload = json.dumps(
-        {
-            "model": model,
-            "prompt": PROMPT,
-            "images": [base64.b64encode(image_bytes).decode()],
-            "stream": False,
-            "options": {"temperature": 0, "num_predict": 4096, "num_ctx": 32768},
-        }
-    ).encode()
+# Оглавления с точечными выносками валят модель на длинной генерации:
+# она уходит в цикл по точкам и роняет раннер с HTTP 500. Поэтому бюджет
+# токенов сначала большой, потом урезается, а совсем безнадёжная страница
+# пропускается с пометкой, не обрывая весь прогон.
+BUDGETS = (4096, 2000, 1000)
+
+
+def ocr_page(image_bytes: bytes, model: str, host: str) -> tuple[str, str | None]:
+    """Возвращает (текст, ошибка). Ошибка не пустая, если страница не далась."""
     last: Exception | None = None
-    for attempt in range(retries):
-        try:
-            request = urllib.request.Request(
-                f"{host}/api/generate", data=payload, headers={"Content-Type": "application/json"}
-            )
-            with urllib.request.urlopen(request, timeout=1800) as response:
-                return json.load(response).get("response", "")
-        except Exception as exc:  # сеть, таймаут, падение модели
-            last = exc
-            time.sleep(3 * (attempt + 1))
-    raise RuntimeError(f"Ollama не ответил: {last}")
+    for budget in BUDGETS:
+        payload = json.dumps(
+            {
+                "model": model,
+                "prompt": PROMPT,
+                "images": [base64.b64encode(image_bytes).decode()],
+                "stream": False,
+                "options": {
+                    "temperature": 0,
+                    "num_predict": budget,
+                    "num_ctx": 16384,
+                    # Оглавления с точечными выносками уходят в цикл по точкам
+                    # и роняют раннер; штраф за повторы это снимает.
+                    "repeat_penalty": 1.2,
+                },
+            }
+        ).encode()
+        for attempt in range(2):
+            try:
+                request = urllib.request.Request(
+                    f"{host}/api/generate",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(request, timeout=1800) as response:
+                    return json.load(response).get("response", ""), None
+            except Exception as exc:  # сеть, таймаут, падение модели
+                last = exc
+                time.sleep(2 * (attempt + 1))
+    return "", f"{type(last).__name__}: {last}"
+
+
+def tidy(text: str) -> str:
+    """Схлопывает точечные выноски оглавлений: «. . . . » -> « … »."""
+    return re.sub(r"(?:\.[ \t]*){5,}", " … ", text)
 
 
 def parse_pages(spec: str, total: int) -> list[int]:
@@ -95,13 +118,16 @@ def main() -> None:
 
     names = list(args.pdf)
     if args.all:
-        names = [
-            pdf.name
-            for pdf in sorted(DEST.glob("*.pdf"))
-            if not pdf.with_suffix(".md").exists()
-            and not (DEST / f"{pdf.stem}-gpu-ocr.md").exists()
-        ]
-        print(f"без текста и без OCR: {', '.join(names) or 'нет'}", flush=True)
+        names = []
+        for pdf in sorted(DEST.glob("*.pdf")):
+            if pdf.with_suffix(".md").exists():
+                continue
+            out = DEST / f"{pdf.stem}-gpu-ocr.md"
+            total = pymupdf.open(str(pdf)).page_count
+            if out.exists() and len(existing_pages(out)) >= total:
+                continue
+            names.append(pdf.name)
+        print(f"без текста или недоделанные: {', '.join(names) or 'нет'}", flush=True)
     if not names:
         raise SystemExit("укажите --pdf <файл> или --all")
 
@@ -134,11 +160,17 @@ def ocr_book(pdf: Path, args) -> None:
         )
 
     started = time.time()
+    failures: dict[int, str] = {}
     with out.open("a", encoding="utf-8") as fh:
         for index, page in enumerate(want, 1):
             pix = doc[page - 1].get_pixmap(dpi=DPI)
-            text = ocr_page(pix.tobytes("png"), args.model, args.host)
-            fh.write(f"## Страница {page}\n\n{text.strip()}\n\n")
+            text, error = ocr_page(pix.tobytes("png"), args.model, args.host)
+            if error:
+                failures[page] = error
+                body = f"_(страница не распознана: {error})_"
+            else:
+                body = tidy(text).strip()
+            fh.write(f"## Страница {page}\n\n{body}\n\n")
             fh.flush()
             rate = (time.time() - started) / index
             print(
@@ -147,6 +179,8 @@ def ocr_book(pdf: Path, args) -> None:
                 flush=True,
             )
 
+    if failures:
+        print(f"  не распознано {len(failures)}: {sorted(failures)}", flush=True)
     print(f"готово: {out} ({len(want)} страниц за {time.time() - started:.0f} с)", flush=True)
 
 
