@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
-import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
 import { RefreshCw, X } from 'lucide-react';
 import { ApiError } from '../api';
-import { isPlainLeftClick, navigate as defaultNavigate } from '../navigation';
+import {
+  decodeRouteSegment,
+  isPlainLeftClick,
+  navigate as defaultNavigate,
+} from '../navigation';
 import { CoursesBankView } from './CoursesBankView';
 import { ReviewQueueView } from './ReviewQueueView';
 import { SplitReviewWorkbench } from './SplitReviewWorkbench';
 import { StudentDetailView } from './StudentDetailView';
 import { StudentsView } from './StudentsView';
+import {
+  TeacherAuthHeader,
+  TeacherLoginView,
+  TeacherStudentOnlyView,
+} from './TeacherAuthGate';
 import { UsersAdminView } from './UsersAdminView';
 import {
   fetchAuthMe,
@@ -41,23 +49,15 @@ interface ParsedTeacherRoute {
   studentId: string | null;
 }
 
-function decodeSegment(seg: string): string {
-  try {
-    return decodeURIComponent(seg);
-  } catch {
-    return seg;
-  }
-}
-
 function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRoute {
   const subMatch = /^\/teacher\/submissions\/([^/]+)\/?$/.exec(pathname);
   if (subMatch) {
-    return { tab: 'queue', submissionId: decodeSegment(subMatch[1]), studentId: null };
+    return { tab: 'queue', submissionId: decodeRouteSegment(subMatch[1]), studentId: null };
   }
 
   const studentMatch = /^\/teacher\/students\/([^/]+)\/?$/.exec(pathname);
   if (studentMatch) {
-    return { tab: 'students', submissionId: null, studentId: decodeSegment(studentMatch[1]) };
+    return { tab: 'students', submissionId: null, studentId: decodeRouteSegment(studentMatch[1]) };
   }
 
   if (pathname === '/teacher/students' || pathname === '/teacher/students/') {
@@ -84,12 +84,6 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
   }
 
   return { tab: 'queue', submissionId: null, studentId: null };
-}
-
-function isLocalDevHost(): boolean {
-  if (typeof window === 'undefined') return false;
-  const host = window.location.hostname;
-  return host === 'localhost' || host === '127.0.0.1';
 }
 
 export function TeacherApp({ onNavigate }: TeacherAppProps) {
@@ -182,127 +176,32 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
   }
 
   if (!user) {
-    const showDevHint = isLocalDevHost();
     return (
-      <>
-        <TeacherAuthHeader onAnchor={handleAnchor} />
-        <main className="wrap page teacher-auth-page">
-          <section className="sheet teacher-auth-card page-enter" aria-live="polite">
-            <div className="teacher-auth-card__intro">
-              <h1>Кабинет преподавателя</h1>
-              <p className="muted">Войдите по почте и паролю преподавателя или администратора.</p>
-            </div>
-
-            <form className="teacher-auth-form" onSubmit={handleLogin}>
-              <Field.Root className="field">
-                <Field.Label className="field__label" htmlFor="teacher-login-email">
-                  Электронная почта
-                </Field.Label>
-                <input
-                  id="teacher-login-email"
-                  name="email"
-                  type="email"
-                  autoComplete="email"
-                  spellCheck={false}
-                  className="input"
-                  value={email}
-                  placeholder="teacher@math.local…"
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-              </Field.Root>
-
-              <Field.Root className="field">
-                <Field.Label className="field__label" htmlFor="teacher-login-password">
-                  Пароль
-                </Field.Label>
-                <input
-                  id="teacher-login-password"
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  className="input"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </Field.Root>
-
-              {authError ? (
-                <p className="field__error" role="alert">
-                  {authError}
-                </p>
-              ) : null}
-
-              <button className="btn btn--block" type="submit" disabled={signingIn}>
-                {signingIn ? 'Входим…' : 'Войти'}
-              </button>
-            </form>
-
-            {showDevHint ? (
-              <div className="teacher-dev-hint">
-                <p className="meta">
-                  Локальная разработка: <code>teacher@math.local</code> или{' '}
-                  <code>admin@math.local</code>, пароль <code>demo1234</code>.
-                </p>
-                <div className="teacher-dev-hint__actions">
-                  <button
-                    type="button"
-                    className="btn btn--quiet teacher-btn-sm"
-                    onClick={() => {
-                      setEmail('teacher@math.local');
-                      setPassword('demo1234');
-                      setAuthError(null);
-                    }}
-                  >
-                    Подставить преподавателя
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--quiet teacher-btn-sm"
-                    onClick={() => {
-                      setEmail('admin@math.local');
-                      setPassword('demo1234');
-                      setAuthError(null);
-                    }}
-                  >
-                    Подставить администратора
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </section>
-        </main>
-      </>
+      <TeacherLoginView
+        email={email}
+        password={password}
+        authError={authError}
+        signingIn={signingIn}
+        onEmailChange={setEmail}
+        onPasswordChange={setPassword}
+        onQuickFill={(nextEmail, nextPass) => {
+          setEmail(nextEmail);
+          setPassword(nextPass);
+          setAuthError(null);
+        }}
+        onSubmit={handleLogin}
+        onAnchor={handleAnchor}
+      />
     );
   }
 
   if (user.role === 'student') {
     return (
-      <>
-        <TeacherAuthHeader onAnchor={handleAnchor} />
-        <main className="wrap page teacher-auth-page">
-          <section className="sheet teacher-auth-card page-enter">
-            <div className="teacher-auth-card__intro">
-              <h1>Доступ только для преподавателей</h1>
-              <p className="muted">
-                Вы вошли как ученик ({user.fullName}). Перейдите в учебный кабинет или выйдите,
-                чтобы зайти под учётной записью преподавателя.
-              </p>
-            </div>
-            <div className="teacher-state-card__actions">
-              <a className="btn" href="/" onClick={handleAnchor('/')}>
-                На сайт
-              </a>
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() => void handleLogout()}
-              >
-                Выйти
-              </button>
-            </div>
-          </section>
-        </main>
-      </>
+      <TeacherStudentOnlyView
+        user={user}
+        onAnchor={handleAnchor}
+        onLogout={() => void handleLogout()}
+      />
     );
   }
 
@@ -315,32 +214,6 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
         onLogout={() => void handleLogout()}
       />
     </Toast.Provider>
-  );
-}
-
-function TeacherAuthHeader({
-  onAnchor,
-}: {
-  onAnchor: (to: string) => (event: ReactMouseEvent<HTMLAnchorElement>) => void;
-}) {
-  return (
-    <header className="app-header">
-      <div className="wrap wrap--wide app-header__inner teacher-header-inner">
-        <a className="wordmark" href="/" onClick={onAnchor('/')}>
-          <span className="wordmark__mark" aria-hidden="true" />
-          <span>Математика</span>
-          <span className="teacher-wordmark-sep" aria-hidden="true">
-            ·
-          </span>
-          <span className="teacher-wordmark-sub">Преподаватель</span>
-        </a>
-        <nav className="app-header__nav" aria-label="Навигация">
-          <a className="btn btn--quiet" href="/" onClick={onAnchor('/')}>
-            На сайт
-          </a>
-        </nav>
-      </div>
-    </header>
   );
 }
 
@@ -397,7 +270,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       setLoadError(err instanceof ApiError ? err.message : 'Не получилось загрузить данные.');
       return false;
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
@@ -461,6 +334,15 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     [loadCoreData],
   );
 
+  const handleStudentDeleted = useCallback(
+    (deletedStudentId: string) => {
+      setStudents((prev) => prev.filter((student) => student.id !== deletedStudentId));
+      setQueueItems((prev) => prev.filter((item) => item.studentId !== deletedStudentId));
+      void loadCoreData();
+    },
+    [loadCoreData],
+  );
+
   return (
     <>
       <a className="skip-link" href="#teacher-main">
@@ -479,12 +361,18 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           </a>
 
           <nav className="app-header__nav teacher-header-actions" aria-label="Действия">
-            <span className="teacher-user-badge">
+            <button
+              type="button"
+              className="teacher-user-badge"
+              title="Открыть профиль и настройки"
+              aria-label="Открыть профиль и настройки"
+              onClick={() => onNavigate('/profile')}
+            >
               <span className="teacher-user-badge__name">{user.fullName}</span>
               <span className="teacher-user-badge__role meta">
                 {isAdmin ? 'Администратор' : 'Преподаватель'}
               </span>
-            </span>
+            </button>
             <a className="btn btn--quiet" href="/" onClick={onAnchor('/')}>
               На сайт
             </a>
@@ -571,6 +459,10 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
                 onDataMutated={() => void loadCoreData()}
+                onDeleted={() => {
+                  if (route.studentId) handleStudentDeleted(route.studentId);
+                  navigateLocal('/teacher/students');
+                }}
               />
             ) : (
               <StudentsView
@@ -583,6 +475,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   navigateLocal(`/teacher/students/${encodeURIComponent(id)}`)
                 }
                 onGoToInvites={() => navigateLocal('/teacher/invites')}
+                onStudentDeleted={handleStudentDeleted}
               />
             )}
           </Tabs.Panel>

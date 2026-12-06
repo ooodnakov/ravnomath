@@ -1,68 +1,30 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
-import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowUp,
-  Check,
-  ChevronRight,
-  Plus,
-  Trash2,
-} from 'lucide-react';
+import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
-import { formatDate, formatDateTime, plural, questionCountLabel } from '../format';
+import { formatDate, formatDateTime, plural } from '../format';
 import type { Homework, Note } from '../types';
-import { SUBMISSION_STATUS_LABELS } from './SplitReviewWorkbench';
+import { StudentAssignPanel } from './StudentAssignPanel';
+import { StudentPlanPanel } from './StudentPlanPanel';
 import {
-  createPlanItem,
-  createStudyPlan,
-  createTeacherAssignment,
-  deletePlanItem,
   deleteStudyPlan,
   deleteTeacherAssignment,
+  deleteTeacherStudent,
   fetchHomeworkTemplates,
   fetchNoteTemplates,
   fetchStudentMastery,
   fetchTeacherAssignments,
   fetchTeacherPlans,
   fetchTeacherStudentDetail,
-  updatePlanItem,
 } from './teacherApi';
+import { SUBMISSION_STATUS_LABELS } from './teacherFormat';
 import type {
-  AssignmentStatus,
-  PlanItemKind,
-  PlanItemStatus,
   StudentDetailData,
   StudyPlan,
-  StudyPlanItem,
   TeacherAssignment,
   TopicMasteryItem,
 } from './teacherTypes';
-
-const PLAN_KIND_LABELS: Record<PlanItemKind, string> = {
-  lesson: 'Конспект',
-  assignment: 'Задание',
-  milestone: 'Этап',
-};
-
-const PLAN_STATUS_LABELS: Record<PlanItemStatus, string> = {
-  todo: 'Запланировано',
-  in_progress: 'В работе',
-  submitted: 'На проверке',
-  done: 'Выполнено',
-  needs_revision: 'На доработке',
-};
-
-const ASSIGNMENT_STATUS_LABELS: Record<AssignmentStatus, string> = {
-  todo: 'Новое',
-  in_progress: 'Черновик',
-  submitted: 'На проверке',
-  reviewed: 'Проверено',
-  needs_revision: 'На доработке',
-  revision: 'На доработке',
-};
 
 function masteryTone(score: number): 'ok' | 'mid' | 'low' {
   if (score >= 80) return 'ok';
@@ -70,17 +32,12 @@ function masteryTone(score: number): 'ok' | 'mid' | 'low' {
   return 'low';
 }
 
-function toEndOfDayIso(dateStr: string): string | null {
-  if (!dateStr.trim()) return null;
-  const parsed = new Date(`${dateStr}T23:59:00`);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-}
-
 export interface StudentDetailViewProps {
   studentId: string;
   onBack: () => void;
   onOpenSubmission: (submissionId: string) => void;
   onDataMutated?: () => void;
+  onDeleted?: () => void;
 }
 
 export function StudentDetailView({
@@ -88,6 +45,7 @@ export function StudentDetailView({
   onBack,
   onOpenSubmission,
   onDataMutated,
+  onDeleted,
 }: StudentDetailViewProps) {
   const toast = Toast.useToastManager();
 
@@ -99,33 +57,12 @@ export function StudentDetailView({
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
-  const [newPlanTitle, setNewPlanTitle] = useState('');
-  const [creatingPlan, setCreatingPlan] = useState(false);
 
-  // New plan item form
-  const [itemKind, setItemKind] = useState<PlanItemKind>('lesson');
-  const [itemLessonId, setItemLessonId] = useState('');
-  const [itemAssignmentId, setItemAssignmentId] = useState('');
-  const [itemTitle, setItemTitle] = useState('');
-  const [itemDueDate, setItemDueDate] = useState('');
-  const [addingItem, setAddingItem] = useState(false);
-  const [busyItemId, setBusyItemId] = useState<string | null>(null);
-
-  // Quick assign homework form
-  const [assignHwId, setAssignHwId] = useState('');
-  const [assignTitleOverride, setAssignTitleOverride] = useState('');
-  const [assignDueDate, setAssignDueDate] = useState('');
-  const [assignMaxAttempts, setAssignMaxAttempts] = useState('3');
-  const [assignShowAnswers, setAssignShowAnswers] = useState(true);
-  const [assignAddToPlan, setAssignAddToPlan] = useState(true);
-  const [assigning, setAssigning] = useState(false);
-
-  // Confirm delete dialog
   const [confirmDelete, setConfirmDelete] = useState<
     | { kind: 'plan'; id: string; label: string }
     | { kind: 'assignment'; id: string; label: string }
+    | { kind: 'student'; id: string; label: string }
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
@@ -157,13 +94,11 @@ export function StudentDetailView({
           const active = plansData.find((p) => p.active) ?? plansData[0];
           return active ? active.id : '';
         });
-
-        setAssignHwId((current) => current || hwData[0]?.id || '');
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setError(err instanceof ApiError ? err.message : 'Не получилось загрузить профиль ученика.');
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
     [studentId],
@@ -189,10 +124,7 @@ export function StudentDetailView({
     );
   }, [mastery]);
 
-  const dueCount = useMemo(
-    () => mastery.filter((t) => t.dueForReview).length,
-    [mastery],
-  );
+  const dueCount = useMemo(() => mastery.filter((t) => t.dueForReview).length, [mastery]);
 
   const avgMastery = useMemo(() => {
     if (mastery.length === 0) return null;
@@ -209,202 +141,30 @@ export function StudentDetailView({
     });
   }, [studentId]);
 
-  const handleCreatePlan = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const title = newPlanTitle.trim();
-    if (!title || creatingPlan) return;
-    setCreatingPlan(true);
-    try {
-      const created = await createStudyPlan({ studentId, title, active: true });
-      setPlans((prev) => [created, ...prev]);
-      setSelectedPlanId(created.id);
-      setNewPlanTitle('');
-      toast.add({ title: 'Учебный план создан', type: 'success', timeout: 3000 });
-    } catch (err) {
-      toast.add({
-        title: 'Не получилось создать план',
-        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
-        type: 'error',
-        timeout: 5000,
-      });
-    } finally {
-      setCreatingPlan(false);
-    }
-  };
-
-  const handleAddPlanItem = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!activePlan || addingItem) return;
-    const title = itemTitle.trim();
-    if (!title) {
-      toast.add({ title: 'Укажите название шага', type: 'error', timeout: 3500 });
-      return;
-    }
-
-    const maxOrder = activePlan.items.reduce((acc, it) => Math.max(acc, it.sortOrder), 0);
-    setAddingItem(true);
-    try {
-      await createPlanItem(activePlan.id, {
-        kind: itemKind,
-        lessonId: itemKind === 'lesson' && itemLessonId ? itemLessonId : null,
-        assignmentId: itemKind === 'assignment' && itemAssignmentId ? itemAssignmentId : null,
-        title,
-        dueAt: toEndOfDayIso(itemDueDate),
-        sortOrder: maxOrder + 10,
-      });
-      await refreshPlans();
-      setItemTitle('');
-      setItemDueDate('');
-      setItemLessonId('');
-      setItemAssignmentId('');
-      toast.add({ title: 'Шаг добавлен в план', type: 'success', timeout: 3000 });
-    } catch (err) {
-      toast.add({
-        title: 'Не получилось добавить шаг',
-        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
-        type: 'error',
-        timeout: 5000,
-      });
-    } finally {
-      setAddingItem(false);
-    }
-  };
-
-  const handleToggleItemDone = async (plan: StudyPlan, item: StudyPlanItem) => {
-    if (busyItemId) return;
-    const nextStatus = item.status === 'done' ? 'todo' : 'done';
-    setBusyItemId(item.id);
-    try {
-      const updated = await updatePlanItem(plan.id, item.id, { status: nextStatus });
-      setPlans((prev) =>
-        prev.map((p) =>
-          p.id === plan.id
-            ? {
-                ...p,
-                items: p.items.map((it) => (it.id === item.id ? { ...it, status: updated.status } : it)),
-              }
-            : p,
-        ),
-      );
-    } catch (err) {
-      toast.add({
-        title: 'Не получилось обновить шаг',
-        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
-        type: 'error',
-        timeout: 5000,
-      });
-    } finally {
-      setBusyItemId(null);
-    }
-  };
-
-  const handleMoveItem = async (plan: StudyPlan, index: number, direction: -1 | 1) => {
-    const targetIndex = index + direction;
-    if (busyItemId || targetIndex < 0 || targetIndex >= plan.items.length) return;
-    const items = [...plan.items];
-    const current = items[index];
-    const neighbor = items[targetIndex];
-    const currentOrder = current.sortOrder;
-    const neighborOrder =
-      neighbor.sortOrder === currentOrder ? currentOrder + direction * 10 : neighbor.sortOrder;
-
-    setBusyItemId(current.id);
-    try {
-      await Promise.all([
-        updatePlanItem(plan.id, current.id, { sortOrder: neighborOrder }),
-        updatePlanItem(plan.id, neighbor.id, { sortOrder: currentOrder }),
-      ]);
-      await refreshPlans();
-    } catch (err) {
-      toast.add({
-        title: 'Не получилось изменить порядок',
-        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
-        type: 'error',
-        timeout: 5000,
-      });
-    } finally {
-      setBusyItemId(null);
-    }
-  };
-
-  const handleDeletePlanItem = async (plan: StudyPlan, itemId: string) => {
-    if (busyItemId) return;
-    setBusyItemId(itemId);
-    try {
-      await deletePlanItem(plan.id, itemId);
-      setPlans((prev) =>
-        prev.map((p) =>
-          p.id === plan.id ? { ...p, items: p.items.filter((it) => it.id !== itemId) } : p,
-        ),
-      );
-      toast.add({ title: 'Шаг удалён', type: 'success', timeout: 2500 });
-    } catch (err) {
-      toast.add({
-        title: 'Не получилось удалить шаг',
-        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
-        type: 'error',
-        timeout: 5000,
-      });
-    } finally {
-      setBusyItemId(null);
-    }
-  };
-
-  const handleAssignHomework = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!assignHwId || assigning) return;
-    const attempts = Number(assignMaxAttempts);
-    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 50) {
-      toast.add({ title: 'Число попыток должно быть от 1 до 50', type: 'error', timeout: 4000 });
-      return;
-    }
-
-    setAssigning(true);
-    try {
-      const dueIso = toEndOfDayIso(assignDueDate);
-      const created = await createTeacherAssignment({
-        studentId,
-        homeworkId: assignHwId,
-        titleOverride: assignTitleOverride.trim() || undefined,
-        dueAt: dueIso,
-        maxAttempts: attempts,
-        showAnswersAfterReview: assignShowAnswers,
-      });
-
-      setAssignments((prev) => [created, ...prev]);
-
-      if (assignAddToPlan && activePlan) {
-        const maxOrder = activePlan.items.reduce((acc, it) => Math.max(acc, it.sortOrder), 0);
-        await createPlanItem(activePlan.id, {
-          kind: 'assignment',
-          assignmentId: created.id,
-          title: created.title || 'Домашняя работа',
-          dueAt: dueIso,
-          sortOrder: maxOrder + 10,
-        }).catch(() => undefined);
-        await refreshPlans();
-      }
-
-      setAssignTitleOverride('');
-      setAssignDueDate('');
-      onDataMutated?.();
-      toast.add({ title: 'Работа назначена ученику', type: 'success', timeout: 3500 });
-    } catch (err) {
-      toast.add({
-        title: 'Не получилось назначить работу',
-        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
-        type: 'error',
-        timeout: 5000,
-      });
-    } finally {
-      setAssigning(false);
-    }
-  };
-
   const handleConfirmDelete = async () => {
     if (!confirmDelete || deleting) return;
     setDeleting(true);
     try {
+      if (confirmDelete.kind === 'student') {
+        const res = await deleteTeacherStudent(confirmDelete.id, 'delete');
+        setConfirmDelete(null);
+        toast.add({
+          title:
+            res.mode === 'unlinked'
+              ? 'Ученик откреплён от вашего списка'
+              : 'Ученик удалён',
+          type: 'success',
+          timeout: 3500,
+        });
+        if (onDeleted) {
+          onDeleted();
+        } else {
+          onDataMutated?.();
+          onBack();
+        }
+        return;
+      }
+
       if (confirmDelete.kind === 'plan') {
         await deleteStudyPlan(confirmDelete.id);
         await refreshPlans();
@@ -418,7 +178,10 @@ export function StudentDetailView({
       setConfirmDelete(null);
     } catch (err) {
       toast.add({
-        title: 'Не получилось удалить запись',
+        title:
+          confirmDelete.kind === 'student'
+            ? 'Не получилось удалить ученика'
+            : 'Не получилось удалить запись',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
         timeout: 5000,
@@ -467,6 +230,12 @@ export function StudentDetailView({
             <h2 className="student-detail__name">{detail.student.fullName}</h2>
             <p className="meta">
               <span translate="no">{detail.student.email}</span>
+              {detail.student.grade ? (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span>{detail.student.grade}</span>
+                </>
+              ) : null}
               {detail.student.notes ? (
                 <>
                   <span aria-hidden="true"> · </span>
@@ -488,11 +257,24 @@ export function StudentDetailView({
               Пора повторить: {dueCount}
             </span>
           ) : null}
+          <button
+            type="button"
+            className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+            onClick={() =>
+              setConfirmDelete({
+                kind: 'student',
+                id: studentId,
+                label: detail.student.fullName,
+              })
+            }
+          >
+            <Trash2 size={15} aria-hidden="true" />
+            <span>Удалить ученика</span>
+          </button>
         </div>
       </header>
 
       <div className="student-detail__grid">
-        {/* Topic Mastery Heatmap */}
         <section className="sheet teacher-panel-card" aria-label="Освоение тем">
           <div className="teacher-panel-card__head">
             <h3>Освоение тем</h3>
@@ -509,7 +291,9 @@ export function StudentDetailView({
             <ul className="mastery-list">
               {sortedMastery.map((item) => {
                 const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
-                const accuracyPct = Math.round((item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy));
+                const accuracyPct = Math.round(
+                  item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
+                );
                 const tone = masteryTone(score);
                 return (
                   <li key={item.topic} className="mastery-row">
@@ -543,401 +327,33 @@ export function StudentDetailView({
           )}
         </section>
 
-        {/* Quick Assign Homework */}
-        <section className="sheet teacher-panel-card" aria-label="Назначить домашнюю работу">
-          <div className="teacher-panel-card__head">
-            <h3>Назначить работу</h3>
-          </div>
+        <StudentAssignPanel
+          studentId={studentId}
+          homeworks={homeworks}
+          assignments={assignments}
+          activePlan={activePlan}
+          onAssignmentCreated={(created) => setAssignments((prev) => [created, ...prev])}
+          onRefreshPlans={refreshPlans}
+          onRequestDeleteAssignment={(item) =>
+            setConfirmDelete({ kind: 'assignment', id: item.id, label: item.title })
+          }
+          onDataMutated={onDataMutated}
+        />
 
-          {homeworks.length === 0 ? (
-            <p className="meta">
-              Опубликованных шаблонов работ пока нет. Создайте работу во вкладке публикации или в админке.
-            </p>
-          ) : (
-            <form className="teacher-form" onSubmit={handleAssignHomework}>
-              <div className="field">
-                <label className="field__label" htmlFor="assign-hw-select">
-                  Домашняя работа
-                </label>
-                <select
-                  id="assign-hw-select"
-                  className="input teacher-select"
-                  value={assignHwId}
-                  onChange={(event) => setAssignHwId(event.target.value)}
-                >
-                  {homeworks.map((hw) => (
-                    <option key={hw.id} value={hw.id}>
-                      {hw.title} ({questionCountLabel(hw.questions.length)})
-                    </option>
-                  ))}
-                </select>
-              </div>
+        <StudentPlanPanel
+          studentId={studentId}
+          plans={plans}
+          activePlan={activePlan}
+          notes={notes}
+          assignments={assignments}
+          onSelectPlan={setSelectedPlanId}
+          onPlansChange={setPlans}
+          onRefreshPlans={refreshPlans}
+          onRequestDeletePlan={(plan) =>
+            setConfirmDelete({ kind: 'plan', id: plan.id, label: plan.title })
+          }
+        />
 
-              <div className="teacher-form-row">
-                <div className="field">
-                  <label className="field__label" htmlFor="assign-title-override">
-                    Своё название
-                  </label>
-                  <input
-                    id="assign-title-override"
-                    className="input"
-                    type="text"
-                    autoComplete="off"
-                    value={assignTitleOverride}
-                    placeholder="Необязательно…"
-                    onChange={(event) => setAssignTitleOverride(event.target.value)}
-                  />
-                </div>
-
-                <div className="field">
-                  <label className="field__label" htmlFor="assign-due-date">
-                    Срок сдачи
-                  </label>
-                  <input
-                    id="assign-due-date"
-                    className="input"
-                    type="date"
-                    value={assignDueDate}
-                    onChange={(event) => setAssignDueDate(event.target.value)}
-                  />
-                </div>
-
-                <div className="field field--narrow">
-                  <label className="field__label" htmlFor="assign-attempts">
-                    Попыток
-                  </label>
-                  <input
-                    id="assign-attempts"
-                    className="input num"
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={assignMaxAttempts}
-                    onChange={(event) => setAssignMaxAttempts(event.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="teacher-checkbox-group">
-                <label className="teacher-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={assignShowAnswers}
-                    onChange={(event) => setAssignShowAnswers(event.target.checked)}
-                  />
-                  <span>Показывать правильные ответы после проверки</span>
-                </label>
-
-                {activePlan ? (
-                  <label className="teacher-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={assignAddToPlan}
-                      onChange={(event) => setAssignAddToPlan(event.target.checked)}
-                    />
-                    <span>Добавить в активный план «{activePlan.title}»</span>
-                  </label>
-                ) : null}
-              </div>
-
-              <div>
-                <button type="submit" className="btn teacher-btn-sm" disabled={assigning}>
-                  <Plus size={16} aria-hidden="true" />
-                  <span>{assigning ? 'Назначаем…' : 'Назначить работу'}</span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          {assignments.length > 0 ? (
-            <div className="teacher-sublist">
-              <h4 className="teacher-sublist__title">Назначенные работы ({assignments.length})</h4>
-              <ul className="teacher-flat-list">
-                {assignments.map((item) => (
-                  <li key={item.id} className="teacher-flat-row">
-                    <div className="teacher-flat-row__main">
-                      <span className="teacher-flat-row__title">{item.title}</span>
-                      <span className="meta">
-                        {ASSIGNMENT_STATUS_LABELS[item.status] ?? item.status}
-                        {item.dueAt ? ` · до ${formatDate(item.dueAt)}` : ''}
-                        {` · до ${item.maxAttempts} поп.`}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="annotator-item__delete"
-                      aria-label={`Удалить назначение ${item.title}`}
-                      onClick={() =>
-                        setConfirmDelete({ kind: 'assignment', id: item.id, label: item.title })
-                      }
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </section>
-
-        {/* Study Plan Builder */}
-        <section className="sheet teacher-panel-card student-detail__wide" aria-label="Учебный план">
-          <div className="teacher-panel-card__head">
-            <h3>Учебный план</h3>
-            <form className="plan-create-inline" onSubmit={handleCreatePlan}>
-              <label className="sr-only" htmlFor="new-plan-title">
-                Название нового плана
-              </label>
-              <input
-                id="new-plan-title"
-                className="input teacher-input-compact"
-                type="text"
-                autoComplete="off"
-                value={newPlanTitle}
-                placeholder="Название нового плана…"
-                onChange={(event) => setNewPlanTitle(event.target.value)}
-              />
-              <button
-                type="submit"
-                className="btn btn--secondary teacher-btn-sm"
-                disabled={creatingPlan || !newPlanTitle.trim()}
-              >
-                <Plus size={15} aria-hidden="true" />
-                <span>Создать план</span>
-              </button>
-            </form>
-          </div>
-
-          {plans.length > 0 ? (
-            <div className="plan-selector-bar">
-              <div className="teacher-segmented" role="tablist" aria-label="Планы ученика">
-                {plans.map((plan) => (
-                  <button
-                    key={plan.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={activePlan?.id === plan.id}
-                    className={`teacher-segmented__btn${activePlan?.id === plan.id ? ' teacher-segmented__btn--active' : ''}`}
-                    onClick={() => setSelectedPlanId(plan.id)}
-                  >
-                    <span>{plan.title}</span>
-                    <span className="teacher-segmented__count num">{plan.items.length}</span>
-                  </button>
-                ))}
-              </div>
-
-              {activePlan ? (
-                <button
-                  type="button"
-                  className="btn btn--quiet teacher-btn-sm teacher-danger-link"
-                  onClick={() =>
-                    setConfirmDelete({ kind: 'plan', id: activePlan.id, label: activePlan.title })
-                  }
-                >
-                  <Trash2 size={15} aria-hidden="true" />
-                  <span>Удалить план</span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {!activePlan ? (
-            <p className="meta">
-              У ученика пока нет учебного плана. Создайте план выше, чтобы добавить конспекты, задания и контрольные этапы.
-            </p>
-          ) : (
-            <>
-              {activePlan.items.length === 0 ? (
-                <p className="meta">В плане пока нет шагов. Добавьте первый шаг ниже.</p>
-              ) : (
-                <ol className="plan-items-list">
-                  {activePlan.items.map((item, idx) => {
-                    const isDone = item.status === 'done';
-                    const isBusy = busyItemId === item.id;
-                    return (
-                      <li
-                        key={item.id}
-                        className={`plan-item-row${isDone ? ' plan-item-row--done' : ''}`}
-                      >
-                        <button
-                          type="button"
-                          className={`plan-check-btn${isDone ? ' plan-check-btn--done' : ''}`}
-                          aria-label={
-                            isDone ? `Вернуть шаг «${item.title}» в работу` : `Отметить «${item.title}» выполненным`
-                          }
-                          aria-pressed={isDone}
-                          disabled={isBusy}
-                          onClick={() => void handleToggleItemDone(activePlan, item)}
-                        >
-                          <Check size={15} aria-hidden="true" />
-                        </button>
-
-                        <div className="plan-item-row__body">
-                          <div className="plan-item-row__head">
-                            <span className="plan-kind-tag">{PLAN_KIND_LABELS[item.kind]}</span>
-                            <span className="plan-item-row__title">{item.title}</span>
-                          </div>
-                          <div className="meta">
-                            <span>{PLAN_STATUS_LABELS[item.status] ?? item.status}</span>
-                            {item.dueAt ? <span> · до {formatDate(item.dueAt)}</span> : null}
-                          </div>
-                        </div>
-
-                        <div className="plan-item-row__actions">
-                          <button
-                            type="button"
-                            className="annotator-icon-btn"
-                            aria-label="Переместить шаг выше"
-                            disabled={isBusy || idx === 0}
-                            onClick={() => void handleMoveItem(activePlan, idx, -1)}
-                          >
-                            <ArrowUp size={15} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="annotator-icon-btn"
-                            aria-label="Переместить шаг ниже"
-                            disabled={isBusy || idx === activePlan.items.length - 1}
-                            onClick={() => void handleMoveItem(activePlan, idx, 1)}
-                          >
-                            <ArrowDown size={15} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="annotator-item__delete"
-                            aria-label={`Удалить шаг «${item.title}»`}
-                            disabled={isBusy}
-                            onClick={() => void handleDeletePlanItem(activePlan, item.id)}
-                          >
-                            <Trash2 size={15} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )}
-
-              <form className="plan-add-form" onSubmit={handleAddPlanItem}>
-                <div className="teacher-form-row">
-                  <div className="field field--kind">
-                    <label className="field__label" htmlFor="plan-item-kind">
-                      Тип шага
-                    </label>
-                    <select
-                      id="plan-item-kind"
-                      className="input teacher-select"
-                      value={itemKind}
-                      onChange={(event) => {
-                        setItemKind(event.target.value as PlanItemKind);
-                        setItemLessonId('');
-                        setItemAssignmentId('');
-                      }}
-                    >
-                      <option value="lesson">Конспект</option>
-                      <option value="assignment">Задание</option>
-                      <option value="milestone">Этап</option>
-                    </select>
-                  </div>
-
-                  {itemKind === 'lesson' ? (
-                    <div className="field">
-                      <label className="field__label" htmlFor="plan-item-lesson">
-                        Конспект
-                      </label>
-                      <select
-                        id="plan-item-lesson"
-                        className="input teacher-select"
-                        value={itemLessonId}
-                        onChange={(event) => {
-                          const id = event.target.value;
-                          setItemLessonId(id);
-                          const chosen = notes.find((n) => n.id === id);
-                          if (chosen) setItemTitle(chosen.title);
-                        }}
-                      >
-                        <option value="">Выберите конспект…</option>
-                        {notes.map((n) => (
-                          <option key={n.id} value={n.id}>
-                            {n.topic ? `${n.topic}: ` : ''}
-                            {n.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : null}
-
-                  {itemKind === 'assignment' ? (
-                    <div className="field">
-                      <label className="field__label" htmlFor="plan-item-assignment">
-                        Назначенная работа
-                      </label>
-                      <select
-                        id="plan-item-assignment"
-                        className="input teacher-select"
-                        value={itemAssignmentId}
-                        onChange={(event) => {
-                          const id = event.target.value;
-                          setItemAssignmentId(id);
-                          const chosen = assignments.find((a) => a.id === id);
-                          if (chosen) setItemTitle(chosen.title);
-                        }}
-                      >
-                        <option value="">Выберите задание…</option>
-                        {assignments.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.title}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ) : null}
-
-                  <div className="field">
-                    <label className="field__label" htmlFor="plan-item-title">
-                      Название шага
-                    </label>
-                    <input
-                      id="plan-item-title"
-                      className="input"
-                      type="text"
-                      autoComplete="off"
-                      value={itemTitle}
-                      placeholder="Например, Повторить дроби и сдать тест…"
-                      onChange={(event) => setItemTitle(event.target.value)}
-                    />
-                  </div>
-
-                  <div className="field field--date">
-                    <label className="field__label" htmlFor="plan-item-due">
-                      Срок
-                    </label>
-                    <input
-                      id="plan-item-due"
-                      className="input"
-                      type="date"
-                      value={itemDueDate}
-                      onChange={(event) => setItemDueDate(event.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <button
-                    type="submit"
-                    className="btn btn--secondary teacher-btn-sm"
-                    disabled={addingItem || !itemTitle.trim()}
-                  >
-                    <Plus size={15} aria-hidden="true" />
-                    <span>{addingItem ? 'Добавляем…' : 'Добавить шаг'}</span>
-                  </button>
-                </div>
-              </form>
-            </>
-          )}
-        </section>
-
-        {/* Recent Submissions */}
         <section className="sheet teacher-panel-card student-detail__wide" aria-label="Последние сдачи">
           <div className="teacher-panel-card__head">
             <h3>Последние сдачи</h3>
@@ -989,22 +405,30 @@ export function StudentDetailView({
       <AlertDialog.Root
         open={confirmDelete !== null}
         onOpenChange={(open) => {
-          if (!open) setConfirmDelete(null);
+          if (!open && !deleting) setConfirmDelete(null);
         }}
       >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className="teacher-dialog-backdrop" />
           <AlertDialog.Popup className="teacher-dialog-popup">
             <AlertDialog.Title className="teacher-dialog-title">
-              {confirmDelete?.kind === 'plan' ? 'Удалить учебный план?' : 'Удалить назначение?'}
+              {confirmDelete?.kind === 'student'
+                ? 'Удалить ученика?'
+                : confirmDelete?.kind === 'plan'
+                  ? 'Удалить учебный план?'
+                  : 'Удалить назначение?'}
             </AlertDialog.Title>
             <AlertDialog.Description className="teacher-dialog-text">
-              {confirmDelete
-                ? `Запись «${confirmDelete.label}» будет удалена без возможности восстановления.`
-                : ''}
+              {confirmDelete?.kind === 'student'
+                ? `Учётная запись «${confirmDelete.label}», все назначения, сдачи, учебные планы и загруженные файлы будут удалены без возможности восстановления. Если ученик закреплён ещё за другим преподавателем, он будет откреплён только от вашего списка.`
+                : confirmDelete
+                  ? `Запись «${confirmDelete.label}» будет удалена без возможности восстановления.`
+                  : ''}
             </AlertDialog.Description>
             <div className="teacher-dialog-actions">
-              <AlertDialog.Close className="btn btn--secondary">Отмена</AlertDialog.Close>
+              <AlertDialog.Close className="btn btn--secondary" disabled={deleting}>
+                Отмена
+              </AlertDialog.Close>
               <button
                 type="button"
                 className="btn teacher-dialog-danger"

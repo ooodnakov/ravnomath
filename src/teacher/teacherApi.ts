@@ -9,6 +9,9 @@ import type {
   Course,
   CourseModule,
   CourseStatus,
+  DeleteAdminUserResponse,
+  DeleteTeacherStudentResponse,
+  GrammaticalGender,
   InviteItem,
   McpTokenItem,
   PhotoAnnotation,
@@ -111,6 +114,33 @@ function asNumberOrNull(v: unknown): number | null {
 
 function asString(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback;
+}
+
+function normalizeGender(v: unknown): GrammaticalGender | undefined {
+  if (v === 'female' || v === 'male' || v === 'neutral') return v;
+  return undefined;
+}
+
+function normalizeUserRole(v: unknown): UserRole {
+  if (v === 'admin' || v === 'teacher' || v === 'student') return v;
+  return 'student';
+}
+
+function normalizeUser(raw: Record<string, unknown>): PlatformUser {
+  const grammaticalGender = normalizeGender(raw.grammaticalGender ?? raw.grammatical_gender);
+  const grade = typeof raw.grade === 'string' ? raw.grade : undefined;
+  return {
+    id: asString(raw.id),
+    email: asString(raw.email),
+    fullName: asString(raw.fullName ?? raw.full_name),
+    role: normalizeUserRole(raw.role),
+    telegramId: (raw.telegramId ?? raw.telegram_id ?? null) as string | null,
+    timezone: asString(raw.timezone, 'Europe/Moscow'),
+    active: raw.active !== false,
+    createdAt: asString(raw.createdAt ?? raw.created_at),
+    ...(grammaticalGender ? { grammaticalGender } : {}),
+    ...(grade !== undefined ? { grade } : {}),
+  };
 }
 
 function normalizeStatus(v: unknown): SubmissionStatus {
@@ -233,14 +263,46 @@ function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSub
       ? payload.previousAttempts
       : [];
 
+  const rawStudent =
+    sub.student && typeof sub.student === 'object'
+      ? (sub.student as Record<string, unknown>)
+      : payload.student && typeof payload.student === 'object'
+        ? (payload.student as Record<string, unknown>)
+        : null;
+
+  const studentId = (rawStudent?.id ?? sub.studentId ?? sub.student_id ?? null) as string | null;
+  const studentName = asString(
+    rawStudent?.fullName ?? rawStudent?.full_name ?? sub.studentName ?? sub.student_name,
+    'Ученик',
+  );
+  const studentEmail = asString(rawStudent?.email ?? sub.studentEmail ?? sub.student_email);
+  const studentGender = normalizeGender(
+    rawStudent?.grammaticalGender ??
+      rawStudent?.grammatical_gender ??
+      sub.studentGrammaticalGender ??
+      sub.student_grammatical_gender ??
+      sub.grammaticalGender ??
+      sub.grammatical_gender,
+  );
+  const studentGrade = asString(
+    rawStudent?.grade ?? sub.studentGrade ?? sub.student_grade ?? sub.grade,
+  );
+
   return {
     id: asString(sub.id),
     assignmentId: (sub.assignmentId ?? sub.assignment_id ?? null) as string | null,
     homeworkId: asString(sub.homeworkId ?? sub.homework_id),
     homeworkTitle: asString(sub.homeworkTitle ?? sub.title ?? sub.homework_title ?? hwObj?.title, 'Домашняя работа'),
-    studentId: (sub.studentId ?? sub.student_id ?? null) as string | null,
-    studentName: asString(sub.studentName ?? sub.student_name, 'Ученик'),
-    studentEmail: asString(sub.studentEmail ?? sub.student_email),
+    studentId,
+    studentName,
+    studentEmail,
+    student: {
+      id: studentId,
+      fullName: studentName,
+      email: studentEmail,
+      ...(studentGender ? { grammaticalGender: studentGender } : {}),
+      ...(studentGrade ? { grade: studentGrade } : {}),
+    },
     attemptNo: Number(sub.attemptNo ?? sub.attempt_no ?? 1),
     status: normalizeStatus(sub.status),
     answers: (sub.answers && typeof sub.answers === 'object' ? sub.answers : {}) as TeacherSubmissionDetail['answers'],
@@ -274,15 +336,27 @@ function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSub
 // Auth
 // ---------------------------------------------------------------------------
 
-export function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
-  return apiRequest<AuthMeResponse>('/api/auth/me', { signal });
+export async function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
+  const data = await apiRequest<{
+    user: Record<string, unknown> | null;
+    unreadNotifications: number;
+    hasUsers: boolean;
+  }>('/api/auth/me', { signal });
+  return {
+    ...data,
+    user: data.user ? normalizeUser(data.user) : null,
+  };
 }
 
-export function loginWithPassword(email: string, password: string): Promise<{ user: PlatformUser }> {
-  return apiRequest<{ user: PlatformUser }>('/api/auth/login', {
+export async function loginWithPassword(
+  email: string,
+  password: string,
+): Promise<{ user: PlatformUser }> {
+  const data = await apiRequest<{ user: Record<string, unknown> }>('/api/auth/login', {
     method: 'POST',
     body: { email, password },
   });
+  return { user: normalizeUser(data.user) };
 }
 
 export function logoutSession(): Promise<{ ok: true }> {
@@ -399,8 +473,16 @@ export function deleteAttachmentAnnotation(
 // ---------------------------------------------------------------------------
 
 export async function fetchTeacherStudents(signal?: AbortSignal): Promise<StudentSummary[]> {
-  const data = await apiRequest<{ students?: StudentSummary[] }>('/api/teacher/students', { signal });
-  return data.students ?? [];
+  const data = await apiRequest<{ students?: Array<Record<string, unknown>> }>(
+    '/api/teacher/students',
+    { signal },
+  );
+  return (data.students ?? []).map((row) => ({
+    ...normalizeUser(row),
+    notes: asString(row.notes),
+    assignmentsCount: Number(row.assignmentsCount ?? row.assignments_count ?? 0),
+    submissionsCount: Number(row.submissionsCount ?? row.submissions_count ?? 0),
+  }));
 }
 
 export async function fetchTeacherStudentDetail(
@@ -408,7 +490,7 @@ export async function fetchTeacherStudentDetail(
   signal?: AbortSignal,
 ): Promise<StudentDetailData> {
   const data = await apiRequest<{
-    student: PlatformUser & { notes: string };
+    student: Record<string, unknown>;
     enrollments?: Array<Record<string, unknown>>;
     submissions?: Array<Record<string, unknown>>;
   }>(`/api/teacher/students/${encodeURIComponent(studentId)}`, { signal });
@@ -436,10 +518,24 @@ export async function fetchTeacherStudentDetail(
   }));
 
   return {
-    student: data.student,
+    student: {
+      ...normalizeUser(data.student),
+      notes: asString(data.student.notes),
+    },
     enrollments,
     submissions,
   };
+}
+
+export function deleteTeacherStudent(
+  studentId: string,
+  mode?: 'delete' | 'unlink',
+): Promise<DeleteTeacherStudentResponse> {
+  const qs = mode ? `?mode=${encodeURIComponent(mode)}` : '';
+  return apiRequest<DeleteTeacherStudentResponse>(
+    `/api/teacher/students/${encodeURIComponent(studentId)}${qs}`,
+    { method: 'DELETE' },
+  );
 }
 
 export async function fetchStudentMastery(
@@ -733,19 +829,36 @@ export function deleteMcpToken(id: string): Promise<{ ok: true }> {
   });
 }
 
-export function fetchAdminUsers(signal?: AbortSignal): Promise<AdminUsersResponse> {
-  return apiRequest<AdminUsersResponse>('/api/admin/users', { signal });
+export async function fetchAdminUsers(signal?: AbortSignal): Promise<AdminUsersResponse> {
+  const data = await apiRequest<{
+    users?: Array<Record<string, unknown>>;
+    teacherStudents?: AdminUsersResponse['teacherStudents'];
+  }>('/api/admin/users', { signal });
+  return {
+    users: (data.users ?? []).map(normalizeUser),
+    teacherStudents: data.teacherStudents ?? [],
+  };
 }
 
 export async function patchAdminUser(
   id: string,
   payload: { role?: UserRole; active?: boolean; fullName?: string },
 ): Promise<PlatformUser> {
-  const data = await apiRequest<{ user: PlatformUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    body: payload,
-  });
-  return data.user;
+  const data = await apiRequest<{ user: Record<string, unknown> }>(
+    `/api/admin/users/${encodeURIComponent(id)}`,
+    {
+      method: 'PATCH',
+      body: payload,
+    },
+  );
+  return normalizeUser(data.user);
+}
+
+export function deleteAdminUser(userId: string): Promise<DeleteAdminUserResponse> {
+  return apiRequest<DeleteAdminUserResponse>(
+    `/api/admin/users/${encodeURIComponent(userId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export function linkTeacherStudent(payload: {

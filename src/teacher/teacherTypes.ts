@@ -1,6 +1,7 @@
 import type { AnswerValue, QuestionResult, SelfCheck } from '../types';
 
 export type UserRole = 'student' | 'teacher' | 'admin';
+export type GrammaticalGender = 'female' | 'male' | 'neutral';
 
 export interface PlatformUser {
   id: string;
@@ -11,7 +12,11 @@ export interface PlatformUser {
   timezone: string;
   active: boolean;
   createdAt: string;
+  grammaticalGender?: GrammaticalGender;
+  grade?: string;
 }
+
+export type AdminUser = PlatformUser;
 
 export interface AuthMeResponse {
   user: PlatformUser | null;
@@ -113,6 +118,14 @@ export interface ReviewQueueItem {
   topics: string[];
 }
 
+export interface TeacherSubmissionStudent {
+  id: string | null;
+  fullName: string;
+  email: string;
+  grammaticalGender?: GrammaticalGender;
+  grade?: string;
+}
+
 export interface TeacherSubmissionDetail {
   id: string;
   assignmentId: string | null;
@@ -121,6 +134,7 @@ export interface TeacherSubmissionDetail {
   studentId: string | null;
   studentName: string;
   studentEmail: string;
+  student?: TeacherSubmissionStudent;
   attemptNo: number;
   status: SubmissionStatus;
   answers: Record<string, AnswerValue>;
@@ -302,4 +316,16 @@ export interface TeacherStudentLink {
 export interface AdminUsersResponse {
   users: PlatformUser[];
   teacherStudents: TeacherStudentLink[];
+}
+
+export interface DeleteTeacherStudentResponse {
+  ok: true;
+  mode: 'deleted' | 'unlinked';
+  studentId?: string;
+  deletedUserId?: string;
+}
+
+export interface DeleteAdminUserResponse {
+  ok: true;
+  deletedUserId: string;
 }

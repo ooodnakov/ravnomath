@@ -1,21 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import {
-  ArrowLeft,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  Minus,
-  RotateCcw,
-  Save,
-  X,
-} from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { ApiError } from '../api';
-import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, topicOf } from '../format';
-import { MathMarkdown } from '../math/MathMarkdown';
-import { MathText } from '../math/MathText';
+import { formatDateTime } from '../format';
 import { PhotoAnnotator } from './PhotoAnnotator';
+import { ReviewGradingPanel, buildInitialDrafts, questionMaxPoints } from './ReviewGradingPanel';
+import type { QuestionGradeDraft } from './ReviewGradingPanel';
+import { ReviewQuestionCard } from './ReviewQuestionCard';
+import { SUBMISSION_STATUS_LABELS } from './teacherFormat';
 import {
   fetchTeacherSubmission,
   finalizeSubmissionReview,
@@ -25,94 +17,11 @@ import type {
   PhotoAnnotation,
   QuestionReview,
   ReviewVerdict,
-  SubmissionStatus,
   TeacherQuestion,
   TeacherSubmissionDetail,
 } from './teacherTypes';
 
-interface QuestionGradeDraft {
-  verdict: ReviewVerdict;
-  points: string;
-  commentMd: string;
-  dirty: boolean;
-}
-
-const VERDICT_OPTIONS: Array<{
-  value: ReviewVerdict;
-  label: string;
-  tone: 'ok' | 'warn' | 'rev' | 'bad';
-}> = [
-  { value: 'correct', label: 'Верно', tone: 'ok' },
-  { value: 'partial', label: 'Частично', tone: 'warn' },
-  { value: 'revision', label: 'На доработку', tone: 'rev' },
-  { value: 'incorrect', label: 'Неверно', tone: 'bad' },
-];
-
-const QUESTION_TYPE_LABELS: Record<TeacherQuestion['type'], string> = {
-  choice: 'Выбор варианта',
-  number: 'Число',
-  fraction: 'Дробь',
-  open: 'Развёрнутый ответ',
-};
-
-export const SUBMISSION_STATUS_LABELS: Record<SubmissionStatus, string> = {
-  submitted: 'Ждёт проверки',
-  in_review: 'Проверяется',
-  needs_revision: 'На доработке',
-  reviewed: 'Проверено',
-};
-
-function questionMaxPoints(q: TeacherQuestion): number {
-  return Number.isInteger(q.maxPoints) && (q.maxPoints ?? 0) > 0 ? (q.maxPoints as number) : 1;
-}
-
-function buildInitialDrafts(detail: TeacherSubmissionDetail): Record<string, QuestionGradeDraft> {
-  const reviewMap = new Map<string, QuestionReview>();
-  for (const rev of detail.reviews ?? []) {
-    reviewMap.set(rev.questionId, rev);
-  }
-
-  const drafts: Record<string, QuestionGradeDraft> = {};
-  for (const q of detail.questions ?? []) {
-    const existing = reviewMap.get(q.id);
-    const maxPts = questionMaxPoints(q);
-    if (existing) {
-      drafts[q.id] = {
-        verdict: existing.verdict,
-        points: String(existing.points),
-        commentMd: existing.commentMd ?? '',
-        dirty: false,
-      };
-      continue;
-    }
-
-    const auto = detail.results?.[q.id];
-    const fallbackComment = detail.comments?.[q.id] ?? '';
-    if (auto === true) {
-      drafts[q.id] = {
-        verdict: 'correct',
-        points: String(maxPts),
-        commentMd: fallbackComment,
-        dirty: false,
-      };
-    } else if (auto === false) {
-      drafts[q.id] = {
-        verdict: 'incorrect',
-        points: '0',
-        commentMd: fallbackComment,
-        dirty: false,
-      };
-    } else {
-      drafts[q.id] = {
-        verdict: 'partial',
-        points: '0',
-        commentMd: fallbackComment,
-        dirty: false,
-      };
-    }
-  }
-  return drafts;
-}
+export { SUBMISSION_STATUS_LABELS };
 
 export interface SplitReviewWorkbenchProps {
   submissionId: string;
@@ -145,23 +54,26 @@ export function SplitReviewWorkbench({
   const detailRef = useRef(detail);
   detailRef.current = detail;
 
-  const loadSubmission = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchTeacherSubmission(submissionId, signal);
-      setDetail(data);
-      setDrafts(buildInitialDrafts(data));
-      setSummaryComment(data.summaryComment ?? '');
-      setSelectedIndex(0);
-      setLastSavedId(null);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setError(err instanceof ApiError ? err.message : 'Не получилось загрузить работу.');
-    } finally {
-      setLoading(false);
-    }
-  }, [submissionId]);
+  const loadSubmission = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await fetchTeacherSubmission(submissionId, signal);
+        setDetail(data);
+        setDrafts(buildInitialDrafts(data));
+        setSummaryComment(data.summaryComment ?? '');
+        setSelectedIndex(0);
+        setLastSavedId(null);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setError(err instanceof ApiError ? err.message : 'Не получилось загрузить работу.');
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [submissionId],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -170,10 +82,13 @@ export function SplitReviewWorkbench({
   }, [loadSubmission]);
 
   const persistQuestion = useCallback(
-    async (question: TeacherQuestion, showToast = false): Promise<boolean> => {
+    async (
+      question: TeacherQuestion,
+      showToast = false,
+    ): Promise<{ ok: true; review?: QuestionReview } | { ok: false }> => {
       const currentDetail = detailRef.current;
       const draft = draftsRef.current[question.id];
-      if (!currentDetail || !draft) return true;
+      if (!currentDetail || !draft) return { ok: true };
 
       const maxPts = questionMaxPoints(question);
       const parsedPoints = Number(draft.points.replace(',', '.'));
@@ -183,7 +98,7 @@ export function SplitReviewWorkbench({
           type: 'error',
           timeout: 4500,
         });
-        return false;
+        return { ok: false };
       }
 
       setSavingQuestionId(question.id);
@@ -221,7 +136,7 @@ export function SplitReviewWorkbench({
         if (showToast) {
           toast.add({ title: 'Оценка сохранена', type: 'success', timeout: 2500 });
         }
-        return true;
+        return { ok: true, review: saved };
       } catch (err) {
         toast.add({
           title: 'Не получилось сохранить оценку',
@@ -229,7 +144,7 @@ export function SplitReviewWorkbench({
           type: 'error',
           timeout: 5000,
         });
-        return false;
+        return { ok: false };
       } finally {
         setSavingQuestionId((cur) => (cur === question.id ? null : cur));
       }
@@ -260,13 +175,16 @@ export function SplitReviewWorkbench({
 
       setFinalizing(status);
       try {
-        // Flush any dirty question grades before finalizing
+        const flushedReviews = new Map<string, QuestionReview>();
         for (const q of curDetail.questions) {
           if (draftsRef.current[q.id]?.dirty) {
-            const ok = await persistQuestion(q, false);
-            if (!ok) {
+            const result = await persistQuestion(q, false);
+            if (!result.ok) {
               setFinalizing(null);
               return;
+            }
+            if (result.review) {
+              flushedReviews.set(q.id, result.review);
             }
           }
         }
@@ -276,16 +194,39 @@ export function SplitReviewWorkbench({
           summaryComment: summaryComment.trim(),
         });
 
-        // Merge finalized status & scores into full detail view
-        const merged: TeacherSubmissionDetail = {
-          ...curDetail,
-          status: updated.status || status,
-          manualScore: updated.manualScore ?? curDetail.manualScore,
-          maxScore: updated.maxScore ?? curDetail.maxScore,
-          summaryComment: summaryComment.trim(),
-          reviewedAt: updated.reviewedAt ?? new Date().toISOString(),
+        const latestDetail = detailRef.current ?? curDetail;
+        const mergeReviews = (base: QuestionReview[]): QuestionReview[] => {
+          if (flushedReviews.size === 0) return base;
+          const byQuestion = new Map<string, QuestionReview>();
+          for (const rev of base) byQuestion.set(rev.questionId, rev);
+          for (const [qId, rev] of flushedReviews) byQuestion.set(qId, rev);
+          return [...byQuestion.values()];
         };
-        setDetail(merged);
+
+        const trimmedSummary = summaryComment.trim();
+        const finalizedAt = updated.reviewedAt ?? new Date().toISOString();
+        const merged: TeacherSubmissionDetail = {
+          ...latestDetail,
+          reviews: mergeReviews(latestDetail.reviews),
+          status: updated.status || status,
+          manualScore: updated.manualScore ?? latestDetail.manualScore,
+          maxScore: updated.maxScore ?? latestDetail.maxScore,
+          summaryComment: trimmedSummary,
+          reviewedAt: finalizedAt,
+        };
+        setDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                reviews: mergeReviews(prev.reviews),
+                status: merged.status,
+                manualScore: merged.manualScore,
+                maxScore: merged.maxScore,
+                summaryComment: trimmedSummary,
+                reviewedAt: finalizedAt,
+              }
+            : merged,
+        );
         onFinalized(merged);
         toast.add({
           title:
@@ -309,7 +250,6 @@ export function SplitReviewWorkbench({
     [finalizing, summaryComment, persistQuestion, onFinalized, toast],
   );
 
-  // Keyboard shortcuts: J / K next/prev question, Ctrl/Cmd+Enter finalize reviewed
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -436,8 +376,6 @@ export function SplitReviewWorkbench({
   const currentMax = currentQuestion ? questionMaxPoints(currentQuestion) : 1;
   const currentAuto = currentQuestion ? detail.results?.[currentQuestion.id] : undefined;
   const currentSkipped = currentQuestion ? detail.skipped.includes(currentQuestion.id) : false;
-  const currentSelfCheck = currentQuestion ? detail.selfChecks?.[currentQuestion.id] : undefined;
-  const currentHintOpened = currentQuestion ? detail.hintsOpened.includes(currentQuestion.id) : false;
   const currentAttachments = currentQuestion
     ? detail.attachments.filter((att) => att.questionId === currentQuestion.id)
     : [];
@@ -501,6 +439,12 @@ export function SplitReviewWorkbench({
             <h2 className="split-review__title">{detail.homeworkTitle}</h2>
             <p className="split-review__sub meta">
               <span>{detail.studentName}</span>
+              {detail.student?.grade ? (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span>{detail.student.grade}</span>
+                </>
+              ) : null}
               {detail.studentEmail ? (
                 <>
                   <span aria-hidden="true"> · </span>
@@ -565,118 +509,15 @@ export function SplitReviewWorkbench({
         </div>
       ) : (
         <div className="split-review__grid">
-          {/* LEFT PANE: Question Rail + Student Answer + Interactive Photo Annotator */}
           <div className="split-review__pane split-review__pane--left">
-            <div className="sheet split-review__card">
-              <div className="question-rail-head">
-                <div className="question-rail" role="tablist" aria-label="Задания работы">
-                  {questions.map((q, idx) => {
-                    const rev = reviewByQuestion.get(q.id);
-                    const auto = detail.results?.[q.id];
-                    const hasFiles = detail.attachments.some((a) => a.questionId === q.id);
-                    let dotTone = 'neutral';
-                    if (rev) {
-                      dotTone =
-                        rev.verdict === 'correct'
-                          ? 'ok'
-                          : rev.verdict === 'partial'
-                            ? 'warn'
-                            : 'bad';
-                    } else if (auto === true) {
-                      dotTone = 'ok';
-                    } else if (auto === false) {
-                      dotTone = 'bad';
-                    }
-
-                    return (
-                      <button
-                        key={q.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={idx === selectedIndex}
-                        className={`question-rail__btn num${idx === selectedIndex ? ' question-rail__btn--active' : ''}`}
-                        onClick={() => selectQuestion(idx)}
-                      >
-                        <span>{idx + 1}</span>
-                        <span
-                          className={`question-rail__dot question-rail__dot--${dotTone}`}
-                          aria-hidden="true"
-                        />
-                        {hasFiles ? <span className="sr-only">есть вложения</span> : null}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="question-rail-nav">
-                  <button
-                    type="button"
-                    className="annotator-icon-btn"
-                    aria-label="Предыдущее задание (K)"
-                    disabled={selectedIndex <= 0}
-                    onClick={() => selectQuestion(selectedIndex - 1)}
-                  >
-                    <ChevronLeft size={18} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="annotator-icon-btn"
-                    aria-label="Следующее задание (J)"
-                    disabled={selectedIndex >= questions.length - 1}
-                    onClick={() => selectQuestion(selectedIndex + 1)}
-                  >
-                    <ChevronRight size={18} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {currentQuestion ? (
-                <div className="split-question">
-                  <div className="split-question__meta">
-                    <span className="split-question__index num">Задание {selectedIndex + 1}</span>
-                    <span className="topic-tag">{topicOf(currentQuestion)}</span>
-                    <span className="meta">
-                      {QUESTION_TYPE_LABELS[currentQuestion.type]} · до {currentMax} б.
-                    </span>
-                  </div>
-
-                  <div className="split-question__prompt">
-                    <MathText text={currentQuestion.prompt} />
-                  </div>
-
-                  <div className="split-answer-box">
-                    <span className="split-answer-box__label">Ответ ученика</span>
-                    {currentSkipped ? (
-                      <p className="split-answer-box__empty muted">Задание пропущено</p>
-                    ) : currentQuestion.type === 'open' ? (
-                      typeof detail.answers?.[currentQuestion.id] === 'string' &&
-                      String(detail.answers[currentQuestion.id]).trim() ? (
-                        <div className="split-answer-box__prose">
-                          <MathText text={String(detail.answers[currentQuestion.id])} />
-                        </div>
-                      ) : (
-                        <p className="split-answer-box__empty muted">
-                          Текстовый ответ не заполнен (проверьте прикреплённые фото)
-                        </p>
-                      )
-                    ) : (
-                      <p className="split-answer-box__value">
-                        <MathText text={formatAnswer(detail.answers?.[currentQuestion.id])} />
-                      </p>
-                    )}
-
-                    {(currentSelfCheck || currentHintOpened) ? (
-                      <div className="split-answer-box__flags meta">
-                        {currentSelfCheck ? (
-                          <span>Самооценка: {SELF_CHECK_LABELS[currentSelfCheck]}</span>
-                        ) : null}
-                        {currentHintOpened ? <span>Подсказка открыта</span> : null}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-            </div>
+            <ReviewQuestionCard
+              detail={detail}
+              questions={questions}
+              selectedIndex={selectedIndex}
+              currentQuestion={currentQuestion}
+              reviewByQuestion={reviewByQuestion}
+              onSelectQuestion={selectQuestion}
+            />
 
             <div className="sheet split-review__card">
               <PhotoAnnotator
@@ -688,201 +529,25 @@ export function SplitReviewWorkbench({
             </div>
           </div>
 
-          {/* RIGHT PANE: Reference Answer & Rubric + Grading Controls + Finalize Bar */}
-          <div className="split-review__pane split-review__pane--right">
-            {currentQuestion && currentDraft ? (
-              <div className="sheet split-review__card split-grade-card">
-                <div className="split-ref-box">
-                  <div className="split-ref-box__head">
-                    <h3>Эталон и критерии</h3>
-                    {currentQuestion.type === 'open' ? (
-                      <span className="teacher-auto teacher-auto--manual">
-                        <Clock size={14} aria-hidden="true" />
-                        <span>Ручная проверка</span>
-                      </span>
-                    ) : currentSkipped ? (
-                      <span className="teacher-auto teacher-auto--skip">
-                        <Minus size={14} aria-hidden="true" />
-                        <span>Пропущено</span>
-                      </span>
-                    ) : currentAuto === true ? (
-                      <span className="teacher-auto teacher-auto--ok">
-                        <Check size={14} aria-hidden="true" />
-                        <span>Автопроверка: верно</span>
-                      </span>
-                    ) : currentAuto === false ? (
-                      <span className="teacher-auto teacher-auto--bad">
-                        <X size={14} aria-hidden="true" />
-                        <span>Автопроверка: неверно</span>
-                      </span>
-                    ) : null}
-                  </div>
-
-                  {currentQuestion.answer !== undefined && String(currentQuestion.answer).trim() ? (
-                    <div className="split-ref-box__answer">
-                      <span className="meta">Правильный ответ: </span>
-                      <MathText text={formatAnswer(currentQuestion.answer)} />
-                    </div>
-                  ) : null}
-
-                  {currentQuestion.rubric?.trim() ? (
-                    <div className="split-ref-box__rubric">
-                      <span className="meta">Критерии проверки</span>
-                      <MathMarkdown
-                        content={currentQuestion.rubric}
-                        className="teacher-md-compact"
-                      />
-                    </div>
-                  ) : null}
-                </div>
-
-                <hr className="divider" />
-
-                <div className="split-verdict-group">
-                  <span className="field__label">Вердикт по заданию {selectedIndex + 1}</span>
-                  <div className="verdict-grid" role="group" aria-label="Вердикт по заданию">
-                    {VERDICT_OPTIONS.map((opt) => {
-                      const active = currentDraft.verdict === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          aria-pressed={active}
-                          className={`verdict-btn verdict-btn--${opt.tone}${active ? ' verdict-btn--active' : ''}`}
-                          onClick={() => handleVerdictPick(opt.value)}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="split-points-row">
-                  <label className="field__label" htmlFor="review-points-input">
-                    Баллы
-                  </label>
-                  <div className="split-points-control">
-                    <input
-                      id="review-points-input"
-                      className="input split-points-input num"
-                      type="number"
-                      inputMode="decimal"
-                      min={0}
-                      max={currentMax}
-                      step={0.5}
-                      value={currentDraft.points}
-                      onChange={(event) => updateCurrentDraft({ points: event.target.value })}
-                    />
-                    <span className="meta num">из {currentMax}</span>
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label className="field__label" htmlFor="review-question-comment">
-                    Комментарий к заданию
-                  </label>
-                  <textarea
-                    id="review-question-comment"
-                    className="input split-comment-area"
-                    rows={4}
-                    value={currentDraft.commentMd}
-                    placeholder="Объясните шаг или подскажите, что исправить (поддерживаются Markdown и $...$)…"
-                    onChange={(event) => updateCurrentDraft({ commentMd: event.target.value })}
-                  />
-                  {currentDraft.commentMd.trim() ? (
-                    <div className="annotator-preview">
-                      <span className="meta">Предпросмотр</span>
-                      <MathMarkdown
-                        content={currentDraft.commentMd}
-                        className="teacher-md-compact"
-                      />
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="split-grade-actions">
-                  <span className="meta" role="status" aria-live="polite">
-                    {savingQuestionId === currentQuestion.id
-                      ? 'Сохраняем оценку…'
-                      : currentDraft.dirty
-                        ? 'Есть несохранённые изменения'
-                        : lastSavedId === currentQuestion.id || reviewByQuestion.has(currentQuestion.id)
-                          ? 'Оценка сохранена'
-                          : 'Оценка пока не записана вручную'}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn--secondary teacher-btn-sm"
-                    disabled={savingQuestionId === currentQuestion.id}
-                    onClick={() => void persistQuestion(currentQuestion, true)}
-                  >
-                    <Save size={15} aria-hidden="true" />
-                    <span>Сохранить оценку</span>
-                  </button>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="sheet split-review__card split-finalize-card">
-              <div className="field">
-                <label className="field__label" htmlFor="review-summary-comment">
-                  Итоговый комментарий к работе
-                </label>
-                <textarea
-                  id="review-summary-comment"
-                  className="input split-comment-area"
-                  rows={3}
-                  value={summaryComment}
-                  placeholder="Общее впечатление и на что обратить внимание…"
-                  onChange={(event) => setSummaryComment(event.target.value)}
-                />
-                {summaryComment.trim() && summaryComment.includes('$') ? (
-                  <div className="annotator-preview">
-                    <span className="meta">Предпросмотр</span>
-                    <MathMarkdown content={summaryComment} className="teacher-md-compact" />
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="split-finalize-bar">
-                <div className="split-finalize-bar__total">
-                  <span className="meta">Итог по работе</span>
-                  <strong className="num">
-                    {computedTotals.score} из {computedTotals.max} б.
-                  </strong>
-                </div>
-
-                <div className="split-finalize-bar__actions">
-                  <button
-                    type="button"
-                    className="btn btn--secondary split-btn-revision"
-                    disabled={finalizing !== null}
-                    onClick={() => void handleFinalize('needs_revision')}
-                  >
-                    <RotateCcw size={16} aria-hidden="true" />
-                    <span>
-                      {finalizing === 'needs_revision'
-                        ? 'Отправляем…'
-                        : 'Вернуть на доработку'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={finalizing !== null}
-                    onClick={() => void handleFinalize('reviewed')}
-                  >
-                    <Check size={16} aria-hidden="true" />
-                    <span>
-                      {finalizing === 'reviewed' ? 'Сохраняем…' : 'Завершить проверку'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+          <ReviewGradingPanel
+            selectedIndex={selectedIndex}
+            currentQuestion={currentQuestion}
+            currentDraft={currentDraft}
+            currentMax={currentMax}
+            currentAuto={currentAuto}
+            currentSkipped={currentSkipped}
+            hasSavedReview={currentQuestion ? reviewByQuestion.has(currentQuestion.id) : false}
+            savingQuestionId={savingQuestionId}
+            lastSavedId={lastSavedId}
+            summaryComment={summaryComment}
+            computedTotals={computedTotals}
+            finalizing={finalizing}
+            onVerdictPick={handleVerdictPick}
+            onUpdateDraft={updateCurrentDraft}
+            onSaveQuestion={(q) => void persistQuestion(q, true)}
+            onSummaryChange={setSummaryComment}
+            onFinalize={(status) => void handleFinalize(status)}
+          />
         </div>
       )}
     </div>
