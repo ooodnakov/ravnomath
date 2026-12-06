@@ -99,7 +99,7 @@ async function makeEnv() {
 }
 
 function buildCorrectAnswerForQuestion(q) {
-  if (q.type === 'choice' || q.type === 'number') return q.answer;
+  if (q.type === 'choice' || q.type === 'number' || q.type === 'expression') return q.answer;
   if (q.type === 'fraction') {
     const [num, den] = String(q.answer).split('/').map(Number);
     return { numerator: num, denominator: den };
@@ -107,9 +107,9 @@ function buildCorrectAnswerForQuestion(q) {
   return 'Подробное решение ученика.';
 }
 
-test('starter question bank validates all 60 questions across 10 topics and seeds idempotently', async () => {
+test('starter question bank validates all 63 questions across 10 topics and seeds idempotently', async () => {
   const items = loadStarterBank();
-  assert.equal(items.length, 60);
+  assert.equal(items.length, 63);
 
   const topicsPresent = new Set(items.map((item) => item.topic));
   for (const expectedTopic of EXPECTED_STARTER_TOPICS) {
@@ -149,7 +149,7 @@ test('starter question bank validates all 60 questions across 10 topics and seed
       assert.equal(graded.results[item.question.id], true, `correct answer failed grade for ${item.id}`);
     }
   }
-  assert.deepEqual([...typesSeen].sort(), ['choice', 'fraction', 'number', 'open']);
+  assert.deepEqual([...typesSeen].sort(), ['choice', 'expression', 'fraction', 'number', 'open']);
 
   // Seed idempotently in PGlite
   const db = new PGlite();
@@ -159,19 +159,19 @@ test('starter question bank validates all 60 questions across 10 topics and seed
     await runMigrations(sql);
     const first = await seedStarterBankIfEmpty(sql);
     assert.equal(first.seeded, true);
-    assert.equal(first.inserted, 60);
+    assert.equal(first.inserted, 63);
 
     const second = await seedStarterBankIfEmpty(sql);
     assert.equal(second.seeded, false);
     assert.equal(second.inserted, 0);
-    assert.equal(second.existing, 60);
+    assert.equal(second.existing, 63);
 
     const forced = await seedStarterBankIfEmpty(sql, { force: true });
     assert.equal(forced.seeded, true);
     assert.equal(forced.inserted, 0);
 
     const rows = await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`;
-    assert.equal(Number(rows[0].cnt), 60);
+    assert.equal(Number(rows[0].cnt), 63);
   } finally {
     await db.close();
   }
@@ -228,6 +228,18 @@ test('all 10 new curated Markdown+KaTeX lessons load, validate, parse, and follo
     const blocks = parseMarkdown(note.content);
     assert.ok(blocks.length >= 3, `expected structured markdown blocks in ${note.rel}`);
     assert.ok(blocks.some((b) => b.type === 'heading'), `expected headings in ${note.rel}`);
+    if (note.id === 'lesson-funkcii-i-grafiki') {
+      assert.ok(
+        blocks.some((b) => b.type === 'diagram' && b.kind === 'plot'),
+        'expected plot diagram block in lesson-funkcii-i-grafiki',
+      );
+    }
+    if (note.id === 'lesson-treugolniki-i-pifagor') {
+      assert.ok(
+        blocks.some((b) => b.type === 'diagram' && b.kind === 'geometry'),
+        'expected geometry diagram block in lesson-treugolniki-i-pifagor',
+      );
+    }
   }
 });
 
@@ -288,7 +300,7 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
     assert.ok(diagRes.json.topics.length >= 3, 'diagnostic workout should span multiple topics');
 
     // Starter bank is now seeded
-    assert.equal(Number((await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`)[0].cnt), 60);
+    assert.equal(Number((await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`)[0].cnt), 63);
 
     // Assignment has source_kind = 'fsrs_practice' and teacher_id = NULL
     const diagAssignRow = (

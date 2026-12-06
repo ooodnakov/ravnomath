@@ -115,6 +115,17 @@ function buildHomeworkQuestion(item: QuestionBankItem, index: number): TeacherQu
     return { ...base, answer };
   }
 
+  if (q.type === 'expression') {
+    return {
+      ...base,
+      answer: typeof q.answer === 'string' ? q.answer.trim() : '',
+      ...(typeof q.placeholder === 'string' && q.placeholder.trim()
+        ? { placeholder: q.placeholder.trim() }
+        : {}),
+      ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
+    };
+  }
+
   return {
     ...base,
     ...(typeof q.answer === 'string' && q.answer.trim() ? { answer: q.answer.trim() } : {}),

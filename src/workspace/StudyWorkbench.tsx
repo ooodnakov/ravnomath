@@ -845,6 +845,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           user={user}
           notes={notesState.items}
           onOpenNote={(id) => openItem('note', id)}
+          onOpenAssignment={(id) => {
+            setAssignmentsReloadToken((t) => t + 1);
+            openItem('assignment', id);
+          }}
           onNavigate={navigateWorkbench}
         />
       );

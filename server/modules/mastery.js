@@ -474,6 +474,10 @@ export function registerMasteryRoutes(app, deps) {
         ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
         ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
         ...(Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
+        ...(typeof q.placeholder === 'string' && q.placeholder.trim()
+          ? { placeholder: q.placeholder.trim() }
+          : {}),
+        ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
       };
     });
 

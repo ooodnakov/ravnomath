@@ -1,11 +1,21 @@
 import { hashPassword } from '../shared/password.js';
+import { seedStarterBankIfEmpty } from './bank-seed.js';
 
 /**
- * Dev-only demo data bootstrap. Runs ONLY when `isDev === true` AND `users` is empty.
+ * Dev-only demo data bootstrap. Runs ONLY when `isDev === true` AND `users` is empty
+ * (also idempotently seeds the curated starter question bank whenever empty).
  */
 export async function seedDevPlatform(sql, { logger = null } = {}) {
+  const bankSeed = await seedStarterBankIfEmpty(sql);
+  if (bankSeed.seeded && bankSeed.inserted > 0) {
+    logger?.info?.('dev_starter_bank_seeded', {
+      inserted: bankSeed.inserted,
+      total: bankSeed.total,
+    });
+  }
+
   const countRows = await sql`SELECT COUNT(*)::int AS cnt FROM users`;
-  if (Number(countRows[0]?.cnt || 0) > 0) return { seeded: false };
+  if (Number(countRows[0]?.cnt || 0) > 0) return { seeded: false, bankSeeded: bankSeed.seeded };
 
   const demoPasswordHash = await hashPassword('demo1234');
 

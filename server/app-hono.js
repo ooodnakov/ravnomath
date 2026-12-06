@@ -11,7 +11,9 @@ import { rateLimit } from './shared/rate-limit.js';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.js';
 import { registerEmailVerificationRoutes } from './modules/email-verification.js';
 import { registerTelegramAuthRoutes } from './modules/telegram-auth.js';
+import { registerTelegramBotRoutes } from './modules/telegram-bot.js';
 import { registerCurriculumRoutes } from './modules/curriculum.js';
+import { registerGroupRoutes } from './modules/groups.js';
 import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.js';
 import { registerMediaRoutes } from './modules/media.js';
 import { registerReviewRoutes } from './modules/review.js';
@@ -35,6 +37,7 @@ export function createApp({
   adminSecret = process.env.ADMIN_SECRET,
   tutorSecret = process.env.TUTOR_SECRET,
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
+  telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET,
   telegramLoginClientId = process.env.TELEGRAM_LOGIN_CLIENT_ID,
   telegramLoginClientSecret = process.env.TELEGRAM_LOGIN_CLIENT_SECRET,
   appUrl = process.env.APP_URL,
@@ -109,6 +112,7 @@ export function createApp({
     adminSecret,
     tutorSecret,
     telegramBotToken,
+    telegramWebhookSecret,
     telegramLoginClientId,
     telegramLoginClientSecret,
     appUrl,
@@ -221,6 +225,8 @@ export function createApp({
   registerNotificationRoutes(app, deps);
   registerBankRoutes(app, deps);
   registerLessonNotesRoutes(app, deps);
+  registerTelegramBotRoutes(app, deps);
+  registerGroupRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {

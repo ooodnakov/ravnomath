@@ -1,8 +1,9 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { basename, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { createApp } from './app-hono.js';
 import { createPool, createSql } from './db.js';
+import { seedStarterBankIfEmpty } from './modules/bank-seed.js';
 import { enqueueDueReminders } from './modules/reminders.js';
 import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.js';
 import { createLogger } from './shared/logger.js';
@@ -12,6 +13,7 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -70,11 +72,16 @@ const app = createApp({
 function buildStaticResponse(method, filePath) {
   const type = MIME[extname(filePath)] || 'application/octet-stream';
   const stats = statSync(filePath);
-  const immutable = filePath.includes(`${sep}assets${sep}`);
+  const isServiceWorker = basename(filePath) === 'sw.js';
+  const immutable = !isServiceWorker && filePath.includes(`${sep}assets${sep}`);
   const headers = {
     'Content-Type': type,
     'Content-Length': String(stats.size),
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Cache-Control': isServiceWorker
+      ? 'no-cache'
+      : immutable
+        ? 'public, max-age=31536000, immutable'
+        : 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'same-origin',
@@ -207,6 +214,12 @@ async function runRemindersTick() {
 
 void app
   .ensureInitialized()
+  .then(async () => {
+    const bankSeed = await seedStarterBankIfEmpty(sql);
+    if (bankSeed.seeded && bankSeed.inserted > 0) {
+      logger.info('starter_bank_seeded', { inserted: bankSeed.inserted, total: bankSeed.total });
+    }
+  })
   .catch((error) => {
     logger.error('startup_init_failed', { error: error instanceof Error ? error.message : String(error) });
   })

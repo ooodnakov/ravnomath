@@ -9,7 +9,6 @@ import { createPgliteSql } from './server/db.js';
 import { createApp } from './server/app-hono.js';
 import { createMailer } from './server/shared/mailer.js';
 import { resolveHostAction } from './server/shared/host-routing.js';
-import { registerGroupRoutes } from './server/modules/groups.js';
 
 process.env.NODE_ENV = 'test';
 
@@ -29,7 +28,6 @@ async function makeEnv(appOptions = {}) {
     isDev: false,
     ...appOptions,
   });
-  app.registerModule(registerGroupRoutes);
 
   async function req(method, urlPath, { body = undefined, cookie = '', bearer = '' } = {}) {
     const headers = new Headers();

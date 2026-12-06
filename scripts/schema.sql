@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0011)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0014)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -443,3 +443,62 @@ END $$;
 CREATE INDEX IF NOT EXISTS idx_submission_attachments_uploader_homework_draft
   ON submission_attachments(uploader_id, homework_id)
   WHERE submission_id IS NULL;
+
+-- 0012_fsrs_practice
+ALTER TABLE assignments
+  ADD COLUMN IF NOT EXISTS source_kind text NOT NULL DEFAULT 'teacher';
+
+ALTER TABLE assignments
+  ALTER COLUMN teacher_id DROP NOT NULL;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'assignments_source_kind_check'
+  ) THEN
+    ALTER TABLE assignments
+      ADD CONSTRAINT assignments_source_kind_check
+      CHECK (source_kind IN ('teacher', 'fsrs_practice'));
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_assignments_student_source
+  ON assignments(student_id, source_kind);
+
+-- 0013_telegram_bot_reminders
+ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_reminders boolean NOT NULL DEFAULT true;
+
+CREATE TABLE IF NOT EXISTS reminder_log (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind text NOT NULL,
+  ref_id text NOT NULL,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE(user_id, kind, ref_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reminder_log_user_sent_at
+  ON reminder_log (user_id, sent_at DESC);
+
+-- 0014_groups
+CREATE TABLE IF NOT EXISTS student_groups (
+  id text PRIMARY KEY,
+  teacher_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title text NOT NULL,
+  description text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS student_groups_teacher_idx
+  ON student_groups (teacher_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS student_group_members (
+  group_id text NOT NULL REFERENCES student_groups(id) ON DELETE CASCADE,
+  student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (group_id, student_id)
+);
+
+CREATE INDEX IF NOT EXISTS student_group_members_student_idx
+  ON student_group_members (student_id);

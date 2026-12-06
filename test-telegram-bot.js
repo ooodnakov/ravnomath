@@ -11,10 +11,7 @@ import { createApp } from './server/app-hono.js';
 import { runMigrations, splitSqlStatements } from './server/migrate.js';
 import { createJobQueue } from './server/shared/jobs.js';
 import { createMailer } from './server/shared/mailer.js';
-import {
-  computeTelegramWebhookSecret,
-  registerTelegramBotRoutes,
-} from './server/modules/telegram-bot.js';
+import { computeTelegramWebhookSecret } from './server/modules/telegram-bot.js';
 import { enqueueDueReminders, formatIsoWeekRef } from './server/modules/reminders.js';
 
 process.env.NODE_ENV = 'test';
@@ -144,8 +141,6 @@ async function makeEnv({ botToken = BOT_TOKEN, filesById = {}, sentEmails = [] }
     mailer,
     isDev: false,
   });
-
-  app.registerModule(registerTelegramBotRoutes);
 
   async function req(method, urlPath, { body = undefined, headers: extra = {}, cookie = '', bearer = '' } = {}) {
     const headers = new Headers(extra);
