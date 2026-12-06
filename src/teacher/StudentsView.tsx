@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Search, UserPlus } from 'lucide-react';
+import { AlertDialog } from '@base-ui/react/alert-dialog';
+import { Toast } from '@base-ui/react/toast';
+import { ChevronRight, Search, Trash2, UserPlus } from 'lucide-react';
+import { ApiError } from '../api';
 import { plural } from '../format';
-import { fetchStudentMastery } from './teacherApi';
+import { deleteTeacherStudent, fetchStudentMastery } from './teacherApi';
 import type { ReviewQueueItem, StudentSummary, TopicMasteryItem } from './teacherTypes';
 
 export interface StudentsViewProps {
@@ -12,6 +15,7 @@ export interface StudentsViewProps {
   onRetry: () => void;
   onSelectStudent: (studentId: string) => void;
   onGoToInvites: () => void;
+  onStudentDeleted?: (studentId: string, mode: 'deleted' | 'unlinked') => void;
 }
 
 export function StudentsView({
@@ -22,9 +26,13 @@ export function StudentsView({
   onRetry,
   onSelectStudent,
   onGoToInvites,
+  onStudentDeleted,
 }: StudentsViewProps) {
+  const toast = Toast.useToastManager();
   const [query, setQuery] = useState('');
   const [masteryByStudent, setMasteryByStudent] = useState<Record<string, TopicMasteryItem[]>>({});
+  const [pendingDelete, setPendingDelete] = useState<StudentSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     if (students.length === 0) return;
@@ -68,9 +76,38 @@ export function StudentsView({
       (s) =>
         s.fullName.toLowerCase().includes(q) ||
         s.email.toLowerCase().includes(q) ||
+        (s.grade ?? '').toLowerCase().includes(q) ||
         s.notes.toLowerCase().includes(q),
     );
   }, [students, query]);
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    try {
+      const res = await deleteTeacherStudent(pendingDelete.id, 'delete');
+      const deletedId = pendingDelete.id;
+      setPendingDelete(null);
+      toast.add({
+        title:
+          res.mode === 'unlinked'
+            ? 'Ученик откреплён от вашего списка'
+            : 'Ученик удалён',
+        type: 'success',
+        timeout: 3500,
+      });
+      onStudentDeleted?.(deletedId, res.mode);
+    } catch (err) {
+      toast.add({
+        title: 'Не получилось удалить ученика',
+        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
+        type: 'error',
+        timeout: 5000,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   if (loading && students.length === 0) {
     return (
@@ -153,8 +190,14 @@ export function StudentsView({
                   <div className="student-card__head">
                     <div className="student-card__identity">
                       <span className="student-card__name">{student.fullName}</span>
-                      <span className="student-card__email meta" translate="no">
-                        {student.email}
+                      <span className="student-card__email meta">
+                        <span translate="no">{student.email}</span>
+                        {student.grade ? (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>{student.grade}</span>
+                          </>
+                        ) : null}
                       </span>
                     </div>
                     <ChevronRight size={18} className="queue-row__arrow" aria-hidden="true" />
@@ -202,11 +245,60 @@ export function StudentsView({
                     </div>
                   ) : null}
                 </button>
+
+                <div className="student-card__actions">
+                  <button
+                    type="button"
+                    className="student-card__delete"
+                    aria-label={`Удалить ученика ${student.fullName}`}
+                    title="Удалить ученика"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setPendingDelete(student);
+                    }}
+                  >
+                    <Trash2 size={16} aria-hidden="true" />
+                  </button>
+                </div>
               </li>
             );
           })}
         </ul>
       )}
+
+      <AlertDialog.Root
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="teacher-dialog-backdrop" />
+          <AlertDialog.Popup className="teacher-dialog-popup">
+            <AlertDialog.Title className="teacher-dialog-title">
+              Удалить ученика?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="teacher-dialog-text">
+              {pendingDelete
+                ? `Учётная запись «${pendingDelete.fullName}», все назначения, сдачи, учебные планы и загруженные файлы будут удалены без возможности восстановления. Если ученик закреплён ещё за другим преподавателем, он будет откреплён только от вашего списка.`
+                : ''}
+            </AlertDialog.Description>
+            <div className="teacher-dialog-actions">
+              <AlertDialog.Close className="btn btn--secondary" disabled={deleting}>
+                Отмена
+              </AlertDialog.Close>
+              <button
+                type="button"
+                className="btn teacher-dialog-danger"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleting ? 'Удаляем…' : 'Удалить'}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </section>
   );
 }
