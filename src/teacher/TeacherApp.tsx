@@ -14,6 +14,7 @@ import {
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, Note } from '../types';
 import { CoursesBankView } from './CoursesBankView';
+import { OcrMonitorView } from './OcrMonitorView';
 import { ReviewQueueView } from './ReviewQueueView';
 import { SplitReviewWorkbench } from './SplitReviewWorkbench';
 import { StudentDetailView } from './StudentDetailView';
@@ -27,6 +28,7 @@ import { UsersAdminView } from './UsersAdminView';
 import {
   fetchAuthMe,
   fetchCourses,
+  fetchOcrStatus,
   fetchReviewQueue,
   fetchTeacherStudents,
   loginWithPassword,
@@ -34,6 +36,7 @@ import {
 } from './teacherApi';
 import type {
   Course,
+  OcrDashboardStatus,
   PlatformUser,
   ReviewQueueItem,
   StudentSummary,
@@ -45,7 +48,7 @@ export interface TeacherAppProps {
   onNavigate?: (to: string) => void;
 }
 
-type TeacherTab = 'queue' | 'students' | 'homeworks' | 'lessons' | 'courses' | 'invites' | 'users';
+type TeacherTab = 'queue' | 'students' | 'homeworks' | 'lessons' | 'courses' | 'invites' | 'ocr' | 'users';
 
 interface ParsedTeacherRoute {
   tab: TeacherTab;
@@ -93,6 +96,9 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
     pathname === '/teacher/mcp/'
   ) {
     return { tab: 'invites', submissionId: null, studentId: null };
+  }
+  if (pathname === '/teacher/ocr' || pathname === '/teacher/ocr/') {
+    return { tab: 'ocr', submissionId: null, studentId: null };
   }
   if ((pathname === '/teacher/users' || pathname === '/teacher/users/') && isAdmin) {
     return { tab: 'users', submissionId: null, studentId: null };
@@ -258,6 +264,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [courses, setCourses] = useState<Course[]>([]);
   const [homeworks, setHomeworks] = useState<AdminHomeworkRow[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [ocrStatus, setOcrStatus] = useState<OcrDashboardStatus | null>(null);
   const [contentReady, setContentReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -274,13 +281,14 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     setLoading(true);
     setLoadError(null);
     try {
-      const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes] =
+      const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes, ocrRes] =
         await Promise.allSettled([
           fetchReviewQueue(undefined, signal),
           fetchTeacherStudents(signal),
           fetchCourses(signal),
           fetchTeacherHomeworks(signal),
           fetchTeacherNotes(signal),
+          fetchOcrStatus(signal),
         ]);
 
       if (signal?.aborted) return false;
@@ -306,6 +314,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       }
       if (notesRes.status === 'fulfilled') {
         setNotes(notesRes.value.notes);
+      }
+      if (ocrRes.status === 'fulfilled') {
+        setOcrStatus(ocrRes.value);
       }
       setContentReady(true);
 
@@ -386,6 +397,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
         break;
       case 'invites':
         navigateLocal('/teacher/invites');
+        break;
+      case 'ocr':
+        navigateLocal('/teacher/ocr');
         break;
       case 'users':
         navigateLocal('/teacher/users');
@@ -498,6 +512,24 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="invites">
                 <span>Инвайты и MCP</span>
+              </Tabs.Tab>
+              <Tabs.Tab className="teacher-tab" value="ocr">
+                <span>OCR</span>
+                {ocrStatus ? (
+                  ocrStatus.onlineWorkersCount > 0 ? (
+                    <span
+                      className="teacher-tab__badge num"
+                      title={`Воркеров онлайн: ${ocrStatus.onlineWorkersCount}`}
+                    >
+                      {ocrStatus.onlineWorkersCount}
+                    </span>
+                  ) : (
+                    <span
+                      className="teacher-tab__dot teacher-tab__dot--off"
+                      aria-label="Воркеры офлайн"
+                    />
+                  )
+                ) : null}
               </Tabs.Tab>
               {isAdmin ? (
                 <Tabs.Tab className="teacher-tab" value="users">
@@ -651,6 +683,16 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
 
           <Tabs.Panel className="teacher-panel" value="invites">
             <UsersAdminView mode="invites" currentUser={user} courses={courses} />
+          </Tabs.Panel>
+
+          <Tabs.Panel className="teacher-panel" value="ocr">
+            <OcrMonitorView
+              initialStatus={ocrStatus}
+              onStatusUpdated={setOcrStatus}
+              onOpenSubmission={(id) =>
+                navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
+              }
+            />
           </Tabs.Panel>
 
           {isAdmin ? (

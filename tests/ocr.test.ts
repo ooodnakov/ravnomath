@@ -466,3 +466,136 @@ test('worker endpoints return 503 when OCR_WORKER_SECRET is unconfigured', async
     await env.cleanup();
   }
 });
+
+test('multi-worker OCR status tracks multiple workers, gpu_busy ping, aggregates, and teacher RBAC', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher1, teacher2, student, assignmentId } = await env.bootstrap();
+
+    // Upload 1 whole-work image and submit so an OCR job is queued
+    const fd = new FormData();
+    fd.set('assignmentId', assignmentId);
+    fd.set('questionId', '');
+    fd.set('file', new File([VALID_PNG], 'sheet-1.png', { type: 'image/png' }));
+    const up = await env.req('POST', '/api/media/upload', { cookie: student.cookie, formData: fd });
+    assert.equal(up.status, 201);
+    const attId = up.json.attachment.id as string;
+
+    const subRes = await env.req('POST', `/api/assignments/${assignmentId}/submit`, {
+      cookie: student.cookie,
+      body: { answers: {}, skipped: [], attachmentIds: [attId] },
+    });
+    assert.equal(subRes.status, 201);
+    const submissionId = subRes.json.submission.id as string;
+
+    // Worker 1 claims the job (processing)
+    const claim1 = await env.req('POST', '/api/worker/ocr/claim', {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'gpu-home-4080',
+        model: 'Qwen4-35B-A3B-UD-IQ4_XS',
+        gpuFreeMb: 14800,
+        gpuTotalMb: 16376,
+      },
+    });
+    assert.equal(claim1.status, 200);
+    assert.ok(claim1.json.job);
+    const jobId = claim1.json.job.id as string;
+
+    // Worker 2 reports gpu_busy via /ping without claiming
+    const ping2 = await env.req('POST', '/api/worker/ocr/ping', {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'gpu-office-4090',
+        model: 'Qwen4-35B-A3B-UD-IQ4_XS',
+        gpuFreeMb: 3800,
+        gpuTotalMb: 24576,
+        state: 'gpu_busy',
+      },
+    });
+    assert.equal(ping2.status, 200);
+
+    // Worker 3 polls /claim when queue is empty (idle)
+    const claim3 = await env.req('POST', '/api/worker/ocr/claim', {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'gpu-laptop',
+        model: 'Qwen4-35B-A3B-IQ3_XXS',
+        gpuFreeMb: 7100,
+        gpuTotalMb: 8192,
+      },
+    });
+    assert.equal(claim3.status, 200);
+    assert.equal(claim3.json.job, null);
+
+    // Teacher 1 sees all 3 workers online with exact states & sorting: processing -> idle -> gpu_busy
+    const st1 = await env.req('GET', '/api/teacher/ocr/status', { cookie: teacher1.cookie });
+    assert.equal(st1.status, 200);
+    assert.equal(st1.json.workerOnline, true);
+    assert.equal(st1.json.onlineWorkersCount, 3);
+    assert.equal(st1.json.totalWorkersCount, 3);
+    assert.equal(st1.json.workers.length, 3);
+    assert.equal(st1.json.workers[0].workerId, 'gpu-home-4080');
+    assert.equal(st1.json.workers[0].state, 'processing');
+    assert.equal(st1.json.workers[0].currentSubmissionId, submissionId);
+    assert.equal(st1.json.workers[0].gpuTotalMb, 16376);
+    assert.equal(st1.json.workers[1].workerId, 'gpu-laptop');
+    assert.equal(st1.json.workers[1].state, 'idle');
+    assert.equal(st1.json.workers[2].workerId, 'gpu-office-4090');
+    assert.equal(st1.json.workers[2].state, 'gpu_busy');
+
+    // Teacher 2 (unlinked) sees fleet health, but NEVER sees teacher 1's runs or active submission details
+    const st2 = await env.req('GET', '/api/teacher/ocr/status', { cookie: teacher2.cookie });
+    assert.equal(st2.status, 200);
+    assert.equal(st2.json.onlineWorkersCount, 3);
+    assert.equal(st2.json.summary.totalRuns, 0);
+    assert.equal(st2.json.recentRuns.length, 0);
+    assert.equal(st2.json.workers[0].currentSubmissionId, null);
+    assert.equal(st2.json.workers[0].currentHomeworkTitle, null);
+
+    // Worker 1 completes the job -> transitions to idle and populates summary + per-worker stats
+    const doneRes = await env.req('POST', `/api/worker/ocr/${jobId}/complete`, {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'gpu-home-4080',
+        model: 'Qwen4-35B-A3B-UD-IQ4_XS',
+        gpuFreeMb: 14900,
+        gpuTotalMb: 16376,
+        durationMs: 9200,
+        matches: [
+          {
+            questionId: 'q1',
+            writtenLabel: '№1',
+            solutionMd: '$2 + 3 = 5$',
+            extractedAnswer: '5',
+            confidence: 'high',
+            regions: [{ attachmentId: attId, pageIndex: 0, bbox_2d: [50, 50, 500, 400] }],
+          },
+        ],
+        rawPages: [{ attachmentId: attId, pageIndex: 0, text: 'Sheet 1', durationMs: 9000 }],
+      },
+    });
+    assert.equal(doneRes.status, 200);
+
+    const stAfter = await env.req('GET', '/api/teacher/ocr/status', { cookie: teacher1.cookie });
+    assert.equal(stAfter.status, 200);
+    assert.equal(stAfter.json.processingCount, 0);
+    assert.equal(stAfter.json.summary.doneRuns, 1);
+    assert.equal(stAfter.json.summary.totalPages, 1);
+    assert.equal(stAfter.json.summary.totalMatches, 1);
+    assert.equal(stAfter.json.summary.avgDurationMs, 9200);
+    assert.equal(stAfter.json.summary.avgPageMs, 9000);
+    assert.equal(stAfter.json.summary.successRate, 100);
+    assert.equal(stAfter.json.recentRuns.length, 1);
+    assert.equal(stAfter.json.recentRuns[0].workerId, 'gpu-home-4080');
+    assert.equal(stAfter.json.recentRuns[0].pagesCount, 1);
+    const w1 = stAfter.json.workers.find((w: any) => w.workerId === 'gpu-home-4080');
+    assert.equal(w1.state, 'idle');
+    assert.equal(w1.currentSubmissionId, null);
+    assert.equal(w1.stats.doneCount, 1);
+    assert.equal(w1.stats.pagesProcessed, 1);
+    assert.equal(w1.stats.avgDurationMs, 9200);
+  } finally {
+    await env.cleanup();
+  }
+});

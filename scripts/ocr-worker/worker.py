@@ -108,13 +108,13 @@ def write_status_file(
         pass
 
 
-def query_gpu_free_mb() -> int | None:
-    """Returns free VRAM in MiB on GPU 0 via nvidia-smi, or None if unavailable."""
+def query_gpu_memory_mb() -> tuple[int | None, int | None]:
+    """Returns (free_mib, total_mib) on GPU 0 via nvidia-smi, or (None, None) if unavailable."""
     try:
         out = subprocess.check_output(
             [
                 "nvidia-smi",
-                "--query-gpu=memory.free",
+                "--query-gpu=memory.free,memory.total",
                 "--format=csv,noheader,nounits",
             ],
             stderr=subprocess.DEVNULL,
@@ -123,9 +123,18 @@ def query_gpu_free_mb() -> int | None:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         first_line = out.strip().splitlines()[0].strip()
-        return int(float(first_line))
+        parts = [p.strip() for p in first_line.split(",")]
+        free_mb = int(float(parts[0])) if len(parts) >= 1 and parts[0] else None
+        total_mb = int(float(parts[1])) if len(parts) >= 2 and parts[1] else None
+        return free_mb, total_mb
     except Exception:
-        return None
+        return None, None
+
+
+def query_gpu_free_mb() -> int | None:
+    """Returns free VRAM in MiB on GPU 0 via nvidia-smi, or None if unavailable."""
+    free_mb, _total_mb = query_gpu_memory_mb()
+    return free_mb
 
 
 def resolve_llama_bin(explicit: str) -> str:
@@ -894,8 +903,10 @@ def process_job(
     stop_hb = threading.Event()
 
     def heartbeat_loop() -> None:
+        hw_title = str(job.get("homeworkTitle") or "").strip()
         while not stop_hb.wait(25.0):
             try:
+                gpu_free, gpu_total = query_gpu_memory_mb()
                 http_json(
                     f"{api_base}/api/worker/ocr/{job_id}/heartbeat",
                     method="POST",
@@ -903,7 +914,10 @@ def process_job(
                     body={
                         "workerId": worker_id,
                         "model": model_label,
-                        "gpuFreeMb": query_gpu_free_mb(),
+                        "gpuFreeMb": gpu_free,
+                        "gpuTotalMb": gpu_total,
+                        "submissionId": submission_id,
+                        "homeworkTitle": hw_title,
                     },
                     timeout=10.0,
                 )
@@ -1148,6 +1162,7 @@ def process_job(
             raise RuntimeError(f"All {failed_pages} attachment(s) failed to load or render")
 
         duration_ms = int((time.time() - started) * 1000)
+        gpu_free_done, gpu_total_done = query_gpu_memory_mb()
         res = http_json_with_retry(
             f"{api_base}/api/worker/ocr/{job_id}/complete",
             method="POST",
@@ -1155,7 +1170,8 @@ def process_job(
             body={
                 "workerId": worker_id,
                 "model": model_label,
-                "gpuFreeMb": query_gpu_free_mb(),
+                "gpuFreeMb": gpu_free_done,
+                "gpuTotalMb": gpu_total_done,
                 "durationMs": duration_ms,
                 "matches": all_matches,
                 "rawPages": raw_pages,
@@ -1172,11 +1188,18 @@ def process_job(
     except Exception as exc:
         log(f"Job {job_id[:8]} failed: {exc}")
         try:
+            gpu_free_fail, gpu_total_fail = query_gpu_memory_mb()
             http_json_with_retry(
                 f"{api_base}/api/worker/ocr/{job_id}/fail",
                 method="POST",
                 headers=api_headers,
-                body={"error": str(exc)},
+                body={
+                    "error": str(exc),
+                    "workerId": worker_id,
+                    "model": model_label,
+                    "gpuFreeMb": gpu_free_fail,
+                    "gpuTotalMb": gpu_total_fail,
+                },
                 timeout=15.0,
                 attempts=2,
             )
@@ -1334,7 +1357,7 @@ def main() -> None:
 
     try:
         while not stopping:
-            gpu_free = query_gpu_free_mb()
+            gpu_free, gpu_total = query_gpu_memory_mb()
             if (
                 not llama.is_running
                 and gpu_free is not None
@@ -1345,6 +1368,22 @@ def main() -> None:
                     f"GPU busy ({gpu_free} MiB free < {args.min_free_vram_mb} MiB required); "
                     "waiting before claiming jobs."
                 )
+                try:
+                    http_json(
+                        f"{api_base}/api/worker/ocr/ping",
+                        method="POST",
+                        headers=api_headers,
+                        body={
+                            "workerId": args.worker_id,
+                            "model": model_label,
+                            "gpuFreeMb": gpu_free,
+                            "gpuTotalMb": gpu_total,
+                            "state": "gpu_busy",
+                        },
+                        timeout=10.0,
+                    )
+                except Exception:
+                    pass
                 write_status_file(
                     args.status_file,
                     state="gpu_busy",
@@ -1365,6 +1404,7 @@ def main() -> None:
                         "workerId": args.worker_id,
                         "model": model_label,
                         "gpuFreeMb": gpu_free,
+                        "gpuTotalMb": gpu_total,
                     },
                     timeout=15.0,
                 )

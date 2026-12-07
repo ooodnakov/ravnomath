@@ -86,6 +86,77 @@ export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';
 export type AnnotationKind = 'pin' | 'rect';
 export type OcrRunStatus = 'queued' | 'processing' | 'done' | 'failed';
 export type OcrConfidence = 'high' | 'medium' | 'low';
+export type OcrWorkerState = 'processing' | 'idle' | 'gpu_busy' | 'offline';
+
+export interface OcrWorkerStats {
+  doneCount: number;
+  failedCount: number;
+  activeCount: number;
+  pagesProcessed: number;
+  avgDurationMs: number | null;
+  avgPageMs: number | null;
+  lastCompletedAt: string | null;
+}
+
+export interface OcrWorkerSnapshot {
+  workerId: string;
+  online: boolean;
+  state: OcrWorkerState;
+  lastSeenAt: string | null;
+  model: string;
+  gpuFreeMb: number | null;
+  gpuTotalMb: number | null;
+  currentSubmissionId: string | null;
+  currentHomeworkTitle: string | null;
+  stats: OcrWorkerStats;
+}
+
+export interface OcrStatusSummary {
+  totalRuns: number;
+  doneRuns: number;
+  failedRuns: number;
+  queuedRuns: number;
+  processingRuns: number;
+  runsLast24h: number;
+  runsLast7d: number;
+  totalPages: number;
+  totalMatches: number;
+  avgDurationMs: number | null;
+  avgPageMs: number | null;
+  successRate: number | null;
+}
+
+export interface OcrRecentRun {
+  id: string;
+  submissionId: string;
+  homeworkTitle: string;
+  studentName: string;
+  status: OcrRunStatus;
+  workerId: string;
+  model: string;
+  pagesCount: number;
+  matchesCount: number;
+  durationMs: number | null;
+  error: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface OcrDashboardStatus {
+  configured: boolean;
+  workerOnline: boolean;
+  onlineWorkersCount: number;
+  totalWorkersCount: number;
+  lastSeenAt: string | null;
+  workerId: string;
+  model: string;
+  gpuFreeMb: number | null;
+  queuedCount: number;
+  processingCount: number;
+  workers: OcrWorkerSnapshot[];
+  summary: OcrStatusSummary;
+  recentRuns: OcrRecentRun[];
+}
 
 export interface OcrRegion {
   attachmentId: string;

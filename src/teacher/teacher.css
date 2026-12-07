@@ -2,6 +2,7 @@
 
 @import './teacher-review.css';
 @import './teacher-admin.css';
+@import './teacher-ocr.css';
 
 :root {
   --teacher-warn: #8a5300;

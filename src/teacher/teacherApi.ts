@@ -31,6 +31,7 @@ import type {
   InviteItem,
   McpTokenItem,
   OcrConfidence,
+  OcrDashboardStatus,
   OcrQuestionMatch,
   OcrRawPage,
   OcrRegion,
@@ -448,6 +449,38 @@ export function deleteAttachmentAnnotation(
     }),
     { authContext: 'session' },
   );
+}
+
+export async function fetchOcrStatus(signal?: AbortSignal): Promise<OcrDashboardStatus> {
+  const data = await apiRequest<Partial<OcrDashboardStatus>>('/api/teacher/ocr/status', { signal });
+  return {
+    configured: Boolean(data.configured),
+    workerOnline: Boolean(data.workerOnline),
+    onlineWorkersCount: Number(data.onlineWorkersCount ?? (data.workerOnline ? 1 : 0)),
+    totalWorkersCount: Number(data.totalWorkersCount ?? (Array.isArray(data.workers) ? data.workers.length : 0)),
+    lastSeenAt: typeof data.lastSeenAt === 'string' ? data.lastSeenAt : null,
+    workerId: asString(data.workerId),
+    model: asString(data.model),
+    gpuFreeMb: asNumberOrNull(data.gpuFreeMb),
+    queuedCount: Number(data.queuedCount ?? 0),
+    processingCount: Number(data.processingCount ?? 0),
+    workers: Array.isArray(data.workers) ? data.workers : [],
+    summary: data.summary ?? {
+      totalRuns: 0,
+      doneRuns: 0,
+      failedRuns: 0,
+      queuedRuns: 0,
+      processingRuns: 0,
+      runsLast24h: 0,
+      runsLast7d: 0,
+      totalPages: 0,
+      totalMatches: 0,
+      avgDurationMs: null,
+      avgPageMs: null,
+      successRate: null,
+    },
+    recentRuns: Array.isArray(data.recentRuns) ? data.recentRuns : [],
+  };
 }
 
 export async function rerunSubmissionOcr(submissionId: string): Promise<SubmissionOcrRun> {
