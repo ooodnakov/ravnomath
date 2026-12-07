@@ -1,6 +1,6 @@
 # RavnoMath
 
-**[ravnomath.ru](https://ravnomath.ru)** · [Попробовать без регистрации](https://ravnomath.ru/try)
+**[ravnomath.ru](https://ravnomath.ru)** · [Попробовать без регистрации](https://ravnomath.ru/try) · [Документация](https://ooodnakov.github.io/ravnomath/)
 
 Self-hosted платформа для занятий и домашних работ по математике: уроки в Markdown + KaTeX с SVG-графиками и чертежами, автопроверка алгебраических выражений, загрузка фото тетради по QR или через Telegram, проверка работ преподавателем с аннотациями на снимках, интервальное повторение тем (FSRS) и MCP-сервер для ИИ-ассистентов.
 

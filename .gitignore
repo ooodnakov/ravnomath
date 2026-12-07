@@ -19,3 +19,7 @@ __pycache__/
 scripts/ocr-worker/worker.log
 scripts/ocr-worker/status.json
 scripts/ocr-worker/status.tmp
+
+# VitePress docs build cache/output
+site/.vitepress/cache/
+site/.vitepress/dist/
