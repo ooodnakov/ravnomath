@@ -8,7 +8,7 @@ import { writeAuditLog } from './auth.ts';
 import { detectAllowedMedia } from './media.ts';
 import { formatMasteryRow } from './mastery.ts';
 
-const DEFAULT_APP_URL = 'https://app.example.com';
+const DEFAULT_APP_URL = 'http://localhost:8095';
 const MAX_TELEGRAM_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_DRAFT_ATTACHMENTS_PER_WORK = 20;
 

@@ -76,23 +76,24 @@ function validateAndNormalizeBankQuestion(rawQuestion: unknown, rawTopic: unknow
 }
 
 export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, auth, isDev = false, appUrl = process.env.APP_URL || '' } = deps;
+  const { sql, auth, appUrl = process.env.APP_URL || '' } = deps;
   const { requireUser, requireRole } = auth;
 
   function resolveMcpEndpoint(c: AppContext): string {
     if (appUrl && typeof appUrl === 'string' && appUrl.trim()) {
       return `${appUrl.trim().replace(/\/+$/, '')}/api/mcp`;
     }
-    if (isDev) {
-      const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
-      const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
-      if (forwardedHost) {
-        const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
-        return `${proto}://${forwardedHost}/api/mcp`;
-      }
-      return `${new URL(c.req.url).origin}/api/mcp`;
+    const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
+    const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
+    if (forwardedHost) {
+      const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
+      return `${proto}://${forwardedHost}/api/mcp`;
     }
-    return 'https://app.example.com/api/mcp';
+    try {
+      return `${new URL(c.req.url).origin}/api/mcp`;
+    } catch {
+      return 'http://localhost:8095/api/mcp';
+    }
   }
 
   // ---------------------------------------------------------------------------

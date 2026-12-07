@@ -1,11 +1,11 @@
 import { extname } from 'node:path';
 import type { AppMiddleware } from '../types.ts';
 
-export const DEFAULT_LANDING_HOST = 'example.com';
-export const DEFAULT_APP_URL = 'https://app.example.com';
-export const DEFAULT_LANDING_URL = 'https://example.com';
-export const DEFAULT_LEGACY_LANDING_HOSTS = 'legacy.example.com';
-export const DEFAULT_LEGACY_APP_HOSTS = 'app.legacy.example.com';
+export const DEFAULT_LANDING_HOST = '';
+export const DEFAULT_APP_URL = '';
+export const DEFAULT_LANDING_URL = '';
+export const DEFAULT_LEGACY_LANDING_HOSTS = '';
+export const DEFAULT_LEGACY_APP_HOSTS = '';
 
 export interface HostRoutingConfig {
   landingHost?: string | string[];
@@ -32,6 +32,8 @@ export interface RenderHtmlForModeOptions {
   appUrl?: string;
   landingUrl?: string;
   landingHost?: string;
+  supportEmail?: string;
+  telegramBotHandle?: string;
 }
 
 const STATIC_ASSET_EXTS = new Set([
@@ -90,9 +92,8 @@ function escapeHtmlAttr(value: unknown): string {
 
 /**
  * Decides how the production server handles an incoming request across
- * canonical `example.com` (landing) and `app.example.com` (main app),
- * while issuing `301` permanent redirects for legacy hosts (`legacy.example.com`,
- * `app.legacy.example.com`) on non-`/api/*` requests.
+ * configured landing (`LANDING_HOST`) and app (`APP_URL`) hosts, while
+ * issuing `301` permanent redirects for optional legacy hosts on non-`/api/*` requests.
  */
 export function resolveHostAction({
   host = '',
@@ -141,7 +142,7 @@ export function resolveHostAction({
     return { kind: 'api' };
   }
 
-  // Permanent 301 redirects from legacy domains to canonical example.com / app.example.com
+  // Permanent 301 redirects from configured legacy domains to canonical landing/app URLs
   if (cleanHost && !isLocalHost(cleanHost)) {
     if (legacyAppSet.has(cleanHost) && cleanAppUrl && extractHostFromUrl(cleanAppUrl) !== cleanHost) {
       return {
@@ -246,7 +247,14 @@ const LANDING_DESCRIPTION =
 
 export function renderHtmlForMode(
   indexHtml: string,
-  { mode = 'app', appUrl = '', landingUrl = '', landingHost = '' }: RenderHtmlForModeOptions = {},
+  {
+    mode = 'app',
+    appUrl = '',
+    landingUrl = '',
+    landingHost = '',
+    supportEmail = '',
+    telegramBotHandle = '',
+  }: RenderHtmlForModeOptions = {},
 ): string {
   const cleanAppUrl = trimTrailingSlash(appUrl || process.env.APP_URL || DEFAULT_APP_URL);
   const cleanLandingUrl = trimTrailingSlash(
@@ -255,6 +263,15 @@ export function renderHtmlForMode(
   const cleanLandingHost = normalizeHost(
     String(landingHost || process.env.LANDING_HOST || DEFAULT_LANDING_HOST).split(',')[0] || '',
   );
+  const cleanSupportEmail = String(
+    supportEmail || process.env.SUPPORT_EMAIL || process.env.SMTP_USER || '',
+  ).trim();
+  const rawBotHandle = String(telegramBotHandle || process.env.TELEGRAM_BOT_HANDLE || '').trim();
+  const cleanBotHandle = rawBotHandle
+    ? rawBotHandle.startsWith('@')
+      ? rawBotHandle
+      : `@${rawBotHandle}`
+    : '';
 
   let html = String(indexHtml);
 
@@ -272,6 +289,16 @@ export function renderHtmlForMode(
   if (cleanLandingHost) {
     injected.push(
       `<meta name="anymath-landing-host" content="${escapeHtmlAttr(cleanLandingHost)}" />`,
+    );
+  }
+  if (cleanSupportEmail) {
+    injected.push(
+      `<meta name="anymath-support-email" content="${escapeHtmlAttr(cleanSupportEmail)}" />`,
+    );
+  }
+  if (cleanBotHandle) {
+    injected.push(
+      `<meta name="anymath-telegram-bot" content="${escapeHtmlAttr(cleanBotHandle)}" />`,
     );
   }
 

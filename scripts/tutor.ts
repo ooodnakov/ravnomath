@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { flattenQuestions, type HomeworkLike, type LeafQuestion } from '../lib.ts';
 
-const DEFAULT_SITE = 'https://app.example.com';
+const DEFAULT_SITE = 'http://localhost:5173';
 
 type CheckKey = 'alone' | 'hint' | 'stuck';
 

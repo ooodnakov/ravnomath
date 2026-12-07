@@ -555,7 +555,10 @@ export async function fetchMyMcpTokens(signal?: AbortSignal): Promise<MyMcpToken
   return {
     tokens: list.map(normalizeMcpToken),
     role: normalizeUserRole(data.role),
-    endpoint: asString(data.endpoint, 'https://app.example.com/api/mcp'),
+    endpoint: asString(
+      data.endpoint,
+      typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp',
+    ),
   };
 }
 
@@ -573,7 +576,10 @@ export async function createMyMcpToken(label: string): Promise<CreateMyMcpTokenR
     token: asString(data.token),
     item: normalizeMcpToken(data.item),
     role: normalizeUserRole(data.role),
-    endpoint: asString(data.endpoint, 'https://app.example.com/api/mcp'),
+    endpoint: asString(
+      data.endpoint,
+      typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp',
+    ),
   };
 }
 

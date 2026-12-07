@@ -22,7 +22,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Администратор',
 };
 
-const DEFAULT_APP_ORIGIN = 'https://app.example.com';
+const DEFAULT_APP_ORIGIN = 'http://localhost:8095';
 
 function resolveAppOrigin(): string {
   if (

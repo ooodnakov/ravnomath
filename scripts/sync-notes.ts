@@ -5,7 +5,7 @@ import { validateNote, normalizeNote } from '../lib.ts';
 import { loadMarkdownNotes } from '../server/notes-sync.ts';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.ts';
 
-const DEFAULT_SITE = 'https://app.example.com';
+const DEFAULT_SITE = 'http://localhost:5173';
 
 interface LocalSyncNote {
   id: string;

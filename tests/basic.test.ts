@@ -13,10 +13,10 @@ import {
   normalizeNote,
   isQuestionGroup,
   type HomeworkData,
-} from './lib.ts';
-import initialHomework from './homework-01.json' with { type: 'json' };
-import { splitMath, hasMath } from './src/math/parse.ts';
-import { loadMarkdownNotes } from './server/notes-sync.ts';
+} from '../lib.ts';
+import initialHomework from '../homework-01.json' with { type: 'json' };
+import { splitMath, hasMath } from '../src/math/parse.ts';
+import { loadMarkdownNotes } from '../server/notes-sync.ts';
 import {
   formatNoteMarkdown,
   humanizeSlug,
@@ -24,8 +24,8 @@ import {
   parseNoteMarkdown,
   slugifyFilename,
   stripNumericPrefix,
-} from './src/math/frontmatter.ts';
-import { parseMarkdown, parseInline, extractHeadings } from './src/math/markdown.ts';
+} from '../src/math/frontmatter.ts';
+import { parseMarkdown, parseInline, extractHeadings } from '../src/math/markdown.ts';
 
 const h: HomeworkData = {
   title: 'Проверка',
@@ -121,7 +121,7 @@ test('keeps escapes, unclosed and empty delimiters as text', () => {
   assert.deepEqual(splitMath(''), [{ type: 'text', value: '', display: false }]);
 });
 
-const CONTENT_NOTES_DIR = fileURLToPath(new URL('./content/notes', import.meta.url));
+const CONTENT_NOTES_DIR = fileURLToPath(new URL('../content/notes', import.meta.url));
 
 test('loads, validates, and sorts all markdown notes from content/notes', () => {
   const loaded = loadMarkdownNotes(CONTENT_NOTES_DIR);

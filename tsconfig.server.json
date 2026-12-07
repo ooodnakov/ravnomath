@@ -19,6 +19,6 @@
     "server/**/*.ts",
     "dev/**/*.ts",
     "scripts/**/*.ts",
-    "test*.ts"
+    "tests/**/*.ts"
   ]
 }

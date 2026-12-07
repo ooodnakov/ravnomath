@@ -124,7 +124,7 @@ $icons = @{
 $script:workerProc = $null
 $script:lastJobsDone = 0
 $script:currentState = "stopped"
-$script:targetUrl = "https://app.example.com"
+$script:targetUrl = "http://localhost:8095"
 
 function Stop-OcrWorker {
     if ($null -ne $script:workerProc) {

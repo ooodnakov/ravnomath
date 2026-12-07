@@ -13,7 +13,7 @@ import { readJsonBody } from '../shared/http.ts';
 import { buildNotificationEmail } from '../shared/mailer.ts';
 import { normalizeNotificationPrefs, notificationCategoryForKind } from './push.ts';
 
-const DEFAULT_APP_URL = 'https://app.example.com';
+const DEFAULT_APP_URL = 'http://localhost:8095';
 const EMAIL_NOTIFICATION_KINDS: ReadonlySet<string> = new Set([
   'submission_reviewed',
   'submission_needs_revision',

@@ -6,24 +6,25 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 
-import { grade, validateHomework, validateNote, type AnswerValue, type LeafQuestion } from './lib.ts';
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { runMigrations, splitSqlStatements } from './server/migrate.ts';
-import { loadStarterBank, seedStarterBankIfEmpty, type StarterBankItem } from './server/modules/bank-seed.ts';
-import { loadMarkdownNotes } from './server/notes-sync.ts';
-import { parseNoteMarkdown } from './src/math/frontmatter.ts';
-import { parseMarkdown } from './src/math/markdown.ts';
+import { grade, validateHomework, validateNote, type AnswerValue, type LeafQuestion } from '../lib.ts';
+import { createPgliteSql } from '../server/db.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
+import { loadStarterBank, seedStarterBankIfEmpty, type StarterBankItem } from '../server/modules/bank-seed.ts';
+import { loadMarkdownNotes } from '../server/notes-sync.ts';
+import { parseNoteMarkdown } from '../src/math/frontmatter.ts';
+import { parseMarkdown } from '../src/math/markdown.ts';
 import {
   extractQuestionsFromLibraryMd,
   parseLibraryMarkdown,
-} from './scripts/import-library.ts';
+} from '../scripts/import-library.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
-const CONTENT_NOTES_DIR = fileURLToPath(new URL('./content/notes', import.meta.url));
+const CONTENT_NOTES_DIR = fileURLToPath(new URL('../content/notes', import.meta.url));
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
 
 const EXPECTED_STARTER_TOPICS = [
@@ -67,9 +68,7 @@ interface ReqResult {
 }
 
 async function makeEnv() {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-practice-uploads-'));
   const app = createApp({
     sql,
@@ -167,9 +166,7 @@ test('starter question bank validates all 63 questions across 10 topics and seed
   assert.deepEqual([...typesSeen].sort(), ['choice', 'expression', 'fraction', 'number', 'open']);
 
   // Seed idempotently in PGlite
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   try {
     await runMigrations(sql);
     const first = await seedStarterBankIfEmpty(sql);
@@ -201,7 +198,7 @@ test('0012_fsrs_practice migration is idempotent and enforces source_kind constr
     assert.ok(first.applied.includes('0012_fsrs_practice'));
 
     // Re-running raw 0012 DDL directly must succeed idempotently
-    const ddl = readFileSync(new URL('./server/migrations/0012_fsrs_practice.sql', import.meta.url), 'utf8');
+    const ddl = readFileSync(new URL('../server/migrations/0012_fsrs_practice.sql', import.meta.url), 'utf8');
     for (const stmt of splitSqlStatements(ddl)) {
       await sql.query(stmt);
     }

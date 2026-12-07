@@ -34,7 +34,7 @@ const CLOCK_SKEW_SEC = 60;
 const REGISTER_LOCK_KEY = 7281901;
 const VALID_GENDERS: ReadonlySet<string> = new Set<GrammaticalGender>(['female', 'male', 'neutral']);
 const ALLOWED_ALGS: ReadonlySet<string> = new Set(['RS256', 'ES256', 'EdDSA']);
-const DEFAULT_APP_URL = 'https://app.example.com';
+const DEFAULT_APP_URL = 'http://localhost:8095';
 
 export interface RequestHeaderContext {
   req: {

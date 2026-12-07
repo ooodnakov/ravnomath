@@ -2,7 +2,7 @@
 
 Windows-сборка onnxruntime не видит CUDA, а vLLM под CUDA 12 не знает
 архитектуру qwen3_5. Ollama 0.40+ работает с нативным CUDA драйвера напрямую
-и держит GLM-OCR (1.33B, MIT) на ~3 с/страница на GPU.
+и держит GLM-OCR (1.33B, MIT) на ~3 с/страница на GPU с CUDA.
 
 Запуск (Windows, при работающем `ollama serve`):
     .venv/Scripts/python.exe scripts/library/gpu_ocr.py --pdf makarychev-7.pdf

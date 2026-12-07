@@ -31,6 +31,7 @@ import {
 } from '../notes/lessonNotesStorage';
 import type { GrammaticalGender, Note } from '../types';
 import { setGuestGender } from './genderPref';
+import { getConfiguredSupportEmail, getDefaultMcpEndpoint } from './hosts';
 import { OAuthConnectionsPanel } from './OAuthConnectionsPanel';
 import { PushSettingsCard } from './PushSettingsCard';
 import {
@@ -203,7 +204,7 @@ export function ProfileView({
 
   // Personal MCP keys state (all roles)
   const [mcpTokens, setMcpTokens] = useState<PersonalMcpToken[]>([]);
-  const [mcpEndpoint, setMcpEndpoint] = useState('https://app.example.com/api/mcp');
+  const [mcpEndpoint, setMcpEndpoint] = useState(() => getDefaultMcpEndpoint());
   const [mcpStatus, setMcpStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [mcpError, setMcpError] = useState('');
   const [mcpReloadToken, setMcpReloadToken] = useState(0);
@@ -1109,8 +1110,14 @@ export function ProfileView({
                       <span className="profile-telegram-box__title">Подтверждение почты</span>
                     </div>
                     <p className="meta">
-                      Мы отправили ссылку на <span translate="no">{user.email}</span> с адреса{' '}
-                      <span translate="no">noreply@example.com</span>.
+                      Мы отправили ссылку на <span translate="no">{user.email}</span>
+                      {getConfiguredSupportEmail() ? (
+                        <>
+                          {' '}
+                          с адреса <span translate="no">{getConfiguredSupportEmail()}</span>
+                        </>
+                      ) : null}
+                      .
                     </p>
                   </div>
                   <div className="profile-telegram-box__actions">

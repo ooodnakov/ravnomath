@@ -3,7 +3,7 @@ import type { AppLogger, DbRow, JobQueue, Mailer, SqlClient } from '../types.ts'
 import { buildNotificationEmail } from '../shared/mailer.ts';
 import { normalizeNotificationPrefs } from './push.ts';
 
-const DEFAULT_APP_URL = 'https://app.example.com';
+const DEFAULT_APP_URL = 'http://localhost:8095';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface EnqueueDueRemindersInput {

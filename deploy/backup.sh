@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Creates a PostgreSQL custom-format dump from `postgres`, backs up
+# Creates a PostgreSQL custom-format dump from `$PG_CONTAINER` (default `postgres`), backs up
 # local `/data/uploads` (or optionally mirrors RustFS S3 media), optionally
 # verifies restore into a temporary PostgreSQL database (`--verify`), syncs
 # offsite via `rclone`, rotates local backups older than RETENTION_DAYS
@@ -194,7 +194,7 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
       SYNCED_S3=1
       echo "[backup] RustFS S3 mirror updated: $S3_LOCAL_DIR"
     else
-      echo "[backup] Media storage is RustFS S3 (${S3_ENDPOINT:-http://s3:9000}/$S3_BUCKET); set BACKUP_S3=1 to mirror via rclone."
+      echo "[backup] Media storage is S3 (${S3_ENDPOINT:-http://s3:9000}/$S3_BUCKET); set BACKUP_S3=1 to mirror via rclone."
     fi
   else
     echo "[backup] Archiving local /data/uploads..."

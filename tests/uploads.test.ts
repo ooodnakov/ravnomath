@@ -4,10 +4,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
-
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { runMigrations, splitSqlStatements } from './server/migrate.ts';
+import { createPgliteSql } from '../server/db.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -36,10 +36,14 @@ interface ReqResult {
   cookie: string;
 }
 
-async function makeEnv() {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+async function makeEnv({ freshDb = false }: { freshDb?: boolean } = {}) {
+  const { db, sql } = freshDb
+    ? await (async () => {
+        const fresh = new PGlite();
+        await fresh.waitReady;
+        return { db: fresh, sql: createPgliteSql(fresh) };
+      })()
+    : await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-uploads-test-'));
   const app = createApp({
     sql,
@@ -191,7 +195,7 @@ async function makeEnv() {
 }
 
 test('0011_homework_uploads migration is idempotent and enforces target CHECK constraints', async () => {
-  const env = await makeEnv();
+  const env = await makeEnv({ freshDb: true });
   try {
     const first = await runMigrations(env.sql);
     assert.ok(first.applied.includes('0011_homework_uploads'));
@@ -200,7 +204,7 @@ test('0011_homework_uploads migration is idempotent and enforces target CHECK co
     assert.equal(second.applied.length, 0);
 
     // Re-running raw 0011 statements directly must succeed idempotently
-    const ddl = readFileSync(new URL('./server/migrations/0011_homework_uploads.sql', import.meta.url), 'utf8');
+    const ddl = readFileSync(new URL('../server/migrations/0011_homework_uploads.sql', import.meta.url), 'utf8');
     for (const stmt of splitSqlStatements(ddl)) {
       await env.sql.query(stmt, []);
     }

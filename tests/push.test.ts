@@ -12,11 +12,9 @@ import {
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
-
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { createJobQueue } from './server/shared/jobs.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { createJobQueue } from '../server/shared/jobs.ts';
 import {
   createVapidAuthorizationHeader,
   encryptWebPushPayload,
@@ -25,14 +23,14 @@ import {
   generateVapidKeys,
   sendWebPushNotification,
   toBase64Url,
-} from './server/shared/web-push.ts';
+} from '../server/shared/web-push.ts';
 import {
   DEFAULT_NOTIFICATION_PREFS,
   normalizeNotificationPrefs,
   notificationCategoryForKind,
-} from './server/modules/push.ts';
-import { enqueueDueReminders } from './server/modules/reminders.ts';
-import type { FetchLike } from './server/types.ts';
+} from '../server/modules/push.ts';
+import { enqueueDueReminders } from '../server/modules/reminders.ts';
+import type { FetchLike } from '../server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -186,9 +184,7 @@ function verifyVapidHeader(
 }
 
 async function makePushEnv() {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-push-test-'));
 
   const deliveries: PushDelivery[] = [];

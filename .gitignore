@@ -2,6 +2,7 @@ node_modules/
 dist/
 .dev/
 .env*
+!.env.example
 .vercel/
 
 # локальная библиотека материалов (чужие тексты, не для репозитория)

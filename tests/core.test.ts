@@ -13,22 +13,23 @@ import {
   grade,
   isQuestionGroup,
   type HomeworkData,
-} from './lib.ts';
-import { createPgliteSql } from './server/db.ts';
-import { runMigrations, getAppliedMigrations, splitSqlStatements } from './server/migrate.ts';
-import { hashPassword, hashPasswordScrypt, verifyPassword } from './server/shared/password.ts';
-import { createStorage, normalizeStorageKey } from './server/shared/storage.ts';
+} from '../lib.ts';
+import { createPgliteSql } from '../server/db.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { runMigrations, getAppliedMigrations, splitSqlStatements } from '../server/migrate.ts';
+import { hashPassword, hashPasswordScrypt, verifyPassword } from '../server/shared/password.ts';
+import { createStorage, normalizeStorageKey } from '../server/shared/storage.ts';
 import {
   createHostRoutingMiddleware,
   renderHtmlForMode,
   resolveHostAction,
-} from './server/shared/host-routing.ts';
-import { resolveRedirectUri } from './server/modules/telegram-auth.ts';
-import { createJobQueue } from './server/shared/jobs.ts';
-import { checkAccess } from './server/shared/entitlements.ts';
-import { extractClientIp, rateLimit } from './server/shared/rate-limit.ts';
-import { createApp } from './server/app-hono.ts';
-import type { AppContext, AppDeps, AppEnv } from './server/types.ts';
+} from '../server/shared/host-routing.ts';
+import { resolveRedirectUri } from '../server/modules/telegram-auth.ts';
+import { createJobQueue } from '../server/shared/jobs.ts';
+import { checkAccess } from '../server/shared/entitlements.ts';
+import { extractClientIp, rateLimit } from '../server/shared/rate-limit.ts';
+import { createApp } from '../server/app-hono.ts';
+import type { AppContext, AppDeps, AppEnv } from '../server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -51,9 +52,7 @@ interface ReqResult {
 }
 
 async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-test-uploads-'));
   const app = createApp({
     sql,
@@ -146,7 +145,7 @@ test('lib.ts supports open question type while preserving sanitization and gradi
 });
 
 test('all SQL migrations run idempotently twice on PGlite', async () => {
-  const migrationsDirUrl = new URL('./server/migrations/', import.meta.url);
+  const migrationsDirUrl = new URL('../server/migrations/', import.meta.url);
   const migrationFiles = readdirSync(migrationsDirUrl)
     .filter((file) => /^\d+_.*\.sql$/i.test(file))
     .sort((a, b) => a.localeCompare(b, 'en'));
@@ -349,10 +348,8 @@ test('S3 storage adapter (RustFS path-style + AWS SigV4) handles health, put, ex
 }, 30_000);
 
 test('Postgres jobs queue enqueues, claims with SKIP LOCKED, completes, and retries failures', async () => {
-  const db = new PGlite();
-  await db.waitReady;
+  const { db, sql } = await createMigratedTestDb();
   try {
-    const sql = createPgliteSql(db);
     await runMigrations(sql);
     const jobs = createJobQueue({ sql });
 
@@ -912,52 +909,71 @@ test('bootstrap-admin, admin user/teacher-student management, teacher isolation,
   }
 }, 30_000);
 
-test('host routing uses canonical example.com/app.example.com and 301 redirects legacy domains while preserving /api/*', async () => {
-  // Canonical defaults (without passing explicit host config)
-  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/' }), {
+test('host routing uses configured landing/app domains and 301 redirects legacy domains while preserving /api/*', async () => {
+  const hostCfg = {
+    landingHost: 'example.com',
+    appUrl: 'https://app.example.com',
+    landingUrl: 'https://example.com',
+    legacyLandingHosts: 'legacy.example.com',
+    legacyAppHosts: 'app.legacy.example.com',
+  };
+
+  // Single-host default when no landing/app env vars are configured
+  assert.deepEqual(resolveHostAction({ host: 'any.example.org', pathname: '/' }), {
+    kind: 'html',
+    mode: 'app',
+  });
+  assert.deepEqual(resolveHostAction({ host: 'any.example.org', pathname: '/landing' }), {
+    kind: 'html',
+    mode: 'landing',
+  });
+
+  // Configured landing/app split routing
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname: '/' }), {
     kind: 'html',
     mode: 'landing',
   });
   assert.deepEqual(
-    resolveHostAction({ host: 'example.com:443', pathname: '/login', search: '?next=/plan' }),
+    resolveHostAction({ ...hostCfg, host: 'example.com:443', pathname: '/login', search: '?next=/plan' }),
     {
       kind: 'redirect',
       status: 302,
       location: 'https://app.example.com/login?next=/plan',
     },
   );
-  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/api/mcp' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname: '/api/mcp' }), {
     kind: 'api',
   });
-  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/assets/index.js' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname: '/assets/index.js' }), {
     kind: 'asset',
   });
-  assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: '/' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname: '/' }), {
     kind: 'html',
     mode: 'app',
   });
-  assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: '/teacher' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname: '/teacher' }), {
     kind: 'html',
     mode: 'app',
   });
-  assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: '/landing' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname: '/landing' }), {
     kind: 'redirect',
     status: 302,
     location: 'https://example.com/',
   });
-  assert.deepEqual(resolveHostAction({ host: 'localhost:5173', pathname: '/landing' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'localhost:5173', pathname: '/landing' }), {
     kind: 'html',
     mode: 'landing',
   });
 
   // 301 permanent redirects for legacy domains on non-/api/* routes
-  assert.deepEqual(resolveHostAction({ host: 'legacy.example.com', pathname: '/' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'legacy.example.com', pathname: '/' }), {
     kind: 'redirect',
     status: 301,
     location: 'https://example.com/',
   });
   assert.deepEqual(
     resolveHostAction({
+      ...hostCfg,
       host: 'legacy.example.com',
       pathname: '/notes/drobi',
       search: '?from=old',
@@ -971,6 +987,7 @@ test('host routing uses canonical example.com/app.example.com and 301 redirects 
   );
   assert.deepEqual(
     resolveHostAction({
+      ...hostCfg,
       host: 'app.legacy.example.com',
       pathname: '/plan',
       search: '?tab=active',
@@ -981,23 +998,23 @@ test('host routing uses canonical example.com/app.example.com and 301 redirects 
       location: 'https://app.example.com/plan?tab=active',
     },
   );
-  assert.deepEqual(resolveHostAction({ host: 'app.legacy.example.com:443', pathname: '/' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.legacy.example.com:443', pathname: '/' }), {
     kind: 'redirect',
     status: 301,
     location: 'https://app.example.com/',
   });
 
   // /api/* stays reachable on legacy hosts during transition
-  assert.deepEqual(resolveHostAction({ host: 'legacy.example.com', pathname: '/api/health' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'legacy.example.com', pathname: '/api/health' }), {
     kind: 'api',
   });
-  assert.deepEqual(resolveHostAction({ host: 'app.legacy.example.com', pathname: '/api/health' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.legacy.example.com', pathname: '/api/health' }), {
     kind: 'api',
   });
 
   // Hono middleware integration check
   const mwApp = new Hono();
-  mwApp.use('*', createHostRoutingMiddleware());
+  mwApp.use('*', createHostRoutingMiddleware(hostCfg));
   mwApp.get('/api/health', (c) => c.json({ ok: true }));
   mwApp.get('*', (c) => c.text('ok'));
 
@@ -1025,12 +1042,21 @@ test('host routing uses canonical example.com/app.example.com and 301 redirects 
   assert.equal(legacyHealthRes.status, 200);
   assert.deepEqual(await legacyHealthRes.json(), { ok: true });
 
-  // HTML rendering uses canonical example.com/app.example.com defaults
+  // HTML rendering injects configured host/support/bot meta tags
   const baseHtml =
     '<!doctype html><html><head><title>Математика</title><meta name="description" content="old" /></head><body></body></html>';
-  const landingHtml = renderHtmlForMode(baseHtml, { mode: 'landing' });
+  const landingHtml = renderHtmlForMode(baseHtml, {
+    mode: 'landing',
+    landingHost: 'example.com',
+    appUrl: 'https://app.example.com',
+    landingUrl: 'https://example.com',
+    supportEmail: 'noreply@example.com',
+    telegramBotHandle: '@anymath_bot',
+  });
   assert.ok(landingHtml.includes('<meta name="anymath-mode" content="landing" />'));
   assert.ok(landingHtml.includes('<meta name="anymath-landing-host" content="example.com" />'));
+  assert.ok(landingHtml.includes('<meta name="anymath-support-email" content="noreply@example.com" />'));
+  assert.ok(landingHtml.includes('<meta name="anymath-telegram-bot" content="@anymath_bot" />'));
   assert.ok(landingHtml.includes('https://app.example.com'));
   assert.ok(landingHtml.includes('property="og:title"'));
   assert.ok(landingHtml.includes('уроки в KaTeX'));
@@ -1066,7 +1092,7 @@ test('host routing uses canonical example.com/app.example.com and 301 redirects 
       }),
       { isDev: false, appUrl: '' },
     ),
-    'https://app.example.com/api/auth/telegram/callback',
+    'http://localhost:8095/api/auth/telegram/callback',
   );
   assert.equal(
     resolveRedirectUri(

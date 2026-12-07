@@ -3,13 +3,11 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
-
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { createMailer } from './server/shared/mailer.ts';
-import { resolveHostAction } from './server/shared/host-routing.ts';
-import type { SendMailInput } from './server/types.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { createMailer } from '../server/shared/mailer.ts';
+import { resolveHostAction } from '../server/shared/host-routing.ts';
+import type { SendMailInput } from '../server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -31,9 +29,7 @@ interface ReqResult {
 }
 
 async function makeEnv(appOptions: Record<string, unknown> = {}) {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-groups-signup-'));
   const app = createApp({
     sql,
@@ -435,19 +431,24 @@ test('open student self-registration forces student role, sends verification ema
 }, 30_000);
 
 test('host-routing serves /try, /privacy, /terms on example.com and app.example.com and PWA assets are valid', () => {
+  const hostCfg = {
+    landingHost: 'example.com',
+    appUrl: 'https://app.example.com',
+    landingUrl: 'https://example.com',
+  };
   for (const pathname of ['/try', '/try/', '/privacy', '/privacy/', '/terms', '/terms/']) {
-    assert.deepEqual(resolveHostAction({ host: 'example.com', pathname }), {
+    assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname }), {
       kind: 'html',
       mode: 'landing',
     });
-    assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname }), {
+    assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname }), {
       kind: 'html',
       mode: 'app',
     });
   }
 
   // App-only routes still redirect from example.com to app.example.com
-  assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: '/register' }), {
+  assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname: '/register' }), {
     kind: 'redirect',
     status: 302,
     location: 'https://app.example.com/register',
@@ -455,8 +456,8 @@ test('host-routing serves /try, /privacy, /terms on example.com and app.example.
 
   // PWA static assets bypass redirects on both hosts
   for (const asset of ['/manifest.webmanifest', '/sw.js', '/icon-192.png', '/icon-512.png']) {
-    assert.deepEqual(resolveHostAction({ host: 'example.com', pathname: asset }), { kind: 'asset' });
-    assert.deepEqual(resolveHostAction({ host: 'app.example.com', pathname: asset }), { kind: 'asset' });
+    assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'example.com', pathname: asset }), { kind: 'asset' });
+    assert.deepEqual(resolveHostAction({ ...hostCfg, host: 'app.example.com', pathname: asset }), { kind: 'asset' });
   }
 
   // Validate manifest JSON, service worker /api/ bypass, and PNG icons

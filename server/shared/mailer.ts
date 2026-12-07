@@ -31,9 +31,10 @@ export interface CreateMailerOptions {
   sendRaw?: ((payload: SendRawEmailPayload) => Promise<void> | void) | null;
 }
 
-const DEFAULT_SMTP_HOST = 'smtp.example.com';
+const DEFAULT_SMTP_HOST = '';
 const DEFAULT_SMTP_PORT = 465;
-const DEFAULT_SMTP_USER = 'noreply@example.com';
+const DEFAULT_SMTP_USER = '';
+const DEFAULT_MESSAGE_DOMAIN = 'localhost';
 const DEFAULT_FROM_NAME = 'Математика';
 const SMTP_TIMEOUT_MS = 15_000;
 
@@ -87,7 +88,7 @@ export function buildMimeMessage({
   subject,
   text,
   html,
-  messageDomain = 'mail.example.com',
+  messageDomain = DEFAULT_MESSAGE_DOMAIN,
 }: BuildMimeMessageInput): string {
   const boundary = `anymath_${randomUUID().replace(/-/g, '')}`;
   const date = new Date().toUTCString();
@@ -414,7 +415,7 @@ function sendViaImplicitTlsSmtp({
     sock.once('secureConnect', () => {
       void (async () => {
         try {
-          const ehloDomain = envelopeFrom.split('@')[1] || 'mail.example.com';
+          const ehloDomain = envelopeFrom.split('@')[1] || DEFAULT_MESSAGE_DOMAIN;
           await command(null, [220]);
           await command(`EHLO ${ehloDomain}`, [250]);
           const authToken = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
@@ -468,7 +469,7 @@ export function createMailer({
     if (!cleanTo || !cleanTo.includes('@')) {
       throw new Error('Invalid recipient email');
     }
-    const messageDomain = envelopeFrom.split('@')[1] || 'mail.example.com';
+    const messageDomain = envelopeFrom.split('@')[1] || DEFAULT_MESSAGE_DOMAIN;
     const rawMessage = buildMimeMessage({
       from: fromHeader,
       to: cleanTo,

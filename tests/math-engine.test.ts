@@ -5,21 +5,21 @@ import {
   expressionToLatex,
   expressionsEquivalent,
   parseExpression,
-} from './src/math/expression.ts';
+} from '../src/math/expression.ts';
 import {
   grade,
   isQuestionGroup,
   sanitizeHomework,
   validateHomework,
   type HomeworkData,
-} from './lib.ts';
-import { parseMarkdown } from './src/math/markdown.ts';
+} from '../lib.ts';
+import { parseMarkdown } from '../src/math/markdown.ts';
 import {
   parseDiagram,
   parseGeometryDiagram,
   parsePlotDiagram,
   samplePlotFunction,
-} from './src/math/diagram.ts';
+} from '../src/math/diagram.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Algebraic Expression Engine (src/math/expression.ts)

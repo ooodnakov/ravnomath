@@ -6,14 +6,15 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { runMigrations, splitSqlStatements } from './server/migrate.ts';
-import { createJobQueue } from './server/shared/jobs.ts';
-import { createMailer } from './server/shared/mailer.ts';
-import { computeTelegramWebhookSecret } from './server/modules/telegram-bot.ts';
-import { enqueueDueReminders, formatIsoWeekRef } from './server/modules/reminders.ts';
-import type { FetchLike, SendMailInput } from './server/types.ts';
+import { createPgliteSql } from '../server/db.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
+import { createJobQueue } from '../server/shared/jobs.ts';
+import { createMailer } from '../server/shared/mailer.ts';
+import { computeTelegramWebhookSecret } from '../server/modules/telegram-bot.ts';
+import { enqueueDueReminders, formatIsoWeekRef } from '../server/modules/reminders.ts';
+import type { FetchLike, SendMailInput } from '../server/types.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -151,9 +152,7 @@ async function makeEnv({
   filesById = {},
   sentEmails = [],
 }: MakeEnvOptions = {}) {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-tgbot-test-'));
   const mock = createMockTelegramFetch(filesById);
   const mailer = createMailer({
@@ -287,7 +286,7 @@ test('0013_telegram_bot_reminders migration is idempotent and enforces unique re
     assert.equal(second.applied.length, 0);
 
     const ddl = readFileSync(
-      new URL('./server/migrations/0013_telegram_bot_reminders.sql', import.meta.url),
+      new URL('../server/migrations/0013_telegram_bot_reminders.sql', import.meta.url),
       'utf8',
     );
     for (const stmt of splitSqlStatements(ddl)) {

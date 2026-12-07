@@ -4,11 +4,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
-
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { resolveHostAction } from './server/shared/host-routing.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { resolveHostAction } from '../server/shared/host-routing.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -39,9 +37,7 @@ function makePkce() {
 }
 
 async function makeEnv(appOptions: Record<string, unknown> = {}) {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-oauth-'));
   const app = createApp({
     sql,
@@ -569,7 +565,7 @@ test('DCR validation, PKCE S256 auth-code flow (form + JSON), refresh rotation, 
     assert.equal(afterDisconnect.status, 401);
     assert.match(
       afterDisconnect.headers.get('www-authenticate') || '',
-      /resource_metadata="https:\/\/app\.anymath\.ru\/\.well-known\/oauth-protected-resource\/api\/mcp"/,
+      /resource_metadata="https:\/\/app\.example\.com\/\.well-known\/oauth-protected-resource\/api\/mcp"/,
     );
 
     const listAfterRevoke = await req('GET', '/api/me/oauth-connections', { cookie: student.cookie });

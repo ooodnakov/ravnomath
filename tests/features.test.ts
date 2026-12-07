@@ -4,13 +4,11 @@ import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
-
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { createMailer, type SendRawEmailPayload } from './server/shared/mailer.ts';
-import { detectAllowedMedia } from './server/modules/media.ts';
-import type { FetchLike } from './server/types.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { createMailer, type SendRawEmailPayload } from '../server/shared/mailer.ts';
+import { detectAllowedMedia } from '../server/modules/media.ts';
+import type { FetchLike } from '../server/types.ts';
 
 interface MasteryTopicRow {
   topic: string;
@@ -54,9 +52,7 @@ interface ReqResult {
 }
 
 async function makeEnv(appOptions: Record<string, unknown> = {}) {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-features-uploads-'));
   const app = createApp({
     sql,
@@ -1882,7 +1878,7 @@ test('SMTP email confirmation: register dispatches verification email, cooldown,
     assert.equal(sentEmails[0].to, 'newstudent@example.ru');
     assert.ok(sentEmails[0].rawMessage.includes('Content-Type: multipart/alternative'));
 
-    const tokenMatch = /https:\/\/app\.anymath\.ru\/api\/auth\/verify-email\?token=([A-Za-z0-9_-]+)/.exec(
+    const tokenMatch = /https:\/\/app\.example\.com\/api\/auth\/verify-email\?token=([A-Za-z0-9_-]+)/.exec(
       sentEmails[0].text,
     );
     assert.ok(tokenMatch, 'Verification email must include verify-email link');
@@ -1999,7 +1995,7 @@ test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule,
     assert.ok(!sentEmails[0].text.includes('!'));
     assert.ok(!(sentEmails[0].html ?? '').replace(/<[^>]+>/g, '').includes('!'));
 
-    const tok1Match = /https:\/\/app\.anymath\.ru\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
+    const tok1Match = /https:\/\/app\.example\.com\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
       sentEmails[0].text,
     );
     assert.ok(tok1Match, 'Reset email must contain reset-password link');
@@ -2013,7 +2009,7 @@ test('Password reset via SMTP: no enumeration, token replacement, >=8 char rule,
     while (await env.app.deps.jobs.processNext()) {}
     assert.equal(sentEmails.length, 2);
 
-    const tok2Match = /https:\/\/app\.anymath\.ru\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
+    const tok2Match = /https:\/\/app\.example\.com\/reset-password\?token=([A-Za-z0-9_-]+)/.exec(
       sentEmails[1].text,
     );
     assert.ok(tok2Match);

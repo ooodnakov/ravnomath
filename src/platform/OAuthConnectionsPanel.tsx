@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { RefreshCw, Unlink } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, formatDateTime } from '../format';
+import { getDefaultMcpEndpoint } from './hosts';
 import {
   fetchOAuthConnections,
   revokeOAuthConnection,
@@ -14,7 +15,7 @@ export interface OAuthConnectionsPanelProps {
 }
 
 export function OAuthConnectionsPanel({
-  endpoint = 'https://app.example.com/api/mcp',
+  endpoint = getDefaultMcpEndpoint(),
 }: OAuthConnectionsPanelProps) {
   const uid = useId();
   const [connections, setConnections] = useState<OAuthConnection[]>([]);

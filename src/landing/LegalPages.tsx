@@ -4,7 +4,9 @@ import { ArrowLeft } from 'lucide-react';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
   buildAppHref,
-  getConfiguredLandingHost,
+  getConfiguredAppHost,
+  getConfiguredSupportEmail,
+  getDisplayLandingHost,
   isExternalAppNavigation,
 } from '../platform/hosts';
 import './landing.css';
@@ -68,7 +70,7 @@ function LegalShell({
   updatedAt: string;
   children: ReactNode;
 }) {
-  const landingHost = getConfiguredLandingHost();
+  const landingHost = getDisplayLandingHost();
 
   useEffect(() => {
     document.title = `${title} — Математика`;
@@ -160,6 +162,18 @@ function LegalShell({
 }
 
 export function PrivacyPolicyPage() {
+  const landingHost = getDisplayLandingHost();
+  const appHost = getConfiguredAppHost();
+  const supportEmail = getConfiguredSupportEmail();
+  const hostsLabel =
+    appHost && appHost !== landingHost ? (
+      <>
+        <span translate="no">{landingHost}</span> и <span translate="no">{appHost}</span>
+      </>
+    ) : (
+      <span translate="no">{landingHost}</span>
+    );
+
   return (
     <LegalShell
       title="Политика конфиденциальности"
@@ -170,8 +184,7 @@ export function PrivacyPolicyPage() {
         <h2>1. Общие положения</h2>
         <p>
           Настоящая Политика конфиденциальности определяет порядок обработки и защиты персональных
-          данных пользователей учебной платформы «Математика», доступной по адресам{' '}
-          <span translate="no">example.com</span> и <span translate="no">app.example.com</span>, в
+          данных пользователей учебной платформы «Математика», доступной по адресу {hostsLabel}, в
           соответствии с Федеральным законом от 27.07.2006 № 152-ФЗ «О персональных данных».
         </p>
         <p>
@@ -222,9 +235,15 @@ export function PrivacyPolicyPage() {
         <ul>
           <li>
             <strong>Электронная почта:</strong> для отправки писем подтверждения почты, сброса
-            пароля и учебных уведомлений используется почтовый сервис SMTP (отправитель{' '}
-            <span translate="no">noreply@example.com</span>). Почтовые уведомления можно
-            отключить в любое время в разделе <code className="md-code">/profile</code>.
+            пароля и учебных уведомлений используется настроенный почтовый SMTP-сервис
+            {supportEmail ? (
+              <>
+                {' '}
+                (отправитель <span translate="no">{supportEmail}</span>)
+              </>
+            ) : null}
+            . Почтовые уведомления можно отключить в любое время в разделе{' '}
+            <code className="md-code">/profile</code>.
           </li>
           <li>
             <strong>Telegram:</strong> при добровольном подключении Telegram используются
@@ -247,11 +266,16 @@ export function PrivacyPolicyPage() {
           всеми сдачами, заметками и загруженными файлами.
         </p>
         <p>
-          Удаление выполняется преподавателем или администратором в кабинете платформы либо по
-          обращению на адрес{' '}
-          <a href="mailto:noreply@example.com" translate="no">
-            noreply@example.com
-          </a>
+          Удаление выполняется преподавателем или администратором в кабинете платформы
+          {supportEmail ? (
+            <>
+              {' '}
+              либо по обращению на адрес{' '}
+              <a href={`mailto:${supportEmail}`} translate="no">
+                {supportEmail}
+              </a>
+            </>
+          ) : null}
           . Срок обработки запроса на удаление — не более 10 рабочих дней.
         </p>
       </section>
@@ -260,6 +284,18 @@ export function PrivacyPolicyPage() {
 }
 
 export function TermsOfUsePage() {
+  const landingHost = getDisplayLandingHost();
+  const appHost = getConfiguredAppHost();
+  const supportEmail = getConfiguredSupportEmail();
+  const hostsLabel =
+    appHost && appHost !== landingHost ? (
+      <>
+        <span translate="no">{landingHost}</span> и <span translate="no">{appHost}</span>
+      </>
+    ) : (
+      <span translate="no">{landingHost}</span>
+    );
+
   return (
     <LegalShell
       title="Условия использования"
@@ -269,11 +305,9 @@ export function TermsOfUsePage() {
       <section className="lp-legal-section">
         <h2>1. Назначение сервиса</h2>
         <p>
-          Платформа «Математика» (<span translate="no">example.com</span> и{' '}
-          <span translate="no">app.example.com</span>) предназначена для индивидуальных и
-          групповых занятий математикой: изучения конспектов с формулами, выполнения домашних
-          заданий, загрузки фотографий тетрадей, проверки решений преподавателем и планирования
-          повторений.
+          Платформа «Математика» ({hostsLabel}) предназначена для индивидуальных и групповых
+          занятий математикой: изучения конспектов с формулами, выполнения домашних заданий,
+          загрузки фотографий тетрадей, проверки решений преподавателем и планирования повторений.
         </p>
       </section>
 
@@ -328,12 +362,19 @@ export function TermsOfUsePage() {
         <h2>5. Контакты и обновление условий</h2>
         <p>
           Условия использования могут обновляться при развитии функциональности платформы. Актуальная
-          версия всегда доступна по адресу <span translate="no">example.com/terms</span>. По
-          вопросам работы сервиса и удаления учётных записей можно написать на{' '}
-          <a href="mailto:noreply@example.com" translate="no">
-            noreply@example.com
-          </a>
-          .
+          версия всегда доступна по адресу <span translate="no">{landingHost}/terms</span>.
+          {supportEmail ? (
+            <>
+              {' '}
+              По вопросам работы сервиса и удаления учётных записей можно написать на{' '}
+              <a href={`mailto:${supportEmail}`} translate="no">
+                {supportEmail}
+              </a>
+              .
+            </>
+          ) : (
+            ' По вопросам работы сервиса и удаления учётных записей обращайтесь к администратору платформы.'
+          )}
         </p>
       </section>
     </LegalShell>

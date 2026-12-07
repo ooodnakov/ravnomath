@@ -47,15 +47,31 @@ if (!existsSync(indexHtmlPath)) {
 const landingHost = process.env.LANDING_HOST || '';
 const appUrl = process.env.APP_URL || '';
 const landingUrl = process.env.LANDING_URL || '';
+const supportEmail = process.env.SUPPORT_EMAIL || process.env.SMTP_USER || '';
+const telegramBotHandle = process.env.TELEGRAM_BOT_HANDLE || '';
 
 const indexHtmlRaw = readFileSync(indexHtmlPath, 'utf8');
 const htmlBuffers = {
   app: Buffer.from(
-    renderHtmlForMode(indexHtmlRaw, { mode: 'app', appUrl, landingUrl, landingHost }),
+    renderHtmlForMode(indexHtmlRaw, {
+      mode: 'app',
+      appUrl,
+      landingUrl,
+      landingHost,
+      supportEmail,
+      telegramBotHandle,
+    }),
     'utf8',
   ),
   landing: Buffer.from(
-    renderHtmlForMode(indexHtmlRaw, { mode: 'landing', appUrl, landingUrl, landingHost }),
+    renderHtmlForMode(indexHtmlRaw, {
+      mode: 'landing',
+      appUrl,
+      landingUrl,
+      landingHost,
+      supportEmail,
+      telegramBotHandle,
+    }),
     'utf8',
   ),
 };

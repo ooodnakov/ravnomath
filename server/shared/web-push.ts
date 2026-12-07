@@ -71,7 +71,7 @@ export interface SendWebPushResult {
   error?: string;
 }
 
-const DEFAULT_VAPID_SUBJECT = 'mailto:noreply@example.com';
+const DEFAULT_VAPID_SUBJECT = 'mailto:admin@example.com';
 const VAPID_SETTINGS_KEY = 'vapid_keys';
 const BASE64_URL_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const RECORD_SIZE = 4096;

@@ -1,9 +1,9 @@
-"""Pull-worker for AnyMath whole-work handwriting OCR using llama-server + vision-vlm.
+"""Pull-worker for AnyMath whole-work handwriting OCR using llama-server + vision GGUF.
 
-Runs on the local GPU PC (Windows + GPU) and pulls queued OCR jobs over
-outbound HTTPS from production-host (`https://app.example.com`), requiring zero inbound
-ports or VPN. Starts `llama-server.exe` on demand and unloads it after idle timeout
-so VRAM is free when gaming or doing other GPU work.
+Runs on a local GPU PC and pulls queued OCR jobs over outbound HTTPS from an
+AnyMath server (`ANYMATH_URL`), requiring zero inbound ports or VPN. Starts
+`llama-server` on demand and unloads it after idle timeout so VRAM is freed
+between jobs.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -29,14 +30,12 @@ import pymupdf
 from PIL import Image
 
 DEFAULT_LLAMA_BINS = (
-    r"C:\path\to\llama-server.exe",
-    r"C:\path\to\llama-server.exe",
+    "llama-server",
+    "llama-server.exe",
 )
-DEFAULT_MODEL = (
-    r"C:\path\to\vision-model.gguf"
-)
-DEFAULT_MMPROJ = r"C:\path\to\mmproj.gguf"
-DEFAULT_PLE = r"C:\path\to\ngram.gguf"
+DEFAULT_MODEL = ""
+DEFAULT_MMPROJ = ""
+DEFAULT_PLE = ""
 
 MAX_IMAGE_EDGE = 2200
 PDF_RENDER_DPI = 200
@@ -133,9 +132,12 @@ def resolve_llama_bin(explicit: str) -> str:
     if explicit:
         return explicit
     for cand in DEFAULT_LLAMA_BINS:
+        found = shutil.which(cand)
+        if found:
+            return found
         if Path(cand).is_file():
             return cand
-    return DEFAULT_LLAMA_BINS[0]
+    return "llama-server"
 
 
 def http_json(
@@ -590,7 +592,7 @@ def process_job(
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--api-url", default=os.environ.get("ANYMATH_URL", "https://app.example.com"))
+    ap.add_argument("--api-url", default=os.environ.get("ANYMATH_URL", "http://localhost:8095"))
     ap.add_argument("--secret", default=os.environ.get("OCR_WORKER_SECRET", ""))
     ap.add_argument("--worker-id", default=os.environ.get("OCR_WORKER_ID", socket.gethostname()))
     ap.add_argument("--llama-url", default=os.environ.get("LLAMA_URL", ""))
@@ -627,7 +629,11 @@ def main() -> None:
         log("ERROR: OCR_WORKER_SECRET must be set and at least 32 characters long.")
         raise SystemExit("OCR_WORKER_SECRET must be set and at least 32 characters long.")
 
-    model_label = os.environ.get("OCR_MODEL_LABEL") or Path(args.model).stem
+    if not args.llama_url and not args.model:
+        log("ERROR: OCR_MODEL_PATH (or LLAMA_URL) must be configured in .env.ocr-worker.")
+        raise SystemExit("OCR_MODEL_PATH (or LLAMA_URL) must be configured.")
+
+    model_label = os.environ.get("OCR_MODEL_LABEL") or (Path(args.model).stem if args.model else "external-vlm")
     llama = LlamaServerManager(
         external_url=args.llama_url,
         binary=resolve_llama_bin(args.llama_bin),

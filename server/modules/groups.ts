@@ -7,7 +7,7 @@ import type { AppContext, AppDeps, AppEnv, AuthUser, DbRow, SqlClient } from '..
 import { writeAuditLog } from './auth.ts';
 import { normalizeNotificationPrefs } from './push.ts';
 
-const DEFAULT_APP_URL = 'https://app.example.com';
+const DEFAULT_APP_URL = 'http://localhost:8095';
 
 export interface FormattedGroupMember {
   id: string;

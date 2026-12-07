@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Health check for production AnyMath endpoints (`https://app.example.com/api/health`
-# and `https://example.com/`). Designed for cron execution: exits non-zero on
+# Health check for production AnyMath endpoints (`$APP_URL/api/health` and
+# optional `$LANDING_URL/`). Designed for cron execution: exits non-zero on
 # failure, deduplicates Telegram down alerts using a state file, and sends a
 # single recovery notice when all endpoints become healthy again.
 #
@@ -18,8 +18,12 @@ if [ -f .env ]; then
   set +a
 fi
 
-APP_HEALTH_URL="${APP_HEALTH_URL:-https://app.example.com/api/health}"
-LANDING_HEALTH_URL="${LANDING_HEALTH_URL:-https://example.com/}"
+DEFAULT_APP_HEALTH_URL="http://127.0.0.1:${PORT:-8095}/api/health"
+if [ -n "${APP_URL:-}" ]; then
+  DEFAULT_APP_HEALTH_URL="${APP_URL%/}/api/health"
+fi
+APP_HEALTH_URL="${APP_HEALTH_URL:-$DEFAULT_APP_HEALTH_URL}"
+LANDING_HEALTH_URL="${LANDING_HEALTH_URL:-${LANDING_URL:+${LANDING_URL%/}/}}"
 CHECK_TIMEOUT="${CHECK_TIMEOUT:-10}"
 STATE_FILE="${HEALTH_STATE_FILE:-/tmp/anymath-health-state}"
 TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
@@ -93,18 +97,20 @@ else
   fi
 fi
 
-# 2. Check canonical landing page
-LANDING_BODY="$TMP_DIR/landing.html"
-LANDING_CODE=""
-if ! LANDING_CODE="$(curl -sS --max-time "$CHECK_TIMEOUT" -o "$LANDING_BODY" -w '%{http_code}' "$LANDING_HEALTH_URL" 2>"$TMP_DIR/landing.err")"; then
-  LANDING_CODE="${LANDING_CODE:-000}"
-fi
-LANDING_CODE="${LANDING_CODE##*$'\n'}"
-if [ "$LANDING_CODE" != "200" ]; then
-  ERR_DETAIL="$(tr '\n' ' ' < "$TMP_DIR/landing.err" | sed 's/[[:space:]]*$//')"
-  FAILURES+=("landing ${LANDING_HEALTH_URL} returned HTTP ${LANDING_CODE}${ERR_DETAIL:+ (${ERR_DETAIL})}")
-elif ! grep -qi '<html' "$LANDING_BODY"; then
-  FAILURES+=("landing ${LANDING_HEALTH_URL} did not return HTML")
+# 2. Check optional landing page when configured
+if [ -n "$LANDING_HEALTH_URL" ]; then
+  LANDING_BODY="$TMP_DIR/landing.html"
+  LANDING_CODE=""
+  if ! LANDING_CODE="$(curl -sS --max-time "$CHECK_TIMEOUT" -o "$LANDING_BODY" -w '%{http_code}' "$LANDING_HEALTH_URL" 2>"$TMP_DIR/landing.err")"; then
+    LANDING_CODE="${LANDING_CODE:-000}"
+  fi
+  LANDING_CODE="${LANDING_CODE##*$'\n'}"
+  if [ "$LANDING_CODE" != "200" ]; then
+    ERR_DETAIL="$(tr '\n' ' ' < "$TMP_DIR/landing.err" | sed 's/[[:space:]]*$//')"
+    FAILURES+=("landing ${LANDING_HEALTH_URL} returned HTTP ${LANDING_CODE}${ERR_DETAIL:+ (${ERR_DETAIL})}")
+  elif ! grep -qi '<html' "$LANDING_BODY"; then
+    FAILURES+=("landing ${LANDING_HEALTH_URL} did not return HTML")
+  fi
 fi
 
 read_prev_state
@@ -125,7 +131,8 @@ fi
 
 if [ "$PREV_STATUS" = "down" ]; then
   write_state "up" "$NOW_UTC" ""
-  send_telegram "AnyMath RECOVERED (${HOST_LABEL}, ${NOW_UTC}): ${APP_HEALTH_URL} and ${LANDING_HEALTH_URL} are healthy (was down since ${PREV_SINCE:-unknown})."
+  HEALTH_TARGETS="${APP_HEALTH_URL}${LANDING_HEALTH_URL:+ and ${LANDING_HEALTH_URL}}"
+  send_telegram "AnyMath RECOVERED (${HOST_LABEL}, ${NOW_UTC}): ${HEALTH_TARGETS} healthy (was down since ${PREV_SINCE:-unknown})."
   echo "[health-check] RECOVERED (${NOW_UTC}, was down since ${PREV_SINCE:-unknown})."
 else
   write_state "up" "${PREV_SINCE:-$NOW_UTC}" ""

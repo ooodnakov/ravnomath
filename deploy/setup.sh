@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# First-time server setup: creates the Postgres role and database in the shared
-# `postgres` container, writes .env, builds and starts the app.
+# First-time server setup: creates the Postgres role and database in the
+# PostgreSQL Docker container (`PG_CONTAINER`, default `postgres`), writes .env,
+# builds and starts the app.
 # Idempotent: safe to re-run.
 set -euo pipefail
 
@@ -18,7 +19,7 @@ ADMIN_SECRET=$ADMIN_SECRET
 TUTOR_SECRET=$TUTOR_SECRET
 MEDIA_SIGNING_SECRET=$MEDIA_SIGNING_SECRET
 
-# Shared RustFS S3 on production-host (container s3, network proxy; uncomment after creating bucket "anymath")
+# Optional S3-compatible storage (RustFS / MinIO; uncomment after creating bucket "anymath")
 # S3_ENDPOINT=http://s3:9000
 # S3_BUCKET=anymath
 # S3_ACCESS_KEY_ID=
@@ -37,8 +38,10 @@ set -a
 . "./$ENV_FILE"
 set +a
 
-echo "Проверяю роль и базу anymath в postgres…"
-docker exec -i postgres psql -U postgres -v ON_ERROR_STOP=1 \
+PG_CONTAINER="${PG_CONTAINER:-postgres}"
+
+echo "Проверяю роль и базу anymath в ${PG_CONTAINER}…"
+docker exec -i "$PG_CONTAINER" psql -U "${PG_USER:-postgres}" -v ON_ERROR_STOP=1 \
   -v db_password="$ANYMATH_DB_PASSWORD" <<'SQL'
 SELECT format('CREATE ROLE anymath LOGIN PASSWORD %L', :'db_password')
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anymath')\gexec
@@ -55,4 +58,4 @@ echo
 docker compose ps anymath
 echo
 echo "Дальше: в Nginx Proxy Manager проксируйте домен на anymath:8095 (сеть proxy)."
-echo "Для хранения фото решений в RustFS (s3) создайте бакет 'anymath', задайте S3_BUCKET / S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY в .env и проверьте: docker exec anymath bun scripts/s3-smoke.ts"
+echo "Для хранения фото решений в S3 создайте бакет 'anymath', задайте S3_ENDPOINT / S3_BUCKET / S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY в .env и проверьте: docker exec anymath bun scripts/s3-smoke.ts"

@@ -17,7 +17,7 @@ import {
   buildAppHref,
   getConfiguredAppHost,
   getConfiguredAppOrigin,
-  getConfiguredLandingHost,
+  getDisplayLandingHost,
   isExternalAppNavigation,
 } from '../platform/hosts';
 import { encodeQrSvg } from '../platform/qr';
@@ -90,8 +90,12 @@ export function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const appHost = getConfiguredAppHost();
-  const landingHost = getConfiguredLandingHost();
-  const appOrigin = getConfiguredAppOrigin() || `https://${appHost}`;
+  const landingHost = getDisplayLandingHost();
+  const appOrigin =
+    getConfiguredAppOrigin() ||
+    (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin || '')
+      ? window.location.origin
+      : `https://${appHost}`);
   const qrData = useMemo(() => encodeQrSvg(`${appOrigin}/upload/demo`, 3), [appOrigin]);
 
   useEffect(() => {

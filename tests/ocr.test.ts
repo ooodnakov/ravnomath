@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
-
-import { createPgliteSql } from './server/db.ts';
-import { createApp } from './server/app-hono.ts';
-import { evaluateExtractedAnswer } from './server/modules/ocr.ts';
-import type { FlattenedQuestion } from './lib.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
+import { createApp } from '../server/app-hono.ts';
+import { evaluateExtractedAnswer } from '../server/modules/ocr.ts';
+import type { FlattenedQuestion } from '../lib.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -26,9 +24,7 @@ interface ReqOptions {
 }
 
 async function makeEnv(ocrWorkerSecret: string | undefined = OCR_SECRET) {
-  const db = new PGlite();
-  await db.waitReady;
-  const sql = createPgliteSql(db);
+  const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-ocr-test-'));
   const app = createApp({
     sql,
@@ -248,7 +244,7 @@ test('whole-work photo-only assignment submission + pull-worker OCR pipeline end
     // Worker claims OCR job
     const claimRes = await env.req('POST', '/api/worker/ocr/claim', {
       bearer: OCR_SECRET,
-      body: { workerId: 'gpu-worker-1', model: 'vision-vlm', gpuFreeMb: 14800 },
+      body: { workerId: 'gpu-worker-1', model: 'vision-vlm-test', gpuFreeMb: 14800 },
     });
     assert.equal(claimRes.status, 200);
     assert.ok(claimRes.json.job);
@@ -281,7 +277,7 @@ test('whole-work photo-only assignment submission + pull-worker OCR pipeline end
     // Heartbeat extends lock
     const hbRes = await env.req('POST', `/api/worker/ocr/${claimed.id}/heartbeat`, {
       bearer: OCR_SECRET,
-      body: { workerId: 'gpu-worker-1', model: 'vision-vlm', gpuFreeMb: 2100 },
+      body: { workerId: 'gpu-worker-1', model: 'vision-vlm-test', gpuFreeMb: 2100 },
     });
     assert.equal(hbRes.status, 200);
 
@@ -290,7 +286,7 @@ test('whole-work photo-only assignment submission + pull-worker OCR pipeline end
       bearer: OCR_SECRET,
       body: {
         workerId: 'gpu-worker-1',
-        model: 'vision-vlm',
+        model: 'vision-vlm-test',
         durationMs: 11200,
         matches: [
           {

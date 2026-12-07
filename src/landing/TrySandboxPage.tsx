@@ -13,7 +13,7 @@ import { MathText } from '../math/MathText';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
   buildAppHref,
-  getConfiguredLandingHost,
+  getDisplayLandingHost,
   isExternalAppNavigation,
 } from '../platform/hosts';
 import type { SelfCheck } from '../types';
@@ -144,7 +144,7 @@ function LocalLink({
 
 export function TrySandboxPage() {
   const uid = useId();
-  const landingHost = getConfiguredLandingHost();
+  const landingHost = getDisplayLandingHost();
 
   const [activeNoteId, setActiveNoteId] = useState<string>(SAMPLE_NOTES[0].id);
 

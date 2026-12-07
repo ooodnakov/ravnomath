@@ -1,8 +1,3 @@
-export const CANONICAL_LANDING_HOST = 'example.com';
-export const CANONICAL_APP_HOST = 'app.example.com';
-export const CANONICAL_LANDING_ORIGIN = 'https://example.com';
-export const CANONICAL_APP_ORIGIN = 'https://app.example.com';
-
 function readMeta(name: string): string {
   if (typeof document === 'undefined') return '';
   const el = document.querySelector(`meta[name="${name}"]`);
@@ -19,19 +14,20 @@ export function isLocalHostname(hostname: string): boolean {
 }
 
 export function getConfiguredLandingHost(): string {
-  const meta = readMeta('anymath-landing-host').toLowerCase();
-  if (meta) return meta;
-  return CANONICAL_LANDING_HOST;
+  return readMeta('anymath-landing-host').toLowerCase();
+}
+
+export function getDisplayLandingHost(): string {
+  const configured = getConfiguredLandingHost();
+  if (configured) return configured;
+  if (typeof window !== 'undefined' && window.location?.host) {
+    return window.location.host;
+  }
+  return 'anymath';
 }
 
 export function getConfiguredAppOrigin(): string {
-  const meta = trimTrailingSlash(readMeta('anymath-app-url'));
-  if (meta) return meta;
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    if (host === CANONICAL_LANDING_HOST) return CANONICAL_APP_ORIGIN;
-  }
-  return '';
+  return trimTrailingSlash(readMeta('anymath-app-url'));
 }
 
 export function getConfiguredAppHost(): string {
@@ -43,17 +39,31 @@ export function getConfiguredAppHost(): string {
       // fall through
     }
   }
-  return CANONICAL_APP_HOST;
+  if (typeof window !== 'undefined' && window.location?.host) {
+    return window.location.host;
+  }
+  return 'anymath';
 }
 
 export function getConfiguredLandingOrigin(): string {
-  const meta = trimTrailingSlash(readMeta('anymath-landing-url'));
-  if (meta) return meta;
-  if (typeof window !== 'undefined') {
-    const host = window.location.hostname.toLowerCase();
-    if (host === CANONICAL_APP_HOST) return CANONICAL_LANDING_ORIGIN;
+  return trimTrailingSlash(readMeta('anymath-landing-url'));
+}
+
+export function getConfiguredSupportEmail(): string {
+  return readMeta('anymath-support-email');
+}
+
+export function getConfiguredTelegramBotHandle(): string {
+  return readMeta('anymath-telegram-bot');
+}
+
+export function getDefaultMcpEndpoint(): string {
+  const appOrigin = getConfiguredAppOrigin();
+  if (appOrigin) return `${appOrigin}/api/mcp`;
+  if (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin || '')) {
+    return `${window.location.origin}/api/mcp`;
   }
-  return '';
+  return '/api/mcp';
 }
 
 export function isLandingRoute(pathname: string, search: string): boolean {
@@ -85,8 +95,8 @@ export function isLandingRoute(pathname: string, search: string): boolean {
 }
 
 /**
- * Builds a URL pointing to the main application (`app.example.com` when
- * viewed from the landing host, or a relative path during local development).
+ * Builds a URL pointing to the main application (cross-subdomain when
+ * `anymath-app-url` differs from the landing host, or a relative path locally).
  */
 export function buildAppHref(path = '/'): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;
