@@ -4,6 +4,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { Download, ExternalLink, FileText, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { ApiError, createNote, deleteNote } from '../api';
+import type { ContentApiMode } from '../api';
 import { TOPIC_FALLBACK, formatDate, noteCountLabel, sectionCountLabel } from '../format';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
 import { MathText } from '../math/MathText';
@@ -17,22 +18,27 @@ import {
   sortAdminNotes,
   validateDraft,
 } from './lessonImportExport';
+import './admin-dialog.css';
 import './notes-admin.css';
 
 const ALL_TOPICS = '__all__';
 
 export interface NotesManagerProps {
   secret: string;
+  apiMode?: ContentApiMode;
   notes: Note[];
   topics: string[];
+  canManageNote?: (note: Note) => boolean;
   onNoteSaved: (note: Note) => void;
   onNoteDeleted: (id: string) => void;
 }
 
 export function NotesManager({
   secret,
+  apiMode = 'admin',
   notes,
   topics,
+  canManageNote = () => true,
   onNoteSaved,
   onNoteDeleted,
 }: NotesManagerProps) {
@@ -129,7 +135,7 @@ export function NotesManager({
         }
 
         try {
-          const response = await createNote(secret, payload);
+          const response = await createNote(secret, payload, apiMode);
           onNoteSaved(response.note);
           imported += 1;
         } catch (error) {
@@ -215,7 +221,7 @@ export function NotesManager({
     if (!pendingDelete || deleting) return;
     setDeleting(true);
     try {
-      await deleteNote(secret, pendingDelete.id);
+      await deleteNote(secret, pendingDelete.id, apiMode);
       onNoteDeleted(pendingDelete.id);
       toast.add({ title: 'Урок удалён', type: 'success', timeout: 4000 });
       setPendingDelete(null);
@@ -235,6 +241,7 @@ export function NotesManager({
     return (
       <LessonEditorForm
         secret={secret}
+        apiMode={apiMode}
         initialNote={editing === 'new' ? null : editing}
         topics={topics}
         onCancel={() => setEditing(null)}
@@ -355,6 +362,8 @@ export function NotesManager({
                 date,
               ].filter(Boolean);
 
+              const canManage = canManageNote(note);
+
               return (
                 <li className="admin-note" key={note.id}>
                   <span className="admin-note__icon" aria-hidden="true">
@@ -398,22 +407,26 @@ export function NotesManager({
                       <Download size={16} aria-hidden="true" />
                       <span>Скачать .md</span>
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn--secondary admin-note__action"
-                      onClick={() => setEditing(note)}
-                    >
-                      <Pencil size={16} aria-hidden="true" />
-                      <span>Изменить</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="admin-note__delete"
-                      onClick={() => setPendingDelete(note)}
-                      aria-label={`Удалить урок «${note.title}»`}
-                    >
-                      <Trash2 size={17} aria-hidden="true" />
-                    </button>
+                    {canManage ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn--secondary admin-note__action"
+                          onClick={() => setEditing(note)}
+                        >
+                          <Pencil size={16} aria-hidden="true" />
+                          <span>Изменить</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="admin-note__delete"
+                          onClick={() => setPendingDelete(note)}
+                          aria-label={`Удалить урок «${note.title}»`}
+                        >
+                          <Trash2 size={17} aria-hidden="true" />
+                        </button>
+                      </>
+                    ) : null}
                   </div>
                 </li>
               );

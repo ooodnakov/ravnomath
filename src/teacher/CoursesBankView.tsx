@@ -17,12 +17,14 @@ export interface CoursesBankViewProps {
   courses: Course[];
   onCoursesChange: (courses: Course[]) => void;
   onReloadCourses: () => Promise<void>;
+  onHomeworkCreated?: () => void;
 }
 
 export function CoursesBankView({
   courses,
   onCoursesChange,
   onReloadCourses,
+  onHomeworkCreated,
 }: CoursesBankViewProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const toast = Toast.useToastManager();
@@ -218,6 +220,7 @@ export function CoursesBankView({
         bankItems={bankItems}
         onCreated={() => {
           setSelectedBankIds([]);
+          onHomeworkCreated?.();
         }}
       />
 

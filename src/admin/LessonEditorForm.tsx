@@ -4,6 +4,7 @@ import { Field } from '@base-ui/react/field';
 import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, Download, Upload } from 'lucide-react';
 import { ApiError, createNote, updateNote } from '../api';
+import type { ContentApiMode } from '../api';
 import { sectionCountLabel } from '../format';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -43,6 +44,7 @@ function useCompactViewport(): boolean {
 
 export interface LessonEditorFormProps {
   secret: string;
+  apiMode?: ContentApiMode;
   initialNote: Note | null;
   topics: string[];
   onCancel: () => void;
@@ -51,6 +53,7 @@ export interface LessonEditorFormProps {
 
 export function LessonEditorForm({
   secret,
+  apiMode = 'admin',
   initialNote,
   topics,
   onCancel,
@@ -269,8 +272,8 @@ export function LessonEditorForm({
     setSubmitError(null);
     try {
       const response = initialNote
-        ? await updateNote(secret, initialNote.id, payload)
-        : await createNote(secret, payload);
+        ? await updateNote(secret, initialNote.id, payload, apiMode)
+        : await createNote(secret, payload, apiMode);
       toast.add({
         title: initialNote ? 'Урок сохранён' : 'Урок опубликован',
         type: 'success',

@@ -5,6 +5,27 @@
   max-width: 760px;
 }
 
+.editor--managed {
+  padding-top: 16px;
+}
+
+.editor__top {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin-bottom: 18px;
+}
+
+.editor__back {
+  align-self: flex-start;
+  margin-left: -10px;
+}
+
+.editor__heading {
+  font-size: 24px;
+}
+
 .editor .field > label {
   font-size: var(--text-sm);
   font-weight: 600;

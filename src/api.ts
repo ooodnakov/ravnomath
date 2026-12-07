@@ -2,6 +2,7 @@ import type {
   AdminHomeworkListResponse,
   AdminResultsResponse,
   CommentResponse,
+  DeleteHomeworkResponse,
   HomeworkListResponse,
   InitResponse,
   NoteInput,
@@ -10,7 +11,10 @@ import type {
   PublishHomeworkResponse,
   SubmitPayload,
   SubmitResponse,
+  UpdateHomeworkResponse,
 } from './types';
+
+export type ContentApiMode = 'admin' | 'teacher';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
 
@@ -113,14 +117,64 @@ export function fetchAdminHomeworks(
   return request<AdminHomeworkListResponse>('/api/admin/homework', { secret, signal });
 }
 
+export function fetchTeacherHomeworks(
+  signal?: AbortSignal,
+): Promise<AdminHomeworkListResponse> {
+  return request<AdminHomeworkListResponse>('/api/teacher/homework', { signal });
+}
+
 export function publishHomework<T extends object>(
   secret: string,
   homework: T,
+  mode: ContentApiMode = 'admin',
 ): Promise<PublishHomeworkResponse> {
+  if (mode === 'teacher') {
+    return request<PublishHomeworkResponse>('/api/teacher/homework', {
+      method: 'POST',
+      body: homework,
+    });
+  }
   return request<PublishHomeworkResponse>('/api/admin/homework', {
     method: 'POST',
     secret,
     body: homework,
+  });
+}
+
+export function updateHomework<T extends object>(
+  secret: string,
+  id: string,
+  homework: T,
+  mode: ContentApiMode = 'admin',
+): Promise<UpdateHomeworkResponse> {
+  const encodedId = encodeURIComponent(id);
+  if (mode === 'teacher') {
+    return request<UpdateHomeworkResponse>(`/api/teacher/homework/${encodedId}`, {
+      method: 'PUT',
+      body: homework,
+    });
+  }
+  return request<UpdateHomeworkResponse>(`/api/admin/homework/${encodedId}`, {
+    method: 'PUT',
+    secret,
+    body: homework,
+  });
+}
+
+export function deleteHomework(
+  secret: string,
+  id: string,
+  mode: ContentApiMode = 'admin',
+): Promise<DeleteHomeworkResponse> {
+  const encodedId = encodeURIComponent(id);
+  if (mode === 'teacher') {
+    return request<DeleteHomeworkResponse>(`/api/teacher/homework/${encodedId}`, {
+      method: 'DELETE',
+    });
+  }
+  return request<DeleteHomeworkResponse>(`/api/admin/homework/${encodedId}`, {
+    method: 'DELETE',
+    secret,
   });
 }
 
@@ -167,7 +221,21 @@ export function fetchAdminNotes(
   return request<NotesListResponse>('/api/admin/notes', { secret, signal });
 }
 
-export function createNote(secret: string, note: NoteInput): Promise<NoteResponse> {
+export function fetchTeacherNotes(signal?: AbortSignal): Promise<NotesListResponse> {
+  return request<NotesListResponse>('/api/teacher/notes', { signal });
+}
+
+export function createNote(
+  secret: string,
+  note: NoteInput,
+  mode: ContentApiMode = 'admin',
+): Promise<NoteResponse> {
+  if (mode === 'teacher') {
+    return request<NoteResponse>('/api/teacher/notes', {
+      method: 'POST',
+      body: note,
+    });
+  }
   return request<NoteResponse>('/api/admin/notes', {
     method: 'POST',
     secret,
@@ -179,7 +247,14 @@ export function updateNote(
   secret: string,
   id: string,
   note: NoteInput,
+  mode: ContentApiMode = 'admin',
 ): Promise<NoteResponse> {
+  if (mode === 'teacher') {
+    return request<NoteResponse>(`/api/teacher/notes/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: note,
+    });
+  }
   return request<NoteResponse>('/api/admin/notes', {
     method: 'PUT',
     secret,
@@ -187,7 +262,16 @@ export function updateNote(
   });
 }
 
-export function deleteNote(secret: string, id: string): Promise<{ ok: true }> {
+export function deleteNote(
+  secret: string,
+  id: string,
+  mode: ContentApiMode = 'admin',
+): Promise<{ ok: true }> {
+  if (mode === 'teacher') {
+    return request<{ ok: true }>(`/api/teacher/notes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
   return request<{ ok: true }>(`/api/admin/notes?id=${encodeURIComponent(id)}`, {
     method: 'DELETE',
     secret,

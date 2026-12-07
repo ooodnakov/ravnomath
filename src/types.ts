@@ -46,9 +46,15 @@ export interface QuestionGroup<TSub extends QuestionBase = LeafQuestion> extends
 
 export type Question = LeafQuestion | QuestionGroup<LeafQuestion>;
 
-export type AdminQuestion =
-  | (LeafQuestion & { answer?: AnswerValue; rubric?: string; maxPoints?: number })
-  | QuestionGroup<LeafQuestion & { answer?: AnswerValue; rubric?: string; maxPoints?: number }>;
+export type AdminLeafQuestion = LeafQuestion & {
+  answer?: AnswerValue;
+  rubric?: string;
+  modelAnswer?: string;
+  correct?: string;
+  maxPoints?: number;
+};
+
+export type AdminQuestion = AdminLeafQuestion | QuestionGroup<AdminLeafQuestion>;
 
 export interface FractionAnswer {
   numerator: number;
@@ -98,8 +104,17 @@ export interface AdminHomeworkRow {
     title: string;
     description?: string;
     questions: AdminQuestion[];
+    gradingMode?: string;
+    allowAttachments?: boolean;
+    moduleId?: string | null;
   };
   created_at: string;
+  module_id?: string | null;
+  grading_mode?: string;
+  allow_attachments?: boolean;
+  created_by?: string | null;
+  submission_count?: number;
+  assignment_count?: number;
 }
 
 export interface AdminSubmissionAttachment {
@@ -144,6 +159,18 @@ export interface AdminHomeworkListResponse {
 
 export interface PublishHomeworkResponse {
   id: string;
+  homework?: AdminHomeworkRow;
+}
+
+export interface UpdateHomeworkResponse {
+  ok: true;
+  id: string;
+  homework: AdminHomeworkRow;
+}
+
+export interface DeleteHomeworkResponse {
+  ok: true;
+  deletedSubmissions?: number;
 }
 
 export interface InitResponse {
@@ -162,6 +189,8 @@ export interface Note {
   content: string;
   order?: number;
   source?: 'repo' | 'db';
+  moduleId?: string | null;
+  createdBy?: string | null;
   createdAt: string;
   updatedAt: string;
 }

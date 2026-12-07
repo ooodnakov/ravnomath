@@ -1,3 +1,5 @@
+@import './admin-dialog.css';
+
 /* Results */
 
 .results-list {
@@ -473,84 +475,6 @@
 
 .progress-trend--none {
   color: var(--ink-3);
-}
-
-/* Delete confirmation dialog */
-
-.results-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  min-height: 100dvh;
-  background: rgba(21, 27, 32, 0.42);
-  transition: opacity 160ms var(--ease-out);
-  z-index: 50;
-}
-
-.results-dialog-backdrop[data-starting-style],
-.results-dialog-backdrop[data-ending-style] {
-  opacity: 0;
-}
-
-.results-dialog-popup {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  box-sizing: border-box;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: calc(100vw - 32px);
-  max-width: 420px;
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 18px 48px rgba(18, 24, 32, 0.24);
-  transform: translate(-50%, -50%);
-  transition:
-    opacity 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
-  z-index: 51;
-}
-
-.results-dialog-popup[data-starting-style],
-.results-dialog-popup[data-ending-style] {
-  opacity: 0;
-  transform: translate(-50%, -50%) scale(0.97);
-}
-
-.results-dialog-title {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--text-md);
-  font-weight: 600;
-  line-height: 1.25;
-}
-
-.results-dialog-text {
-  margin: 0;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.results-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.results-dialog-confirm {
-  border-color: var(--danger);
-  background: var(--danger);
-}
-
-.results-dialog-confirm:hover:not(:disabled) {
-  border-color: #8f1d17;
-  background: #8f1d17;
 }
 
 /* Empty states */

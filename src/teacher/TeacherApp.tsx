@@ -3,12 +3,16 @@ import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
 import { RefreshCw, X } from 'lucide-react';
-import { ApiError } from '../api';
+import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
+import { HomeworksManager } from '../admin/HomeworksManager';
+import { NotesManager } from '../admin/NotesManager';
 import {
   decodeRouteSegment,
   isPlainLeftClick,
   navigate as defaultNavigate,
 } from '../navigation';
+import { flattenQuestions } from '../questions';
+import type { AdminHomeworkRow, Note } from '../types';
 import { CoursesBankView } from './CoursesBankView';
 import { ReviewQueueView } from './ReviewQueueView';
 import { SplitReviewWorkbench } from './SplitReviewWorkbench';
@@ -41,7 +45,7 @@ export interface TeacherAppProps {
   onNavigate?: (to: string) => void;
 }
 
-type TeacherTab = 'queue' | 'students' | 'courses' | 'invites' | 'users';
+type TeacherTab = 'queue' | 'students' | 'homeworks' | 'lessons' | 'courses' | 'invites' | 'users';
 
 interface ParsedTeacherRoute {
   tab: TeacherTab;
@@ -62,6 +66,17 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
 
   if (pathname === '/teacher/students' || pathname === '/teacher/students/') {
     return { tab: 'students', submissionId: null, studentId: null };
+  }
+  if (pathname === '/teacher/homeworks' || pathname === '/teacher/homeworks/') {
+    return { tab: 'homeworks', submissionId: null, studentId: null };
+  }
+  if (
+    pathname === '/teacher/lessons' ||
+    pathname === '/teacher/lessons/' ||
+    pathname === '/teacher/notes' ||
+    pathname === '/teacher/notes/'
+  ) {
+    return { tab: 'lessons', submissionId: null, studentId: null };
   }
   if (
     pathname === '/teacher/courses' ||
@@ -241,6 +256,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [queueItems, setQueueItems] = useState<ReviewQueueItem[]>([]);
   const [students, setStudents] = useState<StudentSummary[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [homeworks, setHomeworks] = useState<AdminHomeworkRow[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [contentReady, setContentReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -256,19 +274,53 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     setLoading(true);
     setLoadError(null);
     try {
-      const [queueRes, studentsRes, coursesRes] = await Promise.all([
-        fetchReviewQueue(undefined, signal),
-        fetchTeacherStudents(signal),
-        fetchCourses(signal).catch(() => [] as Course[]),
-      ]);
-      setQueueItems(queueRes);
-      setStudents(studentsRes);
-      setCourses(coursesRes);
+      const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes] =
+        await Promise.allSettled([
+          fetchReviewQueue(undefined, signal),
+          fetchTeacherStudents(signal),
+          fetchCourses(signal),
+          fetchTeacherHomeworks(signal),
+          fetchTeacherNotes(signal),
+        ]);
+
+      if (signal?.aborted) return false;
+
+      let firstCoreError: unknown = null;
+      if (queueRes.status === 'fulfilled') {
+        setQueueItems(queueRes.value);
+      } else {
+        firstCoreError = queueRes.reason;
+      }
+
+      if (studentsRes.status === 'fulfilled') {
+        setStudents(studentsRes.value);
+      } else if (!firstCoreError) {
+        firstCoreError = studentsRes.reason;
+      }
+
+      if (coursesRes.status === 'fulfilled') {
+        setCourses(coursesRes.value);
+      }
+      if (homeworksRes.status === 'fulfilled') {
+        setHomeworks(homeworksRes.value.homeworks);
+      }
+      if (notesRes.status === 'fulfilled') {
+        setNotes(notesRes.value.notes);
+      }
+      setContentReady(true);
+
+      if (firstCoreError) {
+        if (firstCoreError instanceof DOMException && firstCoreError.name === 'AbortError') {
+          return false;
+        }
+        setLoadError(
+          firstCoreError instanceof ApiError
+            ? firstCoreError.message
+            : 'Не получилось загрузить данные.',
+        );
+        return false;
+      }
       return true;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return false;
-      setLoadError(err instanceof ApiError ? err.message : 'Не получилось загрузить данные.');
-      return false;
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
@@ -287,6 +339,27 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     [queueItems],
   );
 
+  const topics = useMemo(() => {
+    const set = new Set<string>();
+    for (const course of courses) {
+      for (const mod of course.modules) {
+        const topic = mod.topic.trim();
+        if (topic) set.add(topic);
+      }
+    }
+    for (const hw of homeworks) {
+      for (const question of flattenQuestions(hw.data.questions)) {
+        const topic = question.topic?.trim();
+        if (topic) set.add(topic);
+      }
+    }
+    for (const note of notes) {
+      const topic = note.topic.trim();
+      if (topic) set.add(topic);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ru'));
+  }, [courses, homeworks, notes]);
+
   const handleRefresh = async () => {
     const ok = await loadCoreData();
     if (ok) {
@@ -301,6 +374,12 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
         break;
       case 'students':
         navigateLocal('/teacher/students');
+        break;
+      case 'homeworks':
+        navigateLocal('/teacher/homeworks');
+        break;
+      case 'lessons':
+        navigateLocal('/teacher/lessons');
         break;
       case 'courses':
         navigateLocal('/teacher/courses');
@@ -400,6 +479,12 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               <Tabs.Tab className="teacher-tab" value="students">
                 <span>Ученики</span>
               </Tabs.Tab>
+              <Tabs.Tab className="teacher-tab" value="homeworks">
+                <span>Задания</span>
+              </Tabs.Tab>
+              <Tabs.Tab className="teacher-tab" value="lessons">
+                <span>Уроки</span>
+              </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="courses">
                 <span>Курсы и банк</span>
               </Tabs.Tab>
@@ -480,6 +565,64 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             )}
           </Tabs.Panel>
 
+          <Tabs.Panel className="teacher-panel" value="homeworks">
+            {!contentReady && loading ? (
+              <p className="muted teacher-status-note" role="status">
+                Загружаем задания…
+              </p>
+            ) : (
+              <HomeworksManager
+                secret=""
+                apiMode="teacher"
+                homeworks={homeworks}
+                topics={topics}
+                canManageHomework={(hw) => isAdmin || hw.created_by === user.id}
+                onHomeworkSaved={(saved) => {
+                  if (saved) {
+                    setHomeworks((prev) => {
+                      const exists = prev.some((item) => item.id === saved.id);
+                      return exists
+                        ? prev.map((item) => (item.id === saved.id ? saved : item))
+                        : [saved, ...prev];
+                    });
+                  }
+                  void loadCoreData();
+                }}
+                onHomeworkDeleted={(id) => {
+                  setHomeworks((prev) => prev.filter((item) => item.id !== id));
+                  void loadCoreData();
+                }}
+              />
+            )}
+          </Tabs.Panel>
+
+          <Tabs.Panel className="teacher-panel" value="lessons">
+            {!contentReady && loading ? (
+              <p className="muted teacher-status-note" role="status">
+                Загружаем уроки…
+              </p>
+            ) : (
+              <NotesManager
+                secret=""
+                apiMode="teacher"
+                notes={notes}
+                topics={topics}
+                canManageNote={(note) => isAdmin || note.createdBy === user.id}
+                onNoteSaved={(saved) => {
+                  setNotes((prev) => {
+                    const rest = prev.filter((item) => item.id !== saved.id);
+                    return [saved, ...rest];
+                  });
+                  void loadCoreData();
+                }}
+                onNoteDeleted={(id) => {
+                  setNotes((prev) => prev.filter((item) => item.id !== id));
+                  void loadCoreData();
+                }}
+              />
+            )}
+          </Tabs.Panel>
+
           <Tabs.Panel className="teacher-panel" value="courses">
             <CoursesBankView
               courses={courses}
@@ -488,6 +631,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 const fresh = await fetchCourses();
                 setCourses(fresh);
               }}
+              onHomeworkCreated={() => void loadCoreData()}
             />
           </Tabs.Panel>
 

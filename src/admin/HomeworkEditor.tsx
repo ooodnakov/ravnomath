@@ -2,11 +2,13 @@ import { useId, useState } from 'react';
 import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
-import { Plus, X } from 'lucide-react';
-import { ApiError, publishHomework } from '../api';
+import { ArrowLeft, Plus, X } from 'lucide-react';
+import { ApiError, publishHomework, updateHomework } from '../api';
+import type { ContentApiMode } from '../api';
 import { parseExpression } from '../math/expression';
 import { MathText } from '../math/MathText';
-import { defaultSubNumber } from '../questions';
+import { defaultSubNumber, isQuestionGroup } from '../questions';
+import type { AdminHomeworkRow, AdminLeafQuestion, AnswerValue } from '../types';
 import './editor.css';
 
 const MAX_TITLE = 160;
@@ -14,8 +16,10 @@ const MAX_NUMBER = 24;
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 10;
 const MAX_SUBQUESTIONS = 50;
-const GENERIC_ERROR = 'Не получилось опубликовать работу. Попробуйте ещё раз.';
+const GENERIC_PUBLISH_ERROR = 'Не получилось опубликовать работу. Попробуйте ещё раз.';
+const GENERIC_SAVE_ERROR = 'Не получилось сохранить работу. Попробуйте ещё раз.';
 const INTEGER_PATTERN = /^[+-]?\d+$/;
+const FRACTION_PATTERN = /^\s*([+-]?\d+)\s*\/\s*([+-]?\d+)\s*$/;
 
 const EXAMPLE_HOMEWORK = {
   title: 'Пример домашней работы',
@@ -80,6 +84,7 @@ interface OptionDraft {
 
 interface LeafDraft {
   key: string;
+  originalId?: string;
   number: string;
   prompt: string;
   type: EditorLeafType;
@@ -92,6 +97,7 @@ interface LeafDraft {
   denominator: string;
   expressionAnswer: string;
   variablesText: string;
+  expressionPlaceholder: string;
   openAnswer: string;
   rubric: string;
   maxPoints: string;
@@ -112,6 +118,7 @@ interface PublishLeafQuestion {
   options?: string[];
   answer?: string | number;
   variables?: string[];
+  placeholder?: string;
   rubric?: string;
   maxPoints?: number;
 }
@@ -132,6 +139,9 @@ interface PublishBody {
   title: string;
   description: string;
   questions: PublishQuestion[];
+  gradingMode?: string;
+  allowAttachments?: boolean;
+  moduleId?: string | null;
 }
 
 let draftSeq = 0;
@@ -161,6 +171,7 @@ function createLeafDraft(type: EditorLeafType = 'number'): LeafDraft {
     denominator: '',
     expressionAnswer: '',
     variablesText: 'x',
+    expressionPlaceholder: '',
     openAnswer: '',
     rubric: '',
     maxPoints: '',
@@ -175,6 +186,137 @@ function createQuestion(): QuestionDraft {
     type: 'choice',
     subquestions: [createLeafDraft('number'), createLeafDraft('number')],
   };
+}
+
+function parseFractionParts(answer: AnswerValue | undefined): {
+  numerator: string;
+  denominator: string;
+} {
+  if (
+    answer &&
+    typeof answer === 'object' &&
+    'numerator' in answer &&
+    'denominator' in answer
+  ) {
+    return {
+      numerator: String(answer.numerator),
+      denominator: String(answer.denominator),
+    };
+  }
+  if (typeof answer === 'string') {
+    const match = FRACTION_PATTERN.exec(answer);
+    if (match) {
+      return { numerator: match[1], denominator: match[2] };
+    }
+    if (answer.includes('/')) {
+      const [num, den] = answer.split('/');
+      return { numerator: (num ?? '').trim(), denominator: (den ?? '').trim() };
+    }
+  }
+  return { numerator: '', denominator: '' };
+}
+
+function leafToDraft(q: AdminLeafQuestion): LeafDraft {
+  const validType: EditorLeafType =
+    q.type === 'choice' ||
+    q.type === 'number' ||
+    q.type === 'fraction' ||
+    q.type === 'expression' ||
+    q.type === 'open'
+      ? q.type
+      : 'number';
+
+  const base = createLeafDraft(validType);
+  const originalId = typeof q.id === 'string' && q.id.trim() ? q.id.trim() : undefined;
+  const maxPoints =
+    typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints)
+      ? String(q.maxPoints)
+      : '';
+
+  const draft: LeafDraft = {
+    ...base,
+    originalId,
+    number: typeof q.number === 'string' ? q.number : '',
+    prompt: typeof q.prompt === 'string' ? q.prompt : '',
+    topic: typeof q.topic === 'string' ? q.topic : '',
+    hint: typeof q.hint === 'string' ? q.hint : '',
+    maxPoints,
+  };
+
+  if (validType === 'choice') {
+    const rawOptions = q.type === 'choice' && Array.isArray(q.options) ? q.options : [];
+    const options = rawOptions.map((opt) => createOption(String(opt)));
+    while (options.length < MIN_OPTIONS) {
+      options.push(createOption());
+    }
+    const expected = typeof q.answer === 'string' ? q.answer : '';
+    const matched =
+      options.find((opt) => opt.text === expected) ??
+      options.find((opt) => opt.text.trim() === expected.trim());
+    draft.options = options;
+    draft.answerId = matched ? matched.key : options[0].key;
+  } else if (validType === 'number') {
+    draft.numberAnswer =
+      q.answer !== undefined && q.answer !== null && typeof q.answer !== 'object'
+        ? String(q.answer)
+        : '';
+  } else if (validType === 'fraction') {
+    const { numerator, denominator } = parseFractionParts(q.answer);
+    draft.numerator = numerator;
+    draft.denominator = denominator;
+  } else if (validType === 'expression') {
+    draft.expressionAnswer =
+      typeof q.answer === 'string'
+        ? q.answer
+        : typeof q.correct === 'string'
+          ? q.correct
+          : '';
+    draft.variablesText =
+      q.type === 'expression' && Array.isArray(q.variables) ? q.variables.join(', ') : '';
+    draft.expressionPlaceholder =
+      q.type === 'expression' && typeof q.placeholder === 'string' ? q.placeholder : '';
+  } else if (validType === 'open') {
+    draft.openAnswer =
+      typeof q.answer === 'string'
+        ? q.answer
+        : typeof q.modelAnswer === 'string'
+          ? q.modelAnswer
+          : '';
+    draft.rubric = typeof q.rubric === 'string' ? q.rubric : '';
+  }
+
+  return draft;
+}
+
+export function homeworkToDrafts(data: AdminHomeworkRow['data']): QuestionDraft[] {
+  if (!data || !Array.isArray(data.questions) || data.questions.length === 0) {
+    return [createQuestion()];
+  }
+
+  return data.questions.map((q) => {
+    if (isQuestionGroup(q)) {
+      const subs = Array.isArray(q.subquestions) ? q.subquestions.map(leafToDraft) : [];
+      const base = createLeafDraft('number');
+      return {
+        ...base,
+        key: nextKey('question'),
+        originalId: typeof q.id === 'string' && q.id.trim() ? q.id.trim() : undefined,
+        type: 'group',
+        number: typeof q.number === 'string' ? q.number : '',
+        prompt: typeof q.prompt === 'string' ? q.prompt : '',
+        topic: typeof q.topic === 'string' ? q.topic : '',
+        hint: typeof q.hint === 'string' ? q.hint : '',
+        subquestions: subs.length > 0 ? subs : [createLeafDraft('number')],
+      };
+    }
+
+    const leaf = leafToDraft(q);
+    return {
+      ...leaf,
+      key: nextKey('question'),
+      subquestions: [createLeafDraft('number'), createLeafDraft('number')],
+    };
+  });
 }
 
 function validateAndBuildLeaf(
@@ -192,6 +334,13 @@ function validateAndBuildLeaf(
     nextErrors[`${draft.key}.customNumber`] = `Номер не длиннее ${MAX_NUMBER} символов.`;
   }
 
+  const maxPointsPreserved = (() => {
+    const raw = draft.maxPoints.trim();
+    if (!raw || draft.type === 'open') return undefined;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 100 ? parsed : undefined;
+  })();
+
   const base: PublishLeafQuestion = {
     id,
     type: draft.type,
@@ -199,6 +348,7 @@ function validateAndBuildLeaf(
     ...(cleanNumber ? { number: cleanNumber } : {}),
     ...(draft.topic.trim() ? { topic: draft.topic.trim() } : {}),
     ...(draft.hint.trim() ? { hint: draft.hint.trim() } : {}),
+    ...(maxPointsPreserved !== undefined ? { maxPoints: maxPointsPreserved } : {}),
   };
 
   if (draft.type === 'choice') {
@@ -254,6 +404,9 @@ function validateAndBuildLeaf(
       ...base,
       answer: raw,
       ...(variables.length > 0 ? { variables } : {}),
+      ...(draft.expressionPlaceholder.trim()
+        ? { placeholder: draft.expressionPlaceholder.trim() }
+        : {}),
     };
   }
 
@@ -540,27 +693,47 @@ function LeafAnswerFields({
   );
 }
 
+export interface HomeworkEditorProps {
+  secret: string;
+  topics: string[];
+  apiMode?: ContentApiMode;
+  initialHomework?: AdminHomeworkRow | null;
+  onCancel?: () => void;
+  onSaved?: (homework?: AdminHomeworkRow) => void;
+  onPublished?: () => void;
+}
+
 export function HomeworkEditor({
   secret,
   topics,
+  apiMode = 'admin',
+  initialHomework = null,
+  onCancel,
+  onSaved,
   onPublished,
-}: {
-  secret: string;
-  topics: string[];
-  onPublished: () => void;
-}) {
+}: HomeworkEditorProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const topicsListId = `${uid}-topics`;
   const toast = Toast.useToastManager();
+  const isEditing = Boolean(initialHomework);
+  const showHeader = Boolean(onCancel || initialHomework);
 
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => [createQuestion()]);
+  const [title, setTitle] = useState(() =>
+    initialHomework ? initialHomework.data.title || initialHomework.title || '' : '',
+  );
+  const [description, setDescription] = useState(() =>
+    initialHomework ? (initialHomework.data.description ?? '') : '',
+  );
+  const [drafts, setDrafts] = useState<QuestionDraft[]>(() =>
+    initialHomework ? homeworkToDrafts(initialHomework.data) : [createQuestion()],
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
 
-  const [jsonText, setJsonText] = useState('');
+  const [jsonText, setJsonText] = useState(() =>
+    initialHomework ? JSON.stringify(initialHomework.data, null, 2) : '',
+  );
   const [jsonError, setJsonError] = useState<string | null>(null);
 
   const clearError = (key: string) => {
@@ -744,8 +917,41 @@ export function HomeworkEditor({
       nextErrors.title = 'Укажите название работы.';
     }
 
+    const reservedIds = new Set<string>();
+    for (const draft of drafts) {
+      const existingId = draft.originalId?.trim();
+      if (existingId) reservedIds.add(existingId);
+      if (draft.type === 'group') {
+        for (const sub of draft.subquestions) {
+          const existingSubId = sub.originalId?.trim();
+          if (existingSubId) reservedIds.add(existingSubId);
+        }
+      }
+    }
+
+    const usedIds = new Set<string>();
+    const allocateId = (
+      originalId: string | undefined,
+      fallbackPrefix: string,
+      startIndex: number,
+    ): string => {
+      const clean = originalId?.trim();
+      if (clean && !usedIds.has(clean)) {
+        usedIds.add(clean);
+        return clean;
+      }
+      let n = startIndex;
+      let candidate = `${fallbackPrefix}${n}`;
+      while (usedIds.has(candidate) || reservedIds.has(candidate)) {
+        n += 1;
+        candidate = `${fallbackPrefix}${n}`;
+      }
+      usedIds.add(candidate);
+      return candidate;
+    };
+
     const questions: PublishQuestion[] = drafts.map((draft, index) => {
-      const topId = `q${index + 1}`;
+      const topId = allocateId(draft.originalId, 'q', index + 1);
       if (draft.type === 'group') {
         const prompt = draft.prompt.trim();
         if (!prompt) {
@@ -756,7 +962,11 @@ export function HomeworkEditor({
           nextErrors[`${draft.key}.customNumber`] = `Номер не длиннее ${MAX_NUMBER} символов.`;
         }
         const subquestions = draft.subquestions.map((sub, subIdx) =>
-          validateAndBuildLeaf(sub, `${topId}_${subIdx + 1}`, nextErrors),
+          validateAndBuildLeaf(
+            sub,
+            allocateId(sub.originalId, `${topId}_`, subIdx + 1),
+            nextErrors,
+          ),
         );
         return {
           id: topId,
@@ -782,10 +992,32 @@ export function HomeworkEditor({
     }
 
     setErrors({});
+
+    const hasOpenQuestion = questions.some((q) =>
+      q.type === 'group' ? q.subquestions.some((sub) => sub.type === 'open') : q.type === 'open',
+    );
+    const initialGradingMode =
+      initialHomework?.data.gradingMode ?? initialHomework?.grading_mode;
+    const gradingMode =
+      initialGradingMode === 'auto' && hasOpenQuestion ? 'mixed' : initialGradingMode;
+    const initialAllowAttachments =
+      initialHomework?.data.allowAttachments ?? initialHomework?.allow_attachments;
+    const initialModuleId =
+      initialHomework?.data.moduleId !== undefined
+        ? initialHomework.data.moduleId
+        : initialHomework?.module_id;
+
     return {
       title: title.trim(),
       description: description.trim(),
       questions,
+      ...(gradingMode ? { gradingMode } : {}),
+      ...(typeof initialAllowAttachments === 'boolean'
+        ? { allowAttachments: initialAllowAttachments }
+        : {}),
+      ...(initialModuleId !== undefined && initialModuleId !== null
+        ? { moduleId: initialModuleId }
+        : {}),
     };
   };
 
@@ -798,13 +1030,27 @@ export function HomeworkEditor({
 
     setPublishing(true);
     try {
-      await publishHomework(secret, payload);
-      toast.add({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
-      resetConstructor();
-      onPublished();
+      if (isEditing && initialHomework) {
+        const response = await updateHomework(secret, initialHomework.id, payload, apiMode);
+        toast.add({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
+        onSaved?.(response.homework);
+        onPublished?.();
+      } else {
+        const response = await publishHomework(secret, payload, apiMode);
+        toast.add({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
+        if (!onCancel) {
+          resetConstructor();
+        }
+        onSaved?.(response.homework);
+        onPublished?.();
+      }
     } catch (error) {
       setFormError(
-        error instanceof ApiError && error.message ? error.message : GENERIC_ERROR,
+        error instanceof ApiError && error.message
+          ? error.message
+          : isEditing
+            ? GENERIC_SAVE_ERROR
+            : GENERIC_PUBLISH_ERROR,
       );
     } finally {
       setPublishing(false);
@@ -836,14 +1082,29 @@ export function HomeworkEditor({
 
     setPublishing(true);
     try {
-      await publishHomework(secret, parsed);
-      toast.add({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
-      setJsonText('');
-      setJsonError(null);
-      onPublished();
+      if (isEditing && initialHomework) {
+        const response = await updateHomework(secret, initialHomework.id, parsed, apiMode);
+        toast.add({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
+        setJsonError(null);
+        onSaved?.(response.homework);
+        onPublished?.();
+      } else {
+        const response = await publishHomework(secret, parsed, apiMode);
+        toast.add({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
+        if (!onCancel) {
+          setJsonText('');
+        }
+        setJsonError(null);
+        onSaved?.(response.homework);
+        onPublished?.();
+      }
     } catch (error) {
       setJsonError(
-        error instanceof ApiError && error.message ? error.message : GENERIC_ERROR,
+        error instanceof ApiError && error.message
+          ? error.message
+          : isEditing
+            ? GENERIC_SAVE_ERROR
+            : GENERIC_PUBLISH_ERROR,
       );
     } finally {
       setPublishing(false);
@@ -851,9 +1112,36 @@ export function HomeworkEditor({
   };
 
   const errorCount = Object.keys(errors).length;
+  const submitLabel = publishing
+    ? isEditing
+      ? 'Сохраняем…'
+      : 'Публикуем…'
+    : isEditing
+      ? 'Сохранить'
+      : 'Опубликовать';
 
   return (
-    <Tabs.Root className="editor" defaultValue="constructor">
+    <div className={showHeader ? 'editor editor--managed' : 'editor'}>
+      {showHeader ? (
+        <div className="editor__top">
+          {onCancel ? (
+            <button
+              type="button"
+              className="btn btn--quiet editor__back"
+              onClick={onCancel}
+              disabled={publishing}
+            >
+              <ArrowLeft size={17} aria-hidden="true" />
+              Все задания
+            </button>
+          ) : null}
+          <h2 className="editor__heading">
+            {isEditing ? 'Редактирование работы' : 'Новая работа'}
+          </h2>
+        </div>
+      ) : null}
+
+      <Tabs.Root defaultValue="constructor">
       <Tabs.List className="editor-modes" aria-label="Режим редактирования">
         <Tabs.Tab className="editor-mode" value="constructor">
           Конструктор
@@ -1266,8 +1554,18 @@ export function HomeworkEditor({
             onClick={() => void handlePublish()}
             disabled={publishing}
           >
-            {publishing ? 'Публикуем…' : 'Опубликовать'}
+            {submitLabel}
           </button>
+          {onCancel ? (
+            <button
+              className="btn btn--secondary"
+              type="button"
+              onClick={onCancel}
+              disabled={publishing}
+            >
+              Отмена
+            </button>
+          ) : null}
         </div>
       </Tabs.Panel>
 
@@ -1301,24 +1599,37 @@ export function HomeworkEditor({
 
           <div className="editor-json__actions">
             <button
-              className="btn btn--secondary"
-              type="button"
-              onClick={handleLoadExample}
-              disabled={publishing}
-            >
-              Загрузить пример
-            </button>
-            <button
               className="btn"
               type="button"
               onClick={() => void handleJsonPublish()}
               disabled={publishing}
             >
-              {publishing ? 'Публикуем…' : 'Опубликовать'}
+              {submitLabel}
             </button>
+            {!isEditing ? (
+              <button
+                className="btn btn--secondary"
+                type="button"
+                onClick={handleLoadExample}
+                disabled={publishing}
+              >
+                Загрузить пример
+              </button>
+            ) : null}
+            {onCancel ? (
+              <button
+                className="btn btn--secondary"
+                type="button"
+                onClick={onCancel}
+                disabled={publishing}
+              >
+                Отмена
+              </button>
+            ) : null}
           </div>
         </div>
       </Tabs.Panel>
-    </Tabs.Root>
+      </Tabs.Root>
+    </div>
   );
 }

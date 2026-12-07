@@ -14,12 +14,12 @@ import {
   fetchAdminNotes,
   fetchAdminResults,
 } from '../api';
-import { formatDate, questionCountLabel } from '../format';
-import { countGradableQuestions, flattenQuestions } from '../questions';
+import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, AdminSubmission, Note } from '../types';
 import { ResultsView } from './ResultsView';
 import { ProgressView } from './ProgressView';
 import { HomeworkEditor } from './HomeworkEditor';
+import { HomeworksManager } from './HomeworksManager';
 import { NotesManager } from './NotesManager';
 import './admin.css';
 
@@ -202,6 +202,21 @@ export function AdminApp() {
           onSubmissionDeleted={(id) =>
             setResults((current) => (current ? current.filter((item) => item.id !== id) : current))
           }
+          onHomeworkSaved={(saved) => {
+            if (!saved) return;
+            setHomeworks((current) => {
+              const list = current ?? [];
+              const exists = list.some((item) => item.id === saved.id);
+              return exists
+                ? list.map((item) => (item.id === saved.id ? saved : item))
+                : [saved, ...list];
+            });
+          }}
+          onHomeworkDeleted={(id) =>
+            setHomeworks((current) =>
+              current ? current.filter((item) => item.id !== id) : current,
+            )
+          }
           onNoteSaved={(saved) =>
             setNotes((current) => {
               const list = current ?? [];
@@ -276,6 +291,8 @@ interface AdminWorkspaceProps {
   onReload: () => void;
   onLogout: () => void;
   onSubmissionDeleted: (id: string) => void;
+  onHomeworkSaved: (homework?: AdminHomeworkRow) => void;
+  onHomeworkDeleted: (id: string) => void;
   onNoteSaved: (note: Note) => void;
   onNoteDeleted: (id: string) => void;
 }
@@ -291,12 +308,15 @@ function AdminWorkspace({
   onReload,
   onLogout,
   onSubmissionDeleted,
+  onHomeworkSaved,
+  onHomeworkDeleted,
   onNoteSaved,
   onNoteDeleted,
 }: AdminWorkspaceProps) {
   const toast = Toast.useToastManager();
 
   const resultsCount = results?.length ?? 0;
+  const homeworksCount = homeworks?.length ?? 0;
   const notesCount = notes?.length ?? 0;
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -405,7 +425,7 @@ function AdminWorkspace({
                 Публикация
               </Tabs.Tab>
               <Tabs.Tab className="admin-tab" value="homeworks">
-                Задания
+                Задания ({homeworksCount})
               </Tabs.Tab>
               <Tabs.Tab className="admin-tab" value="notes">
                 Уроки ({notesCount})
@@ -478,21 +498,22 @@ function AdminWorkspace({
               </p>
             ) : loadError && homeworks === null ? (
               <LoadError message={loadError} onRetry={onReload} />
-            ) : homeworks && homeworks.length > 0 ? (
-              <ul className="admin-homeworks">
-                {homeworks.map((homework) => (
-                  <li className="admin-homework" key={homework.id}>
-                    <span className="admin-homework__title">{homework.title}</span>
-                    <span className="admin-homework__meta meta">
-                      {questionCountLabel(countGradableQuestions(homework.data.questions))},{' '}
-                      {formatDate(homework.created_at)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="admin-empty">Заданий пока нет.</p>
-            )}
+            ) : homeworks ? (
+              <HomeworksManager
+                secret={secret}
+                apiMode="admin"
+                homeworks={homeworks}
+                topics={topics}
+                onHomeworkSaved={(saved) => {
+                  onHomeworkSaved(saved);
+                  void handlePublished();
+                }}
+                onHomeworkDeleted={(id) => {
+                  onHomeworkDeleted(id);
+                  void handlePublished();
+                }}
+              />
+            ) : null}
           </Tabs.Panel>
 
           <Tabs.Panel className="admin-panel" value="notes">
