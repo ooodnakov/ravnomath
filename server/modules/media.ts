@@ -11,6 +11,7 @@ import { canAccessStudent, writeAuditLog } from './auth.ts';
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_QUESTION = 10;
+export const MAX_ATTACHMENTS_WHOLE_WORK = 20;
 export const MAX_ATTACHMENTS_PER_SUBMISSION = 20;
 const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
 
@@ -262,11 +263,12 @@ export async function saveUploadedAttachment({
       ]);
 
   const count = Number(countRows[0]?.cnt || 0);
-  if (count >= MAX_ATTACHMENTS_PER_QUESTION) {
+  const slotLimit = normalizedQuestionId ? MAX_ATTACHMENTS_PER_QUESTION : MAX_ATTACHMENTS_WHOLE_WORK;
+  if (count >= slotLimit) {
     return {
       error: normalizedQuestionId
-        ? `Можно прикрепить не более ${MAX_ATTACHMENTS_PER_QUESTION} файлов к одному заданию`
-        : `Можно прикрепить не более ${MAX_ATTACHMENTS_PER_QUESTION} общих файлов к работе`,
+        ? `Можно прикрепить не более ${slotLimit} файлов к одному заданию`
+        : `Можно прикрепить не более ${slotLimit} общих файлов к работе`,
       status: 400,
     };
   }

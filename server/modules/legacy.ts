@@ -20,6 +20,7 @@ import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChec
 import { rateLimit } from '../shared/rate-limit.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
 import { formatAttachment, type FormattedAttachment } from './media.ts';
+import { enqueueSubmissionOcr } from './ocr.ts';
 
 interface InitialHomeworkQuestion {
   id: string;
@@ -132,7 +133,7 @@ export async function seedInitialContent(
 }
 
 export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, storage, auth, checkAccess, runMigrations } = deps;
+  const { sql, storage, jobs, auth, checkAccess, runMigrations } = deps;
   const { requireRole } = auth;
   const publicSubmitLimiter = rateLimit({ windowMs: 5 * 60_000, max: 60 });
 
@@ -346,9 +347,10 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         }
       }
 
-      const result = grade(hw, answersForGrading, skipped);
+      const hasAnyAttachment = verifiedAttachments.length > 0;
+      const result = grade(hw, answersForGrading, skipped, { allowBlank: hasAnyAttachment });
       if (result.error !== undefined) return { error: result.error, status: 400 };
-      if (questions.length > 0 && result.skipped.length >= questions.length && verifiedAttachments.length === 0) {
+      if (questions.length > 0 && result.skipped.length >= questions.length && !hasAnyAttachment) {
         return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
       }
 
@@ -402,6 +404,9 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     });
 
     if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
+    if (txResult.attachedCount > 0) {
+      await enqueueSubmissionOcr({ sql, jobs, submissionId: txResult.submissionId });
+    }
     return c.json(txResult, 201);
   });
 

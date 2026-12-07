@@ -4,7 +4,7 @@ import { Toast } from '@base-ui/react/toast';
 import { ExternalLink, FileText, Paperclip } from 'lucide-react';
 import { ApiError } from '../api';
 import { AnnotatorNotesPanel } from './AnnotatorNotesPanel';
-import { AnnotatorSvgLayer } from './AnnotatorSvgLayer';
+import { AnnotatorSvgLayer, type OcrHighlightBox } from './AnnotatorSvgLayer';
 import { AnnotatorToolbar } from './AnnotatorToolbar';
 import {
   COLOR_OPTIONS,
@@ -22,6 +22,8 @@ import type { PhotoAnnotation, SubmissionAttachment } from './teacherTypes';
 export interface PhotoAnnotatorProps {
   attachments: SubmissionAttachment[];
   allAttachments?: SubmissionAttachment[];
+  preferredAttachmentId?: string | null;
+  ocrHighlightsByAttachment?: ReadonlyMap<string, OcrHighlightBox[]>;
   onAnnotationCreated: (attachmentId: string, annotation: PhotoAnnotation) => void;
   onAnnotationDeleted: (attachmentId: string, annotationId: string) => void;
 }
@@ -29,6 +31,8 @@ export interface PhotoAnnotatorProps {
 export function PhotoAnnotator({
   attachments,
   allAttachments,
+  preferredAttachmentId = null,
+  ocrHighlightsByAttachment,
   onAnnotationCreated,
   onAnnotationDeleted,
 }: PhotoAnnotatorProps) {
@@ -87,6 +91,13 @@ export function PhotoAnnotator({
       setShowAllFiles(false);
     }
   }, [attachments]);
+
+  useEffect(() => {
+    if (!preferredAttachmentId) return;
+    if (visibleAttachments.some((item) => item.id === preferredAttachmentId)) {
+      setActiveId(preferredAttachmentId);
+    }
+  }, [preferredAttachmentId, visibleAttachments]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -252,13 +263,14 @@ export function PhotoAnnotator({
           {visibleAttachments.map((file, idx) => {
             const isActive = file.id === activeAttachment.id;
             const annCount = file.annotations?.length ?? 0;
+            const ocrCount = ocrHighlightsByAttachment?.get(file.id)?.length ?? 0;
             return (
               <button
                 key={file.id}
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                className={`annotator-file-tab${isActive ? ' annotator-file-tab--active' : ''}`}
+                className={`annotator-file-tab${isActive ? ' annotator-file-tab--active' : ''}${ocrCount > 0 ? ' annotator-file-tab--ocr' : ''}`}
                 onClick={() => setActiveId(file.id)}
               >
                 {file.mimeType === 'application/pdf' ? (
@@ -362,6 +374,7 @@ export function PhotoAnnotator({
                 color={color}
                 metrics={metrics}
                 annotations={annotations}
+                ocrHighlights={ocrHighlightsByAttachment?.get(activeAttachment.id) ?? []}
                 selectedAnnId={selectedAnnId}
                 pendingDraft={pendingDraft}
                 liveDragBox={liveDragBox}

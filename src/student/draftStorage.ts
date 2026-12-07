@@ -267,14 +267,20 @@ export function hasAnswer(
   return raw.trim() !== '';
 }
 
+export interface ValidateAnswersOptions {
+  allowBlank?: boolean;
+}
+
 export function validateAnswers(
   questions: PlatformLeafQuestion[],
   values: Record<string, string>,
   skipped: Set<string>,
   attachmentsCountByQuestion: ReadonlyMap<string, number>,
+  options: ValidateAnswersOptions = {},
 ): { answers: Answers; errors: Record<string, string> } {
   const answers: Answers = {};
   const errors: Record<string, string> = {};
+  const allowBlank = Boolean(options.allowBlank);
 
   for (const question of questions) {
     if (skipped.has(question.id)) continue;
@@ -283,7 +289,7 @@ export function validateAnswers(
     if (question.type === 'open') {
       const trimmed = raw.trim();
       const attCount = attachmentsCountByQuestion.get(question.id) ?? 0;
-      if (!trimmed && attCount === 0) {
+      if (!trimmed && attCount === 0 && !allowBlank) {
         errors[question.id] = OPEN_ERROR;
       } else {
         answers[question.id] = trimmed;
@@ -293,7 +299,9 @@ export function validateAnswers(
 
     if (question.type === 'choice') {
       const choice = raw.trim();
-      if (!choice || !question.options.includes(choice)) {
+      if (!choice) {
+        if (!allowBlank) errors[question.id] = CHOICE_ERROR;
+      } else if (!question.options.includes(choice)) {
         errors[question.id] = CHOICE_ERROR;
       } else {
         answers[question.id] = choice;
@@ -305,6 +313,9 @@ export function validateAnswers(
       const [numeratorText, denominatorText] = splitFraction(raw);
       const numeratorDigits = numeratorText.trim();
       const denominatorDigits = denominatorText.trim();
+      if (!numeratorDigits && !denominatorDigits && allowBlank) {
+        continue;
+      }
       if (
         !INTEGER_PATTERN.test(numeratorDigits) ||
         !INTEGER_PATTERN.test(denominatorDigits)
@@ -329,7 +340,7 @@ export function validateAnswers(
     if (question.type === 'expression') {
       const trimmed = raw.trim();
       if (!trimmed) {
-        errors[question.id] = EXPRESSION_ERROR;
+        if (!allowBlank) errors[question.id] = EXPRESSION_ERROR;
       } else if (trimmed.length > 500) {
         errors[question.id] = EXPRESSION_LENGTH_ERROR;
       } else {
@@ -344,6 +355,9 @@ export function validateAnswers(
     }
 
     const normalized = raw.trim().replace(',', '.');
+    if (!normalized && allowBlank) {
+      continue;
+    }
     if (!NUMBER_PATTERN.test(normalized) || !Number.isFinite(Number(normalized))) {
       errors[question.id] = NUMBER_ERROR;
     } else {

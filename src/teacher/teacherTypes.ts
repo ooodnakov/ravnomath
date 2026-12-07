@@ -61,6 +61,52 @@ export type TeacherHomeworkQuestion = TeacherQuestion | TeacherQuestionGroup;
 export type SubmissionStatus = 'submitted' | 'in_review' | 'needs_revision' | 'reviewed';
 export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';
 export type AnnotationKind = 'pin' | 'rect';
+export type OcrRunStatus = 'queued' | 'processing' | 'done' | 'failed';
+export type OcrConfidence = 'high' | 'medium' | 'low';
+
+export interface OcrRegion {
+  attachmentId: string;
+  pageIndex: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface OcrQuestionMatch {
+  questionId: string;
+  writtenLabel: string;
+  solutionMd: string;
+  extractedAnswer: string | null;
+  confidence: OcrConfidence;
+  autoCheck: boolean | null;
+  issues: string;
+  regions: OcrRegion[];
+}
+
+export interface OcrRawPage {
+  attachmentId: string;
+  pageIndex: number;
+  text: string;
+  durationMs?: number;
+}
+
+export interface SubmissionOcrRun {
+  id: string;
+  submissionId: string;
+  jobId: string | null;
+  status: OcrRunStatus;
+  model: string;
+  workerId: string;
+  matches: OcrQuestionMatch[];
+  rawPages: OcrRawPage[];
+  error: string | null;
+  durationMs: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+}
 
 export interface AnnotationGeometry {
   x: number;
@@ -133,6 +179,7 @@ export interface ReviewQueueItem {
   manualScore: number | null;
   maxScore: number | null;
   attachmentCount: number;
+  ocrStatus?: OcrRunStatus | null;
   submittedAt: string;
   reviewedAt: string | null;
   topics: string[];
@@ -172,6 +219,8 @@ export interface TeacherSubmissionDetail {
   questions: TeacherQuestion[];
   reviews: QuestionReview[];
   attachments: SubmissionAttachment[];
+  ocr: SubmissionOcrRun | null;
+  ocrWorkerOnline: boolean;
   previousAttempts: PreviousAttemptSummary[];
 }
 

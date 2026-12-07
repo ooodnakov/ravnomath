@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { ArrowLeft, ChevronDown, ChevronUp, Paperclip } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Paperclip, RefreshCw, ScanText } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDateTime, plural } from '../format';
+import type { OcrHighlightBox } from './AnnotatorSvgLayer';
 import { PhotoAnnotator } from './PhotoAnnotator';
 import { ReviewGradingPanel, buildInitialDrafts, questionMaxPoints } from './ReviewGradingPanel';
 import type { QuestionGradeDraft } from './ReviewGradingPanel';
@@ -11,9 +12,11 @@ import { SUBMISSION_STATUS_LABELS } from './teacherFormat';
 import {
   fetchTeacherSubmission,
   finalizeSubmissionReview,
+  rerunSubmissionOcr,
   saveQuestionReview,
 } from './teacherApi';
 import type {
+  OcrQuestionMatch,
   PhotoAnnotation,
   QuestionReview,
   ReviewVerdict,
@@ -58,6 +61,7 @@ export function SplitReviewWorkbench({
   const [lastSavedId, setLastSavedId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState<'reviewed' | 'needs_revision' | null>(null);
   const [wholeWorkExpanded, setWholeWorkExpanded] = useState(true);
+  const [rerunningOcr, setRerunningOcr] = useState(false);
 
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
@@ -375,6 +379,57 @@ export function SplitReviewWorkbench({
     [wholeWorkAttachments],
   );
 
+  const ocrMatchByQuestion = useMemo(() => {
+    const map = new Map<string, OcrQuestionMatch>();
+    for (const match of detail?.ocr?.matches ?? []) {
+      map.set(match.questionId, match);
+    }
+    return map;
+  }, [detail?.ocr?.matches]);
+
+  // Poll quietly while OCR is queued or running so results appear automatically without losing drafts
+  useEffect(() => {
+    const status = detail?.ocr?.status;
+    if (status !== 'queued' && status !== 'processing') return;
+    const timer = window.setInterval(() => {
+      void fetchTeacherSubmission(submissionId)
+        .then((fresh) => {
+          setDetail((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ocr: fresh.ocr,
+                  ocrWorkerOnline: fresh.ocrWorkerOnline,
+                }
+              : fresh,
+          );
+        })
+        .catch(() => {
+          // Ignore transient poll errors.
+        });
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [detail?.ocr?.status, submissionId]);
+
+  const handleRerunOcr = useCallback(async () => {
+    if (rerunningOcr) return;
+    setRerunningOcr(true);
+    try {
+      const nextOcr = await rerunSubmissionOcr(submissionId);
+      setDetail((prev) => (prev ? { ...prev, ocr: nextOcr } : prev));
+      toast.add({ title: 'Распознавание поставлено в очередь', type: 'success', timeout: 3000 });
+    } catch (err) {
+      toast.add({
+        title: 'Не получилось запустить распознавание',
+        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
+        type: 'error',
+        timeout: 5000,
+      });
+    } finally {
+      setRerunningOcr(false);
+    }
+  }, [rerunningOcr, submissionId, toast]);
+
   const handleJumpToWholeFiles = useCallback(() => {
     setWholeWorkExpanded(true);
     window.requestAnimationFrame(() => {
@@ -421,6 +476,38 @@ export function SplitReviewWorkbench({
   const currentAttachments = currentQuestion
     ? questionAttachments.filter((att) => att.questionId === currentQuestion.id)
     : [];
+  const currentOcrMatch = currentQuestion
+    ? (ocrMatchByQuestion.get(currentQuestion.id) ?? null)
+    : null;
+  const currentQuestionLabel = currentQuestion
+    ? currentOcrMatch?.writtenLabel ||
+      `№ ${currentQuestion.displayNumber || currentQuestion.number || selectedIndex + 1}`
+    : '';
+  const ocrHighlightsByAttachment = useMemo(() => {
+    const map = new Map<string, OcrHighlightBox[]>();
+    if (!currentOcrMatch) return map;
+    currentOcrMatch.regions.forEach((reg, idx) => {
+      const list = map.get(reg.attachmentId) ?? [];
+      list.push({
+        id: `ocr-${currentOcrMatch.questionId}-${idx}`,
+        label: currentQuestionLabel,
+        x: reg.x,
+        y: reg.y,
+        w: reg.w,
+        h: reg.h,
+      });
+      map.set(reg.attachmentId, list);
+    });
+    return map;
+  }, [currentOcrMatch, currentQuestionLabel]);
+  const preferredWholeWorkAttachmentId = useMemo(() => {
+    if (!currentOcrMatch) return null;
+    const wholeIds = new Set(wholeWorkAttachments.map((att) => att.id));
+    for (const reg of currentOcrMatch.regions) {
+      if (wholeIds.has(reg.attachmentId)) return reg.attachmentId;
+    }
+    return null;
+  }, [currentOcrMatch, wholeWorkAttachments]);
 
   const updateCurrentDraft = (patch: Partial<QuestionGradeDraft>) => {
     if (!currentQuestion) return;
@@ -493,7 +580,8 @@ export function SplitReviewWorkbench({
               ) : null}
             </div>
             <p className="meta">
-              Страницы и файлы, прикреплённые ко всей работе без привязки к отдельному заданию.
+              Страницы тетради, прикреплённые ко всей работе. При выборе задания выше нужная
+              страница и область решения подсвечиваются автоматически.
             </p>
           </div>
 
@@ -517,10 +605,74 @@ export function SplitReviewWorkbench({
           </button>
         </div>
 
+        <div className="split-ocr-bar" role="status" aria-live="polite">
+          <div className="split-ocr-bar__info">
+            <ScanText size={15} className="split-ocr-bar__icon" aria-hidden="true" />
+            {detail.ocr?.status === 'done' ? (
+              <span>
+                Распознано заданий:{' '}
+                <strong className="num">
+                  {detail.ocr.matches.length} из {questions.length}
+                </strong>
+                {detail.ocr.durationMs ? (
+                  <span className="meta num">
+                    {' '}
+                    · {(detail.ocr.durationMs / 1000).toFixed(1).replace('.', ',')} с
+                  </span>
+                ) : null}
+                {detail.ocr.model ? <span className="meta"> · {detail.ocr.model}</span> : null}
+              </span>
+            ) : detail.ocr?.status === 'processing' ? (
+              <span>Распознаём страницы работы…</span>
+            ) : detail.ocr?.status === 'queued' ? (
+              <span>
+                В очереди на распознавание
+                <span className="meta">
+                  {' '}
+                  ·{' '}
+                  {detail.ocrWorkerOnline
+                    ? 'локальный воркер онлайн'
+                    : 'воркер сейчас не в сети — разберёт при включении ПК'}
+                </span>
+              </span>
+            ) : detail.ocr?.status === 'failed' ? (
+              <span className="split-ocr-bar__err">
+                Не удалось распознать: {detail.ocr.error || 'ошибка воркера'}
+              </span>
+            ) : (
+              <span className="meta">
+                Распознавание ещё не запускалось
+                {detail.ocrWorkerOnline ? ' · воркер онлайн' : ' · воркер оффлайн'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn--quiet teacher-btn-sm"
+            disabled={
+              rerunningOcr ||
+              detail.ocr?.status === 'queued' ||
+              detail.ocr?.status === 'processing'
+            }
+            onClick={() => void handleRerunOcr()}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            <span>
+              {rerunningOcr
+                ? 'Запускаем…'
+                : detail.ocr
+                  ? 'Распознать повторно'
+                  : 'Распознать фото'}
+            </span>
+          </button>
+        </div>
+
         {wholeWorkExpanded ? (
           <PhotoAnnotator
             key={`whole-${detail.id}`}
             attachments={wholeWorkAttachments}
+            preferredAttachmentId={preferredWholeWorkAttachmentId}
+            ocrHighlightsByAttachment={ocrHighlightsByAttachment}
             onAnnotationCreated={handleAnnotationCreated}
             onAnnotationDeleted={handleAnnotationDeleted}
           />
@@ -620,6 +772,7 @@ export function SplitReviewWorkbench({
               selectedIndex={selectedIndex}
               currentQuestion={currentQuestion}
               reviewByQuestion={reviewByQuestion}
+              ocrMatchByQuestion={ocrMatchByQuestion}
               wholeWorkCount={wholeWorkAttachments.length}
               onSelectQuestion={selectQuestion}
               onJumpToWholeFiles={handleJumpToWholeFiles}

@@ -15,6 +15,11 @@ import type {
   GrammaticalGender,
   InviteItem,
   McpTokenItem,
+  OcrConfidence,
+  OcrQuestionMatch,
+  OcrRawPage,
+  OcrRegion,
+  OcrRunStatus,
   PhotoAnnotation,
   PlanItemKind,
   PlanItemStatus,
@@ -31,6 +36,7 @@ import type {
   StudyPlan,
   StudyPlanItem,
   SubmissionAttachment,
+  SubmissionOcrRun,
   SubmissionStatus,
   TeacherAssignment,
   TeacherHomeworkQuestion,
@@ -227,6 +233,87 @@ function normalizePreviousAttempt(raw: Record<string, unknown>): PreviousAttempt
   };
 }
 
+function normalizeOcrStatus(v: unknown): OcrRunStatus | null {
+  if (v === 'queued' || v === 'processing' || v === 'done' || v === 'failed') return v;
+  return null;
+}
+
+function normalizeOcrConfidence(v: unknown): OcrConfidence {
+  if (v === 'high' || v === 'medium' || v === 'low') return v;
+  return 'medium';
+}
+
+function normalizeOcrRun(raw: unknown): SubmissionOcrRun | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const status = normalizeOcrStatus(r.status);
+  if (!status) return null;
+
+  const rawMatches = Array.isArray(r.matches) ? r.matches : [];
+  const matches: OcrQuestionMatch[] = rawMatches
+    .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object' && !Array.isArray(m)))
+    .map((m) => {
+      const rawRegions = Array.isArray(m.regions) ? m.regions : [];
+      const regions: OcrRegion[] = rawRegions
+        .filter((reg): reg is Record<string, unknown> => Boolean(reg && typeof reg === 'object'))
+        .map((reg) => ({
+          attachmentId: asString(reg.attachmentId ?? reg.attachment_id),
+          pageIndex: Number(reg.pageIndex ?? reg.page_index ?? 0),
+          x: Number(reg.x ?? 0),
+          y: Number(reg.y ?? 0),
+          w: Number(reg.w ?? 0),
+          h: Number(reg.h ?? 0),
+        }))
+        .filter((reg) => Boolean(reg.attachmentId) && reg.w > 0 && reg.h > 0);
+      return {
+        questionId: asString(m.questionId ?? m.question_id),
+        writtenLabel: asString(m.writtenLabel ?? m.written_label),
+        solutionMd: asString(m.solutionMd ?? m.solution_md),
+        extractedAnswer:
+          typeof m.extractedAnswer === 'string' && m.extractedAnswer.trim()
+            ? m.extractedAnswer.trim()
+            : typeof m.extracted_answer === 'string' && m.extracted_answer.trim()
+              ? m.extracted_answer.trim()
+              : null,
+        confidence: normalizeOcrConfidence(m.confidence),
+        autoCheck: typeof m.autoCheck === 'boolean' ? m.autoCheck : null,
+        issues: asString(m.issues),
+        regions,
+      };
+    })
+    .filter((m) => Boolean(m.questionId));
+
+  const rawPagesList = Array.isArray(r.rawPages ?? r.raw_pages)
+    ? ((r.rawPages ?? r.raw_pages) as unknown[])
+    : [];
+  const rawPages: OcrRawPage[] = rawPagesList
+    .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+    .map((p) => ({
+      attachmentId: asString(p.attachmentId ?? p.attachment_id),
+      pageIndex: Number(p.pageIndex ?? p.page_index ?? 0),
+      text: asString(p.text),
+      ...(p.durationMs !== undefined ? { durationMs: Number(p.durationMs) } : {}),
+    }))
+    .filter((p) => Boolean(p.attachmentId));
+
+  return {
+    id: asString(r.id),
+    submissionId: asString(r.submissionId ?? r.submission_id),
+    jobId: (r.jobId ?? r.job_id ?? null) as string | null,
+    status,
+    model: asString(r.model),
+    workerId: asString(r.workerId ?? r.worker_id),
+    matches,
+    rawPages,
+    error: typeof r.error === 'string' && r.error.trim() ? r.error : null,
+    durationMs: asNumberOrNull(r.durationMs ?? r.duration_ms),
+    createdAt: asString(r.createdAt ?? r.created_at),
+    startedAt: (r.startedAt ?? r.started_at ?? null) as string | null,
+    completedAt: (r.completedAt ?? r.completed_at ?? null) as string | null,
+    updatedAt: asString(r.updatedAt ?? r.updated_at),
+  };
+}
+
 function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSubmissionDetail {
   const sub = (payload.submission && typeof payload.submission === 'object'
     ? payload.submission
@@ -328,6 +415,8 @@ function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSub
     attachments: rawAttachments
       .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
       .map(normalizeAttachment),
+    ocr: normalizeOcrRun(sub.ocr ?? payload.ocr),
+    ocrWorkerOnline: Boolean(sub.ocrWorkerOnline ?? payload.ocrWorkerOnline),
     previousAttempts: rawAttempts
       .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
       .map(normalizePreviousAttempt),
@@ -396,6 +485,7 @@ export async function fetchReviewQueue(
     manualScore: asNumberOrNull(item.manualScore ?? item.manual_score),
     maxScore: asNumberOrNull(item.maxScore ?? item.max_score),
     attachmentCount: Number(item.attachmentCount ?? item.attachment_count ?? 0),
+    ocrStatus: normalizeOcrStatus(item.ocrStatus ?? item.ocr_status),
     submittedAt: asString(item.submittedAt ?? item.createdAt ?? item.created_at),
     reviewedAt: (item.reviewedAt ?? item.reviewed_at ?? null) as string | null,
     topics: Array.isArray(item.topics) ? item.topics.map(String) : [],
@@ -468,6 +558,18 @@ export function deleteAttachmentAnnotation(
     `/api/attachments/${encodeURIComponent(attachmentId)}/annotations/${encodeURIComponent(annotationId)}`,
     { method: 'DELETE' },
   );
+}
+
+export async function rerunSubmissionOcr(submissionId: string): Promise<SubmissionOcrRun> {
+  const data = await apiRequest<{ ocr: Record<string, unknown> }>(
+    `/api/teacher/submissions/${encodeURIComponent(submissionId)}/ocr/rerun`,
+    { method: 'POST' },
+  );
+  const normalized = normalizeOcrRun(data.ocr);
+  if (!normalized) {
+    throw new ApiError('Сервер вернул некорректный статус распознавания.', 500);
+  }
+  return normalized;
 }
 
 // ---------------------------------------------------------------------------

@@ -26,6 +26,7 @@ import type { QrTokenResponse, SubmissionAttachment } from './studentTypes';
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_ATTACHMENTS_PER_QUESTION = 10;
+const MAX_ATTACHMENTS_WHOLE_WORK = 20;
 const ALLOWED_MIME = new Set([
   'image/jpeg',
   'image/png',
@@ -179,12 +180,13 @@ export function SolutionUploader({
       setError(null);
       setStatusNote(null);
 
-      const remaining = MAX_ATTACHMENTS_PER_QUESTION - questionAttachments.length;
+      const slotLimit = isWholeWork ? MAX_ATTACHMENTS_WHOLE_WORK : MAX_ATTACHMENTS_PER_QUESTION;
+      const remaining = slotLimit - questionAttachments.length;
       if (remaining <= 0) {
         setError(
           isWholeWork
-            ? `Можно прикрепить не больше ${MAX_ATTACHMENTS_PER_QUESTION} общих файлов к работе.`
-            : `Можно прикрепить не больше ${MAX_ATTACHMENTS_PER_QUESTION} файлов к одному заданию.`,
+            ? `Можно прикрепить не больше ${slotLimit} общих файлов к работе.`
+            : `Можно прикрепить не больше ${slotLimit} файлов к одному заданию.`,
         );
         return;
       }
@@ -192,7 +194,7 @@ export function SolutionUploader({
       const toUpload = files.slice(0, remaining);
       if (files.length > remaining) {
         setError(
-          `Загрузим первые ${remaining} из ${files.length}: максимум ${MAX_ATTACHMENTS_PER_QUESTION} файлов.`,
+          `Загрузим первые ${remaining} из ${files.length}: максимум ${slotLimit} файлов.`,
         );
       }
 

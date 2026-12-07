@@ -9,6 +9,7 @@ import { syncRepoNotes } from '../server/notes-sync.ts';
 import type { AnyMathApp, ManagedSqlClient } from '../server/types.ts';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
+const DEV_OCR_WORKER_SECRET = 'local-dev-ocr-worker-secret-0123456789ab';
 
 interface DevApiContext {
   sql: ManagedSqlClient;
@@ -39,6 +40,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
               sql,
               adminSecret: env.ADMIN_SECRET || DEV_ADMIN_SECRET,
               tutorSecret: env.TUTOR_SECRET,
+              ocrWorkerSecret: env.OCR_WORKER_SECRET || DEV_OCR_WORKER_SECRET,
               telegramBotToken: env.TELEGRAM_BOT_TOKEN,
               telegramLoginClientId: env.TELEGRAM_LOGIN_CLIENT_ID,
               telegramLoginClientSecret: env.TELEGRAM_LOGIN_CLIENT_SECRET,

@@ -1,14 +1,22 @@
-import { ChevronLeft, ChevronRight, Paperclip } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, Paperclip, ScanText, XCircle } from 'lucide-react';
 import { formatAnswer, topicOf } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { questionMaxPoints } from './ReviewGradingPanel';
 import { formatStudentSelfCheck } from './teacherFormat';
 import type {
+  OcrConfidence,
+  OcrQuestionMatch,
   QuestionReview,
   TeacherQuestion,
   TeacherSubmissionDetail,
 } from './teacherTypes';
+
+const OCR_CONFIDENCE_LABELS: Record<OcrConfidence, string> = {
+  high: 'Высокая уверенность',
+  medium: 'Средняя уверенность',
+  low: 'Низкая уверенность',
+};
 
 const QUESTION_TYPE_LABELS: Record<TeacherQuestion['type'], string> = {
   choice: 'Выбор варианта',
@@ -24,6 +32,7 @@ export interface ReviewQuestionCardProps {
   selectedIndex: number;
   currentQuestion: TeacherQuestion | null;
   reviewByQuestion: Map<string, QuestionReview>;
+  ocrMatchByQuestion?: ReadonlyMap<string, OcrQuestionMatch>;
   wholeWorkCount?: number;
   onSelectQuestion: (index: number) => void;
   onJumpToWholeFiles?: () => void;
@@ -35,6 +44,7 @@ export function ReviewQuestionCard({
   selectedIndex,
   currentQuestion,
   reviewByQuestion,
+  ocrMatchByQuestion,
   wholeWorkCount = 0,
   onSelectQuestion,
   onJumpToWholeFiles,
@@ -50,6 +60,14 @@ export function ReviewQuestionCard({
         (a) => Boolean(a.questionId && a.questionId.trim()) && a.questionId === currentQuestion.id,
       )
     : false;
+  const currentOcrMatch = currentQuestion
+    ? (ocrMatchByQuestion?.get(currentQuestion.id) ?? null)
+    : null;
+  const currentRawAnswer = currentQuestion ? detail.answers?.[currentQuestion.id] : undefined;
+  const hasManualAnswer =
+    currentRawAnswer !== undefined &&
+    currentRawAnswer !== null &&
+    (typeof currentRawAnswer !== 'string' || currentRawAnswer.trim() !== '');
   const studentGender = detail.student?.grammaticalGender;
 
   return (
@@ -62,6 +80,7 @@ export function ReviewQuestionCard({
             const hasFiles = detail.attachments.some(
               (a) => Boolean(a.questionId && a.questionId.trim()) && a.questionId === q.id,
             );
+            const hasOcr = Boolean(ocrMatchByQuestion?.has(q.id));
             let dotTone = 'neutral';
             if (rev) {
               dotTone =
@@ -94,6 +113,11 @@ export function ReviewQuestionCard({
                   <>
                     <Paperclip size={12} className="question-rail__clip" aria-hidden="true" />
                     <span className="sr-only">есть вложения</span>
+                  </>
+                ) : hasOcr ? (
+                  <>
+                    <ScanText size={12} className="question-rail__clip" aria-hidden="true" />
+                    <span className="sr-only">распознано с фото</span>
                   </>
                 ) : null}
               </button>
@@ -183,9 +207,13 @@ export function ReviewQuestionCard({
                     : 'Текстовый ответ не заполнен (проверьте прикреплённые фото)'}
                 </p>
               )
+            ) : !hasManualAnswer && wholeWorkCount > 0 ? (
+              <p className="split-answer-box__empty muted">
+                Ответ не введён вручную — проверьте фото работы ниже
+              </p>
             ) : (
               <p className="split-answer-box__value">
-                <MathText text={formatAnswer(detail.answers?.[currentQuestion.id])} />
+                <MathText text={formatAnswer(currentRawAnswer)} />
               </p>
             )}
 
@@ -200,6 +228,72 @@ export function ReviewQuestionCard({
               </div>
             ) : null}
           </div>
+
+          {currentOcrMatch ? (
+            <div className="split-ocr-card">
+              <div className="split-ocr-card__head">
+                <div className="split-ocr-card__title-row">
+                  <ScanText size={15} className="split-ocr-card__icon" aria-hidden="true" />
+                  <span className="split-ocr-card__title">Распознано с фото</span>
+                  {currentOcrMatch.writtenLabel ? (
+                    <span className="teacher-pill num">
+                      На листе: {currentOcrMatch.writtenLabel}
+                    </span>
+                  ) : null}
+                  <span
+                    className={`split-ocr-badge split-ocr-badge--conf-${currentOcrMatch.confidence}`}
+                  >
+                    {OCR_CONFIDENCE_LABELS[currentOcrMatch.confidence]}
+                  </span>
+                  {currentOcrMatch.autoCheck === true ? (
+                    <span className="split-ocr-badge split-ocr-badge--ok">
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      <span>Совпадает с ключом</span>
+                    </span>
+                  ) : currentOcrMatch.autoCheck === false ? (
+                    <span className="split-ocr-badge split-ocr-badge--bad">
+                      <XCircle size={13} aria-hidden="true" />
+                      <span>Не совпадает с ключом</span>
+                    </span>
+                  ) : null}
+                </div>
+                {currentOcrMatch.regions.length > 0 && onJumpToWholeFiles ? (
+                  <button
+                    type="button"
+                    className="btn btn--quiet teacher-btn-sm"
+                    onClick={onJumpToWholeFiles}
+                  >
+                    Показать на фото
+                  </button>
+                ) : null}
+              </div>
+
+              {currentOcrMatch.extractedAnswer ? (
+                <div className="split-ocr-card__answer">
+                  <span className="meta">Извлечённый ответ:</span>{' '}
+                  <strong className="split-ocr-card__answer-val">
+                    <MathText text={currentOcrMatch.extractedAnswer} />
+                  </strong>
+                </div>
+              ) : null}
+
+              {currentOcrMatch.solutionMd ? (
+                <div className="split-ocr-card__solution">
+                  <MathMarkdown content={currentOcrMatch.solutionMd} />
+                </div>
+              ) : null}
+
+              {currentOcrMatch.issues ? (
+                <p className="split-ocr-card__issues meta">
+                  Примечание распознавания: {currentOcrMatch.issues}
+                </p>
+              ) : null}
+            </div>
+          ) : detail.ocr?.status === 'done' && wholeWorkCount > 0 ? (
+            <p className="split-ocr-miss meta">
+              На распознанных страницах решение для этого номера не найдено.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

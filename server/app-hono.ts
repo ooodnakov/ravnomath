@@ -22,6 +22,7 @@ import { registerNotificationRoutes } from './modules/notifications.ts';
 import { registerBankRoutes } from './modules/bank.ts';
 import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
 import { registerOAuthRoutes } from './modules/oauth.ts';
+import { registerOcrRoutes } from './modules/ocr.ts';
 import { registerPushRoutes } from './modules/push.ts';
 import { handleMcpWebRequest } from './mcp.ts';
 import type {
@@ -41,6 +42,7 @@ export interface CreateAppOptions {
   sql: SqlClient;
   adminSecret?: string;
   tutorSecret?: string;
+  ocrWorkerSecret?: string;
   telegramBotToken?: string;
   telegramWebhookSecret?: string;
   telegramLoginClientId?: string;
@@ -82,6 +84,7 @@ export function createApp({
   sql,
   adminSecret = process.env.ADMIN_SECRET,
   tutorSecret = process.env.TUTOR_SECRET,
+  ocrWorkerSecret = process.env.OCR_WORKER_SECRET,
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
   telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET,
   telegramLoginClientId = process.env.TELEGRAM_LOGIN_CLIENT_ID,
@@ -159,6 +162,7 @@ export function createApp({
     logger,
     adminSecret,
     tutorSecret,
+    ocrWorkerSecret,
     telegramBotToken,
     telegramWebhookSecret,
     telegramLoginClientId,
@@ -188,6 +192,10 @@ export function createApp({
     maxSize: 16 * 1024 * 1024,
     onError: (c) => c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413),
   });
+  const ocrWorkerBodyLimit = bodyLimit({
+    maxSize: 2 * 1024 * 1024,
+    onError: (c) => c.json({ error: 'Слишком большое тело OCR-ответа' }, 413),
+  });
   const mcpLimiter = rateLimit({ windowMs: 60_000, max: 180 });
 
   // Request ID, no-store on API, body size limits, and structured access logging
@@ -211,6 +219,9 @@ export function createApp({
     const p = c.req.path;
     if (p === '/api/media/upload' || /^\/api\/media\/qr\/[^/]+\/upload$/.test(p)) {
       return uploadBodyLimit(c, next);
+    }
+    if (p.startsWith('/api/worker/ocr/')) {
+      return ocrWorkerBodyLimit(c, next);
     }
     if (p === '/api/mcp') return next();
     return jsonBodyLimit(c, next);
@@ -278,6 +289,7 @@ export function createApp({
   registerTelegramBotRoutes(app, deps);
   registerGroupRoutes(app, deps);
   registerOAuthRoutes(app, deps);
+  registerOcrRoutes(app, deps);
   registerPushRoutes(app, deps);
 
   // Register any additional plugged-in feature modules

@@ -7,6 +7,7 @@ import type { AppDeps, AppEnv, DbRow } from '../types.ts';
 import { canAccessStudent } from './auth.ts';
 import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
 import { createNotification } from './notifications.ts';
+import { enqueueSubmissionOcr } from './ocr.ts';
 
 interface SubmissionAnnotationPayload {
   id: string;
@@ -105,19 +106,26 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
           .filter((a): a is { id: string; question_id: string } => Boolean(a));
       }
 
-      // Allow open questions with uploaded photos to omit text (defaults to "")
+      // Allow photo-backed submissions to leave individual answer fields blank for OCR/manual review
       const answersForGrading: Record<string, unknown> = { ...(body.answers as Record<string, unknown>) };
       const skipSet = new Set(skipped);
+      const hasAnyAttachment = verifiedAttachments.length > 0;
       const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
+      const hasWholeWorkAttachment = attQuestionIds.has('');
       for (const q of questions) {
-        if (q.type === 'open' && !skipSet.has(q.id) && answersForGrading[q.id] === undefined && attQuestionIds.has(q.id)) {
+        if (
+          q.type === 'open' &&
+          !skipSet.has(q.id) &&
+          answersForGrading[q.id] === undefined &&
+          (attQuestionIds.has(q.id) || hasWholeWorkAttachment)
+        ) {
           answersForGrading[q.id] = '';
         }
       }
 
-      const graded = grade(hw, answersForGrading, skipped);
+      const graded = grade(hw, answersForGrading, skipped, { allowBlank: hasAnyAttachment });
       if (graded.error !== undefined) return { error: graded.error, status: 400 };
-      if (graded.skipped.length >= questions.length) {
+      if (graded.skipped.length >= questions.length && !hasAnyAttachment) {
         return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
       }
 
@@ -196,6 +204,7 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
 
     const { assignment, submission } = txResult;
+    await enqueueSubmissionOcr({ sql, jobs, submissionId: submission.id });
     const notifyTeachers = new Set<string>();
     if (assignment.teacher_id) notifyTeachers.add(assignment.teacher_id);
     if (notifyTeachers.size === 0) {

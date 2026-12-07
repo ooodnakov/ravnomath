@@ -3,6 +3,15 @@ import { clamp01 } from './annotatorMath';
 import type { AnnotatorMetrics, AnnotatorMode, PendingDraft, RotationDeg } from './annotatorMath';
 import type { PhotoAnnotation } from './teacherTypes';
 
+export interface OcrHighlightBox {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface AnnotatorSvgLayerProps {
   svgRef: RefObject<SVGSVGElement | null>;
   mode: AnnotatorMode;
@@ -10,6 +19,7 @@ export interface AnnotatorSvgLayerProps {
   color: string;
   metrics: AnnotatorMetrics;
   annotations: PhotoAnnotation[];
+  ocrHighlights?: OcrHighlightBox[];
   selectedAnnId: string | null;
   pendingDraft: PendingDraft | null;
   liveDragBox: { x: number; y: number; w: number; h: number } | null;
@@ -28,6 +38,7 @@ export function AnnotatorSvgLayer({
   color,
   metrics,
   annotations,
+  ocrHighlights = [],
   selectedAnnId,
   pendingDraft,
   liveDragBox,
@@ -53,6 +64,56 @@ export function AnnotatorSvgLayer({
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
     >
+      {ocrHighlights.map((box) => {
+        const rx = clamp01(box.x) * natW;
+        const ry = clamp01(box.y) * natH;
+        const rw = clamp01(box.w) * natW;
+        const rh = clamp01(box.h) * natH;
+        const tagW = Math.max(badgeSize * 2.2, box.label.length * fontUnit * 0.7 + strokeUnit * 4);
+        const tagH = badgeSize * 0.95;
+        return (
+          <g key={box.id} pointerEvents="none" className="annotator-ocr-box">
+            <rect
+              x={rx}
+              y={ry}
+              width={rw}
+              height={rh}
+              fill="#1f4fd8"
+              fillOpacity={0.07}
+              stroke="#1f4fd8"
+              strokeWidth={strokeUnit * 1.15}
+              strokeDasharray={`${strokeUnit * 4} ${strokeUnit * 2.5}`}
+              rx={strokeUnit * 1.5}
+            />
+            {box.label ? (
+              <g transform={`translate(${rx + strokeUnit * 2} ${Math.max(strokeUnit * 2, ry + strokeUnit * 2)}) rotate(${-rotation})`}>
+                <rect
+                  x={0}
+                  y={0}
+                  width={tagW}
+                  height={tagH}
+                  rx={strokeUnit * 1.5}
+                  fill="#1f4fd8"
+                  fillOpacity={0.92}
+                />
+                <text
+                  x={tagW / 2}
+                  y={tagH / 2}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                  fill="#ffffff"
+                  fontSize={fontUnit * 0.82}
+                  fontWeight={600}
+                  fontFamily="Golos Text Variable, system-ui, sans-serif"
+                >
+                  {box.label}
+                </text>
+              </g>
+            ) : null}
+          </g>
+        );
+      })}
+
       {annotations.map((ann, idx) => {
         const isSelected = ann.id === selectedAnnId;
         const strokeColor = ann.color || '#1f4fd8';

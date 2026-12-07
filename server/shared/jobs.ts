@@ -58,39 +58,69 @@ export function createJobQueue({
     `;
   }
 
-  async function claimNextJob(queue: string | null = null): Promise<JobRecord | null> {
+  async function claimNextJob(queue: string | string[] | null = null): Promise<JobRecord | null> {
     await recoverStaleLocks();
-    const rows = queue
-      ? await sql<JobRecord>`
-          UPDATE jobs
-          SET status = 'running', locked_at = now(), attempts = attempts + 1
-          WHERE id = (
-            SELECT id FROM jobs
-            WHERE status = 'pending'
-              AND queue = ${queue}
-              AND run_at <= now()
-              AND attempts < max_attempts
-            ORDER BY run_at ASC, created_at ASC
-            FOR UPDATE SKIP LOCKED
-            LIMIT 1
-          )
-          RETURNING *
-        `
-      : await sql<JobRecord>`
-          UPDATE jobs
-          SET status = 'running', locked_at = now(), attempts = attempts + 1
-          WHERE id = (
-            SELECT id FROM jobs
-            WHERE status = 'pending'
-              AND run_at <= now()
-              AND attempts < max_attempts
-            ORDER BY run_at ASC, created_at ASC
-            FOR UPDATE SKIP LOCKED
-            LIMIT 1
-          )
-          RETURNING *
-        `;
+    let rows: JobRecord[];
+    if (Array.isArray(queue)) {
+      if (queue.length === 0) return null;
+      rows = await sql<JobRecord>`
+        UPDATE jobs
+        SET status = 'running', locked_at = now(), attempts = attempts + 1
+        WHERE id = (
+          SELECT id FROM jobs
+          WHERE status = 'pending'
+            AND queue = ANY(${queue}::text[])
+            AND run_at <= now()
+            AND attempts < max_attempts
+          ORDER BY run_at ASC, created_at ASC
+          FOR UPDATE SKIP LOCKED
+          LIMIT 1
+        )
+        RETURNING *
+      `;
+    } else if (queue) {
+      rows = await sql<JobRecord>`
+        UPDATE jobs
+        SET status = 'running', locked_at = now(), attempts = attempts + 1
+        WHERE id = (
+          SELECT id FROM jobs
+          WHERE status = 'pending'
+            AND queue = ${queue}
+            AND run_at <= now()
+            AND attempts < max_attempts
+          ORDER BY run_at ASC, created_at ASC
+          FOR UPDATE SKIP LOCKED
+          LIMIT 1
+        )
+        RETURNING *
+      `;
+    } else {
+      rows = await sql<JobRecord>`
+        UPDATE jobs
+        SET status = 'running', locked_at = now(), attempts = attempts + 1
+        WHERE id = (
+          SELECT id FROM jobs
+          WHERE status = 'pending'
+            AND run_at <= now()
+            AND attempts < max_attempts
+          ORDER BY run_at ASC, created_at ASC
+          FOR UPDATE SKIP LOCKED
+          LIMIT 1
+        )
+        RETURNING *
+      `;
+    }
     return rows[0] || null;
+  }
+
+  async function extendJobLock(id: string): Promise<boolean> {
+    const rows = await sql<{ id: string }>`
+      UPDATE jobs
+      SET locked_at = now()
+      WHERE id = ${id} AND status = 'running'
+      RETURNING id
+    `;
+    return rows.length > 0;
   }
 
   async function completeJob(id: string): Promise<JobRecord | null> {
@@ -270,9 +300,10 @@ export function createJobQueue({
   };
 
   async function processNext(customHandlers: Record<string, JobHandler> = {}): Promise<JobRecord | null> {
-    const job = await claimNextJob();
-    if (!job) return null;
     const handlers: Record<string, JobHandler> = { ...defaultHandlers, ...customHandlers };
+    const handledQueues = Object.keys(handlers);
+    const job = await claimNextJob(handledQueues);
+    if (!job) return null;
     const handler = handlers[job.queue];
     if (!handler) {
       return failJob(job.id, `Unknown job queue: ${job.queue}`);
@@ -315,6 +346,7 @@ export function createJobQueue({
   return {
     enqueueJob,
     claimNextJob,
+    extendJobLock,
     completeJob,
     failJob,
     processNext,

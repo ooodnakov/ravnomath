@@ -1050,6 +1050,142 @@
   color: var(--danger);
 }
 
+/* OCR status bar & per-question recognition panel */
+.split-ocr-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+}
+
+.split-ocr-bar__info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.split-ocr-bar__icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.split-ocr-bar__err {
+  color: var(--danger);
+}
+
+.split-ocr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid rgba(31, 79, 216, 0.24);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.split-ocr-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.split-ocr-card__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.split-ocr-card__icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.split-ocr-card__title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.split-ocr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+}
+
+.split-ocr-badge--conf-high {
+  border-color: rgba(31, 79, 216, 0.28);
+  color: var(--accent);
+}
+
+.split-ocr-badge--conf-low {
+  border-color: rgba(180, 83, 9, 0.35);
+  color: #92400e;
+}
+
+.split-ocr-badge--ok {
+  border-color: rgba(22, 128, 61, 0.35);
+  background: rgba(22, 128, 61, 0.08);
+  color: #166534;
+}
+
+.split-ocr-badge--bad {
+  border-color: rgba(179, 38, 30, 0.35);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.split-ocr-card__answer {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: var(--text-sm);
+}
+
+.split-ocr-card__answer-val {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.split-ocr-card__solution {
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--ink);
+  overflow-x: auto;
+}
+
+.split-ocr-card__issues {
+  font-size: 13px;
+}
+
+.split-ocr-miss {
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.annotator-file-tab--ocr {
+  border-color: rgba(31, 79, 216, 0.45);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .split-btn-revision:hover:not(:disabled) {
     background: var(--danger-soft);

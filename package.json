@@ -10,7 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.server.json --noEmit",
-    "test": "bun test ./test.ts ./test-core.ts ./test-features.ts ./test-uploads.ts ./test-math-engine.ts ./test-practice.ts ./test-telegram-bot.ts ./test-groups-signup.ts ./test-oauth.ts ./test-push.ts",
+    "test": "bun test ./test.ts ./test-core.ts ./test-features.ts ./test-uploads.ts ./test-math-engine.ts ./test-practice.ts ./test-telegram-bot.ts ./test-groups-signup.ts ./test-oauth.ts ./test-push.ts ./test-ocr.ts",
     "mcp:smoke": "bun scripts/mcp-smoke.ts",
     "s3:smoke": "bun scripts/s3-smoke.ts"
   },

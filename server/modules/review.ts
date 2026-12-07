@@ -8,6 +8,11 @@ import { canAccessStudent, writeAuditLog } from './auth.ts';
 import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
 import { formatAttachment, type FormattedAttachment } from './media.ts';
 import { createNotification } from './notifications.ts';
+import {
+  loadLatestSubmissionOcr,
+  loadOcrWorkerHeartbeat,
+  type FormattedOcrRun,
+} from './ocr.ts';
 
 const NO_TOPIC = 'Без темы';
 const VALID_VERDICTS = new Set(['correct', 'partial', 'incorrect', 'revision']);
@@ -90,6 +95,8 @@ interface DetailedSubmissionPayload {
   questions: FlattenedQuestion[];
   reviews: FormattedReview[];
   attachments: FormattedAttachment[];
+  ocr: FormattedOcrRun | null;
+  ocrWorkerOnline: boolean;
   previousAttempts: Array<{
     id: string;
     attemptNo: number;
@@ -123,6 +130,7 @@ interface ReviewQueueItem {
   manualScore: number | null;
   maxScore: number | null;
   attachmentCount: number;
+  ocrStatus: string | null;
   submittedAt: string | Date;
   reviewedAt: string | Date | null;
   topics: string[];
@@ -213,7 +221,7 @@ async function loadDetailedSubmission({
   if (!rows.length) return null;
   const sub = rows[0];
 
-  const [reviewRows, attRows, annRows, prevRows] = await Promise.all([
+  const [reviewRows, attRows, annRows, prevRows, ocrRun, ocrHeartbeat] = await Promise.all([
     sql`
       SELECT * FROM submission_reviews
       WHERE submission_id = ${submissionId}
@@ -241,6 +249,8 @@ async function loadDetailedSubmission({
           ORDER BY attempt_no DESC, created_at DESC
         `
       : Promise.resolve<DbRow[]>([]),
+    loadLatestSubmissionOcr(sql, submissionId),
+    loadOcrWorkerHeartbeat(sql),
   ]);
 
   const annotationsByAttachment = new Map<string, FormattedAnnotation[]>();
@@ -290,6 +300,8 @@ async function loadDetailedSubmission({
       questions,
       reviews: reviewRows.map(formatReview),
       attachments: attRows.map((att) => formatAttachment(att, storage, annotationsByAttachment.get(att.id) || [])),
+      ocr: ocrRun,
+      ocrWorkerOnline: ocrHeartbeat.workerOnline,
       previousAttempts: prevRows.map((p) => ({
         id: p.id,
         attemptNo: Number(p.attempt_no || 1),
@@ -381,7 +393,8 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
                  a.title_override,
                  u.full_name AS student_name, u.email AS student_email,
                  u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
-                 (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
+                 (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count,
+                 (SELECT r.status FROM submission_ocr_runs r WHERE r.submission_id = s.id ORDER BY r.created_at DESC LIMIT 1) AS ocr_status
           FROM submissions s
           JOIN homework h ON h.id = s.homework_id
           LEFT JOIN assignments a ON a.id = s.assignment_id
@@ -404,7 +417,8 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
                  a.title_override,
                  u.full_name AS student_name, u.email AS student_email,
                  u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
-                 (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
+                 (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count,
+                 (SELECT r.status FROM submission_ocr_runs r WHERE r.submission_id = s.id ORDER BY r.created_at DESC LIMIT 1) AS ocr_status
           FROM submissions s
           JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user!.id}
           JOIN homework h ON h.id = s.homework_id
@@ -443,6 +457,7 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         manualScore: row.manual_score !== null && row.manual_score !== undefined ? Number(row.manual_score) : null,
         maxScore: row.max_score !== null && row.max_score !== undefined ? Number(row.max_score) : null,
         attachmentCount: Number(row.attachment_count || 0),
+        ocrStatus: typeof row.ocr_status === 'string' ? row.ocr_status : null,
         submittedAt: row.created_at,
         reviewedAt: row.reviewed_at || null,
         topics,

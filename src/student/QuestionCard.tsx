@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Paperclip, Sigma } from 'lucide-react';
+import { ChevronDown, Sigma } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
 import { Radio } from '@base-ui/react/radio';
@@ -8,8 +8,7 @@ import { plural, selfCheckLabels } from '../format';
 import { expressionToLatex, parseExpression } from '../math/expression';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
-import { SolutionUploader } from '../platform/SolutionUploader';
-import type { PlatformLeafQuestion, SubmissionAttachment } from '../platform/studentTypes';
+import type { PlatformLeafQuestion } from '../platform/studentTypes';
 import type { GrammaticalGender, SelfCheck } from '../types';
 import { isSelfCheck, splitFraction } from './draftStorage';
 import { MathKeypad } from './MathKeypad';
@@ -30,13 +29,6 @@ export interface QuestionCardProps {
   skipped: boolean;
   needsRevision: boolean;
   error: string | undefined;
-  assignmentId?: string;
-  homeworkId?: string;
-  allowAttachments: boolean;
-  attachments: SubmissionAttachment[];
-  onAttachmentsChange: (
-    updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[],
-  ) => void;
   onAnswerChange: (questionId: string, value: string) => void;
   onFractionChange: (
     questionId: string,
@@ -62,11 +54,6 @@ export function QuestionCard({
   skipped,
   needsRevision,
   error,
-  assignmentId,
-  homeworkId,
-  allowAttachments,
-  attachments,
-  onAttachmentsChange,
   onAnswerChange,
   onFractionChange,
   onSelfCheckChange,
@@ -86,20 +73,12 @@ export function QuestionCard({
   const openTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const exprInputRef = useRef<HTMLInputElement | null>(null);
 
-  const ownAttachmentCount = attachments.filter((a) => a.questionId === question.id).length;
-  const [uploaderOpen, setUploaderOpen] = useState(
-    () => question.type === 'open' || ownAttachmentCount > 0,
-  );
   const [openKeypadVisible, setOpenKeypadVisible] = useState(false);
   const [exprKeypadVisible, setExprKeypadVisible] = useState(true);
   const [hintOpen, setHintOpen] = useState(hintOpened);
   useEffect(() => {
     if (hintOpened) setHintOpen(true);
   }, [hintOpened]);
-  const canAttach = allowAttachments && Boolean(assignmentId || homeworkId);
-  const showUploader =
-    canAttach &&
-    (question.type === 'open' || uploaderOpen || ownAttachmentCount > 0);
   const hasMathPreview = question.type === 'open' && value.includes('$');
   const promptHasDiagram = DIAGRAM_FENCE_RE.test(question.prompt);
   const exprTrimmed = question.type === 'expression' ? value.trim() : '';
@@ -210,7 +189,7 @@ export function QuestionCard({
                 className="input question__open-input"
                 rows={4}
                 autoComplete="off"
-                placeholder="Запишите ход решения (можно использовать формулы $...$) или прикрепите фото…"
+                placeholder="Запишите ход решения (можно использовать формулы $...$) или прикрепите фото тетради ниже…"
                 value={value}
                 onChange={(event) => onAnswerChange(question.id, event.target.value)}
                 aria-invalid={invalid || undefined}
@@ -418,54 +397,6 @@ export function QuestionCard({
               ) : null}
             </Field.Root>
           )}
-
-          {canAttach ? (
-            showUploader ? (
-              <div className="question__attach-wrap">
-                {question.type !== 'open' ? (
-                  <div className="question__attach-head">
-                    <span className="question__attach-title">
-                      <Paperclip size={14} aria-hidden="true" />
-                      <span>Фото или PDF к заданию {labelText}</span>
-                      {ownAttachmentCount > 0 ? (
-                        <span className="question__attach-badge num">{ownAttachmentCount}</span>
-                      ) : null}
-                    </span>
-                    {ownAttachmentCount === 0 ? (
-                      <button
-                        type="button"
-                        className="question__attach-collapse"
-                        onClick={() => setUploaderOpen(false)}
-                      >
-                        Свернуть
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                <SolutionUploader
-                  assignmentId={assignmentId}
-                  homeworkId={assignmentId ? undefined : homeworkId}
-                  questionId={question.id}
-                  attachments={attachments}
-                  onAttachmentsChange={onAttachmentsChange}
-                  disabled={skipped}
-                />
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="question__attach-toggle"
-                disabled={skipped}
-                onClick={() => setUploaderOpen(true)}
-              >
-                <Paperclip size={15} aria-hidden="true" />
-                <span>Прикрепить фото решения</span>
-                {ownAttachmentCount > 0 ? (
-                  <span className="question__attach-badge num">{ownAttachmentCount}</span>
-                ) : null}
-              </button>
-            )
-          ) : null}
 
           {question.hint ? (
             <Collapsible.Root

@@ -162,7 +162,8 @@ export interface StartWorkerOptions {
 
 export interface JobQueue {
   enqueueJob(input: EnqueueJobInput): Promise<JobRecord>;
-  claimNextJob(queue?: string | null): Promise<JobRecord | null>;
+  claimNextJob(queue?: string | string[] | null): Promise<JobRecord | null>;
+  extendJobLock(id: string): Promise<boolean>;
   completeJob(id: string): Promise<JobRecord | null>;
   failJob(id: string, errorMessage: unknown, options?: FailJobOptions): Promise<JobRecord | null>;
   processNext(customHandlers?: Record<string, JobHandler>): Promise<JobRecord | null>;
@@ -275,6 +276,7 @@ export interface AppDeps {
   logger: AppLogger;
   adminSecret?: string;
   tutorSecret?: string;
+  ocrWorkerSecret?: string;
   telegramBotToken?: string;
   telegramWebhookSecret?: string;
   telegramLoginClientId?: string;

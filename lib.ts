@@ -429,12 +429,18 @@ export function sanitizeHomework(
   };
 }
 
+export interface GradeOptions {
+  allowBlank?: boolean;
+}
+
 export function grade(
   h: HomeworkLike | ReadonlyArray<HomeworkQuestion | FlattenedQuestion>,
   answers: Record<string, unknown> | null | undefined,
   skipped: unknown = [],
+  options: GradeOptions = {},
 ): GradeResult {
   if (!Array.isArray(skipped)) return { error: 'Некорректные данные' };
+  const allowBlank = Boolean(options.allowBlank);
   const questions = flattenQuestions(h);
   const known = new Set(questions.map((q) => q.id));
   const skip = [
@@ -452,6 +458,11 @@ export function grade(
     const value = answers?.[q.id];
     if (q.type === 'open') {
       if (value === undefined || value === null) {
+        if (allowBlank) {
+          clean[q.id] = '';
+          results[q.id] = null;
+          continue;
+        }
         return { error: 'Ответьте на все задания перед отправкой' };
       }
       if (typeof value !== 'string' || value.length > 10000) {
@@ -462,6 +473,10 @@ export function grade(
       continue;
     }
     if (value === undefined || value === null || value === '') {
+      if (allowBlank) {
+        results[q.id] = null;
+        continue;
+      }
       return { error: 'Ответьте на все задания перед отправкой' };
     }
     if (q.type === 'choice') {

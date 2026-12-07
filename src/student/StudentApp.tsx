@@ -459,8 +459,9 @@ export function ExerciseSheet({
 
     const allSkipped =
       flatQuestions.length === 0 || skipped.length === flatQuestions.length;
+    const hasAttachments = attachments.length > 0;
     const canSubmitAttachmentsOnly =
-      !assignmentId && attachments.length > 0 && flatQuestions.length > 0;
+      hasAttachments && flatQuestions.length > 0;
     if (allSkipped && !canSubmitAttachmentsOnly) {
       setErrors({});
       setFormMessage(NO_ANSWER_ERROR);
@@ -472,6 +473,7 @@ export function ExerciseSheet({
       draft.answers,
       skippedIds,
       attachmentsCountByQuestion,
+      { allowBlank: hasAttachments },
     );
     if (Object.keys(result.errors).length > 0) {
       setFormMessage(null);
@@ -755,14 +757,6 @@ export function ExerciseSheet({
                           skipped={skippedSet.has(sub.id)}
                           needsRevision={revisionQuestionSet.has(sub.id)}
                           error={errors[sub.id]}
-                          assignmentId={assignmentId}
-                          homeworkId={assignmentId ? undefined : homework.id}
-                          allowAttachments={allowAttachments}
-                          attachments={attachments}
-                          onAttachmentsChange={(updater) => {
-                            setAttachments(updater);
-                            clearQuestionError(sub.id);
-                          }}
                           onAnswerChange={handleAnswerChange}
                           onFractionChange={handleFractionChange}
                           onSelfCheckChange={handleSelfCheckChange}
@@ -793,14 +787,6 @@ export function ExerciseSheet({
                 skipped={skippedSet.has(question.id)}
                 needsRevision={revisionQuestionSet.has(question.id)}
                 error={errors[question.id]}
-                assignmentId={assignmentId}
-                homeworkId={assignmentId ? undefined : homework.id}
-                allowAttachments={allowAttachments}
-                attachments={attachments}
-                onAttachmentsChange={(updater) => {
-                  setAttachments(updater);
-                  clearQuestionError(question.id);
-                }}
                 onAnswerChange={handleAnswerChange}
                 onFractionChange={handleFractionChange}
                 onSelfCheckChange={handleSelfCheckChange}
@@ -826,11 +812,12 @@ export function ExerciseSheet({
                 </span>
                 <div className="solution-upload-card__titles">
                   <h2 className="solution-upload-card__title" id={`${paneUid}-upload-heading`}>
-                    Фото или PDF решения
+                    Фото или PDF всей работы
                   </h2>
                   <p className="meta solution-upload-card__desc">
-                    Прикрепите фото тетради, скриншот или PDF ко всей работе — или добавляйте
-                    файлы к отдельным заданиям выше.
+                    Прикрепите все страницы тетради или PDF одним набором — номера заданий,
+                    решения и ответы распознаются автоматически. Если решения на фото, поля выше
+                    можно оставить пустыми.
                   </p>
                 </div>
               </div>
@@ -849,17 +836,7 @@ export function ExerciseSheet({
               onAttachmentsChange={(updater) => {
                 setAttachments(updater);
                 setFormMessage(null);
-                setErrors((current) => {
-                  const next = { ...current };
-                  let changed = false;
-                  for (const q of flatQuestions) {
-                    if (q.type === 'open' && next[q.id]) {
-                      delete next[q.id];
-                      changed = true;
-                    }
-                  }
-                  return changed ? next : current;
-                });
+                setErrors({});
               }}
               disabled={sending || attemptsExhausted}
               listenWindowPaste={!isSecondaryPane}

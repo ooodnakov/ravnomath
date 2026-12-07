@@ -241,6 +241,22 @@ export function ReviewQueueView({
                             <Paperclip size={13} aria-hidden="true" />
                             <span>{item.attachmentCount}</span>
                           </span>
+                          {item.ocrStatus === 'done' ? (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="queue-row__ocr">OCR готов</span>
+                            </>
+                          ) : item.ocrStatus === 'processing' ? (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="queue-row__ocr">OCR…</span>
+                            </>
+                          ) : item.ocrStatus === 'queued' ? (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span className="queue-row__ocr">OCR в очереди</span>
+                            </>
+                          ) : null}
                         </>
                       ) : null}
                     </div>
