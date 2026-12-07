@@ -10,3 +10,4 @@ dist
 .env*
 docker-compose.yml
 deploy
+docs

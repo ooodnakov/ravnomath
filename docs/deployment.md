@@ -1,0 +1,46 @@
+# Деплой и эксплуатация
+
+Production запускается в Docker Compose (`oven/bun:1-alpine`, порт `8095`) за обратным прокси (Nginx, Nginx Proxy Manager или Caddy) с PostgreSQL 16 и опциональным S3-совместимым хранилищем.
+
+## Быстрый старт на сервере
+
+```sh
+cp .env.example .env
+# заполните секреты, подключение к PostgreSQL и домены в .env
+./deploy/setup.sh
+```
+
+Скрипты в [`deploy/`](../deploy/):
+
+| Скрипт | Назначение |
+| --- | --- |
+| `./deploy/setup.sh` | Первичная настройка роли и базы `anymath` в PostgreSQL, генерация `.env`, сборка и запуск контейнера |
+| `./deploy/update.sh` | Обновление из `origin/main`, пересборка образа, перезапуск и ожидание `/api/health` (до 30 с) |
+| `./deploy/backup.sh` | Дамп PostgreSQL, архив локальных загрузок или зеркало S3 (`BACKUP_S3=1`), опциональная проверка восстановления (`--verify` / `--verify-only`), ротация и алерты в Telegram |
+| `./deploy/health-check.sh` | Cron-проверка `/api/health` и опционального лендинга с дедупликацией алертов в Telegram |
+
+После первого запуска создайте первого администратора через `POST /api/auth/bootstrap-admin` с заголовком `Authorization: Bearer <ADMIN_SECRET>` (эндпоинт работает только пока в базе нет ни одного администратора).
+
+## Переменные окружения
+
+Полный шаблон находится в [`.env.example`](../.env.example). Основные группы:
+
+- **Обязательные секреты (≥ 32 символов):** `ANYMATH_DB_PASSWORD`, `ADMIN_SECRET`, `TUTOR_SECRET`, `MEDIA_SIGNING_SECRET`.
+- **PostgreSQL:** `PG_HOST` / `PG_CONTAINER` (по умолчанию `postgres`) или явный `DATABASE_URL`, опционально `PG_POOL_MAX` (`10`).
+- **Домены и маршрутизация:** `LANDING_HOST`, `LANDING_URL`, `APP_URL`, опционально `LEGACY_LANDING_HOSTS` и `LEGACY_APP_HOSTS` (для `301`-редиректов со старых доменов с сохранением `/api/*`), `PUBLIC_SIGNUP_ENABLED` (`true`).
+  - Если `LANDING_HOST` и `APP_URL` не заданы, платформа работает на одном домене; лендинг доступен по `/landing`.
+  - Если заданы разные домены, `LANDING_HOST` отдаёт лендинг, `/try`, `/privacy` и `/terms`, а маршруты приложения перенаправляет `302` на `APP_URL`.
+- **Хранилище файлов (`S3_*`):** любой S3-совместимый сервер (RustFS, MinIO, AWS S3) через `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_REGION`, `S3_PREFIX`, `S3_VIRTUAL_HOSTED_STYLE`. Без настроек S3 используется локальный том `/data/uploads`. Проверка:
+  ```sh
+  docker exec anymath bun scripts/s3-smoke.ts
+  ```
+- **Почта (SMTP implicit TLS):** `SMTP_HOST`, `SMTP_PORT` (`465`), `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, `SUPPORT_EMAIL` — включает подтверждение почты, сброс пароля и email-уведомления.
+- **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_HANDLE`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`, `ALERT_TELEGRAM_CHAT_ID`. Регистрация вебхука выполняется через `POST /api/admin/telegram/set-webhook`.
+- **Web Push:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (если не заданы, пара ключей генерируется автоматически и сохраняется в таблице `app_settings`).
+- **Внешний GPU OCR-воркер:** `OCR_WORKER_SECRET` (≥ 32 символов). Инструкция по запуску pull-воркера на ПК с GPU находится в [`scripts/ocr-worker/README.md`](../scripts/ocr-worker/README.md).
+
+## Обратный прокси и контейнер
+
+- Контейнер: `anymath`, образ `anymath:local`, порт `8095`, внешняя сеть `proxy` (переопределяется в `docker-compose.yml`).
+- Проксируйте домены на `http://anymath:8095` без кэширования HTML/API (`Cache Assets` отключён; `/assets/*` отдаются сервером с `immutable`, а `/sw.js` и HTML — с `no-cache`).
+- Эндпоинт `GET /api/health` санитизирован и не раскрывает внутренние ошибки БД или параметры хранилища.
