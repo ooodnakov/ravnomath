@@ -132,6 +132,64 @@
   min-height: 44px;
 }
 
+.profile-telegram-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-tg-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.profile-tg-link-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.profile-tg-link-card__head > div {
+  flex: 1 1 220px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.profile-tg-link-card__title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.profile-tg-link-card__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.profile-tg-link-card__command {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-tg-link-card__code-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .profile-actions {
   display: flex;
   align-items: center;

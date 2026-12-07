@@ -464,6 +464,20 @@ export function sendTelegramTestMessage(): Promise<{ ok: true }> {
   });
 }
 
+export interface TelegramLinkCodeResponse {
+  ok: boolean;
+  code: string;
+  botHandle: string;
+  deepLink: string;
+  expiresAt: string;
+}
+
+export function requestTelegramLinkCode(): Promise<TelegramLinkCodeResponse> {
+  return platformRequest<TelegramLinkCodeResponse>('/api/auth/telegram/link-code', {
+    method: 'POST',
+  });
+}
+
 export async function fetchMyProfile(signal?: AbortSignal): Promise<AuthUserResponse> {
   const data = await platformRequest<{ user: unknown; emailVerificationEnabled?: boolean }>(
     '/api/me/profile',
