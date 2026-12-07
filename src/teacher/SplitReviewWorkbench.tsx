@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
-import { ArrowLeft, ChevronDown, ChevronUp, Paperclip, RefreshCw, ScanText } from 'lucide-react';
+import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  Paperclip,
+  RefreshCw,
+  ScanText,
+  Trash2,
+} from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDateTime, plural } from '../format';
 import type { OcrHighlightBox } from './AnnotatorSvgLayer';
@@ -10,6 +19,7 @@ import type { QuestionGradeDraft } from './ReviewGradingPanel';
 import { ReviewQuestionCard } from './ReviewQuestionCard';
 import { SUBMISSION_STATUS_LABELS } from './teacherFormat';
 import {
+  deleteTeacherSubmission,
   fetchTeacherSubmission,
   finalizeSubmissionReview,
   rerunSubmissionOcr,
@@ -41,6 +51,7 @@ export interface SplitReviewWorkbenchProps {
   onBack: () => void;
   onSelectSubmission: (id: string) => void;
   onFinalized: (updated: TeacherSubmissionDetail) => void;
+  onDeleted?: (submissionId: string) => void;
 }
 
 export function SplitReviewWorkbench({
@@ -48,6 +59,7 @@ export function SplitReviewWorkbench({
   onBack,
   onSelectSubmission,
   onFinalized,
+  onDeleted,
 }: SplitReviewWorkbenchProps) {
   const toast = Toast.useToastManager();
 
@@ -62,6 +74,8 @@ export function SplitReviewWorkbench({
   const [finalizing, setFinalizing] = useState<'reviewed' | 'needs_revision' | null>(null);
   const [wholeWorkExpanded, setWholeWorkExpanded] = useState(true);
   const [rerunningOcr, setRerunningOcr] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingSubmission, setDeletingSubmission] = useState(false);
 
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
@@ -81,6 +95,7 @@ export function SplitReviewWorkbench({
         setSelectedIndex(0);
         setLastSavedId(null);
         setWholeWorkExpanded(true);
+        setConfirmDeleteOpen(false);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setError(err instanceof ApiError ? err.message : 'Не получилось загрузить работу.');
@@ -268,6 +283,7 @@ export function SplitReviewWorkbench({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (confirmDeleteOpen) return;
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         const target = event.target as HTMLElement | null;
         if (target?.closest('.annotator-composer')) return;
@@ -300,7 +316,7 @@ export function SplitReviewWorkbench({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedIndex, selectQuestion, handleFinalize]);
+  }, [confirmDeleteOpen, selectedIndex, selectQuestion, handleFinalize]);
 
   const reviewByQuestion = useMemo(() => {
     const map = new Map<string, QuestionReview>();
@@ -429,6 +445,31 @@ export function SplitReviewWorkbench({
       setRerunningOcr(false);
     }
   }, [rerunningOcr, submissionId, toast]);
+
+  const handleDeleteSubmission = useCallback(async () => {
+    const curDetail = detailRef.current;
+    if (!curDetail || deletingSubmission) return;
+    setDeletingSubmission(true);
+    try {
+      await deleteTeacherSubmission(curDetail.id);
+      setConfirmDeleteOpen(false);
+      toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
+      if (onDeleted) {
+        onDeleted(curDetail.id);
+      } else {
+        onBack();
+      }
+    } catch (err) {
+      toast.add({
+        title: 'Не получилось удалить ответы',
+        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
+        type: 'error',
+        timeout: 5000,
+      });
+    } finally {
+      setDeletingSubmission(false);
+    }
+  }, [deletingSubmission, onDeleted, onBack, toast]);
 
   const handleJumpToWholeFiles = useCallback(() => {
     setWholeWorkExpanded(true);
@@ -742,6 +783,16 @@ export function SplitReviewWorkbench({
           <span className="split-review__score num">
             {computedTotals.score} / {computedTotals.max} б.
           </span>
+
+          <button
+            type="button"
+            className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+            disabled={deletingSubmission || finalizing !== null}
+            onClick={() => setConfirmDeleteOpen(true)}
+          >
+            <Trash2 size={15} aria-hidden="true" />
+            <span>Удалить ответы</span>
+          </button>
         </div>
       </header>
 
@@ -837,6 +888,39 @@ export function SplitReviewWorkbench({
           />
         </div>
       )}
+
+      <AlertDialog.Root
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!open && !deletingSubmission) setConfirmDeleteOpen(false);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="teacher-dialog-backdrop" />
+          <AlertDialog.Popup className="teacher-dialog-popup">
+            <AlertDialog.Title className="teacher-dialog-title">
+              Удалить ответы ученика?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="teacher-dialog-text">
+              Ответы по работе «{detail.homeworkTitle}» (попытка {detail.attemptNo}), выставленные
+              оценки, комментарии и загруженные фото будут удалены без возможности восстановления.
+            </AlertDialog.Description>
+            <div className="teacher-dialog-actions">
+              <AlertDialog.Close className="btn btn--secondary" disabled={deletingSubmission}>
+                Отмена
+              </AlertDialog.Close>
+              <button
+                type="button"
+                className="btn teacher-dialog-danger"
+                disabled={deletingSubmission}
+                onClick={() => void handleDeleteSubmission()}
+              >
+                {deletingSubmission ? 'Удаляем…' : 'Удалить'}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </div>
   );
 }

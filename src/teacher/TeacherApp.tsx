@@ -413,6 +413,14 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     [loadCoreData],
   );
 
+  const handleSubmissionDeleted = useCallback(
+    (deletedSubmissionId: string) => {
+      setQueueItems((prev) => prev.filter((item) => item.id !== deletedSubmissionId));
+      void loadCoreData();
+    },
+    [loadCoreData],
+  );
+
   const handleStudentDeleted = useCallback(
     (deletedStudentId: string) => {
       setStudents((prev) => prev.filter((student) => student.id !== deletedStudentId));
@@ -520,6 +528,10 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
                 onFinalized={handleSubmissionFinalized}
+                onDeleted={(deletedId) => {
+                  handleSubmissionDeleted(deletedId);
+                  navigateLocal('/teacher');
+                }}
               />
             ) : (
               <ReviewQueueView
@@ -531,6 +543,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 onOpenSubmission={(id) =>
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
+                onSubmissionDeleted={handleSubmissionDeleted}
               />
             )}
           </Tabs.Panel>
@@ -544,6 +557,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
                 onDataMutated={() => void loadCoreData()}
+                onSubmissionDeleted={handleSubmissionDeleted}
                 onDeleted={() => {
                   if (route.studentId) handleStudentDeleted(route.studentId);
                   navigateLocal('/teacher/students');

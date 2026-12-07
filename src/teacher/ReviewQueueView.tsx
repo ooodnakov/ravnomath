@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
-import { ChevronRight, Paperclip } from 'lucide-react';
+import { AlertDialog } from '@base-ui/react/alert-dialog';
+import { Toast } from '@base-ui/react/toast';
+import { ChevronRight, Paperclip, Trash2 } from 'lucide-react';
+import { ApiError } from '../api';
 import { formatDateTime } from '../format';
 import { SUBMISSION_STATUS_LABELS } from './SplitReviewWorkbench';
+import { deleteTeacherSubmission } from './teacherApi';
 import type { ReviewQueueItem, StudentSummary } from './teacherTypes';
 
 type QueueFilter = 'pending' | 'needs_revision' | 'reviewed' | 'all';
@@ -13,6 +17,7 @@ export interface ReviewQueueViewProps {
   error: string | null;
   onRetry: () => void;
   onOpenSubmission: (id: string) => void;
+  onSubmissionDeleted?: (id: string) => void;
 }
 
 function isPendingStatus(status: ReviewQueueItem['status']): boolean {
@@ -26,10 +31,35 @@ export function ReviewQueueView({
   error,
   onRetry,
   onOpenSubmission,
+  onSubmissionDeleted,
 }: ReviewQueueViewProps) {
+  const toast = Toast.useToastManager();
   const [statusFilter, setStatusFilter] = useState<QueueFilter>('pending');
   const [studentFilter, setStudentFilter] = useState<string>('');
   const [topicFilter, setTopicFilter] = useState<string>('');
+  const [pendingDelete, setPendingDelete] = useState<ReviewQueueItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await deleteTeacherSubmission(pendingDelete.id);
+      const deletedId = pendingDelete.id;
+      setPendingDelete(null);
+      toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
+      onSubmissionDeleted?.(deletedId);
+    } catch (err) {
+      toast.add({
+        title: 'Не получилось удалить ответы',
+        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
+        type: 'error',
+        timeout: 5000,
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const counts = useMemo(() => {
     let pending = 0;
@@ -283,11 +313,57 @@ export function ReviewQueueView({
                     <ChevronRight size={18} className="queue-row__arrow" aria-hidden="true" />
                   </div>
                 </button>
+
+                <div className="queue-row__actions">
+                  <button
+                    type="button"
+                    className="annotator-item__delete"
+                    aria-label={`Удалить ответы ученика ${item.studentName} по работе ${item.homeworkTitle}, попытка ${item.attemptNo}`}
+                    title="Удалить ответы"
+                    onClick={() => setPendingDelete(item)}
+                  >
+                    <Trash2 size={16} aria-hidden="true" />
+                  </button>
+                </div>
               </li>
             );
           })}
         </ul>
       )}
+
+      <AlertDialog.Root
+        open={pendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+      >
+        <AlertDialog.Portal>
+          <AlertDialog.Backdrop className="teacher-dialog-backdrop" />
+          <AlertDialog.Popup className="teacher-dialog-popup">
+            <AlertDialog.Title className="teacher-dialog-title">
+              Удалить ответы ученика?
+            </AlertDialog.Title>
+            <AlertDialog.Description className="teacher-dialog-text">
+              {pendingDelete
+                ? `Ответы ученика ${pendingDelete.studentName} по работе «${pendingDelete.homeworkTitle}» (попытка ${pendingDelete.attemptNo}), выставленные оценки, комментарии и загруженные фото будут удалены без возможности восстановления.`
+                : ''}
+            </AlertDialog.Description>
+            <div className="teacher-dialog-actions">
+              <AlertDialog.Close className="btn btn--secondary" disabled={deleting}>
+                Отмена
+              </AlertDialog.Close>
+              <button
+                type="button"
+                className="btn teacher-dialog-danger"
+                disabled={deleting}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleting ? 'Удаляем…' : 'Удалить'}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Portal>
+      </AlertDialog.Root>
     </section>
   );
 }

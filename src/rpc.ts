@@ -1,9 +1,15 @@
 import { hc } from 'hono/client';
 import type { ClientRequestOptions, ClientResponse } from 'hono/client';
+import type { AssignmentsRpcApp } from '../shared/contracts/assignments.ts';
+import type { AuthAdminRpcApp } from '../shared/contracts/auth-admin.ts';
 import type { BankRpcApp } from '../shared/contracts/bank.ts';
 import type { CoursesRpcApp } from '../shared/contracts/courses.ts';
+import type { GroupsRpcApp } from '../shared/contracts/groups.ts';
 import type { HomeworkRpcApp } from '../shared/contracts/homework.ts';
+import type { LessonNotesRpcApp } from '../shared/contracts/lesson-notes.ts';
 import type { NotesRpcApp } from '../shared/contracts/notes.ts';
+import type { PlansRpcApp } from '../shared/contracts/plans.ts';
+import type { ReviewRpcApp } from '../shared/contracts/review.ts';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
 const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
@@ -36,6 +42,12 @@ export const homeworkRpc = hc<HomeworkRpcApp>('/', BASE_RPC_OPTIONS);
 export const notesRpc = hc<NotesRpcApp>('/', BASE_RPC_OPTIONS);
 export const bankRpc = hc<BankRpcApp>('/', BASE_RPC_OPTIONS);
 export const coursesRpc = hc<CoursesRpcApp>('/', BASE_RPC_OPTIONS);
+export const groupsRpc = hc<GroupsRpcApp>('/', BASE_RPC_OPTIONS);
+export const lessonNotesRpc = hc<LessonNotesRpcApp>('/', BASE_RPC_OPTIONS);
+export const plansRpc = hc<PlansRpcApp>('/', BASE_RPC_OPTIONS);
+export const assignmentsRpc = hc<AssignmentsRpcApp>('/', BASE_RPC_OPTIONS);
+export const reviewRpc = hc<ReviewRpcApp>('/', BASE_RPC_OPTIONS);
+export const authAdminRpc = hc<AuthAdminRpcApp>('/', BASE_RPC_OPTIONS);
 
 export function rpcOptions(options?: RpcCallOptions): ClientRequestOptions | undefined {
   if (!options) return undefined;

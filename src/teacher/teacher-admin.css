@@ -431,6 +431,38 @@
   gap: 8px;
 }
 
+.course-module-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.module-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.module-edit-form__fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) 110px;
+  gap: 10px;
+}
+
+.module-edit-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .module-add-row {
   display: flex;
   flex-wrap: wrap;
@@ -1047,6 +1079,18 @@
 @media (max-width: 640px) {
   .course-card {
     padding: 16px;
+  }
+
+  .course-module-row {
+    flex-wrap: wrap;
+  }
+
+  .course-module-actions {
+    margin-left: auto;
+  }
+
+  .module-edit-form__fields {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .plan-create-inline {

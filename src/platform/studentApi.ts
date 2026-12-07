@@ -1,4 +1,5 @@
 import { ApiError } from '../api';
+import { assignmentsRpc, lessonNotesRpc, plansRpc, rpcOptions, unwrapRpc } from '../rpc';
 import type {
   AnswerValue,
   Answers,
@@ -597,12 +598,14 @@ export async function fetchLessonNotes(
   lessonId: string,
   signal?: AbortSignal,
 ): Promise<{ notes: LessonNote[] }> {
-  const data = await platformRequest<{ notes?: unknown[] }>(
-    `/api/lessons/${encodeURIComponent(lessonId)}/notes`,
-    { signal },
+  const data = await unwrapRpc(
+    lessonNotesRpc.api.lessons[':id'].notes.$get(
+      { param: { id: encodeURIComponent(lessonId) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
   );
-  const list = Array.isArray(data.notes) ? data.notes : [];
-  return { notes: list.map(normalizeLessonNote) };
+  return { notes: data.notes.map(normalizeLessonNote) };
 }
 
 export async function createLessonNote(
@@ -610,17 +613,17 @@ export async function createLessonNote(
   content: string,
   anchor?: { quote?: string; prefix?: string; suffix?: string },
 ): Promise<{ note: LessonNote }> {
-  const data = await platformRequest<{ note: unknown }>(
-    `/api/lessons/${encodeURIComponent(lessonId)}/notes`,
-    {
-      method: 'POST',
-      body: {
+  const data = await unwrapRpc(
+    lessonNotesRpc.api.lessons[':id'].notes.$post({
+      param: { id: encodeURIComponent(lessonId) },
+      json: {
         content,
         ...(anchor?.quote ? { quote: anchor.quote } : {}),
         ...(anchor?.prefix ? { prefix: anchor.prefix } : {}),
         ...(anchor?.suffix ? { suffix: anchor.suffix } : {}),
       },
-    },
+    }),
+    { authContext: 'session' },
   );
   return { note: normalizeLessonNote(data.note) };
 }
@@ -629,26 +632,31 @@ export async function updateLessonNote(
   noteEntryId: string,
   content: string,
 ): Promise<{ note: LessonNote }> {
-  const data = await platformRequest<{ note: unknown }>(
-    `/api/lesson-notes/${encodeURIComponent(noteEntryId)}`,
-    {
-      method: 'PATCH',
-      body: { content },
-    },
+  const data = await unwrapRpc(
+    lessonNotesRpc.api['lesson-notes'][':id'].$patch({
+      param: { id: encodeURIComponent(noteEntryId) },
+      json: { content },
+    }),
+    { authContext: 'session' },
   );
   return { note: normalizeLessonNote(data.note) };
 }
 
 export function deleteLessonNote(noteEntryId: string): Promise<{ ok: true }> {
-  return platformRequest<{ ok: true }>(`/api/lesson-notes/${encodeURIComponent(noteEntryId)}`, {
-    method: 'DELETE',
-  });
+  return unwrapRpc(
+    lessonNotesRpc.api['lesson-notes'][':id'].$delete({
+      param: { id: encodeURIComponent(noteEntryId) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 export async function fetchMyLessonNotes(signal?: AbortSignal): Promise<{ notes: LessonNote[] }> {
-  const data = await platformRequest<{ notes?: unknown[] }>('/api/me/lesson-notes', { signal });
-  const list = Array.isArray(data.notes) ? data.notes : [];
-  return { notes: list.map(normalizeLessonNote) };
+  const data = await unwrapRpc(
+    lessonNotesRpc.api.me['lesson-notes'].$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
+  return { notes: data.notes.map(normalizeLessonNote) };
 }
 
 // ---------------------------------------------------------------------------
@@ -658,11 +666,11 @@ export async function fetchMyLessonNotes(signal?: AbortSignal): Promise<{ notes:
 export async function fetchMyPlan(
   signal?: AbortSignal,
 ): Promise<{ plan: StudyPlan | null; plans: StudyPlan[] }> {
-  const data = await platformRequest<{ plan?: StudyPlan | null; plans?: StudyPlan[] }>(
-    '/api/me/plan',
-    { signal },
+  const data = await unwrapRpc(
+    plansRpc.api.me.plan.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
   );
-  const plans = Array.isArray(data.plans) ? data.plans : [];
+  const plans = data.plans;
   const plan = data.plan ?? plans.find((p) => p.active) ?? plans[0] ?? null;
   return { plan, plans };
 }
@@ -670,70 +678,54 @@ export async function fetchMyPlan(
 export async function fetchMyAssignments(
   signal?: AbortSignal,
 ): Promise<{ assignments: StudentAssignment[] }> {
-  const data = await platformRequest<{ assignments?: unknown[] }>('/api/me/assignments', {
-    signal,
-  });
-  const list = Array.isArray(data.assignments) ? data.assignments : [];
-  return { assignments: list.map(normalizeAssignment) };
+  const data = await unwrapRpc(
+    assignmentsRpc.api.me.assignments.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
+  return { assignments: data.assignments.map(normalizeAssignment) };
 }
 
 export async function fetchAssignmentDetail(
   assignmentId: string,
   signal?: AbortSignal,
 ): Promise<AssignmentDetail> {
-  const data = await platformRequest<Record<string, unknown>>(
-    `/api/assignments/${encodeURIComponent(assignmentId)}`,
-    { signal },
+  const data = await unwrapRpc(
+    assignmentsRpc.api.assignments[':id'].$get(
+      { param: { id: encodeURIComponent(assignmentId) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
   );
 
-  const assignmentObj = asRecord(data.assignment);
-  const hwSource = data.homework ? asRecord(data.homework) : asRecord(assignmentObj.homework);
-  const rawQuestions = Array.isArray(hwSource.questions)
-    ? hwSource.questions
-    : Array.isArray(assignmentObj.questions)
-      ? assignmentObj.questions
-      : [];
-
-  const questions = rawQuestions
+  const questions = data.homework.questions
     .map(normalizeQuestion)
     .filter((q): q is PlatformQuestion => q !== null);
 
   const assignment = normalizeAssignment({
-    ...assignmentObj,
+    ...data.assignment,
     questionCount: questions.length,
-    description: asString(hwSource.description ?? assignmentObj.description),
+    description: asString(data.homework.description),
   });
 
   const homework: PlatformHomework = {
-    id: asString(hwSource.id || assignment.homeworkId),
-    title: assignment.title || asString(hwSource.title, 'Задание'),
-    description: asString(hwSource.description ?? assignment.description),
+    id: asString(data.homework.id || assignment.homeworkId),
+    title: assignment.title || asString(data.homework.title, 'Задание'),
+    description: asString(data.homework.description ?? assignment.description),
     questions,
     createdAt: assignment.createdAt,
   };
 
-  const draft = normalizeDraft(data.draft ?? assignmentObj.draft);
-
-  const rawAttachments = Array.isArray(data.attachments)
-    ? data.attachments
-    : Array.isArray(assignmentObj.attachments)
-      ? assignmentObj.attachments
-      : [];
-  const attachments = rawAttachments.map(normalizeAttachment);
-
-  const rawSubmissions = Array.isArray(data.submissions) ? data.submissions : [];
-  const submissions: AssignmentSubmissionSummary[] = rawSubmissions.map((item) => {
-    const s = asRecord(item);
-    return {
-      id: asString(s.id),
-      attemptNo: asNumber(s.attemptNo, 1),
-      status: asString(s.status, 'submitted') as SubmissionStatus,
-      manualScore: asNullableNumber(s.manualScore),
-      maxScore: asNullableNumber(s.maxScore),
-      createdAt: asString(s.createdAt ?? s.submittedAt),
-      reviewedAt: asNullableString(s.reviewedAt),
-    };
-  });
+  const draft = normalizeDraft(data.draft);
+  const attachments = data.attachments.map(normalizeAttachment);
+  const submissions: AssignmentSubmissionSummary[] = data.submissions.map((s) => ({
+    id: s.id,
+    attemptNo: s.attemptNo,
+    status: s.status,
+    manualScore: s.manualScore,
+    maxScore: s.maxScore,
+    createdAt: s.createdAt,
+    reviewedAt: s.reviewedAt,
+  }));
 
   return { assignment, homework, draft, attachments, submissions };
 }
@@ -742,11 +734,14 @@ export async function fetchAssignmentDraft(
   assignmentId: string,
   signal?: AbortSignal,
 ): Promise<ServerDraft> {
-  const data = await platformRequest<Record<string, unknown>>(
-    `/api/assignments/${encodeURIComponent(assignmentId)}/draft`,
-    { signal },
+  const data = await unwrapRpc(
+    assignmentsRpc.api.assignments[':id'].draft.$get(
+      { param: { id: encodeURIComponent(assignmentId) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
   );
-  return normalizeDraft(data.draft ?? data);
+  return normalizeDraft(data.draft);
 }
 
 export async function saveAssignmentDraft(
@@ -754,15 +749,17 @@ export async function saveAssignmentDraft(
   payload: DraftPayload,
   signal?: AbortSignal,
 ): Promise<ServerDraft> {
-  const data = await platformRequest<Record<string, unknown>>(
-    `/api/assignments/${encodeURIComponent(assignmentId)}/draft`,
-    {
-      method: 'PUT',
-      body: payload,
-      signal,
-    },
+  const data = await unwrapRpc(
+    assignmentsRpc.api.assignments[':id'].draft.$put(
+      {
+        param: { id: encodeURIComponent(assignmentId) },
+        json: payload as Record<string, unknown>,
+      },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
   );
-  return normalizeDraft(data.draft ?? data);
+  return normalizeDraft(data.draft);
 }
 
 export function submitAssignment(
@@ -885,9 +882,12 @@ export async function fetchLessonProgress(
   lessonId: string,
   signal?: AbortSignal,
 ): Promise<LessonProgress> {
-  const data = await platformRequest<{ progress: LessonProgress }>(
-    `/api/lessons/${encodeURIComponent(lessonId)}/progress`,
-    { signal },
+  const data = await unwrapRpc(
+    plansRpc.api.lessons[':id'].progress.$get(
+      { param: { id: encodeURIComponent(lessonId) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
   );
   return data.progress;
 }
@@ -896,12 +896,12 @@ export async function updateLessonProgress(
   lessonId: string,
   body: { status?: 'reading' | 'completed'; scrollPct?: number; bookmarks?: unknown[] },
 ): Promise<LessonProgress> {
-  const data = await platformRequest<{ progress: LessonProgress }>(
-    `/api/lessons/${encodeURIComponent(lessonId)}/progress`,
-    {
-      method: 'PUT',
-      body,
-    },
+  const data = await unwrapRpc(
+    plansRpc.api.lessons[':id'].progress.$put({
+      param: { id: encodeURIComponent(lessonId) },
+      json: body,
+    }),
+    { authContext: 'session' },
   );
   return data.progress;
 }

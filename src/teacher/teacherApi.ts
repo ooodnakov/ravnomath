@@ -1,6 +1,16 @@
+import type { DetailedSubmission } from '../../shared/contracts/review.ts';
 import { ApiError } from '../api';
 import { flattenQuestions } from '../questions';
-import { bankRpc, coursesRpc, rpcOptions, unwrapRpc } from '../rpc';
+import {
+  assignmentsRpc,
+  authAdminRpc,
+  bankRpc,
+  coursesRpc,
+  plansRpc,
+  reviewRpc,
+  rpcOptions,
+  unwrapRpc,
+} from '../rpc';
 import type { Homework, Note } from '../types';
 import type {
   AdminUsersResponse,
@@ -29,7 +39,6 @@ import type {
   PlanItemKind,
   PlanItemStatus,
   PlatformUser,
-  PreviousAttemptSummary,
   QuestionBankItem,
   QuestionReview,
   ReviewQueueItem,
@@ -40,7 +49,6 @@ import type {
   StudentSummary,
   StudyPlan,
   StudyPlanItem,
-  SubmissionAttachment,
   SubmissionOcrRun,
   SubmissionStatus,
   TeacherAssignment,
@@ -50,6 +58,7 @@ import type {
   TopicMasteryItem,
   UpdateBankItemBody,
   UpdateCourseBody,
+  UpdateCourseModuleBody,
   UserRole,
 } from './teacherTypes';
 
@@ -166,80 +175,6 @@ function normalizeStatus(v: unknown): SubmissionStatus {
   return 'submitted';
 }
 
-function normalizeAnnotation(raw: Record<string, unknown>): PhotoAnnotation {
-  const geom = (raw.geometry && typeof raw.geometry === 'object' ? raw.geometry : {}) as Record<string, unknown>;
-  return {
-    id: asString(raw.id),
-    attachmentId: asString(raw.attachmentId ?? raw.attachment_id),
-    authorId: raw.authorId !== undefined ? (raw.authorId as string | null) : ((raw.author_id as string | null) ?? null),
-    kind: raw.kind === 'rect' ? 'rect' : 'pin',
-    geometry: {
-      x: Number(geom.x ?? 0),
-      y: Number(geom.y ?? 0),
-      ...(geom.w !== undefined ? { w: Number(geom.w) } : {}),
-      ...(geom.h !== undefined ? { h: Number(geom.h) } : {}),
-    },
-    commentMd: asString(raw.commentMd ?? raw.comment_md),
-    color: asString(raw.color, '#1f4fd8'),
-    createdAt: asString(raw.createdAt ?? raw.created_at),
-  };
-}
-
-function normalizeAttachment(raw: Record<string, unknown>): SubmissionAttachment {
-  const anns = Array.isArray(raw.annotations)
-    ? raw.annotations
-        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-        .map(normalizeAnnotation)
-    : [];
-  return {
-    id: asString(raw.id),
-    assignmentId: (raw.assignmentId ?? raw.assignment_id ?? null) as string | null,
-    submissionId: (raw.submissionId ?? raw.submission_id ?? null) as string | null,
-    questionId: asString(raw.questionId ?? raw.question_id),
-    originalName: asString(raw.originalName ?? raw.original_name),
-    mimeType: asString(raw.mimeType ?? raw.mime_type, 'application/octet-stream'),
-    sizeBytes: Number(raw.sizeBytes ?? raw.size_bytes ?? 0),
-    width: asNumberOrNull(raw.width),
-    height: asNumberOrNull(raw.height),
-    pageOrder: Number(raw.pageOrder ?? raw.page_order ?? 0),
-    url: asString(raw.url),
-    annotations: anns,
-    createdAt: asString(raw.createdAt ?? raw.created_at),
-  };
-}
-
-function normalizeReview(raw: Record<string, unknown>): QuestionReview {
-  const verdictRaw = raw.verdict;
-  const verdict: ReviewVerdict =
-    verdictRaw === 'correct' || verdictRaw === 'partial' || verdictRaw === 'incorrect' || verdictRaw === 'revision'
-      ? verdictRaw
-      : 'incorrect';
-  return {
-    id: raw.id ? String(raw.id) : undefined,
-    questionId: asString(raw.questionId ?? raw.question_id),
-    reviewerId: (raw.reviewerId ?? raw.reviewer_id ?? null) as string | null,
-    verdict,
-    points: Number(raw.points ?? 0),
-    maxPoints: Number(raw.maxPoints ?? raw.max_points ?? 1),
-    commentMd: asString(raw.commentMd ?? raw.comment_md),
-    createdAt: raw.createdAt ? String(raw.createdAt) : raw.created_at ? String(raw.created_at) : undefined,
-    updatedAt: raw.updatedAt ? String(raw.updatedAt) : raw.updated_at ? String(raw.updated_at) : undefined,
-  };
-}
-
-function normalizePreviousAttempt(raw: Record<string, unknown>): PreviousAttemptSummary {
-  return {
-    id: asString(raw.id),
-    attemptNo: Number(raw.attemptNo ?? raw.attempt_no ?? 1),
-    status: normalizeStatus(raw.status),
-    autoScore: asNumberOrNull(raw.autoScore ?? raw.auto_score),
-    manualScore: asNumberOrNull(raw.manualScore ?? raw.manual_score),
-    maxScore: asNumberOrNull(raw.maxScore ?? raw.max_score),
-    submittedAt: asString(raw.submittedAt ?? raw.createdAt ?? raw.created_at),
-    reviewedAt: (raw.reviewedAt ?? raw.reviewed_at ?? null) as string | null,
-  };
-}
-
 function normalizeOcrStatus(v: unknown): OcrRunStatus | null {
   if (v === 'queued' || v === 'processing' || v === 'done' || v === 'failed') return v;
   return null;
@@ -321,74 +256,21 @@ function normalizeOcrRun(raw: unknown): SubmissionOcrRun | null {
   };
 }
 
-function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSubmissionDetail {
-  const sub = (payload.submission && typeof payload.submission === 'object'
-    ? payload.submission
-    : payload) as Record<string, unknown>;
-
-  const hwObj = (payload.homework && typeof payload.homework === 'object'
-    ? payload.homework
-    : null) as Record<string, unknown> | null;
-
-  const rawQuestions = Array.isArray(sub.questions)
-    ? sub.questions
-    : Array.isArray(hwObj?.questions)
-      ? hwObj.questions
-      : [];
-
-  const rawReviews = Array.isArray(sub.reviews)
-    ? sub.reviews
-    : Array.isArray(payload.reviews)
-      ? payload.reviews
-      : sub.reviews && typeof sub.reviews === 'object'
-        ? Object.entries(sub.reviews as Record<string, Record<string, unknown>>).map(([qId, rev]) => ({
-            questionId: qId,
-            ...rev,
-          }))
-        : [];
-
-  const rawAttachments = Array.isArray(sub.attachments)
-    ? sub.attachments
-    : Array.isArray(payload.attachments)
-      ? payload.attachments
-      : [];
-
-  const rawAttempts = Array.isArray(sub.previousAttempts)
-    ? sub.previousAttempts
-    : Array.isArray(payload.previousAttempts)
-      ? payload.previousAttempts
-      : [];
-
-  const rawStudent =
-    sub.student && typeof sub.student === 'object'
-      ? (sub.student as Record<string, unknown>)
-      : payload.student && typeof payload.student === 'object'
-        ? (payload.student as Record<string, unknown>)
-        : null;
-
-  const studentId = (rawStudent?.id ?? sub.studentId ?? sub.student_id ?? null) as string | null;
-  const studentName = asString(
-    rawStudent?.fullName ?? rawStudent?.full_name ?? sub.studentName ?? sub.student_name,
-    'Ученик',
-  );
-  const studentEmail = asString(rawStudent?.email ?? sub.studentEmail ?? sub.student_email);
+function normalizeSubmissionDetail(sub: DetailedSubmission): TeacherSubmissionDetail {
+  const rawStudent = sub.student;
+  const studentId = rawStudent?.id ?? sub.studentId;
+  const studentName = rawStudent?.fullName || sub.studentName || 'Ученик';
+  const studentEmail = rawStudent?.email ?? sub.studentEmail;
   const studentGender = normalizeGender(
-    rawStudent?.grammaticalGender ??
-      rawStudent?.grammatical_gender ??
-      sub.studentGrammaticalGender ??
-      sub.student_grammatical_gender ??
-      sub.grammaticalGender ??
-      sub.grammatical_gender,
+    rawStudent?.grammaticalGender ?? sub.studentGrammaticalGender,
   );
-  const studentGrade = asString(
-    rawStudent?.grade ?? sub.studentGrade ?? sub.student_grade ?? sub.grade,
-  );
+  const studentGrade = rawStudent?.grade || sub.studentGrade;
 
   return {
-    id: asString(sub.id),
-    assignmentId: (sub.assignmentId ?? sub.assignment_id ?? null) as string | null,
-    homeworkId: asString(sub.homeworkId ?? sub.homework_id),
-    homeworkTitle: asString(sub.homeworkTitle ?? sub.title ?? sub.homework_title ?? hwObj?.title, 'Домашняя работа'),
+    id: sub.id,
+    assignmentId: sub.assignmentId,
+    homeworkId: sub.homeworkId,
+    homeworkTitle: sub.homeworkTitle || 'Домашняя работа',
     studentId,
     studentName,
     studentEmail,
@@ -399,34 +281,26 @@ function normalizeSubmissionDetail(payload: Record<string, unknown>): TeacherSub
       ...(studentGender ? { grammaticalGender: studentGender } : {}),
       ...(studentGrade ? { grade: studentGrade } : {}),
     },
-    attemptNo: Number(sub.attemptNo ?? sub.attempt_no ?? 1),
-    status: normalizeStatus(sub.status),
-    answers: (sub.answers && typeof sub.answers === 'object' ? sub.answers : {}) as TeacherSubmissionDetail['answers'],
-    results: (sub.results && typeof sub.results === 'object' ? sub.results : {}) as TeacherSubmissionDetail['results'],
-    skipped: Array.isArray(sub.skipped) ? sub.skipped.map(String) : [],
-    selfChecks: (sub.selfChecks ?? sub.self_checks ?? {}) as TeacherSubmissionDetail['selfChecks'],
-    hintsOpened: Array.isArray(sub.hintsOpened ?? sub.hints_opened)
-      ? ((sub.hintsOpened ?? sub.hints_opened) as unknown[]).map(String)
-      : [],
-    comments: (sub.comments && typeof sub.comments === 'object' ? sub.comments : {}) as Record<string, string>,
-    autoScore: asNumberOrNull(sub.autoScore ?? sub.auto_score),
-    manualScore: asNumberOrNull(sub.manualScore ?? sub.manual_score),
-    maxScore: asNumberOrNull(sub.maxScore ?? sub.max_score),
-    summaryComment: asString(sub.summaryComment ?? sub.summary_comment),
-    submittedAt: asString(sub.submittedAt ?? sub.createdAt ?? sub.created_at),
-    reviewedAt: (sub.reviewedAt ?? sub.reviewed_at ?? null) as string | null,
-    questions: flattenQuestions(rawQuestions as TeacherHomeworkQuestion[]) as TeacherQuestion[],
-    reviews: rawReviews
-      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-      .map(normalizeReview),
-    attachments: rawAttachments
-      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
-      .map(normalizeAttachment),
-    ocr: normalizeOcrRun(sub.ocr ?? payload.ocr),
-    ocrWorkerOnline: Boolean(sub.ocrWorkerOnline ?? payload.ocrWorkerOnline),
-    previousAttempts: rawAttempts
-      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
-      .map(normalizePreviousAttempt),
+    attemptNo: sub.attemptNo,
+    status: sub.status,
+    answers: sub.answers as TeacherSubmissionDetail['answers'],
+    results: sub.results as TeacherSubmissionDetail['results'],
+    skipped: sub.skipped.map(String),
+    selfChecks: sub.selfChecks as TeacherSubmissionDetail['selfChecks'],
+    hintsOpened: sub.hintsOpened.map(String),
+    comments: sub.comments as Record<string, string>,
+    autoScore: sub.autoScore,
+    manualScore: sub.manualScore,
+    maxScore: sub.maxScore,
+    summaryComment: sub.summaryComment,
+    submittedAt: sub.submittedAt,
+    reviewedAt: sub.reviewedAt,
+    questions: flattenQuestions(sub.questions as unknown as TeacherHomeworkQuestion[]) as TeacherQuestion[],
+    reviews: sub.reviews,
+    attachments: sub.attachments,
+    ocr: sub.ocr,
+    ocrWorkerOnline: sub.ocrWorkerOnline,
+    previousAttempts: sub.previousAttempts,
   };
 }
 
@@ -469,45 +343,40 @@ export async function fetchReviewQueue(
   filters?: { status?: string; studentId?: string; topic?: string },
   signal?: AbortSignal,
 ): Promise<ReviewQueueItem[]> {
-  const params = new URLSearchParams();
-  if (filters?.status) params.set('status', filters.status);
-  if (filters?.studentId) params.set('studentId', filters.studentId);
-  if (filters?.topic) params.set('topic', filters.topic);
-  const qs = params.toString();
-  const data = await apiRequest<{ items?: Array<Record<string, unknown>> }>(
-    `/api/teacher/review-queue${qs ? `?${qs}` : ''}`,
-    { signal },
+  const query: { status?: string; studentId?: string; topic?: string } = {};
+  if (filters?.status) query.status = filters.status;
+  if (filters?.studentId) query.studentId = filters.studentId;
+  if (filters?.topic) query.topic = filters.topic;
+  const data = await unwrapRpc(
+    reviewRpc.api.teacher['review-queue'].$get({ query }, rpcOptions({ signal })),
+    { authContext: 'session' },
   );
-  return (data.items ?? []).map((item) => ({
-    id: asString(item.id),
-    assignmentId: (item.assignmentId ?? item.assignment_id ?? null) as string | null,
-    homeworkId: asString(item.homeworkId ?? item.homework_id),
-    homeworkTitle: asString(item.homeworkTitle ?? item.homework_title ?? item.title, 'Домашняя работа'),
-    studentId: (item.studentId ?? item.student_id ?? null) as string | null,
-    studentName: asString(item.studentName ?? item.student_name, 'Ученик'),
-    studentEmail: asString(item.studentEmail ?? item.student_email),
-    attemptNo: Number(item.attemptNo ?? item.attempt_no ?? 1),
-    status: normalizeStatus(item.status),
-    autoScore: asNumberOrNull(item.autoScore ?? item.auto_score),
-    manualScore: asNumberOrNull(item.manualScore ?? item.manual_score),
-    maxScore: asNumberOrNull(item.maxScore ?? item.max_score),
-    attachmentCount: Number(item.attachmentCount ?? item.attachment_count ?? 0),
-    ocrStatus: normalizeOcrStatus(item.ocrStatus ?? item.ocr_status),
-    submittedAt: asString(item.submittedAt ?? item.createdAt ?? item.created_at),
-    reviewedAt: (item.reviewedAt ?? item.reviewed_at ?? null) as string | null,
-    topics: Array.isArray(item.topics) ? item.topics.map(String) : [],
-  }));
+  return data.items;
 }
 
 export async function fetchTeacherSubmission(
   submissionId: string,
   signal?: AbortSignal,
 ): Promise<TeacherSubmissionDetail> {
-  const data = await apiRequest<Record<string, unknown>>(
-    `/api/teacher/submissions/${encodeURIComponent(submissionId)}`,
-    { signal },
+  const data = await unwrapRpc(
+    reviewRpc.api.teacher.submissions[':id'].$get(
+      { param: { id: encodeURIComponent(submissionId) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
   );
-  return normalizeSubmissionDetail(data);
+  return normalizeSubmissionDetail(data.submission);
+}
+
+export function deleteTeacherSubmission(
+  submissionId: string,
+): Promise<{ ok: true; id: string }> {
+  return unwrapRpc(
+    reviewRpc.api.teacher.submissions[':id'].$delete({
+      param: { id: encodeURIComponent(submissionId) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 export async function saveQuestionReview(
@@ -520,11 +389,14 @@ export async function saveQuestionReview(
     commentMd?: string;
   },
 ): Promise<QuestionReview> {
-  const data = await apiRequest<{ review: Record<string, unknown> }>(
-    `/api/teacher/submissions/${encodeURIComponent(submissionId)}/review`,
-    { method: 'POST', body: payload },
+  const data = await unwrapRpc(
+    reviewRpc.api.teacher.submissions[':id'].review.$post({
+      param: { id: encodeURIComponent(submissionId) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
-  return normalizeReview(data.review);
+  return data.review;
 }
 
 export async function finalizeSubmissionReview(
@@ -534,11 +406,14 @@ export async function finalizeSubmissionReview(
     summaryComment?: string;
   },
 ): Promise<TeacherSubmissionDetail> {
-  const data = await apiRequest<Record<string, unknown>>(
-    `/api/teacher/submissions/${encodeURIComponent(submissionId)}/finalize`,
-    { method: 'POST', body: payload },
+  const data = await unwrapRpc(
+    reviewRpc.api.teacher.submissions[':id'].finalize.$post({
+      param: { id: encodeURIComponent(submissionId) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
-  return normalizeSubmissionDetail(data);
+  return normalizeSubmissionDetail(data.submission);
 }
 
 export async function createAttachmentAnnotation(
@@ -550,20 +425,28 @@ export async function createAttachmentAnnotation(
     color?: string;
   },
 ): Promise<PhotoAnnotation> {
-  const data = await apiRequest<{ annotation: Record<string, unknown> }>(
-    `/api/attachments/${encodeURIComponent(attachmentId)}/annotations`,
-    { method: 'POST', body: payload },
+  const data = await unwrapRpc(
+    reviewRpc.api.attachments[':id'].annotations.$post({
+      param: { id: encodeURIComponent(attachmentId) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
-  return normalizeAnnotation(data.annotation);
+  return data.annotation;
 }
 
 export function deleteAttachmentAnnotation(
   attachmentId: string,
   annotationId: string,
 ): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(
-    `/api/attachments/${encodeURIComponent(attachmentId)}/annotations/${encodeURIComponent(annotationId)}`,
-    { method: 'DELETE' },
+  return unwrapRpc(
+    reviewRpc.api.attachments[':id'].annotations[':annId'].$delete({
+      param: {
+        id: encodeURIComponent(attachmentId),
+        annId: encodeURIComponent(annotationId),
+      },
+    }),
+    { authContext: 'session' },
   );
 }
 
@@ -584,55 +467,49 @@ export async function rerunSubmissionOcr(submissionId: string): Promise<Submissi
 // ---------------------------------------------------------------------------
 
 export async function fetchTeacherStudents(signal?: AbortSignal): Promise<StudentSummary[]> {
-  const data = await apiRequest<{ students?: Array<Record<string, unknown>> }>(
-    '/api/teacher/students',
-    { signal },
+  const data = await unwrapRpc(
+    authAdminRpc.api.teacher.students.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
   );
-  return (data.students ?? []).map((row) => ({
-    ...normalizeUser(row),
-    notes: asString(row.notes),
-    assignmentsCount: Number(row.assignmentsCount ?? row.assignments_count ?? 0),
-    submissionsCount: Number(row.submissionsCount ?? row.submissions_count ?? 0),
-  }));
+  return data.students;
 }
 
 export async function fetchTeacherStudentDetail(
   studentId: string,
   signal?: AbortSignal,
 ): Promise<StudentDetailData> {
-  const data = await apiRequest<{
-    student: Record<string, unknown>;
-    enrollments?: Array<Record<string, unknown>>;
-    submissions?: Array<Record<string, unknown>>;
-  }>(`/api/teacher/students/${encodeURIComponent(studentId)}`, { signal });
+  const data = await unwrapRpc(
+    authAdminRpc.api.teacher.students[':id'].$get(
+      { param: { id: encodeURIComponent(studentId) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
+  );
 
-  const enrollments: StudentEnrollment[] = (data.enrollments ?? []).map((e) => ({
-    id: asString(e.id),
-    courseId: asString(e.courseId ?? e.course_id),
-    courseTitle: asString(e.courseTitle ?? e.course_title),
-    courseSlug: asString(e.courseSlug ?? e.course_slug),
-    status: asString(e.status, 'active'),
+  const enrollments: StudentEnrollment[] = data.enrollments.map((e) => ({
+    id: e.id,
+    courseId: e.course_id,
+    courseTitle: e.course_title,
+    courseSlug: e.course_slug,
+    status: e.status || 'active',
   }));
 
-  const submissions: StudentSubmissionBrief[] = (data.submissions ?? []).map((s) => ({
-    id: asString(s.id),
-    homeworkId: asString(s.homeworkId ?? s.homework_id),
-    assignmentId: (s.assignmentId ?? s.assignment_id ?? null) as string | null,
-    homeworkTitle: asString(s.homeworkTitle ?? s.homework_title ?? s.title, 'Домашняя работа'),
-    attemptNo: Number(s.attemptNo ?? s.attempt_no ?? 1),
+  const submissions: StudentSubmissionBrief[] = data.submissions.map((s) => ({
+    id: s.id,
+    homeworkId: s.homework_id,
+    assignmentId: s.assignment_id,
+    homeworkTitle: s.homework_title || 'Домашняя работа',
+    attemptNo: s.attempt_no,
     status: normalizeStatus(s.status),
-    autoScore: asNumberOrNull(s.autoScore ?? s.auto_score),
-    manualScore: asNumberOrNull(s.manualScore ?? s.manual_score),
-    maxScore: asNumberOrNull(s.maxScore ?? s.max_score),
-    createdAt: asString(s.createdAt ?? s.created_at),
-    reviewedAt: (s.reviewedAt ?? s.reviewed_at ?? null) as string | null,
+    autoScore: s.auto_score,
+    manualScore: s.manual_score,
+    maxScore: s.max_score,
+    createdAt: s.created_at,
+    reviewedAt: s.reviewed_at,
   }));
 
   return {
-    student: {
-      ...normalizeUser(data.student),
-      notes: asString(data.student.notes),
-    },
+    student: data.student,
     enrollments,
     submissions,
   };
@@ -642,10 +519,14 @@ export function deleteTeacherStudent(
   studentId: string,
   mode?: 'delete' | 'unlink',
 ): Promise<DeleteTeacherStudentResponse> {
-  const qs = mode ? `?mode=${encodeURIComponent(mode)}` : '';
-  return apiRequest<DeleteTeacherStudentResponse>(
-    `/api/teacher/students/${encodeURIComponent(studentId)}${qs}`,
-    { method: 'DELETE' },
+  const query: { mode?: string } = {};
+  if (mode) query.mode = mode;
+  return unwrapRpc(
+    authAdminRpc.api.teacher.students[':id'].$delete({
+      param: { id: encodeURIComponent(studentId) },
+      query,
+    }),
+    { authContext: 'session' },
   );
 }
 
@@ -664,9 +545,14 @@ export async function fetchTeacherPlans(
   studentId?: string,
   signal?: AbortSignal,
 ): Promise<StudyPlan[]> {
-  const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : '';
-  const data = await apiRequest<{ plans?: StudyPlan[] }>(`/api/teacher/plans${qs}`, { signal });
-  return data.plans ?? [];
+  const data = await unwrapRpc(
+    plansRpc.api.teacher.plans.$get(
+      { query: studentId ? { studentId } : {} },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
+  );
+  return data.plans;
 }
 
 export async function createStudyPlan(payload: {
@@ -674,17 +560,19 @@ export async function createStudyPlan(payload: {
   title: string;
   active?: boolean;
 }): Promise<StudyPlan> {
-  const data = await apiRequest<{ plan: StudyPlan }>('/api/teacher/plans', {
-    method: 'POST',
-    body: payload,
+  const data = await unwrapRpc(plansRpc.api.teacher.plans.$post({ json: payload }), {
+    authContext: 'session',
   });
   return data.plan;
 }
 
 export function deleteStudyPlan(planId: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(`/api/teacher/plans/${encodeURIComponent(planId)}`, {
-    method: 'DELETE',
-  });
+  return unwrapRpc(
+    plansRpc.api.teacher.plans[':id'].$delete({
+      param: { id: encodeURIComponent(planId) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 export async function createPlanItem(
@@ -699,9 +587,12 @@ export async function createPlanItem(
     status?: PlanItemStatus;
   },
 ): Promise<StudyPlanItem> {
-  const data = await apiRequest<{ item: StudyPlanItem }>(
-    `/api/teacher/plans/${encodeURIComponent(planId)}/items`,
-    { method: 'POST', body: payload },
+  const data = await unwrapRpc(
+    plansRpc.api.teacher.plans[':planId'].items.$post({
+      param: { planId: encodeURIComponent(planId) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
   return data.item;
 }
@@ -716,17 +607,28 @@ export async function updatePlanItem(
     status?: 'todo' | 'in_progress' | 'submitted' | 'done';
   },
 ): Promise<StudyPlanItem> {
-  const data = await apiRequest<{ item: StudyPlanItem }>(
-    `/api/teacher/plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}`,
-    { method: 'PUT', body: payload },
+  const data = await unwrapRpc(
+    plansRpc.api.teacher.plans[':planId'].items[':itemId'].$put({
+      param: {
+        planId: encodeURIComponent(planId),
+        itemId: encodeURIComponent(itemId),
+      },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
   return data.item;
 }
 
 export function deletePlanItem(planId: string, itemId: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(
-    `/api/teacher/plans/${encodeURIComponent(planId)}/items/${encodeURIComponent(itemId)}`,
-    { method: 'DELETE' },
+  return unwrapRpc(
+    plansRpc.api.teacher.plans[':planId'].items[':itemId'].$delete({
+      param: {
+        planId: encodeURIComponent(planId),
+        itemId: encodeURIComponent(itemId),
+      },
+    }),
+    { authContext: 'session' },
   );
 }
 
@@ -734,11 +636,14 @@ export async function fetchTeacherAssignments(
   studentId?: string,
   signal?: AbortSignal,
 ): Promise<TeacherAssignment[]> {
-  const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : '';
-  const data = await apiRequest<{ assignments?: TeacherAssignment[] }>(`/api/teacher/assignments${qs}`, {
-    signal,
-  });
-  return data.assignments ?? [];
+  const data = await unwrapRpc(
+    assignmentsRpc.api.teacher.assignments.$get(
+      { query: studentId ? { studentId } : {} },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
+  );
+  return data.assignments;
 }
 
 export async function createTeacherAssignment(payload: {
@@ -749,9 +654,8 @@ export async function createTeacherAssignment(payload: {
   maxAttempts?: number;
   showAnswersAfterReview?: boolean;
 }): Promise<TeacherAssignment> {
-  const data = await apiRequest<{ assignment: TeacherAssignment }>('/api/teacher/assignments', {
-    method: 'POST',
-    body: payload,
+  const data = await unwrapRpc(assignmentsRpc.api.teacher.assignments.$post({ json: payload }), {
+    authContext: 'session',
   });
   return data.assignment;
 }
@@ -766,17 +670,23 @@ export async function updateTeacherAssignment(
     showAnswersAfterReview?: boolean;
   },
 ): Promise<TeacherAssignment> {
-  const data = await apiRequest<{ assignment: TeacherAssignment }>(
-    `/api/teacher/assignments/${encodeURIComponent(id)}`,
-    { method: 'PUT', body: payload },
+  const data = await unwrapRpc(
+    assignmentsRpc.api.teacher.assignments[':id'].$put({
+      param: { id: encodeURIComponent(id) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
   return data.assignment;
 }
 
 export function deleteTeacherAssignment(id: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(`/api/teacher/assignments/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  return unwrapRpc(
+    assignmentsRpc.api.teacher.assignments[':id'].$delete({
+      param: { id: encodeURIComponent(id) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -863,6 +773,24 @@ export async function createCourseModule(
   return data.module;
 }
 
+export async function updateCourseModule(
+  courseId: string,
+  moduleId: string,
+  payload: UpdateCourseModuleBody,
+): Promise<CourseModule> {
+  const data = await unwrapRpc(
+    coursesRpc.api.courses[':id'].modules[':moduleId'].$put({
+      param: {
+        id: encodeURIComponent(courseId),
+        moduleId: encodeURIComponent(moduleId),
+      },
+      json: payload,
+    }),
+    { authContext: 'session' },
+  );
+  return data.module;
+}
+
 export function deleteCourseModule(courseId: string, moduleId: string): Promise<{ ok: true }> {
   return unwrapRpc(
     coursesRpc.api.courses[':id'].modules[':moduleId'].$delete({
@@ -927,8 +855,11 @@ export function deleteBankQuestion(id: string): Promise<{ ok: true }> {
 // ---------------------------------------------------------------------------
 
 export async function fetchInvites(signal?: AbortSignal): Promise<InviteItem[]> {
-  const data = await apiRequest<{ invites?: InviteItem[] }>('/api/teacher/invites', { signal });
-  return data.invites ?? [];
+  const data = await unwrapRpc(
+    authAdminRpc.api.teacher.invites.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
+  return data.invites;
 }
 
 export function createInvite(payload: {
@@ -937,16 +868,18 @@ export function createInvite(payload: {
   maxUses?: number;
   expiresInDays?: number;
 }): Promise<{ code: string; invite: InviteItem }> {
-  return apiRequest<{ code: string; invite: InviteItem }>('/api/teacher/invites', {
-    method: 'POST',
-    body: payload,
+  return unwrapRpc(authAdminRpc.api.teacher.invites.$post({ json: payload }), {
+    authContext: 'session',
   });
 }
 
 export function deleteInvite(id: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(`/api/teacher/invites/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  return unwrapRpc(
+    authAdminRpc.api.teacher.invites[':id'].$delete({
+      param: { id: encodeURIComponent(id) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 export async function fetchMcpTokens(signal?: AbortSignal): Promise<McpTokenItem[]> {
@@ -968,34 +901,32 @@ export function deleteMcpToken(id: string): Promise<{ ok: true }> {
 }
 
 export async function fetchAdminUsers(signal?: AbortSignal): Promise<AdminUsersResponse> {
-  const data = await apiRequest<{
-    users?: Array<Record<string, unknown>>;
-    teacherStudents?: AdminUsersResponse['teacherStudents'];
-  }>('/api/admin/users', { signal });
-  return {
-    users: (data.users ?? []).map(normalizeUser),
-    teacherStudents: data.teacherStudents ?? [],
-  };
+  return unwrapRpc(
+    authAdminRpc.api.admin.users.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
 }
 
 export async function patchAdminUser(
   id: string,
   payload: { role?: UserRole; active?: boolean; fullName?: string },
 ): Promise<PlatformUser> {
-  const data = await apiRequest<{ user: Record<string, unknown> }>(
-    `/api/admin/users/${encodeURIComponent(id)}`,
-    {
-      method: 'PATCH',
-      body: payload,
-    },
+  const data = await unwrapRpc(
+    authAdminRpc.api.admin.users[':id'].$patch({
+      param: { id: encodeURIComponent(id) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
-  return normalizeUser(data.user);
+  return data.user;
 }
 
 export function deleteAdminUser(userId: string): Promise<DeleteAdminUserResponse> {
-  return apiRequest<DeleteAdminUserResponse>(
-    `/api/admin/users/${encodeURIComponent(userId)}`,
-    { method: 'DELETE' },
+  return unwrapRpc(
+    authAdminRpc.api.admin.users[':id'].$delete({
+      param: { id: encodeURIComponent(userId) },
+    }),
+    { authContext: 'session' },
   );
 }
 
@@ -1004,15 +935,16 @@ export function linkTeacherStudent(payload: {
   studentId: string;
   notes?: string;
 }): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>('/api/admin/teacher-students', {
-    method: 'POST',
-    body: payload,
+  return unwrapRpc(authAdminRpc.api.admin['teacher-students'].$post({ json: payload }), {
+    authContext: 'session',
   });
 }
 
 export function unlinkTeacherStudent(teacherId: string, studentId: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(
-    `/api/admin/teacher-students?teacherId=${encodeURIComponent(teacherId)}&studentId=${encodeURIComponent(studentId)}`,
-    { method: 'DELETE' },
+  return unwrapRpc(
+    authAdminRpc.api.admin['teacher-students'].$delete({
+      query: { teacherId, studentId },
+    }),
+    { authContext: 'session' },
   );
 }

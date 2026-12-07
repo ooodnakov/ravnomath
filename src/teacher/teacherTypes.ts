@@ -17,6 +17,7 @@ import type {
   CreateCourseBody,
   CreateCourseModuleBody,
   UpdateCourseBody,
+  UpdateCourseModuleBody,
 } from '../../shared/contracts/courses.ts';
 import type { AnswerValue, QuestionResult, SelfCheck } from '../types';
 
@@ -37,6 +38,7 @@ export type {
   QuestionBankItem,
   UpdateBankItemBody,
   UpdateCourseBody,
+  UpdateCourseModuleBody,
 };
 
 export type UserRole = 'student' | 'teacher' | 'admin';

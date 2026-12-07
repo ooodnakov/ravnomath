@@ -11,6 +11,7 @@ import {
   deleteStudyPlan,
   deleteTeacherAssignment,
   deleteTeacherStudent,
+  deleteTeacherSubmission,
   fetchHomeworkTemplates,
   fetchNoteTemplates,
   fetchStudentMastery,
@@ -37,6 +38,7 @@ export interface StudentDetailViewProps {
   onBack: () => void;
   onOpenSubmission: (submissionId: string) => void;
   onDataMutated?: () => void;
+  onSubmissionDeleted?: (submissionId: string) => void;
   onDeleted?: () => void;
 }
 
@@ -45,6 +47,7 @@ export function StudentDetailView({
   onBack,
   onOpenSubmission,
   onDataMutated,
+  onSubmissionDeleted,
   onDeleted,
 }: StudentDetailViewProps) {
   const toast = Toast.useToastManager();
@@ -63,6 +66,7 @@ export function StudentDetailView({
     | { kind: 'plan'; id: string; label: string }
     | { kind: 'assignment'; id: string; label: string }
     | { kind: 'student'; id: string; label: string }
+    | { kind: 'submission'; id: string; label: string; attemptNo: number }
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
@@ -165,6 +169,34 @@ export function StudentDetailView({
         return;
       }
 
+      if (confirmDelete.kind === 'submission') {
+        const deletedId = confirmDelete.id;
+        await deleteTeacherSubmission(deletedId);
+        setConfirmDelete(null);
+        setDetail((prev) =>
+          prev
+            ? { ...prev, submissions: prev.submissions.filter((item) => item.id !== deletedId) }
+            : prev,
+        );
+        toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
+        if (onSubmissionDeleted) {
+          onSubmissionDeleted(deletedId);
+        } else {
+          onDataMutated?.();
+        }
+        try {
+          const [freshDetail, freshAssignments] = await Promise.all([
+            fetchTeacherStudentDetail(studentId),
+            fetchTeacherAssignments(studentId),
+          ]);
+          setDetail(freshDetail);
+          setAssignments(freshAssignments);
+        } catch {
+          // Keep optimistic removal if background refresh fails transiently.
+        }
+        return;
+      }
+
       if (confirmDelete.kind === 'plan') {
         await deleteStudyPlan(confirmDelete.id);
         await refreshPlans();
@@ -181,7 +213,9 @@ export function StudentDetailView({
         title:
           confirmDelete.kind === 'student'
             ? 'Не получилось удалить ученика'
-            : 'Не получилось удалить запись',
+            : confirmDelete.kind === 'submission'
+              ? 'Не получилось удалить ответы'
+              : 'Не получилось удалить запись',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
         timeout: 5000,
@@ -394,6 +428,24 @@ export function StudentDetailView({
                         <ChevronRight size={18} className="queue-row__arrow" aria-hidden="true" />
                       </div>
                     </button>
+                    <div className="queue-row__actions">
+                      <button
+                        type="button"
+                        className="annotator-item__delete"
+                        aria-label={`Удалить ответы по работе ${sub.homeworkTitle}, попытка ${sub.attemptNo}`}
+                        title="Удалить ответы"
+                        onClick={() =>
+                          setConfirmDelete({
+                            kind: 'submission',
+                            id: sub.id,
+                            label: sub.homeworkTitle,
+                            attemptNo: sub.attemptNo,
+                          })
+                        }
+                      >
+                        <Trash2 size={16} aria-hidden="true" />
+                      </button>
+                    </div>
                   </li>
                 );
               })}
@@ -414,16 +466,20 @@ export function StudentDetailView({
             <AlertDialog.Title className="teacher-dialog-title">
               {confirmDelete?.kind === 'student'
                 ? 'Удалить ученика?'
-                : confirmDelete?.kind === 'plan'
-                  ? 'Удалить учебный план?'
-                  : 'Удалить назначение?'}
+                : confirmDelete?.kind === 'submission'
+                  ? 'Удалить ответы ученика?'
+                  : confirmDelete?.kind === 'plan'
+                    ? 'Удалить учебный план?'
+                    : 'Удалить назначение?'}
             </AlertDialog.Title>
             <AlertDialog.Description className="teacher-dialog-text">
               {confirmDelete?.kind === 'student'
                 ? `Учётная запись «${confirmDelete.label}», все назначения, сдачи, учебные планы и загруженные файлы будут удалены без возможности восстановления. Если ученик закреплён ещё за другим преподавателем, он будет откреплён только от вашего списка.`
-                : confirmDelete
-                  ? `Запись «${confirmDelete.label}» будет удалена без возможности восстановления.`
-                  : ''}
+                : confirmDelete?.kind === 'submission'
+                  ? `Ответы по работе «${confirmDelete.label}» (попытка ${confirmDelete.attemptNo}), выставленные оценки, комментарии и загруженные фото будут удалены без возможности восстановления.`
+                  : confirmDelete
+                    ? `Запись «${confirmDelete.label}» будет удалена без возможности восстановления.`
+                    : ''}
             </AlertDialog.Description>
             <div className="teacher-dialog-actions">
               <AlertDialog.Close className="btn btn--secondary" disabled={deleting}>
