@@ -88,6 +88,8 @@ try {
     'get_homework',
     'list_submissions',
     'publish_homework',
+    'update_homework',
+    'delete_homework',
     'delete_submission',
     'delete_all_submissions',
     'list_notes',
@@ -142,6 +144,45 @@ try {
   const createdId = published.structuredContent?.id;
   if (typeof createdId !== 'string' || !createdId) throw new Error('publish_homework не вернул id');
   show('publish_homework', published);
+
+  const updatedHwTitle = `Обновлённая проверка MCP ${new Date().toISOString()}`;
+  const updatedHw = (await client.callTool({
+    name: 'update_homework',
+    arguments: {
+      id: createdId,
+      homework: {
+        title: updatedHwTitle,
+        description: 'Обновлённая тестовая работа для проверки MCP-сервера.',
+        questions: [
+          {
+            id: 'q1',
+            type: 'fraction',
+            prompt: 'Вычислите $\\frac{1}{2}+\\frac{1}{4}$',
+            answer: '3/4',
+            topic: 'Дроби',
+            hint: 'Приведите дроби к общему знаменателю.',
+          },
+        ],
+      },
+    },
+  })) as ToolCallOutput;
+  if (
+    updatedHw.isError ||
+    updatedHw.structuredContent?.id !== createdId ||
+    updatedHw.structuredContent?.title !== updatedHwTitle
+  ) {
+    throw new Error('update_homework не обновил тестовую работу');
+  }
+  show('update_homework', updatedHw);
+
+  const deletedHw = (await client.callTool({
+    name: 'delete_homework',
+    arguments: { id: createdId },
+  })) as ToolCallOutput;
+  if (deletedHw.isError || deletedHw.structuredContent?.deleted !== 1) {
+    throw new Error('delete_homework не удалил тестовую работу');
+  }
+  show('delete_homework', deletedHw);
 
   const missingSubmission = (await client.callTool({
     name: 'delete_submission',

@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { flattenQuestions, validateHomework, validateNote, normalizeNote, type HomeworkLike } from '../lib.ts';
 import { noteContentHash } from './notes-sync.ts';
-import { deleteStorageKeys } from './shared/http.ts';
+import { deleteStorageKeys, runInTx } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
 
@@ -228,6 +228,178 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
   );
 
   server.registerTool(
+    'update_homework',
+    {
+      title: 'Обновить работу',
+      description: 'Обновляет существующую работу по её id: можно изменить название, описание, задания, ответы, темы и режим проверки.',
+      inputSchema: {
+        id: z.string().min(1).describe('id работы из списка работ'),
+        homework: z
+          .record(z.string(), z.unknown())
+          .describe('Работа целиком: title, description, questions с id, number (необяз.), type, prompt, answer, topic и необязательными subquestions (type: "group")'),
+      },
+      outputSchema: { id: z.string(), title: z.string() },
+      annotations: annotations.write,
+    },
+    async ({ id, homework }) => {
+      const cleanId = id.trim();
+      if (!cleanId || cleanId.startsWith('prac-')) return errResult('Работа не найдена');
+
+      const existingRows = await sql<{
+        id: string;
+        created_by: string | null;
+        module_id: string | null;
+        allow_attachments: boolean;
+      }>`
+        SELECT id, created_by, module_id, allow_attachments
+        FROM homework
+        WHERE id = ${cleanId}
+          AND id NOT LIKE 'prac-%'
+        LIMIT 1
+      `;
+      if (!existingRows.length) return errResult('Работа не найдена');
+      const existing = existingRows[0];
+      if (!isAdminActor && (!actorUserId || existing.created_by !== actorUserId)) {
+        return errResult('Нет доступа к этой работе');
+      }
+
+      const { id: _transportId, ...cleanData } = homework;
+      const error = validateHomework(cleanData);
+      if (error) return errResult(error);
+
+      const hwTitle = String(cleanData.title ?? '');
+      const flatQuestions = flattenQuestions(cleanData as HomeworkLike);
+      const hasOpen = flatQuestions.some((q) => q.type === 'open');
+      const hasAuto = flatQuestions.some((q) => q.type !== 'open');
+      const gradingMode =
+        typeof cleanData.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(cleanData.gradingMode)
+          ? cleanData.gradingMode
+          : hasOpen && hasAuto
+            ? 'mixed'
+            : hasOpen
+              ? 'manual'
+              : 'auto';
+      const allowAttachments =
+        cleanData.allowAttachments !== undefined
+          ? Boolean(cleanData.allowAttachments)
+          : existing.allow_attachments !== false;
+      const moduleId =
+        cleanData.moduleId !== undefined
+          ? typeof cleanData.moduleId === 'string' && cleanData.moduleId.trim()
+            ? cleanData.moduleId.trim()
+            : null
+          : existing.module_id || null;
+
+      await sql`
+        UPDATE homework
+        SET title = ${hwTitle},
+            data = ${JSON.stringify(cleanData)}::jsonb,
+            module_id = ${moduleId},
+            grading_mode = ${gradingMode},
+            allow_attachments = ${allowAttachments}
+        WHERE id = ${cleanId}
+      `;
+      return okResult(`Работа «${hwTitle}» обновлена. id: ${cleanId}`, { id: cleanId, title: hwTitle });
+    },
+  );
+
+  server.registerTool(
+    'delete_homework',
+    {
+      title: 'Удалить работу',
+      description: 'Удаляет работу по id вместе со связанными назначениями и вложениями. Если у работы уже есть отправленные ответы учеников, требуется подтверждение confirm_with_submissions: true.',
+      inputSchema: {
+        id: z.string().min(1).describe('id работы из списка работ'),
+        confirm_with_submissions: z
+          .boolean()
+          .optional()
+          .describe('Подтверждение удаления работы вместе с ответами учеников'),
+      },
+      outputSchema: { deleted: z.number().int(), deleted_submissions: z.number().int() },
+      annotations: annotations.del,
+    },
+    async ({ id, confirm_with_submissions }) => {
+      const cleanId = id.trim();
+      if (!cleanId || cleanId.startsWith('prac-')) return errResult('Работа не найдена');
+
+      type DeleteHomeworkTxResult =
+        | { error: string }
+        | { error?: undefined; deletedSubmissions: number; atts: Array<{ storage_key: string }> };
+
+      const txResult = await runInTx<DeleteHomeworkTxResult>(sql, async (txSql) => {
+        const existingRows = await txSql<{ id: string; created_by: string | null }>`
+          SELECT id, created_by
+          FROM homework
+          WHERE id = ${cleanId}
+            AND id NOT LIKE 'prac-%'
+          LIMIT 1
+        `;
+        if (!existingRows.length) return { error: 'Работа не найдена' };
+        const existing = existingRows[0];
+        if (!isAdminActor && (!actorUserId || existing.created_by !== actorUserId)) {
+          return { error: 'Нет доступа к этой работе' };
+        }
+
+        const countRows = await txSql<{ cnt: number }>`
+          SELECT COUNT(*)::int AS cnt
+          FROM submissions
+          WHERE homework_id = ${cleanId}
+        `;
+        const submissionCount = Number(countRows[0]?.cnt ?? 0);
+        if (submissionCount > 0 && !confirm_with_submissions) {
+          return {
+            error: `У работы есть отправленные ответы учеников (${submissionCount}). Для удаления вместе со всеми ответами повторите вызов с confirm_with_submissions: true.`,
+          };
+        }
+
+        const atts = await txSql<{ storage_key: string }>`
+          SELECT DISTINCT storage_key
+          FROM submission_attachments
+          WHERE homework_id = ${cleanId}
+             OR submission_id IN (SELECT id FROM submissions WHERE homework_id = ${cleanId})
+             OR assignment_id IN (SELECT id FROM assignments WHERE homework_id = ${cleanId})
+        `;
+
+        await txSql`
+          UPDATE plan_items
+          SET assignment_id = NULL
+          WHERE assignment_id IN (SELECT id FROM assignments WHERE homework_id = ${cleanId})
+        `;
+
+        const deletedSubs = await txSql<{ id: string }>`
+          DELETE FROM submissions
+          WHERE homework_id = ${cleanId}
+          RETURNING id
+        `;
+
+        const deletedHw = await txSql<{ id: string }>`
+          DELETE FROM homework
+          WHERE id = ${cleanId}
+          RETURNING id
+        `;
+        if (!deletedHw.length) return { error: 'Работа не найдена' };
+
+        if (cleanId === 'initial-homework-01') {
+          await txSql`
+            INSERT INTO app_meta (key, value)
+            VALUES ('deleted_seed_homework:initial-homework-01', '1')
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+          `;
+        }
+
+        return { deletedSubmissions: deletedSubs.length, atts };
+      });
+
+      if (txResult.error !== undefined) return errResult(txResult.error);
+      await deleteStorageKeys(storage, txResult.atts);
+      return okResult(`Удалено работ: 1. Удалено ответов: ${txResult.deletedSubmissions}.`, {
+        deleted: 1,
+        deleted_submissions: txResult.deletedSubmissions,
+      });
+    },
+  );
+
+  server.registerTool(
     'delete_submission',
     {
       title: 'Удалить ответы',
@@ -346,7 +518,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       const sortOrder = clean.order ?? 1000;
       const hash = noteContentHash({ ...clean, order: sortOrder });
       const id = randomUUID();
-      const rows = await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}) RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
+      const rows = await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, created_by) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}, ${actorUserId}) RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
       const note = noteItem(rows[0], iso);
       return okResult(`Конспект «${note.title}» опубликован в теме «${note.topic || NO_TOPIC}». id: ${note.id}`, { id: note.id, note });
     },

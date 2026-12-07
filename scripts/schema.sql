@@ -604,3 +604,6 @@ CREATE INDEX IF NOT EXISTS idx_submission_ocr_runs_submission_created
 CREATE INDEX IF NOT EXISTS idx_submission_ocr_runs_job_id
   ON submission_ocr_runs (job_id)
   WHERE job_id IS NOT NULL;
+
+-- 0018_notes_created_by
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS created_by text REFERENCES users(id) ON DELETE SET NULL;

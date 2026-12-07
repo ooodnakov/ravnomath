@@ -2549,7 +2549,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     });
     assert.equal(deleteOwn.json?.result?.structuredContent?.ok, true);
 
-    // 8. Deleting token immediately revokes MCP access; teacher also works via /api/me/mcp-tokens with all 17 tools
+    // 8. Deleting token immediately revokes MCP access; teacher also works via /api/me/mcp-tokens with all 19 tools
     const delTok = await env.req('DELETE', `/api/me/mcp-tokens/${studentTokenId}`, {
       cookie: studentA.cookie,
     });
@@ -2565,7 +2565,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 17);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 19);
   } finally {
     await env.cleanup();
   }
