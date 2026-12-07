@@ -49,6 +49,31 @@ PROMPT = (
     "Extract all text from the image. Preserve formulas as LaTeX. "
     "Follow the reading order and output everything."
 )
+OPENAI_SYSTEM_PROMPT = (
+    "Ты детерминированный OCR-движок для личной локальной индексации учебных материалов по математике. "
+    "Твоя единственная задача — дословно распознать видимый текст и формулы с изображения в чистый Markdown с LaTeX. "
+    "Не пересказывай страницу, не пиши вступлений, резюме или комментариев. Выводи только текст со страницы."
+)
+OPENAI_USER_PROMPT = (
+    "Распознай весь текст и формулы с изображения в Markdown в порядке чтения:\n"
+    "- строчные формулы оформляй как $...$, выключные формулы и системы (\\begin{cases}...\\end{cases}) — строго внутри $$...$$;\n"
+    "- склеивай переносы слов на стыке строк («выра-\\nжения» → «выражения»);\n"
+    "- сохраняй номера заданий и русские буквенные пункты («а)», «б)», «в)», «г)», «д)», «е)»);\n"
+    "- таблицы оформляй как обычные Markdown-таблицы (без \\begin{tabular});\n"
+    "- пропускай водяные знаки вроде «Скачан с vk.com/...».\n"
+    "Выведи только готовый Markdown."
+)
+OPENAI_RETRY_USER_PROMPT = (
+    "Выполни построчное оптическое распознавание символов (OCR) всех текстовых блоков и математических "
+    "выражений на этом изображении. Формулы запиши в LaTeX ($...$ / $$...$$), таблицы в Markdown. "
+    "Только распознанный текст на русском языке, без комментариев и пересказа."
+)
+REFUSAL_RE = re.compile(
+    r"(?:cannot reproduce|copyrighted material|published educational text|"
+    r"brief summary of|i can help you with|cannot provide a verbatim|"
+    r"i['’]m sorry,\s*i can['’]t)",
+    re.I,
+)
 
 # Оглавления с точечными выносками валят модель на длинной генерации:
 # она уходит в цикл по точкам и роняет раннер с HTTP 500. Поэтому бюджет
@@ -99,6 +124,11 @@ def _ocr_page_ollama(image_bytes: bytes, model: str, host: str) -> tuple[str, st
     return "", f"{type(last).__name__}: {last}"
 
 
+def _looks_like_refusal(text: str) -> bool:
+    head = text.strip()[:600]
+    return bool(head and REFUSAL_RE.search(head))
+
+
 def _ocr_page_openai(
     image_bytes: bytes,
     mime_type: str,
@@ -109,23 +139,28 @@ def _ocr_page_openai(
     b64 = base64.b64encode(image_bytes).decode("ascii")
     base = host.rstrip("/")
     url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+    prompts = (
+        (OPENAI_USER_PROMPT, 0.0),
+        (OPENAI_RETRY_USER_PROMPT, 0.1),
+    )
     for budget in BUDGETS:
-        body = {
-            "model": model,
-            "temperature": 0.0,
-            "max_tokens": budget,
-            "repeat_penalty": 1.2,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": PROMPT},
-                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
-                    ],
-                }
-            ],
-        }
-        for attempt in range(2):
+        for attempt, (user_prompt, temp) in enumerate(prompts):
+            body = {
+                "model": model,
+                "temperature": temp,
+                "max_tokens": budget,
+                "repeat_penalty": 1.05,
+                "messages": [
+                    {"role": "system", "content": OPENAI_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": user_prompt},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
+                        ],
+                    },
+                ],
+            }
             try:
                 data = _post_json(url, body, timeout=600.0)
                 choices = data.get("choices") or []
@@ -133,6 +168,9 @@ def _ocr_page_openai(
                 if choices and isinstance(choices[0], dict):
                     msg = choices[0].get("message") or {}
                     content = str(msg.get("content") or "")
+                if _looks_like_refusal(content):
+                    last = RuntimeError("модель вернула отказ/пересказ вместо OCR")
+                    continue
                 return content, None
             except Exception as exc:
                 last = exc
@@ -155,8 +193,12 @@ def ocr_page(
 
 
 def tidy(text: str) -> str:
-    """Схлопывает точечные выноски оглавлений: «. . . . » -> « … »."""
-    return re.sub(r"(?:\.[ \t]*){5,}", " … ", text)
+    """Чистит точечные выноски, водяные знаки и мелкие артефакты LaTeX."""
+    text = re.sub(r"(?:\.[ \t]*){5,}", " … ", text)
+    text = re.sub(r"(?im)^\s*Скачан\s+с\s+vk\.com/\S+\s*$\n?", "", text)
+    if "\\begin{gathered}" in text and "\\end{gather}" in text:
+        text = text.replace("\\end{gather}", "\\end{gathered}")
+    return text
 
 
 def parse_pages(spec: str, total: int) -> list[int]:
