@@ -35,7 +35,22 @@ ANYMATH_URL=http://localhost:5173
 OCR_WORKER_SECRET=local-dev-ocr-worker-secret-0123456789ab
 ```
 
-## 3. Запуск
+## 3. Запуск через трей и меню «Пуск» (Windows)
+
+Установи ярлык `AnyMath OCR` в меню «Пуск» (добавь `-WithStartup`, если нужен автозапуск при входе в Windows):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\ocr-worker\install-shortcut.ps1
+```
+
+После этого открывай `AnyMath OCR` из меню «Пуск» (или двойным кликом по `scripts/ocr-worker/launch-tray.vbs`).
+
+Управление иконкой в трее (`tray-worker.ps1`):
+- **Левый клик** — включить или выключить локальный OCR-воркер (при выключении `llama-server.exe` сразу завершается и освобождает VRAM).
+- **Цвет иконки**: серая `Σ` — выключен; синяя с зелёной точкой — онлайн и ждёт задачи; зелёная с жёлтой точкой — идёт распознавание; синяя с оранжевой точкой — GPU занята другой задачей; красная — ошибка подключения.
+- **Правый клик** — текущий статус, переключение OCR, быстрый переход в `/teacher`, просмотр `worker.log`, галочка «Запускать при входе в Windows», выход.
+
+## 4. Запуск из консоли
 
 ```powershell
 .\scripts\ocr-worker\start-worker.ps1

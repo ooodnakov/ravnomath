@@ -43,9 +43,70 @@ PDF_RENDER_DPI = 200
 MAX_PDF_PAGES = 25
 
 
+_LOG_LOCK = threading.Lock()
+_LOG_FILE: Path | None = None
+
+
+def configure_logging(log_path: str) -> None:
+    global _LOG_FILE
+    if not log_path:
+        _LOG_FILE = None
+        return
+    p = Path(log_path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.is_file() and p.stat().st_size > 5 * 1024 * 1024:
+            p.unlink(missing_ok=True)
+    except Exception:
+        pass
+    _LOG_FILE = p
+
+
 def log(msg: str) -> None:
-    ts = time.strftime("%H:%M:%S")
-    print(f"[{ts}] {msg}", flush=True)
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}"
+    with _LOG_LOCK:
+        if sys.stdout is not None:
+            try:
+                print(line, flush=True)
+            except Exception:
+                pass
+        if _LOG_FILE is not None:
+            try:
+                with _LOG_FILE.open("a", encoding="utf-8", errors="replace") as fh:
+                    fh.write(line + "\n")
+            except Exception:
+                pass
+
+
+def write_status_file(
+    status_path: str,
+    *,
+    state: str,
+    detail: str = "",
+    jobs_done: int = 0,
+    gpu_free_mb: int | None = None,
+    model: str = "",
+) -> None:
+    if not status_path:
+        return
+    try:
+        p = Path(status_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        payload = {
+            "state": state,
+            "detail": detail,
+            "jobsDone": jobs_done,
+            "gpuFreeMb": gpu_free_mb,
+            "model": model,
+            "pid": os.getpid(),
+            "updatedAt": int(time.time()),
+        }
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(p)
+    except Exception:
+        pass
 
 
 def query_gpu_free_mb() -> int | None:
@@ -60,6 +121,7 @@ def query_gpu_free_mb() -> int | None:
             stderr=subprocess.DEVNULL,
             timeout=5,
             text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         first_line = out.strip().splitlines()[0].strip()
         return int(float(first_line))
@@ -386,7 +448,7 @@ def process_job(
     model_label: str,
     llama: LlamaServerManager,
     job: dict[str, Any],
-) -> None:
+) -> bool:
     job_id = str(job["id"])
     submission_id = str(job["submissionId"])
     questions = job.get("questions") or []
@@ -507,6 +569,7 @@ def process_job(
             f"Completed job {job_id[:8]} in {duration_ms / 1000:.1f}s "
             f"(matched={res.get('matchedCount')})"
         )
+        return True
     except Exception as exc:
         log(f"Job {job_id[:8]} failed: {exc}")
         try:
@@ -519,6 +582,7 @@ def process_job(
             )
         except Exception as fail_exc:
             log(f"Also failed to report error for {job_id[:8]}: {fail_exc}")
+        return False
     finally:
         stop_hb.set()
         hb_thread.join(timeout=2.0)
@@ -551,11 +615,16 @@ def main() -> None:
         help="Skip claiming new jobs when llama-server is unloaded and free VRAM is below this threshold",
     )
     ap.add_argument("--poll-sec", type=float, default=float(os.environ.get("OCR_POLL_INTERVAL_SEC", "4")))
+    ap.add_argument("--status-file", default=os.environ.get("OCR_STATUS_FILE", ""))
+    ap.add_argument("--log-file", default=os.environ.get("OCR_LOG_FILE", ""))
     ap.add_argument("--once", action="store_true", help="Claim at most one job and exit")
     args = ap.parse_args()
 
+    configure_logging(args.log_file)
+
     api_base = args.api_url.rstrip("/")
     if not args.secret or len(args.secret) < 32:
+        log("ERROR: OCR_WORKER_SECRET must be set and at least 32 characters long.")
         raise SystemExit("OCR_WORKER_SECRET must be set and at least 32 characters long.")
 
     model_label = os.environ.get("OCR_MODEL_LABEL") or Path(args.model).stem
@@ -584,7 +653,16 @@ def main() -> None:
         signal.signal(signal.SIGTERM, handle_signal)
 
     api_headers = {"Authorization": f"Bearer {args.secret}"}
+    jobs_done = 0
     log(f"AnyMath OCR pull-worker started -> {api_base} (model={model_label}, worker={args.worker_id})")
+    write_status_file(
+        args.status_file,
+        state="idle",
+        detail="Подключён, ждёт задачи",
+        jobs_done=jobs_done,
+        gpu_free_mb=query_gpu_free_mb(),
+        model=model_label,
+    )
 
     try:
         while not stopping:
@@ -598,6 +676,14 @@ def main() -> None:
                 log(
                     f"GPU busy ({gpu_free} MiB free < {args.min_free_vram_mb} MiB required); "
                     "waiting before claiming jobs."
+                )
+                write_status_file(
+                    args.status_file,
+                    state="gpu_busy",
+                    detail=f"GPU занята ({gpu_free} МБ свободно)",
+                    jobs_done=jobs_done,
+                    gpu_free_mb=gpu_free,
+                    model=model_label,
                 )
                 time.sleep(max(args.poll_sec, 10.0))
                 continue
@@ -618,17 +704,42 @@ def main() -> None:
             except urllib.error.HTTPError as exc:
                 body_err = exc.read().decode("utf-8", errors="replace")[:300]
                 log(f"Claim HTTP {exc.code}: {body_err}")
+                write_status_file(
+                    args.status_file,
+                    state="error",
+                    detail=f"Ошибка сервера HTTP {exc.code}",
+                    jobs_done=jobs_done,
+                    gpu_free_mb=gpu_free,
+                    model=model_label,
+                )
                 job = None
                 time.sleep(max(args.poll_sec, 10.0))
                 continue
             except Exception as exc:
                 log(f"Claim error: {exc}")
+                write_status_file(
+                    args.status_file,
+                    state="error",
+                    detail=f"Нет связи с сервером",
+                    jobs_done=jobs_done,
+                    gpu_free_mb=gpu_free,
+                    model=model_label,
+                )
                 job = None
                 time.sleep(max(args.poll_sec, 8.0))
                 continue
 
             if job:
-                process_job(
+                hw_title = str(job.get("homeworkTitle") or "работа").strip()
+                write_status_file(
+                    args.status_file,
+                    state="working",
+                    detail=f"Распознаёт: {hw_title}",
+                    jobs_done=jobs_done,
+                    gpu_free_mb=gpu_free,
+                    model=model_label,
+                )
+                ok = process_job(
                     api_base=api_base,
                     api_headers=api_headers,
                     worker_id=args.worker_id,
@@ -636,18 +747,61 @@ def main() -> None:
                     llama=llama,
                     job=job,
                 )
+                if ok:
+                    jobs_done += 1
+                    write_status_file(
+                        args.status_file,
+                        state="idle",
+                        detail="Готово, ждёт новые задачи",
+                        jobs_done=jobs_done,
+                        gpu_free_mb=query_gpu_free_mb(),
+                        model=model_label,
+                    )
+                else:
+                    write_status_file(
+                        args.status_file,
+                        state="error",
+                        detail="Ошибка распознавания (см. лог)",
+                        jobs_done=jobs_done,
+                        gpu_free_mb=query_gpu_free_mb(),
+                        model=model_label,
+                    )
                 if args.once:
                     break
             else:
                 llama.maybe_unload_idle()
+                write_status_file(
+                    args.status_file,
+                    state="idle",
+                    detail="Онлайн, ждёт задачи" + (" (модель в VRAM)" if llama.is_running else ""),
+                    jobs_done=jobs_done,
+                    gpu_free_mb=gpu_free,
+                    model=model_label,
+                )
                 if args.once:
                     log("No pending OCR jobs (--once).")
                     break
                 time.sleep(args.poll_sec)
     finally:
         llama.stop()
+        write_status_file(
+            args.status_file,
+            state="stopped",
+            detail="Остановлен",
+            jobs_done=jobs_done,
+            gpu_free_mb=query_gpu_free_mb(),
+            model=model_label,
+        )
         log("OCR worker stopped.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        import traceback
+
+        log(f"FATAL: {exc}\n{traceback.format_exc()}")
+        raise

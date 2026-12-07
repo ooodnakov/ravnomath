@@ -13,3 +13,8 @@ dist/
 # python-кэш скраперов
 __pycache__/
 *.pyc
+
+# локальные логи и статус OCR-воркера
+scripts/ocr-worker/worker.log
+scripts/ocr-worker/status.json
+scripts/ocr-worker/status.tmp
