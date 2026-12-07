@@ -1,0 +1,16 @@
+# Worktrunk project configuration for AnyMath
+# Review and approve once in your shell: git-wt config approvals add
+
+# Copy gitignored local env (.worktreeinclude) and install JS deps via Bun's hardlink cache
+[pre-start]
+env = "git wt step copy-ignored --require-include"
+install = "bun install --frozen-lockfile"
+
+# Fast client + server typecheck before committing during `git-wt merge`
+[pre-commit]
+typecheck = "bun run typecheck"
+
+# Full test suite and production build before landing a branch into main
+[pre-merge]
+test = "bun run test"
+build = "bun run build"
