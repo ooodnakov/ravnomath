@@ -5,8 +5,8 @@ import type { AppDeps, AppEnv } from '../types.ts';
 function formatValidationIssue(message: string | undefined): string {
   const clean = (message || '').trim();
   if (!clean) return 'Некорректные данные';
-  // Preserve authored Russian messages; normalize Zod default English messages.
-  if (/^[A-Za-z]/.test(clean)) return 'Некорректные данные';
+  // Preserve authored Russian messages (containing Cyrillic); normalize Zod default English messages.
+  if (!/[А-Яа-яЁё]/.test(clean)) return 'Некорректные данные';
   return clean;
 }
 
@@ -47,7 +47,8 @@ export function registerOpenApiDocs(app: OpenAPIHono<AppEnv>, deps: AppDeps): vo
     info: {
       title: 'AnyMath API',
       version: '1.1.0',
-      description: 'Типизированное HTTP API платформы AnyMath (домашние работы, уроки, банк заданий и курсы).',
+      description:
+        'Типизированное HTTP API платформы AnyMath (домашние работы, уроки, банк заданий, курсы, группы, учебные планы, назначения, проверка и пользователи).',
     },
     servers: [{ url: '/' }],
   });
