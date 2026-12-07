@@ -8,7 +8,7 @@ import type { ContentApiMode } from '../api';
 import { parseExpression } from '../math/expression';
 import { MathText } from '../math/MathText';
 import { defaultSubNumber, isQuestionGroup } from '../questions';
-import type { AdminHomeworkRow, AdminLeafQuestion, AnswerValue } from '../types';
+import type { AdminHomeworkRow, AdminLeafQuestion, AnswerValue, GradingMode } from '../types';
 import './editor.css';
 
 const MAX_TITLE = 160;
@@ -993,13 +993,22 @@ export function HomeworkEditor({
 
     setErrors({});
 
-    const hasOpenQuestion = questions.some((q) =>
-      q.type === 'group' ? q.subquestions.some((sub) => sub.type === 'open') : q.type === 'open',
-    );
-    const initialGradingMode =
-      initialHomework?.data.gradingMode ?? initialHomework?.grading_mode;
-    const gradingMode =
-      initialGradingMode === 'auto' && hasOpenQuestion ? 'mixed' : initialGradingMode;
+    let hasOpen = false;
+    let hasAuto = false;
+    for (const q of questions) {
+      if (q.type === 'group') {
+        for (const sub of q.subquestions) {
+          if (sub.type === 'open') hasOpen = true;
+          else hasAuto = true;
+        }
+      } else if (q.type === 'open') {
+        hasOpen = true;
+      } else {
+        hasAuto = true;
+      }
+    }
+    const gradingMode: GradingMode =
+      hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
     const initialAllowAttachments =
       initialHomework?.data.allowAttachments ?? initialHomework?.allow_attachments;
     const initialModuleId =
@@ -1011,7 +1020,7 @@ export function HomeworkEditor({
       title: title.trim(),
       description: description.trim(),
       questions,
-      ...(gradingMode ? { gradingMode } : {}),
+      gradingMode,
       ...(typeof initialAllowAttachments === 'boolean'
         ? { allowAttachments: initialAllowAttachments }
         : {}),

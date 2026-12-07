@@ -1,4 +1,43 @@
+import type {
+  BankListQuery,
+  BankQuestion,
+  BankQuestionInput,
+  BankQuestionType,
+  CreateBankItemBody,
+  QuestionBankItem,
+  UpdateBankItemBody,
+} from '../../shared/contracts/bank.ts';
+import type {
+  Course,
+  CourseDetail,
+  CourseModule,
+  CourseModuleNote,
+  CourseModuleWithNotes,
+  CourseStatus,
+  CreateCourseBody,
+  CreateCourseModuleBody,
+  UpdateCourseBody,
+} from '../../shared/contracts/courses.ts';
 import type { AnswerValue, QuestionResult, SelfCheck } from '../types';
+
+export type {
+  BankListQuery,
+  BankQuestion,
+  BankQuestionInput,
+  BankQuestionType,
+  Course,
+  CourseDetail,
+  CourseModule,
+  CourseModuleNote,
+  CourseModuleWithNotes,
+  CourseStatus,
+  CreateBankItemBody,
+  CreateCourseBody,
+  CreateCourseModuleBody,
+  QuestionBankItem,
+  UpdateBankItemBody,
+  UpdateCourseBody,
+};
 
 export type UserRole = 'student' | 'teacher' | 'admin';
 export type GrammaticalGender = 'female' | 'male' | 'neutral';
@@ -24,27 +63,9 @@ export interface AuthMeResponse {
   hasUsers: boolean;
 }
 
-export type ExtendedQuestionType = 'choice' | 'number' | 'fraction' | 'open' | 'expression';
+export type ExtendedQuestionType = BankQuestionType;
 
-export interface TeacherQuestion {
-  id: string;
-  type: ExtendedQuestionType;
-  prompt: string;
-  number?: string;
-  displayNumber?: string;
-  parentId?: string;
-  parentNumber?: string;
-  parentPrompt?: string;
-  parentHint?: string;
-  topic?: string;
-  hint?: string;
-  options?: string[];
-  answer?: AnswerValue;
-  rubric?: string;
-  maxPoints?: number;
-  placeholder?: string;
-  variables?: string[];
-}
+export type TeacherQuestion = BankQuestion;
 
 export interface TeacherQuestionGroup {
   id: string;
@@ -320,39 +341,6 @@ export interface StudentDetailData {
   student: PlatformUser & { notes: string };
   enrollments: StudentEnrollment[];
   submissions: StudentSubmissionBrief[];
-}
-
-export interface CourseModule {
-  id: string;
-  courseId: string;
-  title: string;
-  topic: string;
-  sortOrder: number;
-  createdAt: string;
-}
-
-export type CourseStatus = 'active' | 'draft' | 'archived';
-
-export interface Course {
-  id: string;
-  slug: string;
-  title: string;
-  description: string;
-  gradeRange: string;
-  status: CourseStatus;
-  ownerId: string | null;
-  createdAt: string;
-  modules: CourseModule[];
-}
-
-export interface QuestionBankItem {
-  id: string;
-  topic: string;
-  difficulty: number;
-  question: TeacherQuestion;
-  createdBy: string | null;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export interface InviteItem {

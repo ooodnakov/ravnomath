@@ -1,5 +1,6 @@
 import { ApiError } from '../api';
 import { flattenQuestions } from '../questions';
+import { bankRpc, coursesRpc, rpcOptions, unwrapRpc } from '../rpc';
 import type { Homework, Note } from '../types';
 import type {
   AdminUsersResponse,
@@ -7,9 +8,13 @@ import type {
   AnnotationKind,
   AssignmentStatus,
   AuthMeResponse,
+  BankListQuery,
   Course,
+  CourseDetail,
   CourseModule,
-  CourseStatus,
+  CreateBankItemBody,
+  CreateCourseBody,
+  CreateCourseModuleBody,
   DeleteAdminUserResponse,
   DeleteTeacherStudentResponse,
   GrammaticalGender,
@@ -43,6 +48,8 @@ import type {
   TeacherQuestion,
   TeacherSubmissionDetail,
   TopicMasteryItem,
+  UpdateBankItemBody,
+  UpdateCourseBody,
   UserRole,
 } from './teacherTypes';
 
@@ -791,58 +798,80 @@ export async function fetchNoteTemplates(signal?: AbortSignal): Promise<Note[]> 
 // ---------------------------------------------------------------------------
 
 export async function fetchCourses(signal?: AbortSignal): Promise<Course[]> {
-  const data = await apiRequest<{ courses?: Course[] }>('/api/courses', { signal });
-  return data.courses ?? [];
+  const data = await unwrapRpc(
+    coursesRpc.api.courses.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
+  return data.courses;
 }
 
-export async function createCourse(payload: {
-  title: string;
-  description?: string;
-  gradeRange?: string;
-  status?: CourseStatus;
-}): Promise<Course> {
-  const data = await apiRequest<{ course: Course }>('/api/courses', {
-    method: 'POST',
-    body: payload,
+export async function fetchCourseDetail(
+  id: string,
+  signal?: AbortSignal,
+): Promise<CourseDetail> {
+  const data = await unwrapRpc(
+    coursesRpc.api.courses[':id'].$get(
+      { param: { id: encodeURIComponent(id) } },
+      rpcOptions({ signal }),
+    ),
+    { authContext: 'session' },
+  );
+  return data.course;
+}
+
+export async function createCourse(payload: CreateCourseBody): Promise<Course> {
+  const data = await unwrapRpc(coursesRpc.api.courses.$post({ json: payload }), {
+    authContext: 'session',
   });
   return data.course;
 }
 
 export async function updateCourse(
   id: string,
-  payload: {
-    title?: string;
-    description?: string;
-    gradeRange?: string;
-    status?: CourseStatus;
-  },
+  payload: UpdateCourseBody,
 ): Promise<Course> {
-  const data = await apiRequest<{ course: Course }>(`/api/courses/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: payload,
-  });
+  const data = await unwrapRpc(
+    coursesRpc.api.courses[':id'].$put({
+      param: { id: encodeURIComponent(id) },
+      json: payload,
+    }),
+    { authContext: 'session' },
+  );
   return data.course;
 }
 
 export function deleteCourse(id: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return unwrapRpc(
+    coursesRpc.api.courses[':id'].$delete({
+      param: { id: encodeURIComponent(id) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 export async function createCourseModule(
   courseId: string,
-  payload: { title: string; topic?: string; sortOrder?: number },
+  payload: CreateCourseModuleBody,
 ): Promise<CourseModule> {
-  const data = await apiRequest<{ module: CourseModule }>(
-    `/api/courses/${encodeURIComponent(courseId)}/modules`,
-    { method: 'POST', body: payload },
+  const data = await unwrapRpc(
+    coursesRpc.api.courses[':id'].modules.$post({
+      param: { id: encodeURIComponent(courseId) },
+      json: payload,
+    }),
+    { authContext: 'session' },
   );
   return data.module;
 }
 
 export function deleteCourseModule(courseId: string, moduleId: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(
-    `/api/courses/${encodeURIComponent(courseId)}/modules/${encodeURIComponent(moduleId)}`,
-    { method: 'DELETE' },
+  return unwrapRpc(
+    coursesRpc.api.courses[':id'].modules[':moduleId'].$delete({
+      param: {
+        id: encodeURIComponent(courseId),
+        moduleId: encodeURIComponent(moduleId),
+      },
+    }),
+    { authContext: 'session' },
   );
 }
 
@@ -850,42 +879,47 @@ export async function fetchQuestionBank(
   filters?: { topic?: string; q?: string; difficulty?: number | null },
   signal?: AbortSignal,
 ): Promise<QuestionBankItem[]> {
-  const params = new URLSearchParams();
-  if (filters?.topic) params.set('topic', filters.topic);
-  if (filters?.q) params.set('q', filters.q);
-  if (filters?.difficulty) params.set('difficulty', String(filters.difficulty));
-  const qs = params.toString();
-  const data = await apiRequest<{ items?: QuestionBankItem[] }>(`/api/bank${qs ? `?${qs}` : ''}`, {
-    signal,
-  });
-  return data.items ?? [];
+  const query: BankListQuery = {};
+  if (filters?.topic) query.topic = filters.topic;
+  if (filters?.q) query.q = filters.q;
+  if (filters?.difficulty) query.difficulty = String(filters.difficulty);
+  const data = await unwrapRpc(
+    bankRpc.api.bank.$get({ query }, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
+  return data.items;
 }
 
-export async function createBankQuestion(payload: {
-  topic: string;
-  difficulty: number;
-  question: TeacherQuestion;
-}): Promise<QuestionBankItem> {
-  const data = await apiRequest<{ item: QuestionBankItem }>('/api/bank', {
-    method: 'POST',
-    body: payload,
+export async function createBankQuestion(
+  payload: CreateBankItemBody,
+): Promise<QuestionBankItem> {
+  const data = await unwrapRpc(bankRpc.api.bank.$post({ json: payload }), {
+    authContext: 'session',
   });
   return data.item;
 }
 
 export async function updateBankQuestion(
   id: string,
-  payload: { topic: string; difficulty: number; question: TeacherQuestion },
+  payload: UpdateBankItemBody,
 ): Promise<QuestionBankItem> {
-  const data = await apiRequest<{ item: QuestionBankItem }>(`/api/bank/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: payload,
-  });
+  const data = await unwrapRpc(
+    bankRpc.api.bank[':id'].$put({
+      param: { id: encodeURIComponent(id) },
+      json: payload,
+    }),
+    { authContext: 'session' },
+  );
   return data.item;
 }
 
 export function deleteBankQuestion(id: string): Promise<{ ok: true }> {
-  return apiRequest<{ ok: true }>(`/api/bank/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return unwrapRpc(
+    bankRpc.api.bank[':id'].$delete({
+      param: { id: encodeURIComponent(id) },
+    }),
+    { authContext: 'session' },
+  );
 }
 
 // ---------------------------------------------------------------------------

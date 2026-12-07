@@ -1,12 +1,15 @@
+import { ApiError, homeworkRpc, notesRpc, rpcOptions, unwrapRpc } from './rpc';
 import type {
   AdminHomeworkListResponse,
   AdminResultsResponse,
   CommentResponse,
   DeleteHomeworkResponse,
   HomeworkListResponse,
+  HomeworkWriteBody,
   InitResponse,
   NoteInput,
   NoteResponse,
+  NoteWriteBody,
   NotesListResponse,
   PublishHomeworkResponse,
   SubmitPayload,
@@ -14,19 +17,10 @@ import type {
   UpdateHomeworkResponse,
 } from './types';
 
+export { ApiError };
 export type ContentApiMode = 'admin' | 'teacher';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-
-export class ApiError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-  }
-}
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -114,51 +108,55 @@ export function fetchAdminHomeworks(
   secret: string,
   signal?: AbortSignal,
 ): Promise<AdminHomeworkListResponse> {
-  return request<AdminHomeworkListResponse>('/api/admin/homework', { secret, signal });
+  return unwrapRpc(
+    homeworkRpc.api.admin.homework.$get(undefined, rpcOptions({ secret, signal })),
+    { authContext: 'admin' },
+  );
 }
 
 export function fetchTeacherHomeworks(
   signal?: AbortSignal,
 ): Promise<AdminHomeworkListResponse> {
-  return request<AdminHomeworkListResponse>('/api/teacher/homework', { signal });
+  return unwrapRpc(
+    homeworkRpc.api.teacher.homework.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
 }
 
-export function publishHomework<T extends object>(
+export function publishHomework<T extends object = HomeworkWriteBody>(
   secret: string,
   homework: T,
   mode: ContentApiMode = 'admin',
 ): Promise<PublishHomeworkResponse> {
+  const json = homework as unknown as HomeworkWriteBody;
   if (mode === 'teacher') {
-    return request<PublishHomeworkResponse>('/api/teacher/homework', {
-      method: 'POST',
-      body: homework,
+    return unwrapRpc(homeworkRpc.api.teacher.homework.$post({ json }), {
+      authContext: 'session',
     });
   }
-  return request<PublishHomeworkResponse>('/api/admin/homework', {
-    method: 'POST',
-    secret,
-    body: homework,
-  });
+  return unwrapRpc(
+    homeworkRpc.api.admin.homework.$post({ json }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
 }
 
-export function updateHomework<T extends object>(
+export function updateHomework<T extends object = HomeworkWriteBody>(
   secret: string,
   id: string,
   homework: T,
   mode: ContentApiMode = 'admin',
 ): Promise<UpdateHomeworkResponse> {
-  const encodedId = encodeURIComponent(id);
+  const param = { id: encodeURIComponent(id) };
+  const json = homework as unknown as HomeworkWriteBody;
   if (mode === 'teacher') {
-    return request<UpdateHomeworkResponse>(`/api/teacher/homework/${encodedId}`, {
-      method: 'PUT',
-      body: homework,
+    return unwrapRpc(homeworkRpc.api.teacher.homework[':id'].$put({ param, json }), {
+      authContext: 'session',
     });
   }
-  return request<UpdateHomeworkResponse>(`/api/admin/homework/${encodedId}`, {
-    method: 'PUT',
-    secret,
-    body: homework,
-  });
+  return unwrapRpc(
+    homeworkRpc.api.admin.homework[':id'].$put({ param, json }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
 }
 
 export function deleteHomework(
@@ -166,16 +164,16 @@ export function deleteHomework(
   id: string,
   mode: ContentApiMode = 'admin',
 ): Promise<DeleteHomeworkResponse> {
-  const encodedId = encodeURIComponent(id);
+  const param = { id: encodeURIComponent(id) };
   if (mode === 'teacher') {
-    return request<DeleteHomeworkResponse>(`/api/teacher/homework/${encodedId}`, {
-      method: 'DELETE',
+    return unwrapRpc(homeworkRpc.api.teacher.homework[':id'].$delete({ param }), {
+      authContext: 'session',
     });
   }
-  return request<DeleteHomeworkResponse>(`/api/admin/homework/${encodedId}`, {
-    method: 'DELETE',
-    secret,
-  });
+  return unwrapRpc(
+    homeworkRpc.api.admin.homework[':id'].$delete({ param }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
 }
 
 export function deleteSubmission(
@@ -218,48 +216,51 @@ export function fetchAdminNotes(
   secret: string,
   signal?: AbortSignal,
 ): Promise<NotesListResponse> {
-  return request<NotesListResponse>('/api/admin/notes', { secret, signal });
+  return unwrapRpc(
+    notesRpc.api.admin.notes.$get(undefined, rpcOptions({ secret, signal })),
+    { authContext: 'admin' },
+  );
 }
 
 export function fetchTeacherNotes(signal?: AbortSignal): Promise<NotesListResponse> {
-  return request<NotesListResponse>('/api/teacher/notes', { signal });
+  return unwrapRpc(
+    notesRpc.api.teacher.notes.$get(undefined, rpcOptions({ signal })),
+    { authContext: 'session' },
+  );
 }
 
 export function createNote(
   secret: string,
-  note: NoteInput,
+  note: NoteInput | NoteWriteBody,
   mode: ContentApiMode = 'admin',
 ): Promise<NoteResponse> {
   if (mode === 'teacher') {
-    return request<NoteResponse>('/api/teacher/notes', {
-      method: 'POST',
-      body: note,
+    return unwrapRpc(notesRpc.api.teacher.notes.$post({ json: note }), {
+      authContext: 'session',
     });
   }
-  return request<NoteResponse>('/api/admin/notes', {
-    method: 'POST',
-    secret,
-    body: note,
-  });
+  return unwrapRpc(
+    notesRpc.api.admin.notes.$post({ json: note }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
 }
 
 export function updateNote(
   secret: string,
   id: string,
-  note: NoteInput,
+  note: NoteInput | NoteWriteBody,
   mode: ContentApiMode = 'admin',
 ): Promise<NoteResponse> {
+  const param = { id: encodeURIComponent(id) };
   if (mode === 'teacher') {
-    return request<NoteResponse>(`/api/teacher/notes/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: note,
+    return unwrapRpc(notesRpc.api.teacher.notes[':id'].$put({ param, json: note }), {
+      authContext: 'session',
     });
   }
-  return request<NoteResponse>('/api/admin/notes', {
-    method: 'PUT',
-    secret,
-    body: { id, ...note },
-  });
+  return unwrapRpc(
+    notesRpc.api.admin.notes[':id'].$put({ param, json: note }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
 }
 
 export function deleteNote(
@@ -267,13 +268,14 @@ export function deleteNote(
   id: string,
   mode: ContentApiMode = 'admin',
 ): Promise<{ ok: true }> {
+  const param = { id: encodeURIComponent(id) };
   if (mode === 'teacher') {
-    return request<{ ok: true }>(`/api/teacher/notes/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
+    return unwrapRpc(notesRpc.api.teacher.notes[':id'].$delete({ param }), {
+      authContext: 'session',
     });
   }
-  return request<{ ok: true }>(`/api/admin/notes?id=${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    secret,
-  });
+  return unwrapRpc(
+    notesRpc.api.admin.notes[':id'].$delete({ param }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
 }

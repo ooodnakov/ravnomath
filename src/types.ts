@@ -1,3 +1,47 @@
+import type {
+  AdminHomeworkData,
+  AdminHomeworkListResponse,
+  AdminHomeworkRow,
+  AdminLeafQuestion,
+  AdminQuestion,
+  AdminQuestionGroup,
+  AnswerValue,
+  DeleteHomeworkResponse,
+  FractionAnswer,
+  GradingMode,
+  HomeworkWriteBody,
+  PublishHomeworkResponse,
+  UpdateHomeworkResponse,
+} from '../shared/contracts/homework.ts';
+import type {
+  Note,
+  NoteResponse,
+  NoteSource,
+  NoteWriteBody,
+  NotesListResponse,
+} from '../shared/contracts/notes.ts';
+
+export type {
+  AdminHomeworkData,
+  AdminHomeworkListResponse,
+  AdminHomeworkRow,
+  AdminLeafQuestion,
+  AdminQuestion,
+  AdminQuestionGroup,
+  AnswerValue,
+  DeleteHomeworkResponse,
+  FractionAnswer,
+  GradingMode,
+  HomeworkWriteBody,
+  Note,
+  NoteResponse,
+  NoteSource,
+  NoteWriteBody,
+  NotesListResponse,
+  PublishHomeworkResponse,
+  UpdateHomeworkResponse,
+};
+
 export type QuestionType = 'choice' | 'number' | 'fraction';
 
 export interface QuestionBase {
@@ -46,22 +90,6 @@ export interface QuestionGroup<TSub extends QuestionBase = LeafQuestion> extends
 
 export type Question = LeafQuestion | QuestionGroup<LeafQuestion>;
 
-export type AdminLeafQuestion = LeafQuestion & {
-  answer?: AnswerValue;
-  rubric?: string;
-  modelAnswer?: string;
-  correct?: string;
-  maxPoints?: number;
-};
-
-export type AdminQuestion = AdminLeafQuestion | QuestionGroup<AdminLeafQuestion>;
-
-export interface FractionAnswer {
-  numerator: number;
-  denominator: number;
-}
-
-export type AnswerValue = string | number | FractionAnswer;
 export type Answers = Record<string, AnswerValue>;
 
 export type SelfCheck = 'alone' | 'hint' | 'stuck';
@@ -95,26 +123,6 @@ export interface SubmitResponse {
   ok: true;
   submissionId?: string;
   attachedCount?: number;
-}
-
-export interface AdminHomeworkRow {
-  id: string;
-  title: string;
-  data: {
-    title: string;
-    description?: string;
-    questions: AdminQuestion[];
-    gradingMode?: string;
-    allowAttachments?: boolean;
-    moduleId?: string | null;
-  };
-  created_at: string;
-  module_id?: string | null;
-  grading_mode?: string;
-  allow_attachments?: boolean;
-  created_by?: string | null;
-  submission_count?: number;
-  assignment_count?: number;
 }
 
 export interface AdminSubmissionAttachment {
@@ -153,26 +161,6 @@ export interface AdminResultsResponse {
   submissions: AdminSubmission[];
 }
 
-export interface AdminHomeworkListResponse {
-  homeworks: AdminHomeworkRow[];
-}
-
-export interface PublishHomeworkResponse {
-  id: string;
-  homework?: AdminHomeworkRow;
-}
-
-export interface UpdateHomeworkResponse {
-  ok: true;
-  id: string;
-  homework: AdminHomeworkRow;
-}
-
-export interface DeleteHomeworkResponse {
-  ok: true;
-  deletedSubmissions?: number;
-}
-
 export interface InitResponse {
   ok: true;
 }
@@ -181,32 +169,10 @@ export interface CommentResponse {
   ok: true;
 }
 
-export interface Note {
-  id: string;
-  title: string;
-  topic: string;
-  summary: string;
-  content: string;
-  order?: number;
-  source?: 'repo' | 'db';
-  moduleId?: string | null;
-  createdBy?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface NoteInput {
   title: string;
   topic: string;
   summary: string;
   content: string;
   order?: number | null;
-}
-
-export interface NotesListResponse {
-  notes: Note[];
-}
-
-export interface NoteResponse {
-  note: Note;
 }
