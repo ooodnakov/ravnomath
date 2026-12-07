@@ -44,6 +44,7 @@ import {
 import {
   buildStudentDueScreen,
   buildStudentGradesScreen,
+  buildStudentLessonReaderScreen,
   buildStudentLessonsByTopicScreen,
   buildStudentLessonsTopicsScreen,
   buildStudentMenuScreen,
@@ -53,6 +54,11 @@ import {
   buildStudentUploadScreen,
   toggleStudentReminders,
 } from './telegram/student.ts';
+import {
+  isAiTutorConfigured,
+  streamOpenAiChat,
+  streamTelegramText,
+} from './telegram/stream.ts';
 import {
   buildTeacherMenuScreen,
   buildTeacherOcrScreen,
@@ -68,6 +74,7 @@ export const DEFAULT_BOT_COMMANDS: BotCommand[] = [
   { command: 'upload', description: 'Выбрать работу для фото' },
   { command: 'grades', description: 'Оценки и проверка' },
   { command: 'lessons', description: 'Каталог уроков' },
+  { command: 'ask', description: 'Вопрос по математике' },
   { command: 'settings', description: 'Настройки и напоминания' },
   { command: 'help', description: 'Справка по командам' },
 ];
@@ -299,6 +306,14 @@ export interface CreateTelegramBotOptions {
   updateDedupeState?: WeakMap<object, { duplicate: boolean }>;
 }
 
+const AI_TUTOR_SYSTEM_PROMPT = [
+  'Ты терпеливый и точный репетитор по математике для платформы «Математика».',
+  'Отвечай строго на русском языке, кратко, ясно и по шагам.',
+  'Используй формулы в LaTeX ($...$ и $$...$$) и аккуратное форматирование Markdown.',
+  'Помогай понять метод решения и давай наводящие шаги; никогда не выдумывай и не раскрывай готовые ключи ответов к непроверенным домашним заданиям.',
+  'Пиши спокойно: без восклицательных знаков и без эмодзи.',
+].join('\n');
+
 export function createTelegramBot({
   botToken,
   botHandle = '',
@@ -308,7 +323,10 @@ export function createTelegramBot({
   updateDedupeState = new WeakMap<object, { duplicate: boolean }>(),
 }: CreateTelegramBotOptions): Bot {
   const { sql, storage, checkAccess, logger, starterBankPath, fetchImpl } = deps;
-  const allSecrets = [botToken, webhookSecret].filter(Boolean);
+  const aiBaseUrl = (deps.telegramAiBaseUrl ?? process.env.TELEGRAM_AI_BASE_URL ?? '').trim();
+  const aiApiKey = (deps.telegramAiApiKey ?? process.env.TELEGRAM_AI_API_KEY ?? '').trim();
+  const aiModel = (deps.telegramAiModel ?? process.env.TELEGRAM_AI_MODEL ?? '').trim();
+  const allSecrets = [botToken, webhookSecret, aiApiKey].filter(Boolean);
   const linkedUserByUpdate = new WeakMap<object, DbRow>();
 
   const bot = new Bot(botToken, {
@@ -666,6 +684,28 @@ export function createTelegramBot({
       };
     }),
   );
+  bot.callbackQuery(/^cb:l(?:read|r):(.+):(-?\d+)$/, (ctx) =>
+    runCallbackAction(ctx, async (user) => {
+      const noteId = String(ctx.match?.[1] ?? '');
+      const page = Number.parseInt(String(ctx.match?.[2] ?? '0'), 10);
+      return {
+        screen: await buildStudentLessonReaderScreen({
+          sql,
+          baseUrl,
+          user,
+          checkAccess,
+          noteId,
+          page,
+        }),
+      };
+    }),
+  );
+  bot.callbackQuery('cb:noop', async (ctx) => {
+    const cbId = ctx.callbackQuery?.id ? String(ctx.callbackQuery.id).trim() : '';
+    if (cbId) {
+      await apiFor(ctx).answerCallbackQuery(cbId);
+    }
+  });
   bot.callbackQuery('cb:upload', (ctx) =>
     runCallbackAction(ctx, async (user) => ({
       screen: await buildStudentUploadScreen({ sql, baseUrl, user }),
@@ -942,6 +982,65 @@ export function createTelegramBot({
       await buildStudentLessonsTopicsScreen({ sql, baseUrl, user, checkAccess }),
     );
   });
+  bot.filter(matchPrivateCommand('ask'), async (ctx) => {
+    const chatId = String(ctx.chat!.id).trim();
+    const aiEnv = {
+      TELEGRAM_AI_BASE_URL: aiBaseUrl,
+      TELEGRAM_AI_API_KEY: aiApiKey,
+      TELEGRAM_AI_MODEL: aiModel,
+    };
+    if (!isAiTutorConfigured(aiEnv)) {
+      await apiFor(ctx).sendMessage(
+        chatId,
+        'ИИ-помощник сейчас не подключён. Посмотрите конспекты в /lessons или задайте вопрос преподавателю.',
+        [menuFooterRow('Главное меню')],
+      );
+      return;
+    }
+
+    const question = (typeof ctx.match === 'string' ? ctx.match : '').trim().slice(0, 1500);
+    if (!question) {
+      await apiFor(ctx).sendMessage(
+        chatId,
+        'Напишите вопрос после команды, например: /ask Как решать квадратные уравнения.',
+        [menuFooterRow('Главное меню')],
+      );
+      return;
+    }
+
+    try {
+      const chunks = streamOpenAiChat({
+        baseUrl: aiBaseUrl,
+        apiKey: aiApiKey || undefined,
+        model: aiModel,
+        systemPrompt: AI_TUTOR_SYSTEM_PROMPT,
+        userPrompt: question,
+        fetchImpl,
+      });
+      const result = await streamTelegramText(chunks, {
+        botToken,
+        chatId,
+        fetchImpl,
+        replyMarkup: { inline_keyboard: [menuFooterRow('Главное меню')] },
+      });
+      if (!result.ok) {
+        await apiFor(ctx).sendMessage(
+          chatId,
+          'Не удалось получить ответ от помощника. Попробуйте задать вопрос чуть позже.',
+          [menuFooterRow('Главное меню')],
+        );
+      }
+    } catch (error) {
+      logger?.warn?.('telegram_ask_ai_error', {
+        error: scrubSecretText(error instanceof Error ? error.message : String(error), allSecrets),
+      });
+      await apiFor(ctx).sendMessage(
+        chatId,
+        'Не удалось получить ответ от помощника. Попробуйте задать вопрос чуть позже.',
+        [menuFooterRow('Главное меню')],
+      );
+    }
+  });
   bot.filter(matchPrivateCommand('upload'), async (ctx) => {
     const user = linkedUserByUpdate.get(ctx.update)!;
     await sendScreen(
@@ -1000,7 +1099,7 @@ export function createTelegramBot({
     const user = linkedUserByUpdate.get(ctx.update)!;
     const hintCommands = isStaffRole(user.role)
       ? '/queue, /students, /ocr, /lessons, /settings'
-      : '/plan, /due, /practice, /upload, /grades, /lessons, /settings';
+      : '/plan, /due, /practice, /upload, /grades, /lessons, /ask, /settings';
     await apiFor(ctx).sendMessage(
       String(ctx.chat!.id).trim(),
       `Используйте команды ${hintCommands}, либо отправьте фото или PDF тетради — файл прикрепится к выбранной работе. Справка: /help`,

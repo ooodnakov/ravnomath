@@ -20,6 +20,11 @@ import {
   type TelegramScreen,
 } from './format.ts';
 import {
+  paginateTelegramHtml,
+  renderMarkdownToTelegramHtml,
+  truncateTelegramHtml,
+} from './markdown.ts';
+import {
   listDraftAttachmentsForTarget,
   listUploadTargets,
   MAX_DRAFT_ATTACHMENTS_PER_WORK,
@@ -103,7 +108,7 @@ export async function buildStudentMenuScreen({
   lines.push(
     '',
     'Отправьте фото или PDF тетради в этот чат — файл прикрепится к выбранной работе.',
-    'Команды: /plan, /due, /practice, /upload, /grades, /lessons, /settings',
+    'Команды: /plan, /due, /practice, /upload, /grades, /lessons, /ask, /settings',
     '',
     formatInlineUrl('Открыть кабинет', `${baseUrl}/plan`),
   );
@@ -367,6 +372,11 @@ export async function buildStudentPracticeScreen({
   return screenWithMenu(lines.join('\n'), rows, 'Главное меню');
 }
 
+function formatCommentHtml(rawComment: string): string {
+  const rendered = renderMarkdownToTelegramHtml(rawComment.trim());
+  return truncateTelegramHtml(rendered, 320);
+}
+
 export async function buildStudentGradesScreen({
   sql,
   baseUrl,
@@ -427,14 +437,28 @@ export async function buildStudentGradesScreen({
         parts.push(`  Результат: ${score} из ${maxScore}`);
       }
       if (typeof row.summary_comment === 'string' && row.summary_comment.trim()) {
-        parts.push(`  Комментарий: ${escapeHtml(truncateText(row.summary_comment, 120))}`);
+        const commentHtml = formatCommentHtml(row.summary_comment);
+        if (commentHtml) {
+          parts.push(
+            commentHtml.includes('\n')
+              ? `  Комментарий:\n${commentHtml}`
+              : `  Комментарий: ${commentHtml}`,
+          );
+        }
       }
     } else if (status === 'needs_revision') {
       if (row.manual_score !== null && row.manual_score !== undefined && row.max_score !== null) {
         parts.push(`  Предварительно: ${Number(row.manual_score)} из ${Number(row.max_score)}`);
       }
       if (typeof row.summary_comment === 'string' && row.summary_comment.trim()) {
-        parts.push(`  Замечание: ${escapeHtml(truncateText(row.summary_comment, 120))}`);
+        const commentHtml = formatCommentHtml(row.summary_comment);
+        if (commentHtml) {
+          parts.push(
+            commentHtml.includes('\n')
+              ? `  Замечание:\n${commentHtml}`
+              : `  Замечание: ${commentHtml}`,
+          );
+        }
       }
     }
 
@@ -443,7 +467,7 @@ export async function buildStudentGradesScreen({
   }
 
   return screenWithMenu(
-    lines.join('\n\n'),
+    truncateTelegramHtml(lines.join('\n\n'), 3900),
     [buildActionRow(buildSafeUrlButton('Открыть кабинет', `${baseUrl}/plan`))],
     'Главное меню',
   );
@@ -538,6 +562,12 @@ export async function buildStudentLessonsTopicsScreen({
   return screenWithMenu(lines.join('\n'), keyboard, 'Главное меню');
 }
 
+function buildLessonReadCallback(noteId: string, page: number): string | null {
+  const longCb = safeCallbackData('cb:lread:', `${noteId}:${page}`);
+  if (longCb) return longCb;
+  return safeCallbackData('cb:lr:', `${noteId}:${page}`);
+}
+
 export async function buildStudentLessonsByTopicScreen({
   sql,
   baseUrl,
@@ -558,6 +588,8 @@ export async function buildStudentLessonsByTopicScreen({
   );
 
   const lines = [`<b>Уроки по теме «${escapeHtml(group.topic)}»:</b>`];
+  const readButtons: InlineKeyboardButton[] = [];
+
   for (const lesson of shownLessons) {
     const lessonUrl = `${baseUrl}/notes/${encodeURIComponent(lesson.id)}`;
     const parts = [`• ${formatInlineUrl(truncateText(lesson.title, 70), lessonUrl)}`];
@@ -578,22 +610,176 @@ export async function buildStudentLessonsByTopicScreen({
       parts.push(`  Учебник: ${escapeHtml(tbSummary)}`);
     }
     lines.push(parts.join('\n'));
+
+    const readCb = buildLessonReadCallback(lesson.id, 0);
+    if (readCb) {
+      readButtons.push({
+        text: `Читать: ${truncateText(lesson.title, 24)}`,
+        callback_data: readCb,
+      });
+    }
   }
 
   if (group.lessons.length > shownLessons.length) {
     lines.push(`И ещё ${group.lessons.length - shownLessons.length} в полном каталоге.`);
   }
+  if (readButtons.length > 0) {
+    lines.push('', 'Выберите урок ниже, чтобы открыть конспект прямо в чате.');
+  }
   lines.push('', formatInlineUrl('Все уроки', `${baseUrl}/notes`));
 
-  const keyboard: InlineKeyboard = [
-    buildActionRow(buildSafeUrlButton('Открыть уроки', `${baseUrl}/notes`)),
-    [
-      { text: 'Все темы уроков', callback_data: 'cb:lessons' },
-      { text: 'Главное меню', callback_data: 'cb:menu' },
-    ],
-  ].filter((row) => row.length > 0);
+  const keyboard: InlineKeyboard = [];
+  for (let i = 0; i < readButtons.length; i += 2) {
+    keyboard.push(readButtons.slice(i, i + 2));
+  }
+  const openRow = buildActionRow(buildSafeUrlButton('Открыть уроки', `${baseUrl}/notes`));
+  if (openRow.length > 0) {
+    keyboard.push(openRow);
+  }
+  keyboard.push([
+    { text: 'Все темы уроков', callback_data: 'cb:lessons' },
+    { text: 'Главное меню', callback_data: 'cb:menu' },
+  ]);
 
   return { text: lines.join('\n'), keyboard };
+}
+
+export async function buildStudentLessonReaderScreen({
+  sql,
+  baseUrl,
+  user,
+  checkAccess,
+  noteId,
+  page = 0,
+}: StudentScreenCtx & { noteId: string; page?: number }): Promise<TelegramScreen> {
+  const cleanNoteId = String(noteId || '').trim();
+  if (!cleanNoteId) {
+    return buildStudentLessonsTopicsScreen({ sql, baseUrl, user, checkAccess });
+  }
+
+  const rows = await sql<{
+    id: string;
+    title: string;
+    topic: string;
+    summary: string;
+    content: string;
+    module_id: string | null;
+  }>`
+    SELECT id, title, topic, summary, content, module_id
+    FROM notes
+    WHERE id = ${cleanNoteId}
+    LIMIT 1
+  `;
+
+  if (!rows.length) {
+    return {
+      text: '<b>Урок не найден</b>\nКонспект не найден или был удалён.',
+      keyboard: [
+        [
+          { text: 'К темам', callback_data: 'cb:lessons' },
+          { text: 'Главное меню', callback_data: 'cb:menu' },
+        ],
+      ],
+    };
+  }
+
+  const row = rows[0];
+  const accessUser = toCheckAccessUser(user);
+  const isStaff = accessUser.role === 'admin' || accessUser.role === 'teacher';
+  if (!isStaff) {
+    const allowed = checkAccess
+      ? await checkAccess({
+          sql,
+          user: accessUser,
+          scopeType: 'lesson',
+          scopeId: String(row.id),
+        })
+      : !row.module_id;
+    if (!allowed) {
+      return {
+        text: '<b>Доступ ограничен</b>\nЭтот урок недоступен для вашего аккаунта.',
+        keyboard: [
+          [
+            { text: 'К темам', callback_data: 'cb:lessons' },
+            { text: 'Главное меню', callback_data: 'cb:menu' },
+          ],
+        ],
+      };
+    }
+  }
+
+  const lessonId = String(row.id);
+  const lessonUrl = `${baseUrl}/notes/${encodeURIComponent(lessonId)}`;
+  const textbooksMap = await getNoteTextbooksMap(sql, [lessonId]);
+  const refs = textbooksMap.get(lessonId) ?? [];
+
+  const headerLines = [`<b>${escapeHtml(String(row.title || 'Урок'))}</b>`];
+  if (typeof row.topic === 'string' && row.topic.trim()) {
+    headerLines.push(`<i>Тема: ${escapeHtml(row.topic.trim())}</i>`);
+  }
+  const headerText = headerLines.join('\n');
+
+  const footerLines: string[] = [];
+  if (refs.length > 0) {
+    const tbSummary = refs
+      .slice(0, 3)
+      .map((ref) => {
+        const bits = [truncateText(ref.title, 48)];
+        if (ref.section) bits.push(truncateText(ref.section, 32));
+        if (ref.pages) bits.push(`стр. ${truncateText(ref.pages, 16)}`);
+        return bits.join(', ');
+      })
+      .join('; ');
+    footerLines.push(`Учебник: ${escapeHtml(tbSummary)}`);
+  }
+  footerLines.push(formatInlineUrl('Открыть на сайте', lessonUrl));
+  const footerText = footerLines.join('\n');
+
+  const renderedBody = renderMarkdownToTelegramHtml(String(row.content || ''), {
+    collapsibleExamples: true,
+    diagramLink: lessonUrl,
+  });
+
+  const overhead = headerText.length + footerText.length + 64;
+  const bodyBudget = Math.max(600, 3800 - overhead);
+  const rawPages = renderedBody
+    ? paginateTelegramHtml(renderedBody, bodyBudget)
+    : ['<i>Конспект пока пуст.</i>'];
+  const pages = rawPages.length > 0 ? rawPages : ['<i>Конспект пока пуст.</i>'];
+
+  const parsedPage = Number.isFinite(page) ? Math.trunc(page) : 0;
+  const safePage = Math.max(0, Math.min(pages.length - 1, parsedPage));
+  const pageMeta =
+    pages.length > 1 ? `\n\n<i>Страница ${safePage + 1} из ${pages.length}</i>` : '';
+
+  const text = `${headerText}\n\n${pages[safePage]}${pageMeta}\n\n${footerText}`;
+
+  const keyboard: InlineKeyboard = [];
+  const navRow: InlineKeyboardButton[] = [];
+  if (safePage > 0) {
+    const prevCb = buildLessonReadCallback(lessonId, safePage - 1);
+    if (prevCb) navRow.push({ text: 'Назад', callback_data: prevCb });
+  }
+  navRow.push({ text: `Стр. ${safePage + 1} из ${pages.length}`, callback_data: 'cb:noop' });
+  if (safePage < pages.length - 1) {
+    const nextCb = buildLessonReadCallback(lessonId, safePage + 1);
+    if (nextCb) navRow.push({ text: 'Далее', callback_data: nextCb });
+  }
+  if (navRow.length > 0) {
+    keyboard.push(navRow);
+  }
+
+  const openSiteRow = buildActionRow(buildSafeUrlButton('Открыть на сайте', lessonUrl));
+  if (openSiteRow.length > 0) {
+    keyboard.push(openSiteRow);
+  }
+
+  keyboard.push([
+    { text: 'К темам', callback_data: 'cb:lessons' },
+    { text: 'Главное меню', callback_data: 'cb:menu' },
+  ]);
+
+  return { text, keyboard };
 }
 
 export async function buildStudentUploadScreen({

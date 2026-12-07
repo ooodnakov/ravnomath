@@ -82,6 +82,11 @@ interface MakeEnvOptions {
   filesById?: Record<string, MockTelegramFile>;
   sentEmails?: SendMailInput[];
   editMessageBehavior?: 'ok' | 'not_modified' | 'fail';
+  draftBehavior?: 'ok' | 'unsupported';
+  aiChunks?: string[];
+  telegramAiBaseUrl?: string;
+  telegramAiApiKey?: string;
+  telegramAiModel?: string;
 }
 
 function assertCleanBotCopy(msg: MockTelegramMessage | undefined, context: string) {
@@ -107,10 +112,20 @@ function assertCleanBotCopy(msg: MockTelegramMessage | undefined, context: strin
 
 function createMockTelegramFetch(
   filesById: Record<string, MockTelegramFile> = {},
-  { editBehavior = 'ok' }: { editBehavior?: 'ok' | 'not_modified' | 'fail' } = {},
+  {
+    editBehavior = 'ok',
+    draftBehavior = 'ok',
+    aiChunks = ['Шаг 1. ', '**Решаем** уравнение $x^2 = 4$, откуда $\\frac{x}{2} = \\pm 1$.'],
+  }: {
+    editBehavior?: 'ok' | 'not_modified' | 'fail';
+    draftBehavior?: 'ok' | 'unsupported';
+    aiChunks?: string[];
+  } = {},
 ) {
   const sentMessages: MockTelegramMessage[] = [];
   const editedMessages: MockTelegramMessage[] = [];
+  const draftMessages: Array<Record<string, unknown>> = [];
+  const aiRequests: Array<Record<string, unknown>> = [];
   const callbackAnswers: MockCallbackAnswer[] = [];
   const setWebhookCalls: Array<Record<string, unknown>> = [];
   const deleteWebhookCalls: Array<Record<string, unknown>> = [];
@@ -121,6 +136,7 @@ function createMockTelegramFetch(
   const getFileCalls: string[] = [];
   const filePathToBytes = new Map<string, Buffer>();
   let currentEditBehavior = editBehavior;
+  let currentDraftBehavior = draftBehavior;
 
   for (const [, entry] of Object.entries(filesById)) {
     filePathToBytes.set(entry.filePath, entry.bytes);
@@ -134,6 +150,39 @@ function createMockTelegramFetch(
       typeof options.body === 'string' && options.body
         ? JSON.parse(options.body)
         : null;
+
+    if (urlStr.endsWith('/chat/completions') && method === 'POST') {
+      aiRequests.push(jsonBody);
+      const ssePayload = [
+        ...aiChunks.map((chunk) => `data: ${JSON.stringify({ choices: [{ delta: { content: chunk } }] })}\n\n`),
+        'data: [DONE]\n\n',
+      ].join('');
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(ssePayload));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }
+
+    if (urlStr.endsWith('/sendMessageDraft') && method === 'POST') {
+      if (currentDraftBehavior === 'unsupported') {
+        return new Response(
+          JSON.stringify({ ok: false, error_code: 404, description: 'Not Found: method not available' }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      draftMessages.push(jsonBody);
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
 
     if (urlStr.endsWith('/sendMessage') && method === 'POST') {
       sentMessages.push(jsonBody);
@@ -324,6 +373,8 @@ function createMockTelegramFetch(
     fetchImpl,
     sentMessages,
     editedMessages,
+    draftMessages,
+    aiRequests,
     callbackAnswers,
     setWebhookCalls,
     deleteWebhookCalls,
@@ -337,6 +388,9 @@ function createMockTelegramFetch(
     setEditBehavior(next: 'ok' | 'not_modified' | 'fail') {
       currentEditBehavior = next;
     },
+    setDraftBehavior(next: 'ok' | 'unsupported') {
+      currentDraftBehavior = next;
+    },
   };
 }
 
@@ -348,11 +402,20 @@ async function makeEnv({
   filesById = {},
   sentEmails = [],
   editMessageBehavior = 'ok',
+  draftBehavior = 'ok',
+  aiChunks = undefined,
+  telegramAiBaseUrl = undefined,
+  telegramAiApiKey = undefined,
+  telegramAiModel = undefined,
 }: MakeEnvOptions = {}) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-tgbot-test-'));
   const fixtures = createTestContentFixtures('anymath-tgbot-fixtures-');
-  const mock = createMockTelegramFetch(filesById, { editBehavior: editMessageBehavior });
+  const mock = createMockTelegramFetch(filesById, {
+    editBehavior: editMessageBehavior,
+    draftBehavior,
+    ...(aiChunks ? { aiChunks } : {}),
+  });
   const mailer = createMailer({
     from: 'Математика <noreply@example.com>',
     sendRaw: async (msg) => {
@@ -374,6 +437,9 @@ async function makeEnv({
     telegramBotToken: botToken,
     telegramBotHandle: botHandle,
     ...(botMode !== undefined ? { telegramBotMode: botMode } : {}),
+    ...(telegramAiBaseUrl !== undefined ? { telegramAiBaseUrl } : {}),
+    ...(telegramAiApiKey !== undefined ? { telegramAiApiKey } : {}),
+    ...(telegramAiModel !== undefined ? { telegramAiModel } : {}),
     appUrl,
     fetchImpl: mock.fetchImpl,
     uploadDir,
@@ -1345,7 +1411,10 @@ test('interactive callback_query screens: /practice, /grades (hiding needs_revis
     });
     await env.req('POST', `/api/teacher/submissions/${subRev.json.submission.id}/finalize`, {
       cookie: teacher.cookie,
-      body: { status: 'reviewed', summaryComment: 'Полный зачёт' },
+      body: {
+        status: 'reviewed',
+        summaryComment: 'Полный зачёт: **пункт 1** верный, проверьте $\\frac{x^2}{2}$.',
+      },
     });
 
     const subNeeds = await env.req('POST', `/api/assignments/${aNeedsRes.json.assignment.id}/submit`, {
@@ -1405,7 +1474,8 @@ test('interactive callback_query screens: /practice, /grades (hiding needs_revis
     assertCleanBotCopy(gradesMsg, 'cb:grades');
     assert.ok(gradesMsg!.text.includes('Проверенная работа'));
     assert.ok(gradesMsg!.text.includes('5 из 5'));
-    assert.ok(gradesMsg!.text.includes('Полный зачёт'));
+    assert.ok(gradesMsg!.text.includes('Полный зачёт: <b>пункт 1</b> верный'));
+    assert.ok(gradesMsg!.text.includes('<code>x²/2</code>'));
     assert.ok(gradesMsg!.text.includes('Работа на доработке'));
     assert.ok(gradesMsg!.text.includes('Допишите шаг 2'));
     assert.ok(!gradesMsg!.text.includes('2 из 5'), 'must hide auto_score on needs_revision');
@@ -2070,6 +2140,263 @@ test('POST /api/admin/telegram/start-polling requires admin and switches cleanly
     assert.equal(env.app.telegramBot.isPolling(), false);
   } finally {
     await env.app.telegramBot.stopPolling();
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('in-chat paginated lesson reader (cb:lread / cb:lr) renders Markdown+LaTeX and enforces checkAccess', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher } = await env.bootstrap();
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+
+    // Seed a gated module lesson that the student is NOT enrolled in
+    const courseRes = await env.req('POST', '/api/courses', {
+      cookie: teacher.cookie,
+      body: { title: 'Скрытый курс', slug: 'secret-reader-course' },
+    });
+    assert.equal(courseRes.status, 201);
+    const modRes = await env.req('POST', `/api/courses/${courseRes.json.course.id}/modules`, {
+      cookie: teacher.cookie,
+      body: { title: 'Скрытый модуль', topic: 'Закрытая тема' },
+    });
+    assert.equal(modRes.status, 201);
+    await env.sql`
+      INSERT INTO notes (id, title, topic, summary, content, module_id, sort_order)
+      VALUES (
+        'gated-reader-note',
+        'Закрытый конспект',
+        'Закрытая тема',
+        'Скрыто',
+        '## Секрет\n\nСекретное содержимое $x^2$.',
+        ${modRes.json.module.id},
+        1
+      )
+    `;
+
+    // Seed a multi-page public lesson and a long-ID lesson (> 52 chars) to exercise cb:lr fallback
+    const longBody = Array.from({ length: 45 }, (_, idx) => {
+      return `## Раздел ${idx + 1}\n\nПусть $a_${idx % 9} + b_${idx % 9} = \\frac{${idx + 1}}{2}$. Повторите **основное правило** для шага ${idx + 1}.`;
+    }).join('\n\n');
+    await env.sql`
+      INSERT INTO notes (id, title, topic, summary, content, sort_order)
+      VALUES (
+        'long-reader-note',
+        'Длинный конспект',
+        'Дроби',
+        'Многостраничный разбор.',
+        ${longBody},
+        99
+      )
+    `;
+
+    const compactId = 'compact-note-id-01234567890123456789012345678901234567'; // 54 chars: cb:lread: exceeds 64B, cb:lr: fits!
+    await env.sql`
+      INSERT INTO notes (id, title, topic, summary, content, sort_order)
+      VALUES (
+        ${compactId},
+        'Урок с длинным ID',
+        'Дроби',
+        'Проверка компактного callback.',
+        '## Компактный ID\n\nФормула $a^2 + b^2 = c^2$.',
+        100
+      )
+    `;
+
+    let upd = 9700;
+    const sendCb = (data: string, fromId = 555001) => {
+      upd += 1;
+      return env.req('POST', '/api/telegram/webhook', {
+        headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+        body: {
+          update_id: upd,
+          callback_query: {
+            id: `cbq-reader-${upd}`,
+            from: { id: fromId },
+            message: { message_id: 55, chat: { id: fromId, type: 'private' } },
+            data,
+          },
+        },
+      });
+    };
+
+    // 1. Topic list exposes cb:lread: and compact cb:lr: buttons all <= 64 bytes
+    assert.equal((await sendCb('cb:ltopic:0')).status, 200);
+    const topicScreen = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(topicScreen, 'topic-reader-buttons');
+    const allButtons = (topicScreen!.reply_markup?.inline_keyboard || []).flat();
+    assert.ok(allButtons.some((btn) => btn.callback_data === 'cb:lread:initial-note-01:0'));
+    assert.ok(allButtons.some((btn) => btn.callback_data === `cb:lr:${compactId}:0`));
+
+    // 2. Opening initial-note-01 renders Markdown+LaTeX HTML, blockquote, textbook citation, HTTPS button, and К темам
+    assert.equal((await sendCb('cb:lread:initial-note-01:0')).status, 200);
+    const noteMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(noteMsg, 'reader-initial-note');
+    assert.ok(noteMsg!.text.includes('<b>Дроби и проценты</b>'));
+    assert.ok(noteMsg!.text.includes('<b>Основное свойство</b>'));
+    assert.ok(noteMsg!.text.includes('<blockquote><b>Правило.</b> Знаменатель дроби не равен нулю.</blockquote>'));
+    assert.ok(noteMsg!.text.includes('<code>1/100</code>'));
+    assert.ok(noteMsg!.text.includes('Математика. 6 класс'));
+    const noteBtns = (noteMsg!.reply_markup?.inline_keyboard || []).flat();
+    assert.ok(noteBtns.some((b) => b.text === 'Стр. 1 из 1' && b.callback_data === 'cb:noop'));
+    assert.ok(noteBtns.some((b) => b.text === 'Открыть на сайте' && b.url === `${APP_URL}/notes/initial-note-01`));
+    assert.ok(noteBtns.some((b) => b.text === 'К темам' && b.callback_data === 'cb:lessons'));
+
+    // 3. Multi-page lesson pagination: page 0 -> Далее -> page 1 -> Назад
+    assert.equal((await sendCb('cb:lread:long-reader-note:0')).status, 200);
+    const page0 = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(page0, 'reader-page-0');
+    assert.ok(page0!.text.length <= 4096);
+    assert.ok(page0!.text.includes('Страница 1 из '));
+    const p0Btns = (page0!.reply_markup?.inline_keyboard || []).flat();
+    assert.ok(!p0Btns.some((b) => b.text === 'Назад'), 'page 0 must not show Назад');
+    const nextBtn = p0Btns.find((b) => b.text === 'Далее');
+    assert.ok(nextBtn?.callback_data === 'cb:lread:long-reader-note:1');
+
+    assert.equal((await sendCb(nextBtn!.callback_data!)).status, 200);
+    const page1 = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(page1, 'reader-page-1');
+    assert.ok(page1!.text.length <= 4096);
+    assert.ok(page1!.text.includes('Страница 2 из '));
+    const p1Btns = (page1!.reply_markup?.inline_keyboard || []).flat();
+    assert.ok(p1Btns.some((b) => b.text === 'Назад' && b.callback_data === 'cb:lread:long-reader-note:0'));
+
+    // 4. Compact cb:lr:<id>:0 works seamlessly
+    assert.equal((await sendCb(`cb:lr:${compactId}:0`)).status, 200);
+    const compactMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(compactMsg, 'reader-compact-cb');
+    assert.ok(compactMsg!.text.includes('<b>Урок с длинным ID</b>'));
+    assert.ok(compactMsg!.text.includes('<code>a² + b² = c²</code>'));
+
+    // 5. checkAccess denial blocks student from reading gated note directly by callback
+    assert.equal((await sendCb('cb:lread:gated-reader-note:0')).status, 200);
+    const deniedMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(deniedMsg, 'reader-denied');
+    assert.ok(deniedMsg!.text.includes('Доступ ограничен'));
+    assert.ok(!deniedMsg!.text.includes('Закрытый конспект'));
+    assert.ok(!deniedMsg!.text.includes('Секретное содержимое'));
+  } finally {
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('/ask handles unconfigured AI calmly and streams responses via sendMessageDraft + edit fallback without leaking homework keys', async () => {
+  // 1. Unconfigured AI tutor -> calm refusal
+  const unconfigured = await makeEnv({
+    telegramAiBaseUrl: '',
+    telegramAiModel: '',
+  });
+  try {
+    await unconfigured.bootstrap();
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+    const res = await unconfigured.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9801,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          text: '/ask Что такое дробь?',
+        },
+      },
+    });
+    assert.equal(res.status, 200);
+    const msg = unconfigured.mock.sentMessages.at(-1);
+    assertCleanBotCopy(msg, 'ask-unconfigured');
+    assert.ok(msg!.text.includes('не подключён'));
+  } finally {
+    await unconfigured.cleanup();
+  }
+
+  // 2. Configured AI tutor -> sendMessageDraft + final sendMessage, zero leaked homework keys
+  const aiApiKey = 'sk-secret-tutor-token-999999';
+  const env = await makeEnv({
+    telegramAiBaseUrl: 'https://ai.example.test/v1',
+    telegramAiApiKey: aiApiKey,
+    telegramAiModel: 'math-tutor-v1',
+  });
+  try {
+    const { teacher, student } = await env.bootstrap();
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+
+    // Seed an unreviewed homework with a secret answer key — /ask must NEVER send it to the AI model
+    const hwRes = await env.req('POST', '/api/teacher/homework', {
+      cookie: teacher.cookie,
+      body: {
+        title: 'Закрытый тест',
+        questions: [
+          {
+            id: 'q1',
+            type: 'number',
+            topic: 'Алгебра',
+            prompt: 'Найдите x',
+            answer: 42,
+            rubric: 'СЕКРЕТНЫЙ_КЛЮЧ_ДЛЯ_ПРОВЕРКИ',
+            modelAnswer: 'СЕКРЕТНОЕ_РЕШЕНИЕ_42',
+          },
+        ],
+      },
+    });
+    assert.equal(hwRes.status, 201);
+    await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId: student.json.user.id, homeworkId: hwRes.json.id },
+    });
+    while (await env.jobs.processNext()) {}
+    env.mock.sentMessages.length = 0;
+
+    const askRes = await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9802,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          text: '/ask Как решить уравнение x^2 = 4?',
+        },
+      },
+    });
+    assert.equal(askRes.status, 200);
+    assert.equal(env.mock.aiRequests.length, 1);
+    const aiPayload = JSON.stringify(env.mock.aiRequests[0]);
+    assert.ok(aiPayload.includes('русском языке'));
+    assert.ok(!aiPayload.includes('СЕКРЕТНЫЙ_КЛЮЧ_ДЛЯ_ПРОВЕРКИ'));
+    assert.ok(!aiPayload.includes('СЕКРЕТНОЕ_РЕШЕНИЕ_42'));
+
+    assert.ok(env.mock.draftMessages.length >= 1, 'expected sendMessageDraft calls during stream');
+    assert.equal(env.mock.draftMessages[0].parse_mode, 'HTML');
+    assert.ok(Number(env.mock.draftMessages[0].draft_id) > 0);
+
+    const finalMsg = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(finalMsg, 'ask-stream-final');
+    assert.equal(finalMsg!.parse_mode, 'HTML');
+    assert.ok(finalMsg!.text.includes('<b>Решаем</b>'), `got: ${finalMsg!.text}`);
+    assert.ok(finalMsg!.text.includes('<code>x² = 4</code>'), `got: ${finalMsg!.text}`);
+    assert.ok(finalMsg!.text.includes('<code>x/2 = ± 1</code>'), `got: ${finalMsg!.text}`);
+
+    // 3. Fallback when sendMessageDraft returns 404 -> uses sendMessage + editMessageText
+    env.mock.setDraftBehavior('unsupported');
+    const sentBeforeFallback = env.mock.sentMessages.length;
+    const editedBeforeFallback = env.mock.editedMessages.length;
+    const fallbackRes = await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9803,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          text: '/ask Что такое квадратный корень?',
+        },
+      },
+    });
+    assert.equal(fallbackRes.status, 200);
+    assert.ok(env.mock.sentMessages.length > sentBeforeFallback, 'fallback must send initial message');
+    assert.ok(
+      env.mock.editedMessages.length > editedBeforeFallback ||
+        env.mock.sentMessages.at(-1)!.text.includes('<b>Решаем</b>'),
+      'fallback must deliver formatted answer via edit or send',
+    );
+  } finally {
     await env.cleanup();
   }
 }, 30_000);

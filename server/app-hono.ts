@@ -50,6 +50,9 @@ export interface CreateAppOptions {
   telegramBotHandle?: string;
   telegramBotMode?: string;
   telegramWebhookSecret?: string;
+  telegramAiBaseUrl?: string;
+  telegramAiApiKey?: string;
+  telegramAiModel?: string;
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;
   appUrl?: string;
@@ -97,6 +100,9 @@ export function createApp({
   telegramBotHandle = process.env.TELEGRAM_BOT_HANDLE,
   telegramBotMode = process.env.TELEGRAM_BOT_MODE,
   telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET,
+  telegramAiBaseUrl = process.env.TELEGRAM_AI_BASE_URL,
+  telegramAiApiKey = process.env.TELEGRAM_AI_API_KEY,
+  telegramAiModel = process.env.TELEGRAM_AI_MODEL,
   telegramLoginClientId = process.env.TELEGRAM_LOGIN_CLIENT_ID,
   telegramLoginClientSecret = process.env.TELEGRAM_LOGIN_CLIENT_SECRET,
   appUrl = process.env.APP_URL,
@@ -180,6 +186,9 @@ export function createApp({
     telegramBotHandle,
     telegramBotMode: resolveTelegramBotMode(telegramBotMode),
     telegramWebhookSecret,
+    ...(telegramAiBaseUrl !== undefined ? { telegramAiBaseUrl } : {}),
+    ...(telegramAiApiKey !== undefined ? { telegramAiApiKey } : {}),
+    ...(telegramAiModel !== undefined ? { telegramAiModel } : {}),
     telegramLoginClientId,
     telegramLoginClientSecret,
     appUrl,

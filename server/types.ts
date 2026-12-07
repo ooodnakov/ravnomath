@@ -291,6 +291,9 @@ export interface AppDeps {
   telegramBotHandle?: string;
   telegramBotMode?: TelegramBotMode;
   telegramWebhookSecret?: string;
+  telegramAiBaseUrl?: string;
+  telegramAiApiKey?: string;
+  telegramAiModel?: string;
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;
   telegramBot?: TelegramBotController;
