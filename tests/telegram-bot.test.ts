@@ -77,6 +77,7 @@ interface ReqResult {
 interface MakeEnvOptions {
   botToken?: string;
   botHandle?: string;
+  botMode?: string;
   appUrl?: string;
   filesById?: Record<string, MockTelegramFile>;
   sentEmails?: SendMailInput[];
@@ -112,8 +113,11 @@ function createMockTelegramFetch(
   const editedMessages: MockTelegramMessage[] = [];
   const callbackAnswers: MockCallbackAnswer[] = [];
   const setWebhookCalls: Array<Record<string, unknown>> = [];
+  const deleteWebhookCalls: Array<Record<string, unknown>> = [];
   const setMyCommandsCalls: Array<Record<string, unknown>> = [];
   const getWebhookInfoCalls: number[] = [];
+  const getUpdatesCalls: Array<Record<string, unknown>> = [];
+  const queuedUpdates: Array<Record<string, unknown>> = [];
   const getFileCalls: string[] = [];
   const filePathToBytes = new Map<string, Buffer>();
   let currentEditBehavior = editBehavior;
@@ -183,7 +187,7 @@ function createMockTelegramFetch(
       );
     }
 
-    if (urlStr.endsWith('/getWebhookInfo') && method === 'GET') {
+    if (urlStr.endsWith('/getWebhookInfo') && (method === 'GET' || method === 'POST')) {
       getWebhookInfoCalls.push(Date.now());
       return new Response(
         JSON.stringify({
@@ -207,6 +211,68 @@ function createMockTelegramFetch(
           ok: true,
           result: true,
           description: `Webhook was set for ${BOT_TOKEN} with ${jsonBody?.secret_token || ''}`,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (urlStr.endsWith('/deleteWebhook') && method === 'POST') {
+      deleteWebhookCalls.push(jsonBody || {});
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (urlStr.endsWith('/getUpdates') && method === 'POST') {
+      getUpdatesCalls.push(jsonBody || {});
+      if (queuedUpdates.length > 0) {
+        const batch = queuedUpdates.splice(0);
+        return new Response(JSON.stringify({ ok: true, result: batch }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (jsonBody?.limit === 1) {
+        return new Response(JSON.stringify({ ok: true, result: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      await new Promise<void>((resolve, reject) => {
+        const sig = options.signal;
+        if (sig?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          sig?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 15);
+        function onAbort() {
+          clearTimeout(timer);
+          sig?.removeEventListener('abort', onAbort);
+          reject(new DOMException('Aborted', 'AbortError'));
+        }
+        sig?.addEventListener('abort', onAbort);
+      });
+      const batch = queuedUpdates.splice(0);
+      return new Response(JSON.stringify({ ok: true, result: batch }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (urlStr.endsWith('/getMe') && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            id: 123456,
+            is_bot: true,
+            first_name: 'Математика',
+            username: 'anymath_test_bot',
+          },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
@@ -260,9 +326,14 @@ function createMockTelegramFetch(
     editedMessages,
     callbackAnswers,
     setWebhookCalls,
+    deleteWebhookCalls,
     setMyCommandsCalls,
     getWebhookInfoCalls,
+    getUpdatesCalls,
     getFileCalls,
+    queueUpdate(update: Record<string, unknown>) {
+      queuedUpdates.push(update);
+    },
     setEditBehavior(next: 'ok' | 'not_modified' | 'fail') {
       currentEditBehavior = next;
     },
@@ -272,6 +343,7 @@ function createMockTelegramFetch(
 async function makeEnv({
   botToken = BOT_TOKEN,
   botHandle = '@anymath_test_bot',
+  botMode = undefined,
   appUrl = APP_URL,
   filesById = {},
   sentEmails = [],
@@ -301,6 +373,7 @@ async function makeEnv({
     tutorSecret: TUTOR_SECRET,
     telegramBotToken: botToken,
     telegramBotHandle: botHandle,
+    ...(botMode !== undefined ? { telegramBotMode: botMode } : {}),
     appUrl,
     fetchImpl: mock.fetchImpl,
     uploadDir,
@@ -859,6 +932,8 @@ test('POST /api/admin/telegram/set-webhook requires admin and never leaks token 
     const statusRes = await env.req('GET', '/api/admin/telegram/status', { cookie: admin.cookie });
     assert.equal(statusRes.status, 200);
     assert.equal(statusRes.json.configured, true);
+    assert.equal(statusRes.json.mode, 'webhook');
+    assert.equal(statusRes.json.pollingActive, false);
     assert.equal(statusRes.json.botHandle, 'anymath_test_bot');
     assert.equal(statusRes.json.webhookInfo.pendingUpdateCount, 2);
     const statusJson = JSON.stringify(statusRes.json);
@@ -878,6 +953,8 @@ test('POST /api/admin/telegram/set-webhook requires admin and never leaks token 
     assert.equal(statusRes.status, 200);
     assert.deepEqual(statusRes.json, {
       configured: false,
+      mode: 'polling',
+      pollingActive: false,
       botHandle: 'unconfigured_bot',
       webhookInfo: null,
     });
@@ -1853,5 +1930,146 @@ test('handleTelegramNotify escapes HTML and attaches HTTPS inline button vs non-
     assert.ok(msg.text.includes('http://localhost:5173/assignment/a-1'));
   } finally {
     await httpEnv.cleanup();
+  }
+}, 30_000);
+
+test('polling mode lifecycle: startPolling deletes webhook, sets commands, processes getUpdates, and stops cleanly', async () => {
+  const unconfigured = await makeEnv({ botToken: '' });
+  try {
+    assert.equal(unconfigured.app.telegramBot.mode, 'polling');
+    assert.equal(unconfigured.app.telegramBot.isPolling(), false);
+    await unconfigured.app.telegramBot.startPolling();
+    assert.equal(unconfigured.app.telegramBot.isPolling(), false);
+  } finally {
+    await unconfigured.cleanup();
+  }
+
+  const env = await makeEnv();
+  try {
+    const { admin } = await env.bootstrap();
+    assert.equal(env.app.telegramBot.mode, 'polling');
+    assert.equal(env.app.telegramBot.isPolling(), false);
+    assert.equal(env.mock.getUpdatesCalls.length, 0);
+
+    env.mock.queueUpdate({
+      update_id: 99001,
+      message: {
+        message_id: 1,
+        chat: { id: 555001, type: 'private' },
+        from: { id: 555001 },
+        text: '/plan',
+      },
+    });
+
+    await env.app.telegramBot.startPolling();
+    assert.equal(env.app.telegramBot.isPolling(), true);
+    assert.ok(env.mock.deleteWebhookCalls.length >= 1);
+    assert.deepEqual(env.mock.deleteWebhookCalls[0], { drop_pending_updates: false });
+    assert.ok(env.mock.setMyCommandsCalls.length >= 1);
+
+    const statusDuring = await env.req('GET', '/api/admin/telegram/status', {
+      cookie: admin.cookie,
+    });
+    assert.equal(statusDuring.status, 200);
+    assert.equal(statusDuring.json.mode, 'polling');
+    assert.equal(statusDuring.json.pollingActive, true);
+
+    const deadline = Date.now() + 2000;
+    while (env.mock.sentMessages.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    assert.ok(env.mock.getUpdatesCalls.length >= 1);
+    const planMsg = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(planMsg, 'polling-plan');
+    assert.equal(planMsg!.chat_id, '555001');
+    assert.ok(planMsg!.text.includes('Учебный план') || planMsg!.text.includes('план'));
+
+    await env.app.telegramBot.stopPolling();
+    assert.equal(env.app.telegramBot.isPolling(), false);
+
+    const statusAfter = await env.req('GET', '/api/admin/telegram/status', {
+      cookie: admin.cookie,
+    });
+    assert.equal(statusAfter.status, 200);
+    assert.equal(statusAfter.json.pollingActive, false);
+  } finally {
+    await env.app.telegramBot.stopPolling();
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('TELEGRAM_BOT_MODE=webhook does not start polling on startPolling()', async () => {
+  const env = await makeEnv({ botMode: 'webhook' });
+  try {
+    const { admin } = await env.bootstrap();
+    assert.equal(env.app.telegramBot.mode, 'webhook');
+    await env.app.telegramBot.startPolling();
+    assert.equal(env.app.telegramBot.isPolling(), false);
+    assert.equal(env.mock.deleteWebhookCalls.length, 0);
+    assert.equal(env.mock.getUpdatesCalls.length, 0);
+
+    const statusRes = await env.req('GET', '/api/admin/telegram/status', {
+      cookie: admin.cookie,
+    });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.json.configured, true);
+    assert.equal(statusRes.json.mode, 'webhook');
+    assert.equal(statusRes.json.pollingActive, false);
+  } finally {
+    await env.app.telegramBot.stopPolling();
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('POST /api/admin/telegram/start-polling requires admin and switches cleanly between webhook and polling', async () => {
+  const unconfigured = await makeEnv({ botToken: '' });
+  try {
+    const { admin } = await unconfigured.bootstrap();
+    const res = await unconfigured.req('POST', '/api/admin/telegram/start-polling', {
+      cookie: admin.cookie,
+    });
+    assert.equal(res.status, 503);
+  } finally {
+    await unconfigured.cleanup();
+  }
+
+  const env = await makeEnv({ botMode: 'webhook' });
+  try {
+    const { admin, student } = await env.bootstrap();
+
+    assert.equal((await env.req('POST', '/api/admin/telegram/start-polling')).status, 401);
+    assert.equal(
+      (await env.req('POST', '/api/admin/telegram/start-polling', { cookie: student.cookie })).status,
+      403,
+    );
+
+    const startRes = await env.req('POST', '/api/admin/telegram/start-polling', {
+      cookie: admin.cookie,
+    });
+    assert.equal(startRes.status, 200);
+    assert.equal(startRes.json.ok, true);
+    assert.equal(startRes.json.configured, true);
+    assert.equal(startRes.json.mode, 'polling');
+    assert.equal(startRes.json.pollingActive, true);
+    assert.equal(startRes.json.commandsOk, true);
+    assert.ok(env.mock.deleteWebhookCalls.length >= 1);
+    assert.ok(env.mock.setMyCommandsCalls.length >= 1);
+
+    const startSerialized = JSON.stringify(startRes.json);
+    assert.ok(!startSerialized.includes(BOT_TOKEN), 'start-polling must never leak bot token');
+
+    // Switching back to webhook via set-webhook stops active polling cleanly
+    const webhookRes = await env.req('POST', '/api/admin/telegram/set-webhook', {
+      cookie: admin.cookie,
+    });
+    assert.equal(webhookRes.status, 200);
+    assert.equal(webhookRes.json.ok, true);
+    assert.equal(webhookRes.json.mode, 'webhook');
+    assert.equal(webhookRes.json.pollingActive, false);
+    assert.equal(env.app.telegramBot.isPolling(), false);
+  } finally {
+    await env.app.telegramBot.stopPolling();
+    await env.cleanup();
   }
 }, 30_000);

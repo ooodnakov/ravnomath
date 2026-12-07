@@ -83,6 +83,7 @@ const app = createApp({
   adminSecret: process.env.ADMIN_SECRET,
   tutorSecret: process.env.TUTOR_SECRET,
   telegramBotHandle,
+  telegramBotMode: process.env.TELEGRAM_BOT_MODE,
   logger,
   isDev: false,
 });
@@ -249,6 +250,11 @@ void app
         void runRemindersTick();
       }, REMINDER_INTERVAL_MS);
       if (typeof reminderTimer.unref === 'function') reminderTimer.unref();
+      void app.telegramBot.startPolling().catch((error: unknown) => {
+        logger.error('telegram_polling_start_failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     }
   });
 
@@ -290,6 +296,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
       clearInterval(reminderTimer);
       reminderTimer = null;
     }
+    await app.telegramBot.stopPolling().catch(() => {});
     try {
       await stopServer();
     } finally {

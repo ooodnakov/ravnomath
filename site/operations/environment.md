@@ -61,7 +61,7 @@
 
 | Группа | Переменные |
 | --- | --- |
-| Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_HANDLE`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`, `ALERT_TELEGRAM_CHAT_ID`. `POST /api/admin/telegram/set-webhook` регистрирует вебхук (`message`, `callback_query`) и меню команд бота (`setMyCommands`). Пользователи могут привязать Telegram в `/profile` через OIDC или одноразовую deep-link ссылку (`POST /api/auth/telegram/link-code`). |
+| Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_HANDLE`, `TELEGRAM_BOT_MODE` (`polling` по умолчанию — исходящий HTTPS без входящих запросов от серверов Telegram; или `webhook` через `POST /api/admin/telegram/set-webhook`), `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`, `ALERT_TELEGRAM_CHAT_ID`, опционально `TELEGRAM_AI_BASE_URL`, `TELEGRAM_AI_API_KEY`, `TELEGRAM_AI_MODEL`. `POST /api/admin/telegram/start-polling` переводит бота в режим polling и обновляет команды, `POST /api/admin/telegram/set-webhook` регистрирует вебхук (`message`, `callback_query`) и меню команд бота (`setMyCommands`). Пользователи могут привязать Telegram в `/profile` через OIDC или одноразовую deep-link ссылку (`POST /api/auth/telegram/link-code`). |
 | Web Push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (если не заданы, ключи генерируются автоматически и сохраняются в `app_settings`). |
 | GPU OCR | `OCR_WORKER_SECRET` (≥ 32 символов) для внешнего pull-воркера (`scripts/ocr-worker/worker.py`). |
 | Внешний контент | `CONTENT_HOST_DIR` (каталог на хосте, монтируется в `/app/content:ro`), `CONTENT_DIR`, `NOTES_DIR`, `STARTER_BANK_PATH`, `INITIAL_HOMEWORK_PATH`. |

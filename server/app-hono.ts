@@ -13,7 +13,7 @@ import { rateLimit } from './shared/rate-limit.ts';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.ts';
 import { registerEmailVerificationRoutes } from './modules/email-verification.ts';
 import { registerTelegramAuthRoutes } from './modules/telegram-auth.ts';
-import { registerTelegramBotRoutes } from './modules/telegram-bot.ts';
+import { registerTelegramBotRoutes, resolveTelegramBotMode } from './modules/telegram-bot.ts';
 import { registerCurriculumRoutes } from './modules/curriculum.ts';
 import { registerGroupRoutes } from './modules/groups.ts';
 import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.ts';
@@ -48,6 +48,7 @@ export interface CreateAppOptions {
   ocrWorkerSecret?: string;
   telegramBotToken?: string;
   telegramBotHandle?: string;
+  telegramBotMode?: string;
   telegramWebhookSecret?: string;
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;
@@ -94,6 +95,7 @@ export function createApp({
   ocrWorkerSecret = process.env.OCR_WORKER_SECRET,
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
   telegramBotHandle = process.env.TELEGRAM_BOT_HANDLE,
+  telegramBotMode = process.env.TELEGRAM_BOT_MODE,
   telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET,
   telegramLoginClientId = process.env.TELEGRAM_LOGIN_CLIENT_ID,
   telegramLoginClientSecret = process.env.TELEGRAM_LOGIN_CLIENT_SECRET,
@@ -176,6 +178,7 @@ export function createApp({
     ocrWorkerSecret,
     telegramBotToken,
     telegramBotHandle,
+    telegramBotMode: resolveTelegramBotMode(telegramBotMode),
     telegramWebhookSecret,
     telegramLoginClientId,
     telegramLoginClientSecret,
@@ -299,7 +302,9 @@ export function createApp({
   registerNotificationRoutes(app, deps);
   registerBankRoutes(app, deps);
   registerLessonNotesRoutes(app, deps);
-  registerTelegramBotRoutes(app, deps);
+  const telegramBot = registerTelegramBotRoutes(app, deps);
+  deps.telegramBot = telegramBot;
+  app.telegramBot = telegramBot;
   registerGroupRoutes(app, deps);
   registerOAuthRoutes(app, deps);
   registerOcrRoutes(app, deps);

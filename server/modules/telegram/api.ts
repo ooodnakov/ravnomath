@@ -1,3 +1,4 @@
+import { InlineKeyboard as GrammyInlineKeyboard } from 'grammy';
 import type { AppLogger, FetchLike } from '../../types.ts';
 
 export interface InlineKeyboardButton {
@@ -255,6 +256,34 @@ function normalizeKeyboard(keyboard?: InlineKeyboard): InlineKeyboard | undefine
   if (!Array.isArray(keyboard) || keyboard.length === 0) return undefined;
   const rows = keyboard.filter((row) => Array.isArray(row) && row.length > 0);
   return rows.length > 0 ? rows : undefined;
+}
+
+/**
+ * Converts internal button rows into a grammY `InlineKeyboard`, enforcing HTTPS-only `url` buttons.
+ */
+export function toGrammyInlineKeyboard(keyboard?: InlineKeyboard): GrammyInlineKeyboard | undefined {
+  const rows = normalizeKeyboard(keyboard);
+  if (!rows) return undefined;
+  const builder = new GrammyInlineKeyboard();
+  let hasButtons = false;
+  for (const row of rows) {
+    const valid = row.filter((btn) => {
+      if (!btn || !btn.text) return false;
+      if (btn.url !== undefined) return btn.url.trim().startsWith('https://');
+      return typeof btn.callback_data === 'string' && btn.callback_data.length > 0;
+    });
+    if (valid.length === 0) continue;
+    if (hasButtons) builder.row();
+    for (const btn of valid) {
+      if (btn.url !== undefined) {
+        builder.url(btn.text, btn.url.trim());
+      } else if (btn.callback_data) {
+        builder.text(btn.text, btn.callback_data);
+      }
+    }
+    hasButtons = true;
+  }
+  return hasButtons ? builder : undefined;
 }
 
 export function createTelegramApiClient({

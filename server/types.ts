@@ -269,6 +269,15 @@ export type RunMigrationsFn = (
   options?: RunMigrationsOptions,
 ) => Promise<RunMigrationsResult>;
 
+export type TelegramBotMode = 'polling' | 'webhook';
+
+export interface TelegramBotController {
+  readonly mode: TelegramBotMode;
+  startPolling(): Promise<void>;
+  stopPolling(): Promise<void>;
+  isPolling(): boolean;
+}
+
 export interface AppDeps {
   sql: SqlClient;
   storage: StorageProvider;
@@ -280,9 +289,11 @@ export interface AppDeps {
   ocrWorkerSecret?: string;
   telegramBotToken?: string;
   telegramBotHandle?: string;
+  telegramBotMode?: TelegramBotMode;
   telegramWebhookSecret?: string;
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;
+  telegramBot?: TelegramBotController;
   appUrl?: string;
   fetchImpl: FetchLike;
   telegramOidcTokenUrl?: string;
@@ -300,6 +311,7 @@ export type AppModuleRegisterFn = (app: Hono<AppEnv>, deps: AppDeps) => void;
 
 export type AnyMathApp = OpenAPIHono<AppEnv> & {
   deps: AppDeps;
+  telegramBot: TelegramBotController;
   ensureInitialized: () => Promise<void>;
   registerModule: (registerFn: AppModuleRegisterFn) => AnyMathApp;
 };
