@@ -63,6 +63,7 @@ async function makeEnv() {
     notesDir: fixtures.notesDir,
     initialHomeworkPath: fixtures.initialHomeworkPath,
     starterBankPath: fixtures.starterBankPath,
+    textbooksPath: fixtures.textbooksPath,
     isDev: false,
   });
 

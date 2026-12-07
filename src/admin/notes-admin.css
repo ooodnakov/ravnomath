@@ -497,6 +497,220 @@
   border-top: 1px solid var(--line);
 }
 
+/* Views switcher & textbooks catalog in NotesManager + editor sources */
+
+.admin-notes__views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-textbooks {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.admin-textbook-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 22px;
+}
+
+.admin-textbook-form__title {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.admin-textbook-form__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+.admin-textbook-form__wide {
+  grid-column: 1 / -1;
+}
+
+.admin-textbook-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.admin-textbook {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  background: var(--surface);
+}
+
+.admin-textbook + .admin-textbook {
+  border-top: 1px solid var(--line);
+}
+
+.admin-textbook__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+}
+
+.admin-textbook__main {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.admin-textbook__id {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+.admin-textbook__lessons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 0 0 48px;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.admin-textbook__lesson-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--ink);
+  text-decoration: none;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .admin-textbook__lesson-link:hover {
+    background: var(--surface-2);
+    color: var(--accent-strong);
+  }
+}
+
+.admin-textbook__lesson-title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.admin-textbook__lesson-loc {
+  color: var(--accent-strong);
+}
+
+.admin-textbook__empty-links {
+  padding-left: 48px;
+}
+
+.note-editor__sources {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.note-editor__sources-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.note-editor__sources-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+
+.note-editor__source-add {
+  min-height: 44px;
+}
+
+.note-editor__sources-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-editor__source-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.4fr) minmax(160px, 1.3fr) minmax(110px, 0.7fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.note-editor__source-remove {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.note-editor__preview-sources {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.note-editor__preview-sources-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.note-editor__preview-sources-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+@media (max-width: 780px) {
+  .note-editor__source-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .note-editor__source-select {
+    grid-column: 1 / -1;
+  }
+
+  .note-editor__source-remove {
+    justify-self: end;
+  }
+}
+
 @media (max-width: 680px) {
   .note-editor__meta {
     grid-template-columns: minmax(0, 1fr) minmax(110px, 0.5fr);
@@ -504,6 +718,19 @@
 
   .note-editor__meta-title {
     grid-column: 1 / -1;
+  }
+
+  .admin-textbook-form__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-textbook-form__wide {
+    grid-column: auto;
+  }
+
+  .admin-textbook__lessons,
+  .admin-textbook__empty-links {
+    padding-left: 0;
   }
 }
 

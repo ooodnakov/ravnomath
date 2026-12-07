@@ -2,6 +2,18 @@
  * Minimal YAML frontmatter parser and serializer for study note `.md` files.
  */
 
+export interface NoteTextbookFrontmatterRef {
+  textbookId: string;
+  section: string;
+  pages: string;
+}
+
+export interface NoteTextbookFrontmatterInput {
+  textbookId: string;
+  section?: string;
+  pages?: string;
+}
+
 export interface ParsedNoteMarkdown {
   id: string;
   title: string;
@@ -9,6 +21,7 @@ export interface ParsedNoteMarkdown {
   summary: string;
   order: number | null;
   content: string;
+  textbooks?: NoteTextbookFrontmatterRef[];
 }
 
 export interface ParseNoteMarkdownOptions {
@@ -24,6 +37,7 @@ export interface FormatNoteMarkdownInput {
   summary?: string;
   order?: number | null;
   content: string;
+  textbooks?: ReadonlyArray<NoteTextbookFrontmatterInput>;
 }
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
@@ -91,9 +105,33 @@ export function slugifyFilename(title: string, fallback = 'note'): string {
   return slug || fallback;
 }
 
+function assignTextbookField(
+  target: NoteTextbookFrontmatterRef,
+  rawKey: string,
+  value: string,
+): void {
+  const key = rawKey.trim().toLowerCase();
+  if (key === 'id' || key === 'textbookid' || key === 'textbook_id') {
+    target.textbookId = value;
+  } else if (key === 'section') {
+    target.section = value;
+  } else if (key === 'pages') {
+    target.pages = value;
+  }
+}
+
+function parseShorthandTextbookItem(raw: string): NoteTextbookFrontmatterRef {
+  const parts = raw.split('|').map((part) => unquote(part));
+  return {
+    textbookId: (parts[0] || '').trim(),
+    section: (parts[1] || '').trim(),
+    pages: parts.slice(2).join(' | ').trim(),
+  };
+}
+
 /**
  * Parses a Markdown study note with optional YAML frontmatter.
- * Supported frontmatter fields: `id`, `title`, `topic`, `summary`, `order`.
+ * Supported frontmatter fields: `id`, `title`, `topic`, `summary`, `order`, `textbooks`.
  */
 export function parseNoteMarkdown(
   raw: string,
@@ -101,20 +139,89 @@ export function parseNoteMarkdown(
 ): ParsedNoteMarkdown {
   const normalized = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const meta: Record<string, string> = {};
+  const textbooks: NoteTextbookFrontmatterRef[] = [];
   let body = normalized;
 
   const fmMatch = FRONTMATTER_RE.exec(normalized);
   if (fmMatch) {
     body = normalized.slice(fmMatch[0].length);
+    let inTextbooks = false;
+    let currentTextbook: NoteTextbookFrontmatterRef | null = null;
+
+    const flushTextbook = () => {
+      if (currentTextbook && currentTextbook.textbookId.trim()) {
+        textbooks.push({
+          textbookId: currentTextbook.textbookId.trim(),
+          section: currentTextbook.section.trim(),
+          pages: currentTextbook.pages.trim(),
+        });
+      }
+      currentTextbook = null;
+    };
+
     for (const line of fmMatch[1].split('\n')) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
+      const indent = line.length - line.trimStart().length;
+
+      if (inTextbooks) {
+        if (indent === 0 && !trimmed.startsWith('-')) {
+          flushTextbook();
+          inTextbooks = false;
+        } else {
+          if (trimmed === '-' || trimmed.startsWith('- ')) {
+            flushTextbook();
+            const itemRest = trimmed.slice(1).trim();
+            if (!itemRest) {
+              currentTextbook = { textbookId: '', section: '', pages: '' };
+            } else {
+              const fieldMatch = /^(id|textbookid|textbook_id|section|pages)\s*:(.*)$/i.exec(itemRest);
+              if (fieldMatch) {
+                currentTextbook = { textbookId: '', section: '', pages: '' };
+                assignTextbookField(currentTextbook, fieldMatch[1], unquote(fieldMatch[2]));
+              } else {
+                currentTextbook = parseShorthandTextbookItem(itemRest);
+              }
+            }
+          } else if (currentTextbook) {
+            const colon = trimmed.indexOf(':');
+            if (colon > 0) {
+              assignTextbookField(
+                currentTextbook,
+                trimmed.slice(0, colon),
+                unquote(trimmed.slice(colon + 1)),
+              );
+            }
+          }
+          continue;
+        }
+      }
+
       const colon = trimmed.indexOf(':');
       if (colon <= 0) continue;
       const key = trimmed.slice(0, colon).trim().toLowerCase();
-      const value = unquote(trimmed.slice(colon + 1));
+      const rawValue = trimmed.slice(colon + 1).trim();
+
+      if (key === 'textbooks') {
+        if (!rawValue) {
+          inTextbooks = true;
+        } else if (rawValue.startsWith('[') && rawValue.endsWith(']')) {
+          const inner = rawValue.slice(1, -1).trim();
+          if (inner) {
+            for (const part of inner.split(',')) {
+              const item = parseShorthandTextbookItem(part.trim());
+              if (item.textbookId) textbooks.push(item);
+            }
+          }
+        }
+        continue;
+      }
+
+      const value = unquote(rawValue);
       meta[key] = value;
     }
+
+    flushTextbook();
   }
 
   body = body.trim();
@@ -156,6 +263,7 @@ export function parseNoteMarkdown(
     summary,
     order,
     content: body,
+    ...(textbooks.length > 0 ? { textbooks } : {}),
   };
 }
 
@@ -176,6 +284,21 @@ export function formatNoteMarkdown(note: FormatNoteMarkdownInput): string {
   }
   if (note.summary && String(note.summary).trim()) {
     lines.push(`summary: ${formatYamlValue(note.summary)}`);
+  }
+  const textbooks = Array.isArray(note.textbooks)
+    ? note.textbooks.filter((ref) => ref && typeof ref.textbookId === 'string' && ref.textbookId.trim())
+    : [];
+  if (textbooks.length > 0) {
+    lines.push('textbooks:');
+    for (const ref of textbooks) {
+      lines.push(`  - id: ${formatYamlValue(ref.textbookId.trim())}`);
+      if (ref.section && String(ref.section).trim()) {
+        lines.push(`    section: ${formatYamlValue(ref.section)}`);
+      }
+      if (ref.pages && String(ref.pages).trim()) {
+        lines.push(`    pages: ${formatYamlValue(ref.pages)}`);
+      }
+    }
   }
   lines.push('---', '');
   const content = String(note.content || '').replace(/\r\n?/g, '\n').trim();

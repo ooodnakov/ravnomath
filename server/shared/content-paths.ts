@@ -29,3 +29,9 @@ export function resolveInitialHomeworkPath(env: EnvLike = process.env, cwd = pro
   if (configured) return path.resolve(cwd, configured);
   return path.join(resolveContentDir(env, cwd), 'homeworks', 'homework-01.json');
 }
+
+export function resolveTextbooksPath(env: EnvLike = process.env, cwd = process.cwd()): string {
+  const configured = readTrimmedEnv(env, 'TEXTBOOKS_PATH');
+  if (configured) return path.resolve(cwd, configured);
+  return path.join(resolveContentDir(env, cwd), 'textbooks.json');
+}

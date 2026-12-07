@@ -298,6 +298,95 @@ test('formatNoteMarkdown roundtrips full and minimal notes safely', () => {
   });
 });
 
+test('parseNoteMarkdown and formatNoteMarkdown roundtrip textbooks YAML variants and validate refs', () => {
+  const md = [
+    '---',
+    'id: note-with-textbooks',
+    'title: Умножение дробей',
+    'topic: Дроби',
+    'order: 15',
+    'textbooks:',
+    '  - id: vilenkin-6',
+    '    section: § 13 «Умножение дробей»',
+    '    pages: 68–74',
+    '  - textbookId: merzlyak-6',
+    '    section: "§ 11: Умножение дробей"',
+    "    pages: '60–65'",
+    '  - nikolsky-6 | § 4.9 «Умножение» | 189–192',
+    '  - dorofeev-6',
+    'summary: Правило умножения обыкновенных дробей.',
+    '---',
+    '',
+    '## Правило',
+    '',
+    '$\\frac{a}{b} \\cdot \\frac{c}{d} = \\frac{ac}{bd}$.',
+  ].join('\n');
+
+  const parsed = parseNoteMarkdown(md);
+  assert.equal(parsed.id, 'note-with-textbooks');
+  assert.equal(parsed.summary, 'Правило умножения обыкновенных дробей.');
+  assert.deepEqual(parsed.textbooks, [
+    { textbookId: 'vilenkin-6', section: '§ 13 «Умножение дробей»', pages: '68–74' },
+    { textbookId: 'merzlyak-6', section: '§ 11: Умножение дробей', pages: '60–65' },
+    { textbookId: 'nikolsky-6', section: '§ 4.9 «Умножение»', pages: '189–192' },
+    { textbookId: 'dorofeev-6', section: '', pages: '' },
+  ]);
+
+  const formatted = formatNoteMarkdown(parsed);
+  assert.ok(formatted.includes('textbooks:'));
+  assert.deepEqual(parseNoteMarkdown(formatted), parsed);
+
+  const emptyListMd = '---\ntitle: Без источников\ntextbooks: []\n---\n\nТекст.';
+  const parsedEmpty = parseNoteMarkdown(emptyListMd);
+  assert.equal('textbooks' in parsedEmpty, false);
+
+  // Validation and normalization
+  assert.equal(validateNote(parsed), null);
+  assert.ok(
+    validateNote({
+      title: 'Тест',
+      content: 'Текст',
+      textbooks: [{ textbookId: 'BAD ID!' }],
+    }),
+  );
+  assert.ok(
+    validateNote({
+      title: 'Тест',
+      content: 'Текст',
+      textbooks: [{ textbookId: 'vilenkin-6', section: 'а'.repeat(201) }],
+    }),
+  );
+  assert.ok(
+    validateNote({
+      title: 'Тест',
+      content: 'Текст',
+      textbooks: [{ textbookId: 'vilenkin-6', pages: '1'.repeat(81) }],
+    }),
+  );
+  assert.ok(
+    validateNote({
+      title: 'Тест',
+      content: 'Текст',
+      textbooks: Array.from({ length: 21 }, (_, idx) => ({ textbookId: `tb-${idx}` })),
+    }),
+  );
+
+  const normalized = normalizeNote({
+    title: 'Тест',
+    content: 'Текст',
+    textbooks: [
+      { textbookId: ' vilenkin-6 ', section: ' § 13 ', pages: ' 68–74 ' },
+      { textbookId: 'vilenkin-6', section: '§ 13', pages: 'дубликат' },
+    ],
+  });
+  assert.deepEqual(normalized.textbooks, [
+    { textbookId: 'vilenkin-6', section: '§ 13', pages: '68–74' },
+  ]);
+
+  const cleared = normalizeNote({ title: 'Тест', content: 'Текст', textbooks: [] });
+  assert.deepEqual(cleared.textbooks, []);
+});
+
 test('slugifyFilename and filename helpers handle Cyrillic, punctuation, length, and fallbacks', () => {
   assert.equal(slugifyFilename('Дроби и проценты'), 'drobi-i-protsenty');
   assert.equal(slugifyFilename('Степени и ФСУ: 7 класс!'), 'stepeni-i-fsu-7-klass');

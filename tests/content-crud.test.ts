@@ -43,6 +43,7 @@ async function makeEnv() {
     notesDir: fixtures.notesDir,
     initialHomeworkPath: fixtures.initialHomeworkPath,
     starterBankPath: fixtures.starterBankPath,
+    textbooksPath: fixtures.textbooksPath,
     isDev: false,
   });
 
@@ -522,6 +523,7 @@ test('Deleting homework cascades submissions, assignments, drafts, nulls plan_it
     await seedInitialContent(sql, {
       notesDir: env.fixtures.notesDir,
       initialHomeworkPath: env.fixtures.initialHomeworkPath,
+      textbooksPath: env.fixtures.textbooksPath,
     });
     assert.equal((await sql`SELECT id FROM homework WHERE id = 'initial-homework-01'`).length, 0);
   } finally {

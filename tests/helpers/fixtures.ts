@@ -3,14 +3,41 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { HomeworkData } from '../../lib.ts';
 import type { StarterBankItem } from '../../server/modules/bank-seed.ts';
+import type { TextbookCatalogEntry } from '../../server/modules/textbooks.ts';
 
 export interface TestContentFixtures {
   rootDir: string;
   notesDir: string;
   starterBankPath: string;
   initialHomeworkPath: string;
+  textbooksPath: string;
   cleanup: () => void;
 }
+
+export const SYNTHETIC_TEXTBOOKS: TextbookCatalogEntry[] = [
+  {
+    id: 'math-6-sample',
+    title: 'Математика. 6 класс',
+    authors: 'Иванов И. И., Петров П. П.',
+    grade: '6 класс',
+    year: 2023,
+    subject: 'Математика',
+    publisher: 'Учебное издательство',
+    url: 'https://example.org/textbooks/math-6',
+    sortOrder: 10,
+  },
+  {
+    id: 'algebra-7-sample',
+    title: 'Алгебра. 7 класс',
+    authors: 'Сидоров С. С.',
+    grade: '7 класс',
+    year: 2024,
+    subject: 'Алгебра',
+    publisher: 'Учебное издательство',
+    url: '',
+    sortOrder: 20,
+  },
+];
 
 export const SYNTHETIC_INITIAL_HOMEWORK: HomeworkData = {
   title: 'Стартовая проверочная работа',
@@ -53,6 +80,10 @@ export const SYNTHETIC_NOTES: Array<{ relPath: string; content: string }> = [
       'topic: Дроби',
       'order: 10',
       'summary: Базовые действия с дробями.',
+      'textbooks:',
+      '  - id: math-6-sample',
+      '    section: § 7 «Основное свойство дроби»',
+      '    pages: 34–39',
       '---',
       '',
       '## Основное свойство',
@@ -75,6 +106,10 @@ export const SYNTHETIC_NOTES: Array<{ relPath: string; content: string }> = [
       'topic: Дроби',
       'order: 20',
       'summary: Общий знаменатель и сложение.',
+      'textbooks:',
+      '  - id: math-6-sample',
+      '    section: § 10 «Сложение и вычитание дробей»',
+      '    pages: 48–54',
       '---',
       '',
       '## Общий знаменатель',
@@ -378,11 +413,15 @@ export function createTestContentFixtures(prefix = 'anymath-fixtures-'): TestCon
   const initialHomeworkPath = path.join(homeworksDir, 'homework-01.json');
   writeFileSync(initialHomeworkPath, `${JSON.stringify(SYNTHETIC_INITIAL_HOMEWORK, null, 2)}\n`, 'utf8');
 
+  const textbooksPath = path.join(rootDir, 'textbooks.json');
+  writeFileSync(textbooksPath, `${JSON.stringify(SYNTHETIC_TEXTBOOKS, null, 2)}\n`, 'utf8');
+
   return {
     rootDir,
     notesDir,
     starterBankPath,
     initialHomeworkPath,
+    textbooksPath,
     cleanup() {
       rmSync(rootDir, { recursive: true, force: true });
     },

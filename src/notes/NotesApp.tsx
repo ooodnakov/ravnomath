@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { ArrowLeft, BookOpen, Check, ChevronRight, NotebookPen } from 'lucide-react';
+import { ArrowLeft, BookMarked, BookOpen, Check, ChevronRight, ExternalLink, NotebookPen } from 'lucide-react';
 import { ApiError, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
 import { TOPIC_FALLBACK } from '../format';
@@ -37,6 +37,18 @@ interface NextNoteSuggestion {
   note: Note;
   label: string;
   sameTopic: boolean;
+}
+
+function isSafeHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  return /^https:\/\/\S+$/i.test(trimmed);
+}
+
+function formatPagesLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(?:с\.|стр\.)/i.test(trimmed)) return trimmed;
+  return `с. ${trimmed}`;
 }
 
 function findNextNote(notes: Note[], current: Note): NextNoteSuggestion | null {
@@ -385,6 +397,74 @@ export function NoteReader({
               />
             </LessonSelectionNotes>
           </div>
+
+          {note.textbooks && note.textbooks.length > 0 ? (
+            <section
+              className="sheet note-sources"
+              aria-labelledby={`${headingIdPrefix}-sources`}
+            >
+              <header className="note-sources__head">
+                <BookMarked size={17} className="note-sources__icon" aria-hidden="true" />
+                <h2 id={`${headingIdPrefix}-sources`} className="note-sources__title">
+                  Учебники и источники
+                </h2>
+              </header>
+              <ul className="note-sources__list">
+                {note.textbooks.map((source) => {
+                  const metaParts = [
+                    source.grade,
+                    source.year ? `${source.year} г.` : '',
+                    source.publisher,
+                  ].filter(Boolean);
+                  const locationParts = [
+                    source.section,
+                    source.pages ? formatPagesLabel(source.pages) : '',
+                  ].filter(Boolean);
+                  const safeHref = isSafeHttpsUrl(source.url) ? source.url.trim() : '';
+
+                  return (
+                    <li
+                      key={`${source.textbookId}:${source.section}`}
+                      className="note-source"
+                    >
+                      <div className="note-source__body">
+                        <p className="note-source__heading">
+                          {source.authors ? (
+                            <>
+                              <span className="note-source__authors">{source.authors}</span>
+                              <span className="note-source__sep" aria-hidden="true">
+                                {' · '}
+                              </span>
+                            </>
+                          ) : null}
+                          <span className="note-source__title">{source.title}</span>
+                        </p>
+                        {metaParts.length > 0 ? (
+                          <p className="note-source__meta meta num">{metaParts.join(' · ')}</p>
+                        ) : null}
+                        {locationParts.length > 0 ? (
+                          <p className="note-source__location num">
+                            {locationParts.join(' · ')}
+                          </p>
+                        ) : null}
+                      </div>
+                      {safeHref ? (
+                        <a
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn--quiet note-source__link"
+                        >
+                          <span>Источник</span>
+                          <ExternalLink size={15} aria-hidden="true" />
+                        </a>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ) : null}
 
           {nextSuggestion ? (
             <nav className="note-next-wrap" aria-label="Дальше">

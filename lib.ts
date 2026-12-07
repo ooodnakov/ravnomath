@@ -85,6 +85,18 @@ export interface GradeFailure {
 
 export type GradeResult = GradeSuccess | GradeFailure;
 
+export interface NoteTextbookRefInput {
+  textbookId: string;
+  section?: string;
+  pages?: string;
+}
+
+export interface NormalizedNoteTextbookRef {
+  textbookId: string;
+  section: string;
+  pages: string;
+}
+
 export interface NoteInput {
   id?: string;
   title: string;
@@ -92,6 +104,7 @@ export interface NoteInput {
   summary?: string;
   order?: number | null;
   content: string;
+  textbooks?: NoteTextbookRefInput[];
 }
 
 export interface NormalizedNote {
@@ -100,6 +113,7 @@ export interface NormalizedNote {
   summary: string;
   order: number | null;
   content: string;
+  textbooks?: NormalizedNoteTextbookRef[];
 }
 
 const text = (x: unknown, max = 1000): x is string =>
@@ -527,6 +541,9 @@ export function grade(
   return { answers: clean, results, skipped: skip };
 }
 
+const NOTE_TEXTBOOK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const MAX_NOTE_TEXTBOOKS = 20;
+
 export function validateNote(n: unknown): string | null {
   if (!isRecord(n)) return 'Некорректные данные';
   if (typeof n.title !== 'string' || !n.title.trim() || n.title.trim().length > 160) {
@@ -547,15 +564,49 @@ export function validateNote(n: unknown): string | null {
   }
   if (typeof n.content !== 'string' || !n.content.trim()) return 'Добавьте текст конспекта';
   if (n.content.length > 40000) return 'Текст конспекта слишком длинный';
+  if (n.textbooks !== undefined) {
+    if (!Array.isArray(n.textbooks)) return 'Список учебников должен быть массивом';
+    if (n.textbooks.length > MAX_NOTE_TEXTBOOKS) {
+      return `К одному уроку можно привязать не более ${MAX_NOTE_TEXTBOOKS} учебников`;
+    }
+    for (const ref of n.textbooks) {
+      if (!isRecord(ref)) return 'Некорректная ссылка на учебник';
+      if (typeof ref.textbookId !== 'string' || !NOTE_TEXTBOOK_ID_RE.test(ref.textbookId.trim())) {
+        return 'Идентификатор учебника должен содержать строчные латинские буквы, цифры, дефис или подчёркивание';
+      }
+      if (ref.section !== undefined && (typeof ref.section !== 'string' || ref.section.trim().length > 200)) {
+        return 'Раздел учебника не должен превышать 200 символов';
+      }
+      if (ref.pages !== undefined && (typeof ref.pages !== 'string' || ref.pages.trim().length > 80)) {
+        return 'Страницы не должны превышать 80 символов';
+      }
+    }
+  }
   return null;
 }
 
 export function normalizeNote(n: NoteInput): NormalizedNote {
+  let normalizedTextbooks: NormalizedNoteTextbookRef[] | undefined;
+  if (Array.isArray(n.textbooks)) {
+    const seen = new Set<string>();
+    normalizedTextbooks = [];
+    for (const ref of n.textbooks) {
+      const textbookId = typeof ref?.textbookId === 'string' ? ref.textbookId.trim() : '';
+      if (!textbookId) continue;
+      const section = typeof ref.section === 'string' ? ref.section.trim() : '';
+      const pages = typeof ref.pages === 'string' ? ref.pages.trim() : '';
+      const key = `${textbookId}\0${section}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      normalizedTextbooks.push({ textbookId, section, pages });
+    }
+  }
   return {
     title: n.title.trim(),
     topic: typeof n.topic === 'string' ? n.topic.trim() : '',
     summary: typeof n.summary === 'string' ? n.summary.trim() : '',
     order: typeof n.order === 'number' && Number.isFinite(n.order) ? Math.trunc(n.order) : null,
     content: n.content.replace(/\r\n?/g, '\n').trim(),
+    ...(normalizedTextbooks !== undefined ? { textbooks: normalizedTextbooks } : {}),
   };
 }

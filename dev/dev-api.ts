@@ -6,10 +6,12 @@ import { getRequestListener } from '@hono/node-server';
 import { createApp } from '../server/app-hono.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
+import { syncTextbooks } from '../server/modules/textbooks.ts';
 import {
   resolveInitialHomeworkPath,
   resolveNotesDir,
   resolveStarterBankPath,
+  resolveTextbooksPath,
 } from '../server/shared/content-paths.ts';
 import type { AnyMathApp, ManagedSqlClient } from '../server/types.ts';
 
@@ -32,6 +34,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
       const notesDir = resolveNotesDir(env);
       const initialHomeworkPath = resolveInitialHomeworkPath(env);
       const starterBankPath = resolveStarterBankPath(env);
+      const textbooksPath = resolveTextbooksPath(env);
 
       function ensure(): Promise<DevApiContext> {
         if (!ready) {
@@ -62,6 +65,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
               notesDir,
               initialHomeworkPath,
               starterBankPath,
+              textbooksPath,
               isDev: true,
             });
             const listener = getRequestListener(app.fetch);
@@ -73,20 +77,30 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
       }
 
       const resync = async (filePath: string) => {
-        if (!filePath || !filePath.startsWith(notesDir) || !/\.md$/i.test(filePath)) return;
-        if (!ready) return;
+        if (!filePath || !ready) return;
+        const resolvedFile = path.resolve(filePath);
+        const isTextbooksFile = resolvedFile === path.resolve(textbooksPath);
+        const isNoteFile = filePath.startsWith(notesDir) && /\.md$/i.test(filePath);
+        if (!isTextbooksFile && !isNoteFile) return;
         try {
           const { sql, app } = await ready;
           await app.ensureInitialized();
-          const result = await syncRepoNotes({ sql, notesDir });
-          if (result.inserted || result.updated) {
-            console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
+          if (isTextbooksFile) {
+            const tbResult = await syncTextbooks({ sql, textbooksPath });
+            console.log(`[dev-api] textbooks.json synced (${tbResult.upserted})`);
+          }
+          if (isNoteFile) {
+            const result = await syncRepoNotes({ sql, notesDir });
+            if (result.inserted || result.updated) {
+              console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
+            }
           }
         } catch (e) {
-          console.error('[dev-api] notes sync error:', e instanceof Error ? e.message : String(e));
+          console.error('[dev-api] content sync error:', e instanceof Error ? e.message : String(e));
         }
       };
       server.watcher.add(notesDir);
+      server.watcher.add(textbooksPath);
       server.watcher.on('add', (filePath: string) => {
         void resync(filePath);
       });

@@ -94,7 +94,7 @@ export function countNoteSections(content: string): number {
 }
 
 export function emptyDraft(): NoteInput {
-  return { title: '', topic: '', summary: '', content: '' };
+  return { title: '', topic: '', summary: '', content: '', textbooks: [] };
 }
 
 export function isMarkdownFile(file: File): boolean {
@@ -121,6 +121,7 @@ export function downloadNoteMarkdown(note: {
   summary?: string;
   order?: number | null;
   content: string;
+  textbooks?: ReadonlyArray<{ textbookId: string; section?: string; pages?: string }>;
 }): void {
   const markdown = formatNoteMarkdown(note);
   const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
@@ -174,6 +175,29 @@ export function validateDraft(draft: NoteInput, orderInput?: string): Record<str
 
   if (!draft.content.trim()) errors.content = 'Добавьте текст урока';
   else if (draft.content.length > 40000) errors.content = 'Текст урока слишком длинный';
+
+  if (draft.textbooks && draft.textbooks.length > 0) {
+    if (draft.textbooks.length > 20) {
+      errors.textbooks = 'К одному уроку можно привязать не более 20 учебников';
+    } else {
+      for (const ref of draft.textbooks) {
+        const id = ref.textbookId.trim();
+        if (!id || !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(id)) {
+          errors.textbooks =
+            'Выберите учебник или укажите корректный идентификатор (латинские строчные буквы, цифры, дефис)';
+          break;
+        }
+        if ((ref.section ?? '').trim().length > 200) {
+          errors.textbooks = 'Раздел учебника не должен превышать 200 символов';
+          break;
+        }
+        if ((ref.pages ?? '').trim().length > 80) {
+          errors.textbooks = 'Поле страниц не должно превышать 80 символов';
+          break;
+        }
+      }
+    }
+  }
 
   return errors;
 }

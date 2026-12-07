@@ -1,4 +1,4 @@
-import { ApiError, homeworkRpc, notesRpc, rpcOptions, unwrapRpc } from './rpc';
+import { ApiError, homeworkRpc, notesRpc, rpcOptions, textbooksRpc, unwrapRpc } from './rpc';
 import type {
   AdminHomeworkListResponse,
   AdminResultsResponse,
@@ -14,6 +14,9 @@ import type {
   PublishHomeworkResponse,
   SubmitPayload,
   SubmitResponse,
+  TextbookResponse,
+  TextbookWriteBody,
+  TextbooksListResponse,
   UpdateHomeworkResponse,
 } from './types';
 
@@ -276,6 +279,52 @@ export function deleteNote(
   }
   return unwrapRpc(
     notesRpc.api.admin.notes[':id'].$delete({ param }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
+}
+
+export function fetchTextbooks(signal?: AbortSignal): Promise<TextbooksListResponse> {
+  return unwrapRpc(textbooksRpc.api.textbooks.$get(undefined, rpcOptions({ signal })));
+}
+
+export function fetchTeacherTextbooks(signal?: AbortSignal): Promise<TextbooksListResponse> {
+  return unwrapRpc(textbooksRpc.api.teacher.textbooks.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
+}
+
+export function createTextbook(
+  secret: string,
+  textbook: TextbookWriteBody,
+  mode: ContentApiMode = 'admin',
+): Promise<TextbookResponse> {
+  if (mode === 'teacher') {
+    return unwrapRpc(textbooksRpc.api.teacher.textbooks.$post({ json: textbook }), {
+      authContext: 'session',
+    });
+  }
+  return unwrapRpc(
+    textbooksRpc.api.admin.textbooks.$post({ json: textbook }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
+}
+
+export function updateTextbook(
+  secret: string,
+  id: string,
+  textbook: TextbookWriteBody,
+): Promise<TextbookResponse> {
+  const param = { id: encodeURIComponent(id) };
+  return unwrapRpc(
+    textbooksRpc.api.admin.textbooks[':id'].$put({ param, json: textbook }, rpcOptions({ secret })),
+    { authContext: 'admin' },
+  );
+}
+
+export function deleteTextbook(secret: string, id: string): Promise<{ ok: true }> {
+  const param = { id: encodeURIComponent(id) };
+  return unwrapRpc(
+    textbooksRpc.api.admin.textbooks[':id'].$delete({ param }, rpcOptions({ secret })),
     { authContext: 'admin' },
   );
 }

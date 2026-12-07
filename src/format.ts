@@ -66,6 +66,10 @@ export function sectionCountLabel(count: number): string {
   return `${count} ${plural(count, ['раздел', 'раздела', 'разделов'])}`;
 }
 
+export function textbookCountLabel(count: number): string {
+  return `${count} ${plural(count, ['учебник', 'учебника', 'учебников'])}`;
+}
+
 export function formatDate(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';

@@ -20,6 +20,16 @@ import type {
   NoteWriteBody,
   NotesListResponse,
 } from '../shared/contracts/notes.ts';
+import type {
+  NoteTextbookRef,
+  NoteTextbookRefInput,
+  Textbook,
+  TextbookLessonLink,
+  TextbookResponse,
+  TextbookWithLessons,
+  TextbookWriteBody,
+  TextbooksListResponse,
+} from '../shared/contracts/textbooks.ts';
 
 export type {
   AdminHomeworkData,
@@ -36,11 +46,23 @@ export type {
   Note,
   NoteResponse,
   NoteSource,
+  NoteTextbookRef,
+  NoteTextbookRefInput,
   NoteWriteBody,
   NotesListResponse,
   PublishHomeworkResponse,
+  Textbook,
+  TextbookLessonLink,
+  TextbookResponse,
+  TextbookWithLessons,
+  TextbookWriteBody,
+  TextbooksListResponse,
   UpdateHomeworkResponse,
 };
+
+export type StudyNote = Note;
+export type TextbookRef = NoteTextbookRef;
+export type TextbookItem = TextbookWithLessons;
 
 export type QuestionType = 'choice' | 'number' | 'fraction';
 
@@ -175,4 +197,5 @@ export interface NoteInput {
   summary: string;
   content: string;
   order?: number | null;
+  textbooks?: NoteTextbookRefInput[];
 }

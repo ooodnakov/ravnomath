@@ -26,6 +26,7 @@ import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
 import { registerOAuthRoutes } from './modules/oauth.ts';
 import { registerOcrRoutes } from './modules/ocr.ts';
 import { registerPushRoutes } from './modules/push.ts';
+import { registerTextbooksRoutes } from './modules/textbooks.ts';
 import { handleMcpWebRequest } from './mcp.ts';
 import type {
   AnyMathApp,
@@ -68,6 +69,7 @@ export interface CreateAppOptions {
   notesDir?: string;
   initialHomeworkPath?: string;
   starterBankPath?: string;
+  textbooksPath?: string;
   modules?: AppModuleRegisterFn[];
 }
 
@@ -112,6 +114,7 @@ export function createApp({
   notesDir = undefined,
   initialHomeworkPath = undefined,
   starterBankPath = undefined,
+  textbooksPath = undefined,
   modules = [],
 }: CreateAppOptions): AnyMathApp {
   if (!sql) throw new Error('createApp requires a sql instance');
@@ -147,7 +150,7 @@ export function createApp({
     if (!initPromise) {
       initPromise = (async () => {
         await runMigrations(sql, { logger });
-        await seedInitialContent(sql, { notesDir, initialHomeworkPath });
+        await seedInitialContent(sql, { notesDir, initialHomeworkPath, textbooksPath });
         if (isDev) {
           await seedDevPlatform(sql, { logger, starterBankPath });
         }
@@ -298,6 +301,7 @@ export function createApp({
   registerOAuthRoutes(app, deps);
   registerOcrRoutes(app, deps);
   registerPushRoutes(app, deps);
+  registerTextbooksRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {

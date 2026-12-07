@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { flattenQuestions, validateHomework, validateNote, normalizeNote, type HomeworkLike } from '../lib.ts';
+import { TEXTBOOK_ID_RE, type NoteTextbookRef } from '../shared/contracts/textbooks.ts';
+import { getNoteTextbooksMap, listTextbooksWithLessons, replaceNoteTextbooks } from './modules/textbooks.ts';
 import { noteContentHash } from './notes-sync.ts';
 import { deleteStorageKeys, runInTx } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
@@ -66,7 +68,11 @@ function submissionRow(row: DbRow, iso: (value: unknown) => string) {
   };
 }
 
-function noteSummaryItem(row: DbRow, iso: (value: unknown) => string) {
+function noteSummaryItem(
+  row: DbRow,
+  iso: (value: unknown) => string,
+  textbooks: NoteTextbookRef[] = [],
+) {
   return {
     id: String(row.id),
     title: String(row.title),
@@ -76,12 +82,63 @@ function noteSummaryItem(row: DbRow, iso: (value: unknown) => string) {
     source: (row.source === 'repo' ? 'repo' : 'db') as 'repo' | 'db',
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
+    textbooks,
   };
 }
 
-function noteItem(row: DbRow, iso: (value: unknown) => string) {
-  return { ...noteSummaryItem(row, iso), content: String(row.content ?? '') };
+function noteItem(
+  row: DbRow,
+  iso: (value: unknown) => string,
+  textbooks: NoteTextbookRef[] = [],
+) {
+  return { ...noteSummaryItem(row, iso, textbooks), content: String(row.content ?? '') };
 }
+
+const noteTextbookRefInputShape = z.object({
+  textbookId: z
+    .string()
+    .regex(TEXTBOOK_ID_RE)
+    .describe('Идентификатор учебника из list_textbooks (например: vilenkin-6)'),
+  section: z.string().max(200).optional().describe('Раздел или параграф учебника'),
+  pages: z.string().max(80).optional().describe('Номера страниц'),
+});
+
+const noteTextbookRefShape = z.object({
+  textbookId: z.string(),
+  title: z.string(),
+  authors: z.string(),
+  grade: z.string(),
+  year: z.number().int().nullable(),
+  subject: z.string(),
+  publisher: z.string(),
+  url: z.string(),
+  section: z.string(),
+  pages: z.string(),
+});
+
+const textbookWithLessonsShape = z.object({
+  id: z.string(),
+  title: z.string(),
+  authors: z.string(),
+  grade: z.string(),
+  year: z.number().int().nullable(),
+  subject: z.string(),
+  publisher: z.string(),
+  url: z.string(),
+  sortOrder: z.number().int(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  lessonCount: z.number().int(),
+  lessons: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      topic: z.string(),
+      section: z.string(),
+      pages: z.string(),
+    }),
+  ),
+});
 
 const noteSummaryShape = z.object({
   id: z.string(),
@@ -92,6 +149,7 @@ const noteSummaryShape = z.object({
   source: z.enum(['repo', 'db']),
   created_at: z.string(),
   updated_at: z.string(),
+  textbooks: z.array(noteTextbookRefShape),
 });
 
 const noteOutputShape = noteSummaryShape.extend({ content: z.string() });
@@ -467,8 +525,17 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       const filteredRows = filterTopic
         ? allRows.filter((row) => (typeof row.topic === 'string' && row.topic.trim() ? row.topic.trim() : NO_TOPIC).toLowerCase() === filterTopic.toLowerCase())
         : allRows;
-      const notes = filteredRows.map((r) => noteSummaryItem(r, iso));
-      const lines = notes.map((item) => `- ${item.title} [${item.topic || NO_TOPIC}, порядок ${item.order}] (${item.id}), обновлён ${item.updated_at}`);
+      const textbooksMap = await getNoteTextbooksMap(
+        sql,
+        filteredRows.map((r) => String(r.id)),
+      );
+      const notes = filteredRows.map((r) => noteSummaryItem(r, iso, textbooksMap.get(String(r.id)) ?? []));
+      const lines = notes.map((item) => {
+        const tbSuffix = item.textbooks.length
+          ? `, учебники: ${item.textbooks.map((t) => t.textbookId).join(', ')}`
+          : '';
+        return `- ${item.title} [${item.topic || NO_TOPIC}, порядок ${item.order}] (${item.id})${tbSuffix}, обновлён ${item.updated_at}`;
+      });
       const topicsLine = topics.length ? `Темы: ${topics.map((t) => `${t.topic} (${t.count})`).join(', ')}` : 'Тем пока нет.';
       return okResult(
         notes.length ? `Конспектов: ${notes.length}\n${topicsLine}\n${lines.join('\n')}` : `Конспектов не найдено.\n${topicsLine}`,
@@ -489,7 +556,8 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     async ({ id }) => {
       const rows = await sql`SELECT id,title,topic,summary,content,sort_order,source,created_at,updated_at FROM notes WHERE id=${id}`;
       if (!rows.length) return errResult('Конспект не найден');
-      const note = noteItem(rows[0], iso);
+      const textbooks = (await getNoteTextbooksMap(sql, [String(rows[0].id)])).get(String(rows[0].id)) ?? [];
+      const note = noteItem(rows[0], iso, textbooks);
       return okResult(JSON.stringify(note, null, 2), { note });
     },
   );
@@ -498,20 +566,28 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     'publish_note',
     {
       title: 'Добавить конспект в учебник',
-      description: 'Проверяет и публикует новый конспект в раздел учебника. Поддерживаются Markdown (заголовки ##, списки, таблицы, блоки > **Правило.** / > **Пример.** / > **Важно.**) и формулы KaTeX ($...$ и $$...$$). Поле topic задаёт тему учебника (существующую или новую), order — порядок сортировки.',
+      description: 'Проверяет и публикует новый конспект в раздел учебника. Поддерживаются Markdown (заголовки ##, списки, таблицы, блоки > **Правило.** / > **Пример.** / > **Важно.**) и формулы KaTeX ($...$ и $$...$$). Поле topic задаёт тему учебника (существующую или новую), order — порядок сортировки, textbooks — ссылки на учебники.',
       inputSchema: {
         title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
         topic: z.string().max(60).optional().describe('Тема учебника (например: Дроби, Уравнения, Алгебра). Новое значение автоматически создаст новую тему в каталоге.'),
         summary: z.string().max(300).optional().describe('Краткое описание для карточки в списке (до 300 символов, можно с $...$)'),
         order: z.number().int().min(-100000).max(100000).optional().describe('Порядок сортировки в учебнике (меньше — выше, по умолчанию 1000)'),
         content: z.string().min(1).max(40000).describe('Текст конспекта в Markdown + KaTeX'),
+        textbooks: z.array(noteTextbookRefInputShape).max(20).optional().describe('Ссылки на учебники (textbookId, section, pages)'),
       },
       outputSchema: { id: z.string(), note: noteOutputShape },
       annotations: annotations.write,
     },
-    async ({ title, topic, summary, order, content }) => {
+    async ({ title, topic, summary, order, content, textbooks }) => {
       if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
-      const input = { title, topic: topic ?? '', summary: summary ?? '', order, content };
+      const input = {
+        title,
+        topic: topic ?? '',
+        summary: summary ?? '',
+        order,
+        content,
+        ...(textbooks !== undefined ? { textbooks } : {}),
+      };
       const error = validateNote(input);
       if (error) return errResult(error);
       const clean = normalizeNote(input);
@@ -519,7 +595,11 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       const hash = noteContentHash({ ...clean, order: sortOrder });
       const id = randomUUID();
       const rows = await sql`INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, created_by) VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}, ${actorUserId}) RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at`;
-      const note = noteItem(rows[0], iso);
+      if (clean.textbooks !== undefined) {
+        await replaceNoteTextbooks(sql, id, clean.textbooks);
+      }
+      const hydratedTextbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
+      const note = noteItem(rows[0], iso, hydratedTextbooks);
       return okResult(`Конспект «${note.title}» опубликован в теме «${note.topic || NO_TOPIC}». id: ${note.id}`, { id: note.id, note });
     },
   );
@@ -528,7 +608,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     'update_note',
     {
       title: 'Обновить конспект',
-      description: 'Обновляет существующий конспект учебника по id: можно изменить название, тему, краткое описание, порядок сортировки или текст Markdown + KaTeX.',
+      description: 'Обновляет существующий конспект учебника по id: можно изменить название, тему, краткое описание, порядок сортировки, ссылки на учебники или текст Markdown + KaTeX.',
       inputSchema: {
         id: z.string().min(1).describe('id конспекта из list_notes'),
         title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
@@ -536,13 +616,21 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
         summary: z.string().max(300).optional().describe('Краткое описание (до 300 символов)'),
         order: z.number().int().min(-100000).max(100000).optional().describe('Порядок сортировки в учебнике (если не указан, сохраняется текущий)'),
         content: z.string().min(1).max(40000).describe('Обновлённый текст конспекта в Markdown + KaTeX'),
+        textbooks: z.array(noteTextbookRefInputShape).max(20).optional().describe('Обновлённый список ссылок на учебники (передайте [], чтобы очистить)'),
       },
       outputSchema: { note: noteOutputShape },
       annotations: annotations.write,
     },
-    async ({ id, title, topic, summary, order, content }) => {
+    async ({ id, title, topic, summary, order, content, textbooks }) => {
       if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
-      const input = { title, topic: topic ?? '', summary: summary ?? '', order, content };
+      const input = {
+        title,
+        topic: topic ?? '',
+        summary: summary ?? '',
+        order,
+        content,
+        ...(textbooks !== undefined ? { textbooks } : {}),
+      };
       const error = validateNote(input);
       if (error) return errResult(error);
       const clean = normalizeNote(input);
@@ -558,8 +646,43 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
         RETURNING id,title,topic,summary,content,sort_order,source,created_at,updated_at
       `;
       if (!rows.length) return errResult('Конспект не найден');
-      const note = noteItem(rows[0], iso);
+      if (clean.textbooks !== undefined) {
+        await replaceNoteTextbooks(sql, id, clean.textbooks);
+      }
+      const hydratedTextbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
+      const note = noteItem(rows[0], iso, hydratedTextbooks);
       return okResult(`Конспект «${note.title}» обновлён.`, { note });
+    },
+  );
+
+  server.registerTool(
+    'list_textbooks',
+    {
+      title: 'Список учебников и связанных уроков',
+      description: 'Показывает реестр учебников в базе и все уроки, которые ссылаются на каждый учебник (с разделами и страницами).',
+      outputSchema: {
+        textbooks: z.array(textbookWithLessonsShape),
+      },
+      annotations: annotations.read,
+    },
+    async () => {
+      const textbooks = await listTextbooksWithLessons(sql);
+      if (!textbooks.length) {
+        return okResult('Учебников пока нет.', { textbooks: [] });
+      }
+      const lines = textbooks.map((tb) => {
+        const meta = [tb.authors, tb.grade, tb.year ? String(tb.year) : ''].filter(Boolean).join(', ');
+        const header = `- ${tb.title}${meta ? ` (${meta})` : ''} [${tb.id}] — уроков: ${tb.lessonCount}`;
+        if (!tb.lessons.length) return header;
+        const refs = tb.lessons
+          .map((l) => {
+            const loc = [l.section, l.pages ? `с. ${l.pages}` : ''].filter(Boolean).join(', ');
+            return `  * ${l.title} (${l.id})${loc ? ` — ${loc}` : ''}`;
+          })
+          .join('\n');
+        return `${header}\n${refs}`;
+      });
+      return okResult(`Учебников: ${textbooks.length}\n${lines.join('\n')}`, { textbooks });
     },
   );
 

@@ -28,6 +28,7 @@ async function makeEnv({ isDev = false } = {}) {
     notesDir: fixtures.notesDir,
     initialHomeworkPath: fixtures.initialHomeworkPath,
     starterBankPath: fixtures.starterBankPath,
+    textbooksPath: fixtures.textbooksPath,
     isDev,
   });
 

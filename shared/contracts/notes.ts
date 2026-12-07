@@ -8,6 +8,7 @@ import {
   jsonBody,
   jsonContent,
 } from './common.ts';
+import { NoteTextbookRefInputSchema, NoteTextbookRefSchema } from './textbooks.ts';
 
 export const NoteSourceSchema = z.enum(['repo', 'db']).openapi('NoteSource');
 export type NoteSource = z.infer<typeof NoteSourceSchema>;
@@ -25,6 +26,7 @@ export const NoteSchema = z
     createdBy: z.string().nullable(),
     createdAt: z.string(),
     updatedAt: z.string(),
+    textbooks: z.array(NoteTextbookRefSchema).optional(),
   })
   .openapi('Note');
 
@@ -53,6 +55,7 @@ export const NoteWriteBodySchema = z
     source: NoteSourceSchema.optional(),
     moduleId: z.string().nullable().optional(),
     upsert: z.boolean().optional(),
+    textbooks: z.array(NoteTextbookRefInputSchema).max(20).optional(),
   })
   .openapi('NoteWriteBody');
 

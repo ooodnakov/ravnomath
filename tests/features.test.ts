@@ -64,6 +64,7 @@ async function makeEnv(appOptions: Record<string, unknown> = {}) {
     notesDir: fixtures.notesDir,
     initialHomeworkPath: fixtures.initialHomeworkPath,
     starterBankPath: fixtures.starterBankPath,
+    textbooksPath: fixtures.textbooksPath,
     isDev: false,
     ...appOptions,
   });
@@ -2571,7 +2572,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 19);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 20);
   } finally {
     await env.cleanup();
   }

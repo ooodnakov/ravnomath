@@ -2,16 +2,16 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
 import { Field } from '@base-ui/react/field';
 import { Toast } from '@base-ui/react/toast';
-import { ArrowLeft, Download, Upload } from 'lucide-react';
-import { ApiError, createNote, updateNote } from '../api';
+import { ArrowLeft, BookMarked, Download, Plus, Trash2, Upload } from 'lucide-react';
+import { ApiError, createNote, fetchTextbooks, updateNote } from '../api';
 import type { ContentApiMode } from '../api';
-import { sectionCountLabel } from '../format';
+import { sectionCountLabel, textbookCountLabel } from '../format';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { extractHeadings, parseMarkdown } from '../math/markdown';
 import { hasMath } from '../math/parse';
-import type { Note, NoteInput } from '../types';
+import type { Note, NoteInput, NoteTextbookRefInput, TextbookItem } from '../types';
 import {
   BOLD_SNIPPET,
   SNIPPETS,
@@ -47,6 +47,7 @@ export interface LessonEditorFormProps {
   apiMode?: ContentApiMode;
   initialNote: Note | null;
   topics: string[];
+  textbooksCatalog?: TextbookItem[];
   onCancel: () => void;
   onSaved: (note: Note) => void;
 }
@@ -56,6 +57,7 @@ export function LessonEditorForm({
   apiMode = 'admin',
   initialNote,
   topics,
+  textbooksCatalog,
   onCancel,
   onSaved,
 }: LessonEditorFormProps) {
@@ -81,6 +83,11 @@ export function LessonEditorForm({
             topic: initialNote.topic,
             summary: initialNote.summary,
             content: initialNote.content,
+            textbooks: (initialNote.textbooks ?? []).map((tb) => ({
+              textbookId: tb.textbookId,
+              section: tb.section,
+              pages: tb.pages,
+            })),
           }
         : emptyDraft(),
     [initialNote],
@@ -94,6 +101,26 @@ export function LessonEditorForm({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [loadedCatalog, setLoadedCatalog] = useState<TextbookItem[]>(textbooksCatalog ?? []);
+
+  useEffect(() => {
+    if (textbooksCatalog !== undefined) {
+      setLoadedCatalog(textbooksCatalog);
+      return;
+    }
+    const controller = new AbortController();
+    fetchTextbooks(controller.signal)
+      .then((res) => setLoadedCatalog(res.textbooks))
+      .catch(() => {
+        // Non-blocking catalog lookup.
+      });
+    return () => controller.abort();
+  }, [textbooksCatalog]);
+
+  const catalogById = useMemo(
+    () => new Map(loadedCatalog.map((item) => [item.id, item])),
+    [loadedCatalog],
+  );
 
   const effectiveMode: EditorViewMode =
     isCompactViewport && mode === 'split' ? 'write' : mode;
@@ -103,7 +130,8 @@ export function LessonEditorForm({
     draft.topic !== initialDraft.topic ||
     draft.summary !== initialDraft.summary ||
     draft.content !== initialDraft.content ||
-    orderInput.trim() !== initialOrderInput.trim();
+    orderInput.trim() !== initialOrderInput.trim() ||
+    JSON.stringify(draft.textbooks ?? []) !== JSON.stringify(initialDraft.textbooks ?? []);
 
   useEffect(() => {
     if (!isDirty || saving) return;
@@ -181,6 +209,37 @@ export function LessonEditorForm({
     setSubmitError(null);
   };
 
+  const updateTextbookRef = (
+    index: number,
+    patch: Partial<NoteTextbookRefInput>,
+  ) => {
+    setDraft((prev) => {
+      const next = [...(prev.textbooks ?? [])];
+      const current = next[index] ?? { textbookId: '', section: '', pages: '' };
+      next[index] = { ...current, ...patch };
+      return { ...prev, textbooks: next };
+    });
+    setErrors((prev) => {
+      if (!prev.textbooks) return prev;
+      const next = { ...prev };
+      delete next.textbooks;
+      return next;
+    });
+    setSubmitError(null);
+  };
+
+  const addTextbookRef = () => {
+    const current = draft.textbooks ?? [];
+    if (current.length >= 20) return;
+    const defaultId = loadedCatalog[0]?.id ?? '';
+    updateField('textbooks', [...current, { textbookId: defaultId, section: '', pages: '' }]);
+  };
+
+  const removeTextbookRef = (index: number) => {
+    const next = (draft.textbooks ?? []).filter((_, idx) => idx !== index);
+    updateField('textbooks', next);
+  };
+
   const handleLoadMarkdownFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -197,6 +256,7 @@ export function LessonEditorForm({
         topic: parsed.topic || prev.topic,
         summary: parsed.summary,
         content: parsed.content,
+        textbooks: parsed.textbooks ? [...parsed.textbooks] : [],
       }));
       if (parsed.order !== null) {
         setOrderInput(String(parsed.order));
@@ -227,6 +287,7 @@ export function LessonEditorForm({
       summary: draft.summary.trim(),
       order: parsedOrder.error ? null : parsedOrder.value,
       content: draft.content,
+      textbooks: (draft.textbooks ?? []).filter((ref) => ref.textbookId.trim()),
     });
   };
 
@@ -260,11 +321,19 @@ export function LessonEditorForm({
     }
 
     const parsedOrder = parseOrderInput(orderInput);
+    const cleanTextbooks: NoteTextbookRefInput[] = (draft.textbooks ?? [])
+      .map((ref) => ({
+        textbookId: ref.textbookId.trim(),
+        section: (ref.section ?? '').trim(),
+        pages: (ref.pages ?? '').trim(),
+      }))
+      .filter((ref) => ref.textbookId.length > 0);
     const payload: NoteInput = {
       title: draft.title,
       topic: draft.topic,
       summary: draft.summary,
       content: draft.content,
+      textbooks: cleanTextbooks,
       ...(parsedOrder.value !== null ? { order: parsedOrder.value } : {}),
     };
 
@@ -442,6 +511,119 @@ export function LessonEditorForm({
         ) : null}
       </Field.Root>
 
+      <section className="note-editor__sources" aria-label="Учебники и источники">
+        <div className="note-editor__sources-head">
+          <div className="note-editor__sources-title-group">
+            <BookMarked size={16} aria-hidden="true" />
+            <span className="field__label">Учебники и источники</span>
+            {(draft.textbooks?.length ?? 0) > 0 ? (
+              <span className="meta num">
+                {textbookCountLabel(draft.textbooks?.length ?? 0)}
+              </span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="btn btn--quiet note-editor__source-add"
+            disabled={saving || (draft.textbooks?.length ?? 0) >= 20}
+            onClick={addTextbookRef}
+          >
+            <Plus size={16} aria-hidden="true" />
+            <span>Добавить источник</span>
+          </button>
+        </div>
+
+        {(draft.textbooks?.length ?? 0) > 0 ? (
+          <div className="note-editor__sources-list">
+            {(draft.textbooks ?? []).map((ref, index) => {
+              const hasInCatalog =
+                ref.textbookId !== '' && catalogById.has(ref.textbookId);
+              return (
+                <div className="note-editor__source-row" key={index}>
+                  {loadedCatalog.length > 0 ? (
+                    <select
+                      aria-label={`Учебник ${index + 1}`}
+                      className="input note-editor__source-select"
+                      value={ref.textbookId}
+                      disabled={saving}
+                      onChange={(event) =>
+                        updateTextbookRef(index, { textbookId: event.target.value })
+                      }
+                    >
+                      <option value="">Выберите учебник</option>
+                      {!hasInCatalog && ref.textbookId ? (
+                        <option value={ref.textbookId}>{ref.textbookId}</option>
+                      ) : null}
+                      {loadedCatalog.map((tb) => {
+                        const suffix = [tb.authors, tb.grade].filter(Boolean).join(', ');
+                        return (
+                          <option key={tb.id} value={tb.id}>
+                            {suffix ? `${tb.title} (${suffix})` : tb.title}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label={`Идентификатор учебника ${index + 1}`}
+                      className="input note-editor__source-select"
+                      value={ref.textbookId}
+                      maxLength={80}
+                      disabled={saving}
+                      placeholder="Идентификатор, например: vilenkin-6"
+                      onChange={(event) =>
+                        updateTextbookRef(index, { textbookId: event.target.value })
+                      }
+                    />
+                  )}
+                  <input
+                    aria-label={`Раздел учебника ${index + 1}`}
+                    className="input note-editor__source-section"
+                    value={ref.section ?? ''}
+                    maxLength={200}
+                    disabled={saving}
+                    placeholder="Раздел, например: § 13 «Умножение дробей»"
+                    onChange={(event) =>
+                      updateTextbookRef(index, { section: event.target.value })
+                    }
+                  />
+                  <input
+                    aria-label={`Страницы учебника ${index + 1}`}
+                    className="input num note-editor__source-pages"
+                    value={ref.pages ?? ''}
+                    maxLength={80}
+                    disabled={saving}
+                    placeholder="Стр., например: 68–74"
+                    onChange={(event) =>
+                      updateTextbookRef(index, { pages: event.target.value })
+                    }
+                  />
+                  <button
+                    type="button"
+                    className="admin-note__delete note-editor__source-remove"
+                    disabled={saving}
+                    aria-label={`Удалить источник ${index + 1}`}
+                    onClick={() => removeTextbookRef(index)}
+                  >
+                    <Trash2 size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="field__hint">
+            Укажите учебники, параграфы и страницы, на которые опирается урок.
+          </p>
+        )}
+
+        {errors.textbooks ? (
+          <p className="field__error" role="alert">
+            {errors.textbooks}
+          </p>
+        ) : null}
+      </section>
+
       <div className="note-editor__body-header">
         <div className="note-editor__modes" role="group" aria-label="Режим просмотра">
           <button
@@ -547,6 +729,33 @@ export function LessonEditorForm({
             ) : (
               <p className="meta">Здесь появится предпросмотр текста и формул.</p>
             )}
+            {(draft.textbooks?.filter((ref) => ref.textbookId.trim()).length ?? 0) > 0 ? (
+              <div className="note-editor__preview-sources">
+                <p className="note-editor__preview-sources-title">Учебники и источники</p>
+                <ul className="note-editor__preview-sources-list">
+                  {(draft.textbooks ?? [])
+                    .filter((ref) => ref.textbookId.trim())
+                    .map((ref, idx) => {
+                      const tb = catalogById.get(ref.textbookId.trim());
+                      const title = tb
+                        ? [tb.authors, tb.title, tb.grade].filter(Boolean).join(' · ')
+                        : ref.textbookId.trim();
+                      const loc = [
+                        (ref.section ?? '').trim(),
+                        (ref.pages ?? '').trim() ? `с. ${(ref.pages ?? '').trim()}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ');
+                      return (
+                        <li key={`${idx}-${ref.textbookId}`}>
+                          <span>{title}</span>
+                          {loc ? <span className="meta num"> — {loc}</span> : null}
+                        </li>
+                      );
+                    })}
+                </ul>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

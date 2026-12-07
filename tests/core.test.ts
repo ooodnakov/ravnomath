@@ -64,6 +64,7 @@ async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
     notesDir: fixtures.notesDir,
     initialHomeworkPath: fixtures.initialHomeworkPath,
     starterBankPath: fixtures.starterBankPath,
+    textbooksPath: fixtures.textbooksPath,
     isDev,
   });
 
@@ -1611,6 +1612,7 @@ test('app initializes cleanly in both production and dev modes when external con
         notesDir: path.join(uploadDir, 'missing-notes'),
         initialHomeworkPath: path.join(uploadDir, 'missing-hw.json'),
         starterBankPath: path.join(uploadDir, 'missing-bank.json'),
+        textbooksPath: path.join(uploadDir, 'missing-textbooks.json'),
         isDev,
       });
 
@@ -1618,6 +1620,11 @@ test('app initializes cleanly in both production and dev modes when external con
       assert.equal(notesRes.status, 200);
       const notesJson = (await notesRes.json()) as { notes: unknown[] };
       assert.deepEqual(notesJson.notes, []);
+
+      const tbRes = await app.fetch(new Request('http://localhost/api/textbooks'));
+      assert.equal(tbRes.status, 200);
+      const tbJson = (await tbRes.json()) as { textbooks: unknown[] };
+      assert.deepEqual(tbJson.textbooks, []);
 
       const hwRes = await app.fetch(new Request('http://localhost/api/homework'));
       assert.equal(hwRes.status, 200);

@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { validateNote, normalizeNote } from '../lib.ts';
+import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import {
   humanizeSlug,
   numericPrefixOf,
   parseNoteMarkdown,
 } from '../src/math/frontmatter.ts';
+import { replaceNoteTextbooks } from './modules/textbooks.ts';
 import { resolveNotesDir } from './shared/content-paths.ts';
 import type { SqlClient } from './types.ts';
 
@@ -16,12 +17,14 @@ export interface NoteHashInput {
   summary: string;
   content: string;
   order: number | null;
+  textbooks?: NormalizedNoteTextbookRef[];
 }
 
 export interface LoadedMarkdownNote extends NoteHashInput {
   id: string;
   rel: string;
   order: number;
+  textbooks: NormalizedNoteTextbookRef[];
   hash: string;
 }
 
@@ -66,6 +69,7 @@ export function noteContentHash(note: NoteHashInput): string {
         summary: note.summary,
         content: note.content,
         order: note.order,
+        ...(note.textbooks && note.textbooks.length > 0 ? { textbooks: note.textbooks } : {}),
       }),
     )
     .digest('hex');
@@ -120,7 +124,8 @@ export function loadMarkdownNotes(notesDir: string): LoadedMarkdownNote[] {
     const clean = normalizeNote(parsed);
     const id = parsed.id || `repo:${rel.replace(/\.md$/i, '')}`;
     const order = clean.order ?? fallbackOrder;
-    const hash = noteContentHash({ ...clean, order });
+    const textbooks = clean.textbooks ?? [];
+    const hash = noteContentHash({ ...clean, order, textbooks });
 
     loaded.push({
       id,
@@ -130,6 +135,7 @@ export function loadMarkdownNotes(notesDir: string): LoadedMarkdownNote[] {
       summary: clean.summary,
       content: clean.content,
       order,
+      textbooks,
       hash,
     });
   }
@@ -164,6 +170,9 @@ export async function syncRepoNotes({
         VALUES (${note.id}, ${note.title}, ${note.topic}, ${note.summary}, ${note.content}, ${note.order}, 'repo', ${note.hash})
         ON CONFLICT (id) DO NOTHING
       `;
+      if (note.textbooks.length > 0) {
+        await replaceNoteTextbooks(sql, note.id, note.textbooks);
+      }
       if (deleted.length) {
         await sql`DELETE FROM app_meta WHERE key=${deletedKey}`;
       }
@@ -178,7 +187,15 @@ export async function syncRepoNotes({
         SET title=${note.title}, topic=${note.topic}, summary=${note.summary}, content=${note.content}, sort_order=${note.order}, content_hash=${note.hash}, updated_at=now()
         WHERE id=${note.id} AND source='repo'
       `;
+      await replaceNoteTextbooks(sql, note.id, note.textbooks);
       updated += 1;
+    } else if (row.source === 'repo' && note.textbooks.length > 0) {
+      const linked = await sql<{ note_id: string }>`
+        SELECT note_id FROM note_textbooks WHERE note_id = ${note.id} LIMIT 1
+      `;
+      if (!linked.length) {
+        await replaceNoteTextbooks(sql, note.id, note.textbooks);
+      }
     }
   }
 

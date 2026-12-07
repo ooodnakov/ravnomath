@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { validateNote, normalizeNote } from '../lib.ts';
+import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import { loadMarkdownNotes } from '../server/notes-sync.ts';
 import { resolveNotesDir } from '../server/shared/content-paths.ts';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.ts';
@@ -16,6 +16,7 @@ interface LocalSyncNote {
   summary: string;
   content: string;
   order: number;
+  textbooks: NormalizedNoteTextbookRef[];
 }
 
 interface RemoteSyncNote {
@@ -26,6 +27,7 @@ interface RemoteSyncNote {
   content: string;
   order?: number;
   source?: string;
+  textbooks?: Array<{ textbookId: string; section?: string; pages?: string }>;
 }
 
 function loadEnv(): Record<string, string | undefined> {
@@ -80,6 +82,7 @@ function loadSingleFile(filePath: string, baseDir: string): LocalSyncNote {
     summary: clean.summary,
     content: clean.content,
     order: clean.order ?? 500,
+    textbooks: clean.textbooks ?? [],
   };
 }
 
@@ -103,13 +106,32 @@ function collectTargets(paths: string[], defaultDir: string): LocalSyncNote[] {
   return items;
 }
 
+function sameTextbooks(
+  remote: RemoteSyncNote['textbooks'],
+  local: NormalizedNoteTextbookRef[],
+): boolean {
+  const remoteList = Array.isArray(remote) ? remote : [];
+  if (remoteList.length !== local.length) return false;
+  for (let i = 0; i < local.length; i += 1) {
+    if (
+      remoteList[i].textbookId !== local[i].textbookId ||
+      (remoteList[i].section || '') !== local[i].section ||
+      (remoteList[i].pages || '') !== local[i].pages
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function isSameNote(remote: RemoteSyncNote, local: LocalSyncNote): boolean {
   return (
     remote.title === local.title &&
     (remote.topic || '') === local.topic &&
     (remote.summary || '') === local.summary &&
     remote.content === local.content &&
-    (typeof remote.order === 'number' ? remote.order : 1000) === local.order
+    (typeof remote.order === 'number' ? remote.order : 1000) === local.order &&
+    sameTextbooks(remote.textbooks, local.textbooks)
   );
 }
 
@@ -184,6 +206,7 @@ for (const local of notes) {
           summary: local.summary,
           order: local.order,
           content: local.content,
+          textbooks: local.textbooks,
         }),
       });
       if (!res.ok) {
@@ -219,6 +242,7 @@ for (const local of notes) {
         summary: local.summary,
         order: local.order,
         content: local.content,
+        textbooks: local.textbooks,
       }),
     });
     if (!res.ok) {

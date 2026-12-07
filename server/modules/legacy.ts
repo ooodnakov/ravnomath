@@ -47,6 +47,7 @@ import {
   type Note,
   type NotesRpcApp,
 } from '../../shared/contracts/notes.ts';
+import type { NoteTextbookRef } from '../../shared/contracts/textbooks.ts';
 import { noteContentHash, syncRepoNotes } from '../notes-sync.ts';
 import { resolveInitialHomeworkPath } from '../shared/content-paths.ts';
 import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
@@ -55,6 +56,7 @@ import { rateLimit } from '../shared/rate-limit.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
 import { formatAttachment, type FormattedAttachment } from './media.ts';
 import { enqueueSubmissionOcr } from './ocr.ts';
+import { getNoteTextbooksMap, replaceNoteTextbooks, syncTextbooks } from './textbooks.ts';
 
 interface InitialHomeworkQuestion {
   id: string;
@@ -78,6 +80,7 @@ export type FormattedHomeworkRow = AdminHomeworkRow;
 export interface SeedInitialContentOptions {
   notesDir?: string;
   initialHomeworkPath?: string;
+  textbooksPath?: string;
 }
 
 export function loadInitialHomework(
@@ -141,7 +144,7 @@ function knownIds(hw: HomeworkLike | null | undefined): Set<string> {
   return knownQuestionIds(hw);
 }
 
-function noteRow(row: DbRow): Note {
+function noteRow(row: DbRow, textbooks: NoteTextbookRef[] = []): Note {
   return {
     id: String(row.id),
     title: String(row.title),
@@ -154,6 +157,7 @@ function noteRow(row: DbRow): Note {
     createdBy: row.created_by ? String(row.created_by) : null,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
+    textbooks,
   };
 }
 
@@ -238,7 +242,7 @@ export async function seedTopicBackfill(
 
 export async function seedInitialContent(
   sql: SqlClient,
-  { notesDir, initialHomeworkPath }: SeedInitialContentOptions = {},
+  { notesDir, initialHomeworkPath, textbooksPath }: SeedInitialContentOptions = {},
 ): Promise<void> {
   const initialHomework = loadInitialHomework(initialHomeworkPath);
   if (initialHomework) {
@@ -257,6 +261,7 @@ export async function seedInitialContent(
       await seedTopicBackfill(sql, initialHomework);
     }
   }
+  await syncTextbooks({ sql, ...(textbooksPath !== undefined ? { textbooksPath } : {}) });
   await syncRepoNotes({ sql, ...(notesDir !== undefined ? { notesDir } : {}) });
 }
 
@@ -355,7 +360,11 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       ORDER BY sort_order ASC, updated_at DESC, created_at DESC
       LIMIT ${limit}
     `;
-    return { notes: rows.map(noteRow) };
+    const textbooksMap = await getNoteTextbooksMap(
+      sql,
+      rows.map((row) => String(row.id)),
+    );
+    return { notes: rows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [])) };
   }
 
   async function publishHomework(body: DbRow, createdBy: string | null = null): Promise<PublishHomeworkResult> {
@@ -536,7 +545,11 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}, ${moduleId}, ${createdBy})
       RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
     `;
-    return { ok: true, note: noteRow(rows[0]) };
+    if (clean.textbooks !== undefined) {
+      await replaceNoteTextbooks(sql, id, clean.textbooks);
+    }
+    const textbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
+    return { ok: true, note: noteRow(rows[0], textbooks) };
   }
 
   async function updateTeacherNoteCore(c: AppContext, rawId: string, body: DbRow): Promise<NoteMutationResult> {
@@ -574,7 +587,11 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
     `;
     if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
-    return { ok: true, note: noteRow(rows[0]) };
+    if (clean.textbooks !== undefined) {
+      await replaceNoteTextbooks(sql, id, clean.textbooks);
+    }
+    const textbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
+    return { ok: true, note: noteRow(rows[0], textbooks) };
   }
 
   async function deleteTeacherNoteCore(c: AppContext, rawId: string): Promise<NoteDeleteResult> {
@@ -645,7 +662,11 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
             RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
           `;
-    return { ok: true, note: noteRow(rows[0]) };
+    if (clean.textbooks !== undefined) {
+      await replaceNoteTextbooks(sql, id, clean.textbooks);
+    }
+    const textbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
+    return { ok: true, note: noteRow(rows[0], textbooks) };
   }
 
   async function updateAdminNoteCore(rawId: string, body: DbRow): Promise<AdminNoteUpdateResult> {
@@ -669,7 +690,11 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
     `;
     if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
-    return { ok: true, note: noteRow(rows[0]) };
+    if (clean.textbooks !== undefined) {
+      await replaceNoteTextbooks(sql, id, clean.textbooks);
+    }
+    const textbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
+    return { ok: true, note: noteRow(rows[0], textbooks) };
   }
 
   async function deleteAdminNoteCore(rawId: string): Promise<AdminNoteDeleteResult> {
@@ -723,18 +748,30 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     );
 
     if (isPrivileged) {
-      return c.json({ notes: rows.map(noteRow) });
+      const textbooksMap = await getNoteTextbooksMap(
+        sql,
+        rows.map((row) => String(row.id)),
+      );
+      return c.json({
+        notes: rows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [])),
+      });
     }
 
-    const visible: FormattedNoteRow[] = [];
+    const visibleRows: DbRow[] = [];
     for (const row of rows) {
       if (!row.module_id) {
-        visible.push(noteRow(row));
+        visibleRows.push(row);
       } else if (user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: row.id }))) {
-        visible.push(noteRow(row));
+        visibleRows.push(row);
       }
     }
-    return c.json({ notes: visible });
+    const textbooksMap = await getNoteTextbooksMap(
+      sql,
+      visibleRows.map((row) => String(row.id)),
+    );
+    return c.json({
+      notes: visibleRows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [])),
+    });
   });
 
   app.post('/api/submit', publicSubmitLimiter, async (c) => {

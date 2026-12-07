@@ -10,6 +10,7 @@ import type { LessonNotesRpcApp } from '../shared/contracts/lesson-notes.ts';
 import type { NotesRpcApp } from '../shared/contracts/notes.ts';
 import type { PlansRpcApp } from '../shared/contracts/plans.ts';
 import type { ReviewRpcApp } from '../shared/contracts/review.ts';
+import type { TextbooksRpcApp } from '../shared/contracts/textbooks.ts';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
 const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
@@ -48,6 +49,7 @@ export const plansRpc = hc<PlansRpcApp>('/', BASE_RPC_OPTIONS);
 export const assignmentsRpc = hc<AssignmentsRpcApp>('/', BASE_RPC_OPTIONS);
 export const reviewRpc = hc<ReviewRpcApp>('/', BASE_RPC_OPTIONS);
 export const authAdminRpc = hc<AuthAdminRpcApp>('/', BASE_RPC_OPTIONS);
+export const textbooksRpc = hc<TextbooksRpcApp>('/', BASE_RPC_OPTIONS);
 
 export function rpcOptions(options?: RpcCallOptions): ClientRequestOptions | undefined {
   if (!options) return undefined;
