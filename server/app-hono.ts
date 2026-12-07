@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { Hono } from 'hono';
+import { OpenAPIHono } from '@hono/zod-openapi';
 import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
 import { runMigrations } from './migrate.ts';
 import { createLogger } from './shared/logger.ts';
+import { openApiDefaultHook, registerOpenApiDocs } from './shared/openapi.ts';
 import { createStorage } from './shared/storage.ts';
 import { createJobQueue } from './shared/jobs.ts';
 import { createMailer } from './shared/mailer.ts';
@@ -110,7 +112,7 @@ export function createApp({
 }: CreateAppOptions): AnyMathApp {
   if (!sql) throw new Error('createApp requires a sql instance');
 
-  const app = new Hono<AppEnv>() as AnyMathApp;
+  const app = new OpenAPIHono<AppEnv>({ defaultHook: openApiDefaultHook }) as AnyMathApp;
   const startedAt = Date.now();
   const resolvedStorage =
     storage ||
@@ -297,9 +299,22 @@ export function createApp({
     registerModule(app, mod, deps);
   }
 
+  // OpenAPI 3.1.0 schema (/api/openapi.json) & Scalar UI (/api/docs)
+  registerOpenApiDocs(app, deps);
+
   app.notFound((c) => c.json({ error: 'Не найдено' }, 404));
 
   app.onError((error, c) => {
+    if (error instanceof HTTPException) {
+      if (error.res) return error.res;
+      const message =
+        error.status === 415
+          ? 'Ожидается Content-Type: application/json'
+          : error.status === 400
+            ? 'Некорректные данные'
+            : error.message || 'Ошибка запроса';
+      return c.json({ error: message }, error.status);
+    }
     const reqLogger = c.get('logger') || logger;
     reqLogger.error('api_error', {
       method: c.req.method,

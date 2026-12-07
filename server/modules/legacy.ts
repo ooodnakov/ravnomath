@@ -15,8 +15,40 @@ import {
   type NoteInput,
 } from '../../lib.ts';
 import initialHomework from '../../homework-01.json' with { type: 'json' };
+import {
+  toIso,
+  type AssertSatisfies,
+  type ExtractHonoSchema,
+} from '../../shared/contracts/common.ts';
+import {
+  createAdminHomeworkRoute,
+  createTeacherHomeworkRoute,
+  deleteAdminHomeworkRoute,
+  deleteTeacherHomeworkRoute,
+  listAdminHomeworksRoute,
+  listTeacherHomeworksRoute,
+  updateAdminHomeworkRoute,
+  updateTeacherHomeworkRoute,
+  type AdminHomeworkData,
+  type AdminHomeworkRow,
+  type GradingMode,
+  type HomeworkRpcApp,
+} from '../../shared/contracts/homework.ts';
+import {
+  createAdminNoteRoute,
+  createTeacherNoteRoute,
+  deleteAdminNoteRoute,
+  deleteTeacherNoteRoute,
+  listAdminNotesRoute,
+  listTeacherNotesRoute,
+  updateAdminNoteRoute,
+  updateTeacherNoteRoute,
+  type Note,
+  type NotesRpcApp,
+} from '../../shared/contracts/notes.ts';
 import { noteContentHash, syncRepoNotes } from '../notes-sync.ts';
 import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
+import { createOpenApiSubApp } from '../shared/openapi.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
 import { formatAttachment, type FormattedAttachment } from './media.ts';
@@ -32,32 +64,8 @@ interface InitialHomeworkQuestion {
   hint?: string;
 }
 
-export interface FormattedNoteRow {
-  id: string;
-  title: string;
-  topic: string;
-  summary: string;
-  content: string;
-  order: number;
-  source: 'repo' | 'db';
-  moduleId: string | null;
-  createdBy: string | null;
-  createdAt: string | Date;
-  updatedAt: string | Date;
-}
-
-export interface FormattedHomeworkRow {
-  id: string;
-  title: string;
-  data: HomeworkData;
-  module_id: string | null;
-  grading_mode: string;
-  allow_attachments: boolean;
-  created_by: string | null;
-  created_at: string | Date;
-  submission_count: number;
-  assignment_count: number;
-}
+export type FormattedNoteRow = Note;
+export type FormattedHomeworkRow = AdminHomeworkRow;
 
 export interface SeedInitialContentOptions {
   notesDir?: string;
@@ -67,53 +75,82 @@ type PublicSubmitTxResult =
   | { error: string; status: ContentfulStatusCode }
   | { error?: undefined; ok: true; submissionId: string; attachedCount: number };
 
-interface PublishHomeworkResult {
-  status: ContentfulStatusCode;
-  data: Record<string, unknown>;
-}
+type PublishHomeworkResult =
+  | { ok: false; status: 400; error: string }
+  | { ok: true; status: 201; id: string; homework: AdminHomeworkRow };
+
+type UpdateHomeworkResult =
+  | { ok: false; status: 400 | 403 | 404; error: string }
+  | { ok: true; id: string; homework: AdminHomeworkRow };
+
+type DeleteHomeworkResult =
+  | { ok: false; status: 403 | 404; error: string }
+  | { ok: true; deletedSubmissions: number };
+
+type NoteCreateResult =
+  | { ok: false; status: 400; error: string }
+  | { ok: true; note: Note };
+
+type NoteMutationResult =
+  | { ok: false; status: 400 | 403 | 404; error: string }
+  | { ok: true; note: Note };
+
+type AdminNoteUpdateResult =
+  | { ok: false; status: 400 | 404; error: string }
+  | { ok: true; note: Note };
+
+type NoteDeleteResult =
+  | { ok: false; status: 403 | 404; error: string }
+  | { ok: true };
+
+type AdminNoteDeleteResult =
+  | { ok: false; status: 404; error: string }
+  | { ok: true };
 
 function knownIds(hw: HomeworkLike | null | undefined): Set<string> {
   return knownQuestionIds(hw);
 }
 
-function noteRow(row: DbRow): FormattedNoteRow {
+function noteRow(row: DbRow): Note {
   return {
-    id: row.id,
-    title: row.title,
+    id: String(row.id),
+    title: String(row.title),
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
-    content: row.content,
-    order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+    content: String(row.content),
+    order: typeof row.sort_order === 'number' ? row.sort_order : Number(row.sort_order ?? 1000),
     source: row.source === 'repo' ? 'repo' : 'db',
-    moduleId: row.module_id || null,
-    createdBy: row.created_by || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    moduleId: row.module_id ? String(row.module_id) : null,
+    createdBy: row.created_by ? String(row.created_by) : null,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
   };
 }
 
-function formatHomeworkRow(row: DbRow): FormattedHomeworkRow {
+function formatHomeworkRow(row: DbRow): AdminHomeworkRow {
   const submissionCount = Number(row.submission_count ?? 0);
   const assignmentCount = Number(row.assignment_count ?? 0);
+  const gradingMode: GradingMode =
+    row.grading_mode === 'mixed' || row.grading_mode === 'manual' ? row.grading_mode : 'auto';
   return {
     id: String(row.id),
     title: String(row.title ?? ''),
-    data: row.data as HomeworkData,
+    data: row.data as AdminHomeworkData,
     module_id: row.module_id ? String(row.module_id) : null,
-    grading_mode: typeof row.grading_mode === 'string' && row.grading_mode ? row.grading_mode : 'auto',
+    grading_mode: gradingMode,
     allow_attachments: row.allow_attachments !== false,
     created_by: row.created_by ? String(row.created_by) : null,
-    created_at: row.created_at,
+    created_at: toIso(row.created_at),
     submission_count: Number.isFinite(submissionCount) && submissionCount >= 0 ? Math.trunc(submissionCount) : 0,
     assignment_count: Number.isFinite(assignmentCount) && assignmentCount >= 0 ? Math.trunc(assignmentCount) : 0,
   };
 }
 
-function resolveGradingMode(hw: DbRow): string {
+function resolveGradingMode(hw: DbRow): GradingMode {
   const flatQuestions = flattenQuestions(hw as HomeworkLike);
   const hasOpen = flatQuestions.some((q) => q.type === 'open');
   const hasAuto = flatQuestions.some((q) => q.type !== 'open');
-  return typeof hw.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(hw.gradingMode)
+  return hw.gradingMode === 'auto' || hw.gradingMode === 'mixed' || hw.gradingMode === 'manual'
     ? hw.gradingMode
     : hasOpen && hasAuto
       ? 'mixed'
@@ -284,28 +321,26 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   }
 
   async function publishHomework(body: DbRow, createdBy: string | null = null): Promise<PublishHomeworkResult> {
-    const error = validateHomework(body);
-    if (error) return { status: 400, data: { error } };
+    const { id: _transportId, ...cleanData } = body;
+    const error = validateHomework(cleanData);
+    if (error) return { ok: false, status: 400, error };
     const id = randomUUID();
-    const gradingMode = resolveGradingMode(body);
-    const allowAttachments = body.allowAttachments !== undefined ? Boolean(body.allowAttachments) : true;
-    const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
+    const gradingMode = resolveGradingMode(cleanData);
+    const allowAttachments = cleanData.allowAttachments !== undefined ? Boolean(cleanData.allowAttachments) : true;
+    const moduleId = typeof cleanData.moduleId === 'string' && cleanData.moduleId.trim() ? cleanData.moduleId.trim() : null;
 
     const rows = await sql`
       INSERT INTO homework (id, title, data, module_id, grading_mode, allow_attachments, created_by)
-      VALUES (${id}, ${body.title}, ${JSON.stringify(body)}::jsonb, ${moduleId}, ${gradingMode}, ${allowAttachments}, ${createdBy})
+      VALUES (${id}, ${String(cleanData.title)}, ${JSON.stringify(cleanData)}::jsonb, ${moduleId}, ${gradingMode}, ${allowAttachments}, ${createdBy})
       RETURNING id, title, data, module_id, grading_mode, allow_attachments, created_by, created_at
     `;
     const homework = formatHomeworkRow({ ...rows[0], submission_count: 0, assignment_count: 0 });
-    return { status: 201, data: { id, homework } };
+    return { ok: true, status: 201, id, homework };
   }
 
-  async function updateHomeworkHandler(c: AppContext) {
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const rawId = c.req.param('id') || (typeof body.id === 'string' ? body.id : '');
+  async function updateHomeworkCore(c: AppContext, rawId: string, body: DbRow): Promise<UpdateHomeworkResult> {
     const id = rawId.trim();
-    if (!id) return c.json({ error: 'Некорректные данные' }, 400);
+    if (!id) return { ok: false, status: 400, error: 'Некорректные данные' };
 
     const existingRows = await sql<{
       id: string;
@@ -319,18 +354,18 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         AND id NOT LIKE 'prac-%'
       LIMIT 1
     `;
-    if (!existingRows.length) return c.json({ error: 'Работа не найдена' }, 404);
+    if (!existingRows.length) return { ok: false, status: 404, error: 'Работа не найдена' };
     const existing = existingRows[0];
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
     if (!isAdmin && (!user || existing.created_by !== user.id)) {
-      return c.json({ error: 'Нет доступа к этой работе' }, 403);
+      return { ok: false, status: 403, error: 'Нет доступа к этой работе' };
     }
 
     const { id: _transportId, ...cleanData } = body;
     const error = validateHomework(cleanData);
-    if (error) return c.json({ error }, 400);
+    if (error) return { ok: false, status: 400, error };
 
     const gradingMode = resolveGradingMode(cleanData);
     const allowAttachments =
@@ -354,18 +389,13 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       WHERE id = ${id}
     `;
     const homework = await fetchFormattedHomework(id);
-    if (!homework) return c.json({ error: 'Работа не найдена' }, 404);
-    return c.json({ ok: true, id, homework });
+    if (!homework) return { ok: false, status: 404, error: 'Работа не найдена' };
+    return { ok: true, id, homework };
   }
 
-  async function deleteHomeworkHandler(c: AppContext) {
-    let rawId = c.req.param('id') || c.req.query('id') || '';
-    if (!rawId) {
-      const body = await readJsonBody(c);
-      rawId = body && typeof body.id === 'string' ? body.id : '';
-    }
+  async function deleteHomeworkCore(c: AppContext, rawId: string): Promise<DeleteHomeworkResult> {
     const id = rawId.trim();
-    if (!id) return c.json({ error: 'Работа не найдена' }, 404);
+    if (!id) return { ok: false, status: 404, error: 'Работа не найдена' };
 
     const user = c.get('user');
     const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
@@ -427,10 +457,199 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     });
 
     if (txResult.status !== 200) {
-      return c.json({ error: txResult.error }, txResult.status);
+      return { ok: false, status: txResult.status, error: txResult.error };
     }
     await deleteStorageKeys(storage, txResult.atts);
-    return c.json({ ok: true, deletedSubmissions: txResult.deletedSubmissions });
+    return { ok: true, deletedSubmissions: txResult.deletedSubmissions };
+  }
+
+  async function updateHomeworkPathlessHandler(c: AppContext) {
+    const body = await readJsonBody(c);
+    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+    const rawId = typeof body.id === 'string' ? body.id : '';
+    const result = await updateHomeworkCore(c, rawId, body);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ ok: true as const, id: result.id, homework: result.homework }, 200);
+  }
+
+  async function deleteHomeworkPathlessHandler(c: AppContext) {
+    let rawId = c.req.query('id') || '';
+    if (!rawId) {
+      const body = await readJsonBody(c);
+      rawId = body && typeof body.id === 'string' ? body.id : '';
+    }
+    const result = await deleteHomeworkCore(c, rawId);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ ok: true as const, deletedSubmissions: result.deletedSubmissions }, 200);
+  }
+
+  async function createTeacherNoteCore(c: AppContext, body: DbRow): Promise<NoteCreateResult> {
+    const error = validateNote(body);
+    if (error) return { ok: false, status: 400, error };
+    const clean = normalizeNote(body as unknown as NoteInput);
+    const id = randomUUID();
+    const sortOrder = clean.order ?? 1000;
+    const hash = noteContentHash({ ...clean, order: sortOrder });
+    const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
+    const createdBy = c.get('user')?.id || null;
+
+    const rows = await sql`
+      INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
+      VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}, ${moduleId}, ${createdBy})
+      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+    `;
+    return { ok: true, note: noteRow(rows[0]) };
+  }
+
+  async function updateTeacherNoteCore(c: AppContext, rawId: string, body: DbRow): Promise<NoteMutationResult> {
+    const id = rawId.trim();
+    if (!id) return { ok: false, status: 400, error: 'Некорректные данные' };
+
+    const existingRows = await sql<{ id: string; sort_order: number | null; created_by: string | null }>`
+      SELECT id, sort_order, created_by
+      FROM notes
+      WHERE id = ${id}
+      LIMIT 1
+    `;
+    if (!existingRows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+    const existing = existingRows[0];
+
+    const user = c.get('user');
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+    if (!isAdmin && (!user || existing.created_by !== user.id)) {
+      return { ok: false, status: 403, error: 'Нет доступа к этому уроку' };
+    }
+
+    const error = validateNote(body);
+    if (error) return { ok: false, status: 400, error };
+    const clean = normalizeNote(body as unknown as NoteInput);
+    const source = isAdmin && body.source === 'repo' ? 'repo' : 'db';
+    const nextOrder = clean.order !== null ? clean.order : Number(existing.sort_order ?? 1000);
+    const hash = noteContentHash({ ...clean, order: nextOrder });
+
+    const rows = await sql`
+      UPDATE notes
+      SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
+          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
+          content_hash = ${hash}, updated_at = now()
+      WHERE id = ${id}
+      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+    `;
+    if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+    return { ok: true, note: noteRow(rows[0]) };
+  }
+
+  async function deleteTeacherNoteCore(c: AppContext, rawId: string): Promise<NoteDeleteResult> {
+    const id = rawId.trim();
+    if (!id) return { ok: false, status: 404, error: 'Конспект не найден' };
+
+    const existingRows = await sql<{ id: string; created_by: string | null }>`
+      SELECT id, created_by
+      FROM notes
+      WHERE id = ${id}
+      LIMIT 1
+    `;
+    if (!existingRows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+
+    const user = c.get('user');
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+    if (!isAdmin && (!user || existingRows[0].created_by !== user.id)) {
+      return { ok: false, status: 403, error: 'Нет доступа к этому уроку' };
+    }
+
+    const rows = await sql<{ id: string; source: string; content_hash: string | null }>`
+      DELETE FROM notes WHERE id = ${id} RETURNING id, source, content_hash
+    `;
+    if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+    if (rows[0].source === 'repo' && rows[0].content_hash) {
+      const deletedKey = `deleted_repo_note:${id}`;
+      await sql`
+        INSERT INTO app_meta (key, value)
+        VALUES (${deletedKey}, ${rows[0].content_hash})
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+      `;
+    }
+    return { ok: true };
+  }
+
+  async function createAdminNoteCore(c: AppContext, body: DbRow): Promise<NoteCreateResult> {
+    const error = validateNote(body);
+    if (error) return { ok: false, status: 400, error };
+    const clean = normalizeNote(body as unknown as NoteInput);
+    const customId =
+      typeof body.id === 'string' && body.id.trim() && body.id.trim().length <= 160 ? body.id.trim() : '';
+    const id = customId || randomUUID();
+    const sortOrder = clean.order ?? 1000;
+    const source = body.source === 'repo' ? 'repo' : 'db';
+    const hash = noteContentHash({ ...clean, order: sortOrder });
+    const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
+    const createdBy = c.get('user')?.id || null;
+
+    const rows =
+      customId && body.upsert
+        ? await sql`
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
+            ON CONFLICT (id) DO UPDATE SET
+              title = EXCLUDED.title,
+              topic = EXCLUDED.topic,
+              summary = EXCLUDED.summary,
+              content = EXCLUDED.content,
+              sort_order = EXCLUDED.sort_order,
+              source = EXCLUDED.source,
+              content_hash = EXCLUDED.content_hash,
+              module_id = COALESCE(EXCLUDED.module_id, notes.module_id),
+              updated_at = now()
+            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+          `
+        : await sql`
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
+            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+          `;
+    return { ok: true, note: noteRow(rows[0]) };
+  }
+
+  async function updateAdminNoteCore(rawId: string, body: DbRow): Promise<AdminNoteUpdateResult> {
+    const id = rawId.trim();
+    if (!id) return { ok: false, status: 400, error: 'Некорректные данные' };
+    const error = validateNote(body);
+    if (error) return { ok: false, status: 400, error };
+    const clean = normalizeNote(body as unknown as NoteInput);
+    const source = body.source === 'repo' ? 'repo' : 'db';
+    const existing = await sql<{ sort_order: number | null }>`SELECT sort_order FROM notes WHERE id = ${id} LIMIT 1`;
+    if (!existing.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+    const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
+    const hash = noteContentHash({ ...clean, order: nextOrder });
+
+    const rows = await sql`
+      UPDATE notes
+      SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
+          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
+          content_hash = ${hash}, updated_at = now()
+      WHERE id = ${id}
+      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+    `;
+    if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+    return { ok: true, note: noteRow(rows[0]) };
+  }
+
+  async function deleteAdminNoteCore(rawId: string): Promise<AdminNoteDeleteResult> {
+    const id = rawId.trim();
+    if (!id) return { ok: false, status: 404, error: 'Конспект не найден' };
+    const rows = await sql<{ id: string; source: string; content_hash: string | null }>`
+      DELETE FROM notes WHERE id = ${id} RETURNING id, source, content_hash
+    `;
+    if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
+    if (rows[0].source === 'repo' && rows[0].content_hash) {
+      const deletedKey = `deleted_repo_note:${id}`;
+      await sql`
+        INSERT INTO app_meta (key, value)
+        VALUES (${deletedKey}, ${rows[0].content_hash})
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+      `;
+    }
+    return { ok: true };
   }
 
   // Public legacy routes
@@ -618,157 +837,177 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     return c.json(txResult, 201);
   });
 
-  // Teacher homework convenience routes
-  app.get('/api/teacher/homework', requireRole('teacher', 'admin'), async (c) => {
-    return c.json(await homeworkPayload(100));
-  });
+  // OpenAPI + Hono RPC typed sub-apps for Homework and Notes CRUD
+  const staffOnly = requireRole('teacher', 'admin');
+  const adminOnly = requireRole('admin');
 
-  app.post('/api/teacher/homework', requireRole('teacher', 'admin'), async (c) => {
+  const homeworkRouter = createOpenApiSubApp()
+    .openapi({ ...listTeacherHomeworksRoute, middleware: staffOnly }, async (c) => {
+      return c.json(await homeworkPayload(100), 200);
+    })
+    .openapi({ ...createTeacherHomeworkRoute, middleware: staffOnly }, async (c) => {
+      const body = c.req.valid('json');
+      const result = await publishHomework(body, c.get('user')?.id || null);
+      if (!result.ok) return c.json({ error: result.error }, result.status);
+      return c.json({ id: result.id, homework: result.homework }, 201);
+    })
+    .openapi({ ...updateTeacherHomeworkRoute, middleware: staffOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const result = await updateHomeworkCore(c, id, body);
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ ok: true as const, id: result.id, homework: result.homework }, 200);
+    })
+    .openapi({ ...deleteTeacherHomeworkRoute, middleware: staffOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const result = await deleteHomeworkCore(c, id);
+      if (!result.ok) {
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ ok: true as const, deletedSubmissions: result.deletedSubmissions }, 200);
+    })
+    .openapi({ ...listAdminHomeworksRoute, middleware: adminOnly }, async (c) => {
+      return c.json(await homeworkPayload(100), 200);
+    })
+    .openapi({ ...createAdminHomeworkRoute, middleware: adminOnly }, async (c) => {
+      const body = c.req.valid('json');
+      const result = await publishHomework(body, c.get('user')?.id || null);
+      if (!result.ok) return c.json({ error: result.error }, 400);
+      return c.json({ id: result.id, homework: result.homework }, 201);
+    })
+    .openapi({ ...updateAdminHomeworkRoute, middleware: adminOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const result = await updateHomeworkCore(c, id, body);
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ ok: true as const, id: result.id, homework: result.homework }, 200);
+    })
+    .openapi({ ...deleteAdminHomeworkRoute, middleware: adminOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const result = await deleteHomeworkCore(c, id);
+      if (!result.ok) {
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ ok: true as const, deletedSubmissions: result.deletedSubmissions }, 200);
+    });
+
+  const _verifyHomeworkContract: AssertSatisfies<
+    ExtractHonoSchema<typeof homeworkRouter>,
+    ExtractHonoSchema<HomeworkRpcApp>
+  > = true;
+  void _verifyHomeworkContract;
+
+  const notesRouter = createOpenApiSubApp()
+    .openapi({ ...listTeacherNotesRoute, middleware: staffOnly }, async (c) => {
+      return c.json(await notesPayload(200), 200);
+    })
+    .openapi({ ...createTeacherNoteRoute, middleware: staffOnly }, async (c) => {
+      const body = c.req.valid('json');
+      const result = await createTeacherNoteCore(c, body);
+      if (!result.ok) return c.json({ error: result.error }, 400);
+      return c.json({ note: result.note }, 201);
+    })
+    .openapi({ ...updateTeacherNoteRoute, middleware: staffOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const result = await updateTeacherNoteCore(c, id, body);
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ note: result.note }, 200);
+    })
+    .openapi({ ...deleteTeacherNoteRoute, middleware: staffOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const result = await deleteTeacherNoteCore(c, id);
+      if (!result.ok) {
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ ok: true as const }, 200);
+    })
+    .openapi({ ...listAdminNotesRoute, middleware: adminOnly }, async (c) => {
+      return c.json(await notesPayload(200), 200);
+    })
+    .openapi({ ...createAdminNoteRoute, middleware: adminOnly }, async (c) => {
+      const body = c.req.valid('json');
+      const result = await createAdminNoteCore(c, body);
+      if (!result.ok) return c.json({ error: result.error }, 400);
+      return c.json({ note: result.note }, 201);
+    })
+    .openapi({ ...updateAdminNoteRoute, middleware: adminOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
+      const result = await updateAdminNoteCore(id, body);
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ note: result.note }, 200);
+    })
+    .openapi({ ...deleteAdminNoteRoute, middleware: adminOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const result = await deleteAdminNoteCore(id);
+      if (!result.ok) return c.json({ error: result.error }, 404);
+      return c.json({ ok: true as const }, 200);
+    });
+
+  const _verifyNotesContract: AssertSatisfies<
+    ExtractHonoSchema<typeof notesRouter>,
+    ExtractHonoSchema<NotesRpcApp>
+  > = true;
+  void _verifyNotesContract;
+
+  app.route('/', homeworkRouter);
+  app.route('/', notesRouter);
+
+  // Legacy pathless aliases (kept outside OpenAPI schema for backward compatibility)
+  app.put('/api/teacher/homework', staffOnly, updateHomeworkPathlessHandler);
+  app.delete('/api/teacher/homework', staffOnly, deleteHomeworkPathlessHandler);
+
+  app.put('/api/teacher/notes', staffOnly, async (c) => {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const result = await publishHomework(body, c.get('user')?.id || null);
-    return c.json(result.data, result.status);
+    const rawId = typeof body.id === 'string' ? body.id : '';
+    const result = await updateTeacherNoteCore(c, rawId, body);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ note: result.note });
   });
 
-  app.put('/api/teacher/homework/:id', requireRole('teacher', 'admin'), updateHomeworkHandler);
-  app.put('/api/teacher/homework', requireRole('teacher', 'admin'), updateHomeworkHandler);
-  app.delete('/api/teacher/homework/:id', requireRole('teacher', 'admin'), deleteHomeworkHandler);
-  app.delete('/api/teacher/homework', requireRole('teacher', 'admin'), deleteHomeworkHandler);
-
-  // Teacher lesson (note) routes
-  app.get('/api/teacher/notes', requireRole('teacher', 'admin'), async (c) => {
-    return c.json(await notesPayload(200));
-  });
-
-  app.post('/api/teacher/notes', requireRole('teacher', 'admin'), async (c) => {
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const error = validateNote(body);
-    if (error) return c.json({ error }, 400);
-    const clean = normalizeNote(body as unknown as NoteInput);
-    const id = randomUUID();
-    const sortOrder = clean.order ?? 1000;
-    const hash = noteContentHash({ ...clean, order: sortOrder });
-    const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
-    const createdBy = c.get('user')?.id || null;
-
-    const rows = await sql`
-      INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
-      VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}, ${moduleId}, ${createdBy})
-      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
-    `;
-    return c.json({ note: noteRow(rows[0]) }, 201);
-  });
-
-  async function updateTeacherNoteHandler(c: AppContext) {
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const rawId = c.req.param('id') || (typeof body.id === 'string' ? body.id : '');
-    const id = rawId.trim();
-    if (!id) return c.json({ error: 'Некорректные данные' }, 400);
-
-    const existingRows = await sql<{ id: string; sort_order: number | null; created_by: string | null }>`
-      SELECT id, sort_order, created_by
-      FROM notes
-      WHERE id = ${id}
-      LIMIT 1
-    `;
-    if (!existingRows.length) return c.json({ error: 'Конспект не найден' }, 404);
-    const existing = existingRows[0];
-
-    const user = c.get('user');
-    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && (!user || existing.created_by !== user.id)) {
-      return c.json({ error: 'Нет доступа к этому уроку' }, 403);
-    }
-
-    const error = validateNote(body);
-    if (error) return c.json({ error }, 400);
-    const clean = normalizeNote(body as unknown as NoteInput);
-    const source = isAdmin && body.source === 'repo' ? 'repo' : 'db';
-    const nextOrder = clean.order !== null ? clean.order : Number(existing.sort_order ?? 1000);
-    const hash = noteContentHash({ ...clean, order: nextOrder });
-
-    const rows = await sql`
-      UPDATE notes
-      SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
-          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
-          content_hash = ${hash}, updated_at = now()
-      WHERE id = ${id}
-      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
-    `;
-    if (!rows.length) return c.json({ error: 'Конспект не найден' }, 404);
-    return c.json({ note: noteRow(rows[0]) });
-  }
-
-  async function deleteTeacherNoteHandler(c: AppContext) {
-    let rawId = c.req.param('id') || c.req.query('id') || '';
+  app.delete('/api/teacher/notes', staffOnly, async (c) => {
+    let rawId = c.req.query('id') || '';
     if (!rawId) {
       const body = await readJsonBody(c);
       rawId = body && typeof body.id === 'string' ? body.id : '';
     }
-    const id = rawId.trim();
-    if (!id) return c.json({ error: 'Конспект не найден' }, 404);
-
-    const existingRows = await sql<{ id: string; created_by: string | null }>`
-      SELECT id, created_by
-      FROM notes
-      WHERE id = ${id}
-      LIMIT 1
-    `;
-    if (!existingRows.length) return c.json({ error: 'Конспект не найден' }, 404);
-
-    const user = c.get('user');
-    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && (!user || existingRows[0].created_by !== user.id)) {
-      return c.json({ error: 'Нет доступа к этому уроку' }, 403);
-    }
-
-    const rows = await sql<{ id: string; source: string; content_hash: string | null }>`
-      DELETE FROM notes WHERE id = ${id} RETURNING id, source, content_hash
-    `;
-    if (!rows.length) return c.json({ error: 'Конспект не найден' }, 404);
-    if (rows[0].source === 'repo' && rows[0].content_hash) {
-      const deletedKey = `deleted_repo_note:${id}`;
-      await sql`
-        INSERT INTO app_meta (key, value)
-        VALUES (${deletedKey}, ${rows[0].content_hash})
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-      `;
-    }
+    const result = await deleteTeacherNoteCore(c, rawId);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ ok: true });
-  }
-
-  app.put('/api/teacher/notes/:id', requireRole('teacher', 'admin'), updateTeacherNoteHandler);
-  app.put('/api/teacher/notes', requireRole('teacher', 'admin'), updateTeacherNoteHandler);
-  app.delete('/api/teacher/notes/:id', requireRole('teacher', 'admin'), deleteTeacherNoteHandler);
-  app.delete('/api/teacher/notes', requireRole('teacher', 'admin'), deleteTeacherNoteHandler);
+  });
 
   // Admin legacy routes (ADMIN_SECRET bearer OR admin session)
-  app.post('/api/admin/init', requireRole('admin'), async (c) => {
+  app.post('/api/admin/init', adminOnly, async (c) => {
     await runMigrations(sql);
     return c.json({ ok: true });
   });
 
-  app.get('/api/admin/results', requireRole('admin'), async (c) => {
+  app.get('/api/admin/results', adminOnly, async (c) => {
     return c.json(await resultsPayload());
   });
 
-  app.get('/api/admin/homework', requireRole('admin'), async (c) => {
-    return c.json(await homeworkPayload(100));
-  });
-
-  app.post('/api/admin/homework', requireRole('admin'), async (c) => {
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const result = await publishHomework(body, c.get('user')?.id || null);
-    return c.json(result.data, result.status);
-  });
-
-  app.put('/api/admin/homework/:id', requireRole('admin'), updateHomeworkHandler);
-  app.put('/api/admin/homework', requireRole('admin'), updateHomeworkHandler);
-  app.delete('/api/admin/homework/:id', requireRole('admin'), deleteHomeworkHandler);
-  app.delete('/api/admin/homework', requireRole('admin'), deleteHomeworkHandler);
+  app.put('/api/admin/homework', adminOnly, updateHomeworkPathlessHandler);
+  app.delete('/api/admin/homework', adminOnly, deleteHomeworkPathlessHandler);
 
   app.post('/api/admin/comment', requireRole('admin'), async (c) => {
     const body = await readJsonBody(c);
@@ -829,95 +1068,25 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     return c.json({ deleted: rows.length });
   });
 
-  app.get('/api/admin/notes', requireRole('admin'), async (c) => {
-    return c.json(await notesPayload(200));
-  });
-
-  app.post('/api/admin/notes', requireRole('admin'), async (c) => {
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const error = validateNote(body);
-    if (error) return c.json({ error }, 400);
-    const clean = normalizeNote(body as unknown as NoteInput);
-    const customId = typeof body.id === 'string' && body.id.trim() && body.id.trim().length <= 160 ? body.id.trim() : '';
-    const id = customId || randomUUID();
-    const sortOrder = clean.order ?? 1000;
-    const source = body.source === 'repo' ? 'repo' : 'db';
-    const hash = noteContentHash({ ...clean, order: sortOrder });
-    const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
-    const createdBy = c.get('user')?.id || null;
-
-    const rows =
-      customId && body.upsert
-        ? await sql`
-            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
-            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
-            ON CONFLICT (id) DO UPDATE SET
-              title = EXCLUDED.title,
-              topic = EXCLUDED.topic,
-              summary = EXCLUDED.summary,
-              content = EXCLUDED.content,
-              sort_order = EXCLUDED.sort_order,
-              source = EXCLUDED.source,
-              content_hash = EXCLUDED.content_hash,
-              module_id = COALESCE(EXCLUDED.module_id, notes.module_id),
-              updated_at = now()
-            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
-          `
-        : await sql`
-            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
-            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
-            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
-          `;
-    return c.json({ note: noteRow(rows[0]) }, 201);
-  });
-
-  app.put('/api/admin/notes', requireRole('admin'), async (c) => {
+  // Legacy pathless admin note aliases (canonical GET/POST/PUT {id}/DELETE {id} live in notesRouter)
+  app.put('/api/admin/notes', adminOnly, async (c) => {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
     const id = typeof body.id === 'string' ? body.id.trim() : '';
-    if (!id) return c.json({ error: 'Некорректные данные' }, 400);
-    const error = validateNote(body);
-    if (error) return c.json({ error }, 400);
-    const clean = normalizeNote(body as unknown as NoteInput);
-    const source = body.source === 'repo' ? 'repo' : 'db';
-    const existing = await sql<{ sort_order: number | null }>`SELECT sort_order FROM notes WHERE id = ${id} LIMIT 1`;
-    if (!existing.length) return c.json({ error: 'Конспект не найден' }, 404);
-    const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
-    const hash = noteContentHash({ ...clean, order: nextOrder });
-
-    const rows = await sql`
-      UPDATE notes
-      SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
-          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
-          content_hash = ${hash}, updated_at = now()
-      WHERE id = ${id}
-      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
-    `;
-    if (!rows.length) return c.json({ error: 'Конспект не найден' }, 404);
-    return c.json({ note: noteRow(rows[0]) });
+    const result = await updateAdminNoteCore(id, body);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ note: result.note });
   });
 
-  app.delete('/api/admin/notes', requireRole('admin'), async (c) => {
+  app.delete('/api/admin/notes', adminOnly, async (c) => {
     let raw = c.req.query('id');
     if (!raw) {
       const body = await readJsonBody(c);
       raw = body && typeof body.id === 'string' ? body.id : '';
     }
     const id = typeof raw === 'string' ? raw.trim() : '';
-    if (!id) return c.json({ error: 'Конспект не найден' }, 404);
-    const rows = await sql<{ id: string; source: string; content_hash: string | null }>`
-      DELETE FROM notes WHERE id = ${id} RETURNING id, source, content_hash
-    `;
-    if (!rows.length) return c.json({ error: 'Конспект не найден' }, 404);
-    if (rows[0].source === 'repo' && rows[0].content_hash) {
-      const deletedKey = `deleted_repo_note:${id}`;
-      await sql`
-        INSERT INTO app_meta (key, value)
-        VALUES (${deletedKey}, ${rows[0].content_hash})
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-      `;
-    }
+    const result = await deleteAdminNoteCore(id);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ ok: true });
   });
 
@@ -934,6 +1103,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
     const result = await publishHomework(body, null);
-    return c.json(result.data, result.status);
+    if (!result.ok) return c.json({ error: result.error }, result.status);
+    return c.json({ id: result.id, homework: result.homework }, 201);
   });
 }

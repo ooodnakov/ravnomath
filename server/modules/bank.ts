@@ -1,20 +1,27 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import { validateHomework, type HomeworkQuestion } from '../../lib.ts';
+import {
+  createBankItemRoute,
+  deleteBankItemRoute,
+  listBankItemsRoute,
+  updateBankItemRoute,
+  type BankQuestion,
+  type BankRpcApp,
+  type QuestionBankItem,
+} from '../../shared/contracts/bank.ts';
+import {
+  toIso,
+  type AssertSatisfies,
+  type ExtractHonoSchema,
+} from '../../shared/contracts/common.ts';
 import { sha256Hex } from '../shared/crypto.ts';
 import { readJsonBody } from '../shared/http.ts';
+import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 import { writeAuditLog } from './auth.ts';
 
-export interface FormattedBankItem {
-  id: string;
-  topic: string;
-  difficulty: number;
-  question: DbRow;
-  createdBy: string | null;
-  createdAt: string | Date;
-  updatedAt: string | Date;
-}
+export type FormattedBankItem = QuestionBankItem;
 
 export interface FormattedMcpToken {
   id: string;
@@ -27,15 +34,15 @@ type ValidatedBankQuestionResult =
   | { error: string; question?: undefined; topic?: undefined }
   | { error?: undefined; question: HomeworkQuestion; topic: string };
 
-function formatBankItem(row: DbRow): FormattedBankItem {
+function formatBankItem(row: DbRow): QuestionBankItem {
   return {
-    id: row.id,
+    id: String(row.id),
     topic: row.topic || '',
     difficulty: Number(row.difficulty ?? 2),
-    question: row.question,
+    question: row.question as BankQuestion,
     createdBy: row.created_by || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
   };
 }
 
@@ -97,146 +104,143 @@ export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   }
 
   // ---------------------------------------------------------------------------
-  // Reusable Question Bank
+  // Reusable Question Bank (OpenAPI + Hono RPC typed sub-app)
   // ---------------------------------------------------------------------------
 
-  // GET /api/bank
-  app.get('/api/bank', requireRole('teacher', 'admin'), async (c) => {
-    const topicFilter = (c.req.query('topic') || '').trim().toLowerCase();
-    const queryFilter = (c.req.query('q') || '').trim().toLowerCase();
-    const difficultyParam = (c.req.query('difficulty') || '').trim();
-    const difficultyFilter = difficultyParam ? Number(difficultyParam) : null;
+  const staffOnly = requireRole('teacher', 'admin');
 
-    const rows = await sql`
-      SELECT * FROM question_bank
-      ORDER BY updated_at DESC, created_at DESC
-      LIMIT 300
-    `;
+  const bankRouter = createOpenApiSubApp()
+    .openapi({ ...listBankItemsRoute, middleware: staffOnly }, async (c) => {
+      const query = c.req.valid('query');
+      const topicFilter = (query.topic || '').trim().toLowerCase();
+      const queryFilter = (query.q || '').trim().toLowerCase();
+      const difficultyParam = (query.difficulty || '').trim();
+      const difficultyFilter = difficultyParam ? Number(difficultyParam) : null;
 
-    let items = rows.map(formatBankItem);
+      const rows = await sql`
+        SELECT * FROM question_bank
+        ORDER BY updated_at DESC, created_at DESC
+        LIMIT 300
+      `;
 
-    if (topicFilter) {
-      items = items.filter((item) => item.topic.toLowerCase() === topicFilter);
-    }
+      let items = rows.map(formatBankItem);
 
-    if (difficultyFilter !== null && Number.isInteger(difficultyFilter)) {
-      items = items.filter((item) => item.difficulty === difficultyFilter);
-    }
+      if (topicFilter) {
+        items = items.filter((item) => item.topic.toLowerCase() === topicFilter);
+      }
 
-    if (queryFilter) {
-      items = items.filter((item) => {
-        const q = item.question || {};
-        const haystack = [
-          item.topic,
-          typeof q.prompt === 'string' ? q.prompt : '',
-          typeof q.hint === 'string' ? q.hint : '',
-          typeof q.rubric === 'string' ? q.rubric : '',
-          typeof q.answer === 'string' ? q.answer : '',
-          Array.isArray(q.options) ? q.options.join(' ') : '',
-        ]
-          .join('\n')
-          .toLowerCase();
-        return haystack.includes(queryFilter);
+      if (difficultyFilter !== null && Number.isInteger(difficultyFilter)) {
+        items = items.filter((item) => item.difficulty === difficultyFilter);
+      }
+
+      if (queryFilter) {
+        items = items.filter((item) => {
+          const q = item.question;
+          const haystack = [
+            item.topic,
+            typeof q.prompt === 'string' ? q.prompt : '',
+            typeof q.hint === 'string' ? q.hint : '',
+            typeof q.rubric === 'string' ? q.rubric : '',
+            typeof q.answer === 'string' ? q.answer : '',
+            Array.isArray(q.options) ? q.options.join(' ') : '',
+          ]
+            .join('\n')
+            .toLowerCase();
+          return haystack.includes(queryFilter);
+        });
+      }
+
+      return c.json({ items }, 200);
+    })
+    .openapi({ ...createBankItemRoute, middleware: staffOnly }, async (c) => {
+      const body = c.req.valid('json');
+
+      const validated = validateAndNormalizeBankQuestion(body.question, body.topic);
+      if (validated.error !== undefined) {
+        return c.json({ error: validated.error }, 400);
+      }
+
+      const difficulty = body.difficulty === undefined ? 2 : Number(body.difficulty);
+      if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
+        return c.json({ error: 'Сложность должна быть целым числом от 1 до 5' }, 400);
+      }
+
+      const id = randomUUID();
+      const createdBy = c.get('user')?.id || null;
+      const rows = await sql`
+        INSERT INTO question_bank (id, topic, difficulty, question, created_by)
+        VALUES (${id}, ${validated.topic}, ${difficulty}, ${JSON.stringify(validated.question)}::jsonb, ${createdBy})
+        RETURNING *
+      `;
+
+      await writeAuditLog(sql, {
+        actorId: createdBy,
+        action: 'bank.create',
+        entityType: 'question_bank',
+        entityId: id,
+        meta: { topic: validated.topic, difficulty, type: validated.question.type },
       });
-    }
 
-    return c.json({ items });
-  });
+      return c.json({ item: formatBankItem(rows[0]) }, 201);
+    })
+    .openapi({ ...updateBankItemRoute, middleware: staffOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+      const body = c.req.valid('json');
 
-  // POST /api/bank
-  app.post('/api/bank', requireRole('teacher', 'admin'), async (c) => {
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
+      const existing = await sql`SELECT * FROM question_bank WHERE id = ${id} LIMIT 1`;
+      if (!existing.length) return c.json({ error: 'Задание не найдено' }, 404);
+      const cur = existing[0];
 
-    const validated = validateAndNormalizeBankQuestion(body.question, body.topic);
-    if (validated.error !== undefined) {
-      return c.json({ error: validated.error }, 400);
-    }
+      const user = c.get('user');
+      const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+      if (!isAdmin && (!user || cur.created_by !== user.id)) {
+        return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
+      }
 
-    const difficulty = body.difficulty === undefined ? 2 : Number(body.difficulty);
-    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
-      return c.json({ error: 'Сложность должна быть целым числом от 1 до 5' }, 400);
-    }
+      const nextRawQuestion = body.question !== undefined ? body.question : cur.question;
+      const nextRawTopic = body.topic !== undefined ? body.topic : cur.topic;
+      const validated = validateAndNormalizeBankQuestion(nextRawQuestion, nextRawTopic);
+      if (validated.error !== undefined) {
+        return c.json({ error: validated.error }, 400);
+      }
 
-    const id = randomUUID();
-    const createdBy = c.get('user')?.id || null;
-    const rows = await sql`
-      INSERT INTO question_bank (id, topic, difficulty, question, created_by)
-      VALUES (${id}, ${validated.topic}, ${difficulty}, ${JSON.stringify(validated.question)}::jsonb, ${createdBy})
-      RETURNING *
-    `;
+      const difficulty = body.difficulty !== undefined ? Number(body.difficulty) : Number(cur.difficulty ?? 2);
+      if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
+        return c.json({ error: 'Сложность должна быть целым числом от 1 до 5' }, 400);
+      }
 
-    await writeAuditLog(sql, {
-      actorId: createdBy,
-      action: 'bank.create',
-      entityType: 'question_bank',
-      entityId: id,
-      meta: { topic: validated.topic, difficulty, type: validated.question.type },
+      const rows = await sql`
+        UPDATE question_bank
+        SET topic = ${validated.topic},
+            difficulty = ${difficulty},
+            question = ${JSON.stringify(validated.question)}::jsonb,
+            updated_at = now()
+        WHERE id = ${id}
+        RETURNING *
+      `;
+
+      return c.json({ item: formatBankItem(rows[0]) }, 200);
+    })
+    .openapi({ ...deleteBankItemRoute, middleware: staffOnly }, async (c) => {
+      const { id } = c.req.valid('param');
+
+      const existing = await sql`SELECT * FROM question_bank WHERE id = ${id} LIMIT 1`;
+      if (!existing.length) return c.json({ error: 'Задание не найдено' }, 404);
+
+      const user = c.get('user');
+      const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+      if (!isAdmin && (!user || existing[0].created_by !== user.id)) {
+        return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
+      }
+
+      await sql`DELETE FROM question_bank WHERE id = ${id}`;
+      return c.json({ ok: true as const }, 200);
     });
 
-    return c.json({ item: formatBankItem(rows[0]) }, 201);
-  });
+  const _verifyBankContract: AssertSatisfies<ExtractHonoSchema<typeof bankRouter>, ExtractHonoSchema<BankRpcApp>> = true;
+  void _verifyBankContract;
 
-  // PUT /api/bank/:id
-  app.put('/api/bank/:id', requireRole('teacher', 'admin'), async (c) => {
-    const id = (c.req.param('id') || '').trim();
-    if (!id) return c.json({ error: 'Задание не найдено' }, 404);
-
-    const existing = await sql`SELECT * FROM question_bank WHERE id = ${id} LIMIT 1`;
-    if (!existing.length) return c.json({ error: 'Задание не найдено' }, 404);
-    const cur = existing[0];
-
-    const user = c.get('user');
-    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && (!user || cur.created_by !== user.id)) {
-      return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
-    }
-
-    const body = await readJsonBody(c);
-    if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-
-    const nextRawQuestion = body.question !== undefined ? body.question : cur.question;
-    const nextRawTopic = body.topic !== undefined ? body.topic : cur.topic;
-    const validated = validateAndNormalizeBankQuestion(nextRawQuestion, nextRawTopic);
-    if (validated.error !== undefined) {
-      return c.json({ error: validated.error }, 400);
-    }
-
-    const difficulty = body.difficulty !== undefined ? Number(body.difficulty) : Number(cur.difficulty ?? 2);
-    if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) {
-      return c.json({ error: 'Сложность должна быть целым числом от 1 до 5' }, 400);
-    }
-
-    const rows = await sql`
-      UPDATE question_bank
-      SET topic = ${validated.topic},
-          difficulty = ${difficulty},
-          question = ${JSON.stringify(validated.question)}::jsonb,
-          updated_at = now()
-      WHERE id = ${id}
-      RETURNING *
-    `;
-
-    return c.json({ item: formatBankItem(rows[0]) });
-  });
-
-  // DELETE /api/bank/:id
-  app.delete('/api/bank/:id', requireRole('teacher', 'admin'), async (c) => {
-    const id = (c.req.param('id') || '').trim();
-    if (!id) return c.json({ error: 'Задание не найдено' }, 404);
-
-    const existing = await sql`SELECT * FROM question_bank WHERE id = ${id} LIMIT 1`;
-    if (!existing.length) return c.json({ error: 'Задание не найдено' }, 404);
-
-    const user = c.get('user');
-    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-    if (!isAdmin && (!user || existing[0].created_by !== user.id)) {
-      return c.json({ error: 'Нет доступа к этому заданию банка' }, 403);
-    }
-
-    await sql`DELETE FROM question_bank WHERE id = ${id}`;
-    return c.json({ ok: true });
-  });
+  app.route('/', bankRouter);
 
   // ---------------------------------------------------------------------------
   // Personal MCP Tokens (all signed-in roles via /api/me/mcp-tokens + compatible /api/teacher/mcp-tokens alias)

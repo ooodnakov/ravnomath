@@ -21,6 +21,7 @@ COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY server ./server
+COPY shared ./shared
 COPY lib.ts ./
 COPY src/math/frontmatter.ts ./src/math/frontmatter.ts
 COPY src/math/expression.ts ./src/math/expression.ts

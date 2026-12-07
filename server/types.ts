@@ -1,3 +1,4 @@
+import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -295,7 +296,7 @@ export interface AppDeps {
 
 export type AppModuleRegisterFn = (app: Hono<AppEnv>, deps: AppDeps) => void;
 
-export type AnyMathApp = Hono<AppEnv> & {
+export type AnyMathApp = OpenAPIHono<AppEnv> & {
   deps: AppDeps;
   ensureInitialized: () => Promise<void>;
   registerModule: (registerFn: AppModuleRegisterFn) => AnyMathApp;

@@ -16,6 +16,7 @@
   },
   "include": [
     "lib.ts",
+    "shared/**/*.ts",
     "server/**/*.ts",
     "dev/**/*.ts",
     "scripts/**/*.ts",
