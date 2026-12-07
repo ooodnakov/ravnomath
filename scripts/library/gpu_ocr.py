@@ -74,6 +74,9 @@ REFUSAL_RE = re.compile(
     r"i['’]m sorry,\s*i can['’]t)",
     re.I,
 )
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+REPEAT_LOOP_RE = re.compile(r"(.{8,40})\1{4,}")
+PAGE_HEADER_RE = re.compile(r"(?m)^## Страница (\d+)\s*$")
 
 # Оглавления с точечными выносками валят модель на длинной генерации:
 # она уходит в цикл по точкам и роняет раннер с HTTP 500. Поэтому бюджет
@@ -221,7 +224,91 @@ def existing_pages(path: Path) -> set[int]:
     if not path.exists():
         return set()
     text = path.read_text(encoding="utf-8", errors="replace")
-    return {int(m) for m in re.findall(r"^## Страница (\d+)$", text, re.M)}
+    return {int(m) for m in PAGE_HEADER_RE.findall(text)}
+
+
+def parse_ocr_markdown(path: Path) -> tuple[str, dict[int, str]]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    parts = PAGE_HEADER_RE.split(text)
+    header = parts[0]
+    pages: dict[int, str] = {}
+    for idx in range(1, len(parts), 2):
+        page_num = int(parts[idx])
+        body = parts[idx + 1].strip() if idx + 1 < len(parts) else ""
+        pages[page_num] = body
+    return header, pages
+
+
+def write_ocr_markdown_atomic(path: Path, header: str, pages: dict[int, str]) -> None:
+    chunks = [header.rstrip() + "\n\n"]
+    for page_num in sorted(pages):
+        chunks.append(f"## Страница {page_num}\n\n{pages[page_num].strip()}\n\n")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(chunks), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def dirty_reasons(body: str) -> list[str]:
+    reasons: list[str] = []
+    stripped = body.strip()
+    if "страница не распознана" in stripped:
+        reasons.append("failed")
+    elif not stripped:
+        reasons.append("empty")
+    if CJK_RE.search(stripped):
+        reasons.append("cjk")
+    if REPEAT_LOOP_RE.search(stripped):
+        reasons.append("repeat")
+    return reasons
+
+
+def find_dirty_pages(path: Path) -> dict[int, list[str]]:
+    if not path.exists():
+        return {}
+    _, pages = parse_ocr_markdown(path)
+    dirty: dict[int, list[str]] = {}
+    for page_num in sorted(pages):
+        reasons = dirty_reasons(pages[page_num])
+        if reasons:
+            dirty[page_num] = reasons
+    return dirty
+
+
+def load_worker_env(args: argparse.Namespace, env_path: Path) -> None:
+    if not env_path.is_file():
+        raise SystemExit(f"не найден файл настроек воркера: {env_path}")
+    values: dict[str, str] = {}
+    for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        values[key.strip()] = val.strip().strip('"').strip("'")
+
+    if not args.llama_bin and values.get("LLAMA_SERVER_BIN"):
+        args.llama_bin = values["LLAMA_SERVER_BIN"]
+    if not args.gguf and values.get("OCR_MODEL_PATH"):
+        args.gguf = values["OCR_MODEL_PATH"]
+    if not args.mmproj and values.get("OCR_MMPROJ_PATH"):
+        args.mmproj = values["OCR_MMPROJ_PATH"]
+    if args.model == "glm-ocr" and values.get("OCR_MODEL_LABEL"):
+        args.model = values["OCR_MODEL_LABEL"]
+    if args.n_cpu_moe == 0 and values.get("OCR_N_CPU_MOE"):
+        args.n_cpu_moe = int(values["OCR_N_CPU_MOE"])
+    if args.moe_cache_mib == 0 and values.get("OCR_MOE_CACHE_MIB"):
+        # На 16 ГБ GPU с открытым рабочим столом ограничиваем кэш 7168 MiB по умолчанию,
+        # чтобы избежать вылета в Shared GPU Memory (можно переопределить --moe-cache-mib).
+        args.moe_cache_mib = min(int(values["OCR_MOE_CACHE_MIB"]), 7168)
+    if args.moe_cache_cpu_share is None and values.get("OCR_MOE_CACHE_CPU_SHARE"):
+        args.moe_cache_cpu_share = float(values["OCR_MOE_CACHE_CPU_SHARE"])
+    if not args.lazy_mode and values.get("OCR_LAZY_MODE"):
+        args.lazy_mode = values["OCR_LAZY_MODE"]
+    if args.threads == 0 and values.get("OCR_THREADS"):
+        args.threads = int(values["OCR_THREADS"])
+    if args.mtp_draft_max == 0 and values.get("OCR_MTP_DRAFT_MAX"):
+        args.mtp_draft_max = int(values["OCR_MTP_DRAFT_MAX"])
+    if args.workers == 0:
+        args.workers = 1
 
 
 def render_page_bytes(doc: pymupdf.Document, page_number: int, dpi: int, fmt: str) -> tuple[bytes, str]:
@@ -365,9 +452,13 @@ def resolve_backend(args: argparse.Namespace) -> tuple[str, int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", action="append", default=[], help="имя PDF в library/01-uchebniki или путь к PDF")
-    parser.add_argument("--all", action="store_true", help="все PDF без текстового слоя и без готового OCR")
+    parser.add_argument("--all", action="store_true", help="все PDF без текстового слоя и без готового OCR (или все с битыми страницами при --fix-dirty)")
     parser.add_argument("--pages", default="", help="1-40 или 20,60")
     parser.add_argument("--out", default="", help="явный путь выходного .md (только для одного --pdf)")
+    parser.add_argument("--fix-dirty", action="store_true", help="перераспознать только битые страницы (CJK, зацикливания, пустые/упавшие) in-place")
+    parser.add_argument("--dry-run", action="store_true", help="показать план распознавания/исправления без запуска модели")
+    parser.add_argument("--from-worker-env", action="store_true", help="подхватить пути и параметры Qwen4/llama-server из .env.ocr-worker")
+    parser.add_argument("--worker-env-path", default=str(ROOT / ".env.ocr-worker"), help="путь к .env.ocr-worker")
     parser.add_argument("--backend", choices=("auto", "openai", "ollama"), default="auto")
     parser.add_argument("--model", default="glm-ocr")
     parser.add_argument("--host", default=os.environ.get("BOOK_OCR_HOST", OLLAMA_HOST))
@@ -389,6 +480,8 @@ def main() -> None:
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--mtp-draft-max", type=int, default=0)
     args = parser.parse_args()
+    if args.from_worker_env:
+        load_worker_env(args, Path(args.worker_env_path))
 
     names = list(args.pdf)
     if args.all:
@@ -397,13 +490,21 @@ def main() -> None:
             if pdf.with_suffix(".md").exists():
                 continue
             out = DEST / f"{pdf.stem}-gpu-ocr.md"
+            if args.fix_dirty:
+                if out.exists() and find_dirty_pages(out):
+                    names.append(pdf.name)
+                continue
             with pymupdf.open(str(pdf)) as doc:
                 total = doc.page_count
             if out.exists() and len(existing_pages(out)) >= total:
                 continue
             names.append(pdf.name)
-        print(f"без текста или недоделанные: {', '.join(names) or 'нет'}", flush=True)
+        label = "с битыми страницами" if args.fix_dirty else "без текста или недоделанные"
+        print(f"{label}: {', '.join(names) or 'нет'}", flush=True)
     if not names:
+        if args.fix_dirty and args.all:
+            print("Битых страниц не найдено.", flush=True)
+            return
         raise SystemExit("укажите --pdf <файл> или --all")
     if args.out and len(names) > 1:
         raise SystemExit("--out поддерживается только для одного --pdf")
@@ -416,15 +517,148 @@ def main() -> None:
             raise SystemExit(f"нет файла {pdf}")
         pdf_paths.append(pdf)
 
+    if args.dry_run:
+        total_pages_todo = 0
+        for pdf in pdf_paths:
+            out = Path(args.out) if args.out else (DEST / f"{pdf.stem}-gpu-ocr.md")
+            if args.fix_dirty:
+                dirty = find_dirty_pages(out)
+                if args.pages:
+                    with pymupdf.open(str(pdf)) as doc:
+                        allowed = set(parse_pages(args.pages, doc.page_count))
+                    dirty = {p: r for p, r in dirty.items() if p in allowed}
+                n_cjk = sum(1 for r in dirty.values() if "cjk" in r)
+                n_rep = sum(1 for r in dirty.values() if "repeat" in r)
+                n_fail = sum(1 for r in dirty.values() if "failed" in r or "empty" in r)
+                sample = ", ".join(str(p) for p in list(dirty)[:8])
+                if len(dirty) > 8:
+                    sample += ", ..."
+                print(
+                    f"  {pdf.stem:18s} битых={len(dirty):3d} (cjk={n_cjk:2d}, rep={n_rep:2d}, fail={n_fail:2d})  [{sample}]",
+                    flush=True,
+                )
+                total_pages_todo += len(dirty)
+            else:
+                with pymupdf.open(str(pdf)) as doc:
+                    total = doc.page_count
+                done = existing_pages(out)
+                want = [p for p in parse_pages(args.pages, total) if p not in done]
+                print(f"  {pdf.stem:18s} к распознаванию={len(want):3d} из {total}", flush=True)
+                total_pages_todo += len(want)
+        sec_per_page = 18.5 if args.dpi <= 150 else 22.5
+        est_min = total_pages_todo * sec_per_page / 60.0
+        print(
+            f"Итого: {total_pages_todo} страниц (~{est_min:.0f} мин / {est_min / 60:.1f} ч при {args.dpi} dpi)",
+            flush=True,
+        )
+        return
+
     backend, workers = resolve_backend(args)
+    runner = fix_dirty_book if args.fix_dirty else ocr_book
     if args.gguf:
         model_name = Path(args.gguf).stem if args.model == "glm-ocr" else args.model
         with ManagedLlamaServer(args, workers) as managed_url:
             for pdf in pdf_paths:
-                ocr_book(pdf, args, backend="openai", host=managed_url, model=model_name, workers=workers)
+                runner(pdf, args, backend="openai", host=managed_url, model=model_name, workers=workers)
     else:
         for pdf in pdf_paths:
-            ocr_book(pdf, args, backend=backend, host=args.host, model=args.model, workers=workers)
+            runner(pdf, args, backend=backend, host=args.host, model=args.model, workers=workers)
+
+
+def fix_dirty_book(
+    pdf: Path,
+    args: argparse.Namespace,
+    *,
+    backend: str,
+    host: str,
+    model: str,
+    workers: int,
+) -> None:
+    slug = pdf.stem
+    out = Path(args.out) if args.out else (DEST / f"{slug}-gpu-ocr.md")
+    if not out.exists():
+        print(f"{slug}: нет файла {out}, пропуск.", flush=True)
+        return
+
+    dirty = find_dirty_pages(out)
+    doc = pymupdf.open(str(pdf))
+    try:
+        total = doc.page_count
+        if args.pages:
+            allowed = set(parse_pages(args.pages, total))
+            dirty = {p: r for p, r in dirty.items() if p in allowed}
+        want = sorted(p for p in dirty if 1 <= p <= total)
+        print(
+            f"{slug}: битых страниц {len(want)} из {total} "
+            f"(backend={backend}, workers={workers}, {args.format}@{args.dpi}dpi)",
+            flush=True,
+        )
+        if not want:
+            return
+
+        bak = out.with_name(out.name + ".bak")
+        if not bak.exists():
+            shutil.copy2(out, bak)
+            print(f"  резервная копия: {bak.name}", flush=True)
+
+        header, pages = parse_ocr_markdown(out)
+        started = time.time()
+        fixed = 0
+        failures: dict[int, str] = {}
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            next_submit = 0
+            max_in_flight = max(workers * 2, 2)
+            in_flight: dict[Future[tuple[str, str | None]], int] = {}
+            processed = 0
+
+            while processed < len(want):
+                while next_submit < len(want) and len(in_flight) < max_in_flight:
+                    page = want[next_submit]
+                    next_submit += 1
+                    img_bytes, mime = render_page_bytes(doc, page, args.dpi, args.format)
+                    fut = pool.submit(
+                        ocr_page,
+                        img_bytes,
+                        model,
+                        host,
+                        backend=backend,
+                        mime_type=mime,
+                    )
+                    in_flight[fut] = page
+
+                done_futs, _pending = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                for fut in done_futs:
+                    page = in_flight.pop(fut)
+                    processed += 1
+                    try:
+                        text, error = fut.result()
+                    except Exception as exc:
+                        text, error = "", f"{type(exc).__name__}: {exc}"
+
+                    if error or not text.strip():
+                        failures[page] = error or "пустой ответ"
+                        print(
+                            f"  {processed}/{len(want)}  стр. {page}  ОСТАВЛЕН СТАРЫЙ ТЕКСТ ({failures[page]})",
+                            flush=True,
+                        )
+                    else:
+                        pages[page] = tidy(text).strip()
+                        write_ocr_markdown_atomic(out, header, pages)
+                        fixed += 1
+                        rate = (time.time() - started) / processed
+                        reasons = ",".join(dirty[page])
+                        print(
+                            f"  {processed}/{len(want)}  стр. {page} ({reasons})  {rate:.2f} с/стр  "
+                            f"осталось {(len(want) - processed) * rate / 60:.1f} мин",
+                            flush=True,
+                        )
+    finally:
+        doc.close()
+
+    if failures:
+        print(f"  не удалось заменить {len(failures)}: {sorted(failures)}", flush=True)
+    print(f"готово: {out} (исправлено {fixed}/{len(want)} за {time.time() - started:.1f} с)", flush=True)
 
 
 def ocr_book(
