@@ -1,4 +1,4 @@
-const MAX_EDGE_PX = 2200;
+const MAX_EDGE_PX = 2560;
 const WEBP_QUALITY = 0.84;
 const JPEG_QUALITY = 0.86;
 const EXIF_SCAN_BYTES = 65536;
@@ -169,7 +169,7 @@ function renamedFileName(originalName: string, ext: 'webp' | 'jpg'): string {
 /**
  * Optimizes image files before upload in the browser:
  * - Leaves PDFs untouched.
- * - Auto-orients via EXIF (`imageOrientation: 'from-image'`), scales down >2200px,
+ * - Auto-orients via EXIF (`imageOrientation: 'from-image'`), scales down >2560px,
  *   redraws on canvas (stripping EXIF & GPS location metadata), and encodes to WebP
  *   (with JPEG fallback if WebP canvas encoding is unsupported).
  * - Always replaces JPEG files (or files containing EXIF chunks) to guarantee metadata removal.
