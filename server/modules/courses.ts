@@ -12,6 +12,7 @@ import {
   deleteCourseRoute,
   getCourseRoute,
   listCoursesRoute,
+  updateCourseModuleRoute,
   updateCourseRoute,
   type Course,
   type CourseDetail,
@@ -315,6 +316,55 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         RETURNING *
       `;
       return c.json({ module: formatModule(rows[0]) }, 201);
+    })
+    .openapi({ ...updateCourseModuleRoute, middleware: staffOnly }, async (c) => {
+      const { id: courseId, moduleId } = c.req.valid('param');
+      const body = c.req.valid('json');
+
+      const courseRows = await sql`SELECT * FROM courses WHERE id = ${courseId} LIMIT 1`;
+      if (!courseRows.length) return c.json({ error: 'Курс не найден' }, 404);
+
+      const user = c.get('user');
+      const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+      if (!isAdmin && (!user || courseRows[0].owner_id !== user.id)) {
+        return c.json({ error: 'Нет доступа к этому курсу' }, 403);
+      }
+
+      const existingModRows = await sql`
+        SELECT * FROM modules WHERE id = ${moduleId} AND course_id = ${courseId} LIMIT 1
+      `;
+      if (!existingModRows.length) return c.json({ error: 'Модуль не найден' }, 404);
+
+      const cur = existingModRows[0];
+      const title = body.title !== undefined ? body.title.trim() : String(cur.title);
+      if (!title || title.length > 160) {
+        return c.json({ error: 'Укажите название модуля до 160 символов' }, 400);
+      }
+      const topic =
+        body.topic !== undefined
+          ? body.topic.trim()
+          : typeof cur.topic === 'string'
+            ? cur.topic
+            : '';
+      if (topic.length > 60) {
+        return c.json({ error: 'Тема модуля должна быть строкой до 60 символов' }, 400);
+      }
+      let sortOrder = Number(cur.sort_order ?? 100);
+      if (body.sortOrder !== undefined) {
+        if (!Number.isFinite(body.sortOrder) || !Number.isInteger(body.sortOrder)) {
+          return c.json({ error: 'Порядок сортировки должен быть целым числом' }, 400);
+        }
+        sortOrder = body.sortOrder;
+      }
+
+      const rows = await sql`
+        UPDATE modules
+        SET title = ${title}, topic = ${topic}, sort_order = ${sortOrder}
+        WHERE id = ${moduleId} AND course_id = ${courseId}
+        RETURNING *
+      `;
+      if (!rows.length) return c.json({ error: 'Модуль не найден' }, 404);
+      return c.json({ module: formatModule(rows[0]) }, 200);
     })
     .openapi({ ...deleteCourseModuleRoute, middleware: staffOnly }, async (c) => {
       const { id: courseId, moduleId } = c.req.valid('param');

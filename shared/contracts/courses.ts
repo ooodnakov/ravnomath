@@ -112,6 +112,28 @@ export const CreateCourseModuleBodySchema = z
 
 export type CreateCourseModuleBody = z.infer<typeof CreateCourseModuleBodySchema>;
 
+export const UpdateCourseModuleBodySchema = z
+  .object({
+    title: z
+      .string({ error: 'Укажите название модуля до 160 символов' })
+      .trim()
+      .min(1, 'Укажите название модуля до 160 символов')
+      .max(160, 'Укажите название модуля до 160 символов')
+      .optional(),
+    topic: z
+      .string({ error: 'Тема модуля должна быть строкой до 60 символов' })
+      .trim()
+      .max(60, 'Тема модуля должна быть строкой до 60 символов')
+      .optional(),
+    sortOrder: z
+      .number({ error: 'Порядок сортировки должен быть целым числом' })
+      .int('Порядок сортировки должен быть целым числом')
+      .optional(),
+  })
+  .openapi('UpdateCourseModuleBody');
+
+export type UpdateCourseModuleBody = z.infer<typeof UpdateCourseModuleBodySchema>;
+
 export const CourseModuleParamsSchema = z.object({
   id: z
     .string()
@@ -255,6 +277,22 @@ export const createCourseModuleRoute = createRoute({
   },
 });
 
+export const updateCourseModuleRoute = createRoute({
+  method: 'put',
+  path: '/api/courses/{id}/modules/{moduleId}',
+  tags: ['Courses'],
+  summary: 'Обновить модуль курса',
+  security: StaffSecurity,
+  request: {
+    params: CourseModuleParamsSchema,
+    body: jsonBody(UpdateCourseModuleBodySchema, 'Обновлённые параметры модуля'),
+  },
+  responses: {
+    200: jsonContent(CourseModuleResponseSchema, 'Модуль обновлён'),
+    ...CommonErrorResponses,
+  },
+});
+
 export const deleteCourseModuleRoute = createRoute({
   method: 'delete',
   path: '/api/courses/{id}/modules/{moduleId}',
@@ -281,6 +319,7 @@ function _rpcContract() {
     .openapi(updateCourseRoute, null as never)
     .openapi(deleteCourseRoute, null as never)
     .openapi(createCourseModuleRoute, null as never)
+    .openapi(updateCourseModuleRoute, null as never)
     .openapi(deleteCourseModuleRoute, null as never);
 }
 
