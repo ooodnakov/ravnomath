@@ -7,6 +7,7 @@ import {
   numericPrefixOf,
   parseNoteMarkdown,
 } from '../src/math/frontmatter.ts';
+import { resolveNotesDir } from './shared/content-paths.ts';
 import type { SqlClient } from './types.ts';
 
 export interface NoteHashInput {
@@ -144,7 +145,7 @@ export function loadMarkdownNotes(notesDir: string): LoadedMarkdownNote[] {
  */
 export async function syncRepoNotes({
   sql,
-  notesDir = path.resolve(process.cwd(), 'content/notes'),
+  notesDir = resolveNotesDir(),
 }: SyncRepoNotesInput): Promise<SyncRepoNotesResult> {
   const files = loadMarkdownNotes(notesDir);
   let inserted = 0;

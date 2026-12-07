@@ -1,8 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
 import { isQuestionGroup, validateHomework, type LeafQuestion } from '../../lib.ts';
+import { resolveStarterBankPath } from '../shared/content-paths.ts';
 import type { SqlClient } from '../types.ts';
-
-const STARTER_BANK_URL = new URL('../../content/bank/starter-bank.json', import.meta.url);
 
 export interface StarterBankItem {
   id: string;
@@ -15,6 +15,7 @@ export interface SeedStarterBankOptions {
   ownerId?: string | null;
   force?: boolean;
   minExisting?: number;
+  bankPath?: string;
 }
 
 export interface SeedStarterBankResult {
@@ -24,7 +25,13 @@ export interface SeedStarterBankResult {
   total: number;
 }
 
-let cachedStarterBank: StarterBankItem[] | null = null;
+interface StarterBankCacheEntry {
+  mtimeMs: number;
+  size: number;
+  items: StarterBankItem[];
+}
+
+const starterBankCache = new Map<string, StarterBankCacheEntry>();
 
 function validateStarterItem(entry: unknown, index: number): StarterBankItem {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -66,11 +73,21 @@ function validateStarterItem(entry: unknown, index: number): StarterBankItem {
 }
 
 /**
- * Loads and validates all starter question bank entries from content/bank/starter-bank.json.
+ * Loads and validates all starter question bank entries from `bankPath`
+ * (defaults to `STARTER_BANK_PATH` or `<CONTENT_DIR>/bank/starter-bank.json`).
+ * Returns an empty array when the external file is not mounted.
  */
-export function loadStarterBank(): StarterBankItem[] {
-  if (cachedStarterBank) return cachedStarterBank;
-  const raw: unknown = JSON.parse(readFileSync(STARTER_BANK_URL, 'utf8'));
+export function loadStarterBank(bankPath = resolveStarterBankPath()): StarterBankItem[] {
+  const resolved = path.resolve(bankPath);
+  if (!existsSync(resolved)) return [];
+
+  const stat = statSync(resolved);
+  const cached = starterBankCache.get(resolved);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.items;
+  }
+
+  const raw: unknown = JSON.parse(readFileSync(resolved, 'utf8'));
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new Error('Starter bank JSON must be a non-empty array');
   }
@@ -83,7 +100,7 @@ export function loadStarterBank(): StarterBankItem[] {
     seenIds.add(item.id);
     return item;
   });
-  cachedStarterBank = validated;
+  starterBankCache.set(resolved, { mtimeMs: stat.mtimeMs, size: stat.size, items: validated });
   return validated;
 }
 
@@ -93,13 +110,13 @@ export function loadStarterBank(): StarterBankItem[] {
  */
 export async function seedStarterBankIfEmpty(
   sql: SqlClient,
-  { ownerId = null, force = false, minExisting = 10 }: SeedStarterBankOptions = {},
+  { ownerId = null, force = false, minExisting = 10, bankPath }: SeedStarterBankOptions = {},
 ): Promise<SeedStarterBankResult> {
-  const items = loadStarterBank();
+  const items = loadStarterBank(bankPath);
   const countRows = await sql<{ cnt: number | string }>`SELECT COUNT(*)::int AS cnt FROM question_bank`;
   const existing = Number(countRows[0]?.cnt || 0);
 
-  if (!force && existing >= minExisting) {
+  if (items.length === 0 || (!force && existing >= minExisting)) {
     return { seeded: false, inserted: 0, existing, total: items.length };
   }
 

@@ -38,6 +38,7 @@ cp .env.example .env
 - **Telegram:** `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_HANDLE`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`, `ALERT_TELEGRAM_CHAT_ID`. Регистрация вебхука выполняется через `POST /api/admin/telegram/set-webhook`.
 - **Web Push:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (если не заданы, пара ключей генерируется автоматически и сохраняется в таблице `app_settings`).
 - **Внешний GPU OCR-воркер:** `OCR_WORKER_SECRET` (≥ 32 символов). Инструкция по запуску pull-воркера на ПК с GPU находится в [`scripts/ocr-worker/README.md`](../scripts/ocr-worker/README.md).
+- **Внешний каталог контента:** опциональные `CONTENT_HOST_DIR` (по умолчанию `./content`, монтируется в контейнер как `/app/content:ro`), `CONTENT_DIR`, `NOTES_DIR`, `STARTER_BANK_PATH`, `INITIAL_HOMEWORK_PATH`. Если в `CONTENT_HOST_DIR` клонирован отдельный git-репозиторий с уроками и заданиями, `./deploy/update.sh` автоматически обновляет его через `git pull --ff-only`.
 
 ## Обратный прокси и контейнер
 

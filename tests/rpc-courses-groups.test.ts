@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { hc } from 'hono/client';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createTestContentFixtures } from './helpers/fixtures.ts';
 import { createApp } from '../server/app-hono.ts';
 import type { CoursesRpcApp } from '../shared/contracts/courses.ts';
 import type { GroupsRpcApp } from '../shared/contracts/groups.ts';
@@ -18,11 +19,15 @@ const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 async function makeEnv({ isDev = false } = {}) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-rpc-courses-groups-'));
+  const fixtures = createTestContentFixtures('anymath-rpc-cg-fixtures-');
   const app = createApp({
     sql,
     adminSecret: ADMIN_SECRET,
     tutorSecret: TUTOR_SECRET,
     uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
     isDev,
   });
 
@@ -150,6 +155,7 @@ async function makeEnv({ isDev = false } = {}) {
   async function cleanup() {
     await db.close();
     rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
   }
 
   return { db, sql, app, req, bootstrapUsers, makeFetch, cleanup };

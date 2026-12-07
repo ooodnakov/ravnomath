@@ -16,6 +16,7 @@ import {
 } from '../lib.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createTestContentFixtures, SYNTHETIC_NOTES } from './helpers/fixtures.ts';
 import { runMigrations, getAppliedMigrations, splitSqlStatements } from '../server/migrate.ts';
 import { hashPassword, hashPasswordScrypt, verifyPassword } from '../server/shared/password.ts';
 import { createStorage, normalizeStorageKey } from '../server/shared/storage.ts';
@@ -54,11 +55,15 @@ interface ReqResult {
 async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-test-uploads-'));
+  const fixtures = createTestContentFixtures('anymath-core-fixtures-');
   const app = createApp({
     sql,
     adminSecret: ADMIN_SECRET,
     tutorSecret: TUTOR_SECRET,
     uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
     isDev,
   });
 
@@ -94,6 +99,7 @@ async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
   async function cleanup() {
     await db.close();
     rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
   }
 
   return { db, sql, app, uploadDir, req, cleanup };
@@ -702,7 +708,7 @@ test('legacy /api/homework, /api/notes, /api/admin/notes, /api/submit, /api/tuto
     // Public /api/notes returns synced markdown notes
     const notesList = await req('GET', '/api/notes');
     assert.equal(notesList.status, 200);
-    assert.ok(notesList.json.notes.length >= 14);
+    assert.equal(notesList.json.notes.length, SYNTHETIC_NOTES.length);
     for (const id of ['initial-note-01', 'initial-note-02', 'initial-note-03', 'initial-note-04']) {
       assert.ok(notesList.json.notes.some((n: { id: string }) => n.id === id));
     }
@@ -1589,5 +1595,48 @@ test('grouped subquestions and custom numbering work end-to-end across submit, a
     assert.equal(fracTopic.correct, 2);
   } finally {
     await env.cleanup();
+  }
+}, 30_000);
+
+test('app initializes cleanly in both production and dev modes when external content directory is missing', async () => {
+  for (const isDev of [false, true]) {
+    const { db, sql } = await createMigratedTestDb();
+    const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-empty-content-'));
+    try {
+      const app = createApp({
+        sql,
+        adminSecret: ADMIN_SECRET,
+        tutorSecret: TUTOR_SECRET,
+        uploadDir,
+        notesDir: path.join(uploadDir, 'missing-notes'),
+        initialHomeworkPath: path.join(uploadDir, 'missing-hw.json'),
+        starterBankPath: path.join(uploadDir, 'missing-bank.json'),
+        isDev,
+      });
+
+      const notesRes = await app.fetch(new Request('http://localhost/api/notes'));
+      assert.equal(notesRes.status, 200);
+      const notesJson = (await notesRes.json()) as { notes: unknown[] };
+      assert.deepEqual(notesJson.notes, []);
+
+      const hwRes = await app.fetch(new Request('http://localhost/api/homework'));
+      assert.equal(hwRes.status, 200);
+      const hwJson = (await hwRes.json()) as { homeworks: Array<{ id: string }> };
+      assert.equal(
+        hwJson.homeworks.some((h) => h.id === 'initial-homework-01'),
+        false,
+      );
+      if (isDev) {
+        assert.equal(
+          hwJson.homeworks.some((h) => h.id === 'initial-homework-02'),
+          true,
+        );
+      } else {
+        assert.deepEqual(hwJson.homeworks, []);
+      }
+    } finally {
+      await db.close();
+      rmSync(uploadDir, { recursive: true, force: true });
+    }
   }
 }, 30_000);

@@ -1,6 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import {
   validateHomework,
   grade,
@@ -14,9 +14,10 @@ import {
   isQuestionGroup,
   type HomeworkData,
 } from '../lib.ts';
-import initialHomework from '../homework-01.json' with { type: 'json' };
 import { splitMath, hasMath } from '../src/math/parse.ts';
 import { loadMarkdownNotes } from '../server/notes-sync.ts';
+import { loadInitialHomework } from '../server/modules/legacy.ts';
+import { createTestContentFixtures, SYNTHETIC_NOTES } from './helpers/fixtures.ts';
 import {
   formatNoteMarkdown,
   humanizeSlug,
@@ -52,8 +53,16 @@ test('grades typed answers without accepting malformed submissions', () => {
   assert.ok(grade(h, { a: 4, b: 'bad' }).error);
 });
 
-test('seed homework still validates', () => {
-  assert.equal(validateHomework(initialHomework), null);
+test('external initial homework loader validates JSON and tolerates missing file', () => {
+  const fixtures = createTestContentFixtures('anymath-basic-hw-');
+  try {
+    const loaded = loadInitialHomework(fixtures.initialHomeworkPath);
+    assert.ok(loaded);
+    assert.equal(validateHomework(loaded), null);
+    assert.equal(loadInitialHomework(path.join(fixtures.rootDir, 'missing-homework.json')), null);
+  } finally {
+    fixtures.cleanup();
+  }
 });
 
 test('fraction answers accept equivalent fractions and objects', () => {
@@ -121,35 +130,40 @@ test('keeps escapes, unclosed and empty delimiters as text', () => {
   assert.deepEqual(splitMath(''), [{ type: 'text', value: '', display: false }]);
 });
 
-const CONTENT_NOTES_DIR = fileURLToPath(new URL('../content/notes', import.meta.url));
+test('loads, validates, and sorts markdown notes from an external notes directory and tolerates missing dir', () => {
+  const fixtures = createTestContentFixtures('anymath-basic-notes-');
+  try {
+    assert.deepEqual(loadMarkdownNotes(path.join(fixtures.rootDir, 'missing-notes')), []);
 
-test('loads, validates, and sorts all markdown notes from content/notes', () => {
-  const loaded = loadMarkdownNotes(CONTENT_NOTES_DIR);
-  assert.ok(loaded.length >= 14, `expected at least 14 notes, got ${loaded.length}`);
-  const seenIds = new Set<string>();
-  for (const note of loaded) {
-    assert.equal(validateNote(note), null);
-    assert.ok(note.id.length > 0);
-    assert.equal(seenIds.has(note.id), false, `duplicate note id: ${note.id}`);
-    seenIds.add(note.id);
-    assert.ok(note.title.length > 0);
-    assert.ok(note.topic.length > 0);
-    assert.match(note.hash, /^[0-9a-f]{64}$/);
+    const loaded = loadMarkdownNotes(fixtures.notesDir);
+    assert.equal(loaded.length, SYNTHETIC_NOTES.length);
+    const seenIds = new Set<string>();
+    for (const note of loaded) {
+      assert.equal(validateNote(note), null);
+      assert.ok(note.id.length > 0);
+      assert.equal(seenIds.has(note.id), false, `duplicate note id: ${note.id}`);
+      seenIds.add(note.id);
+      assert.ok(note.title.length > 0);
+      assert.ok(note.topic.length > 0);
+      assert.match(note.hash, /^[0-9a-f]{64}$/);
+    }
+    const sorted = [...loaded].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    for (let i = 1; i < sorted.length; i += 1) {
+      assert.ok((sorted[i - 1].order ?? 0) <= (sorted[i].order ?? 0));
+    }
+    const initialIds = ['initial-note-01', 'initial-note-03', 'initial-note-02', 'initial-note-04'];
+    const initialSubset = sorted.filter((n) => initialIds.includes(n.id));
+    assert.deepEqual(
+      initialSubset.map((n) => n.order),
+      [10, 20, 30, 40],
+    );
+    assert.deepEqual(
+      initialSubset.map((n) => n.id),
+      initialIds,
+    );
+  } finally {
+    fixtures.cleanup();
   }
-  const sorted = [...loaded].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  for (let i = 1; i < sorted.length; i += 1) {
-    assert.ok((sorted[i - 1].order ?? 0) <= (sorted[i].order ?? 0));
-  }
-  const initialIds = ['initial-note-01', 'initial-note-03', 'initial-note-02', 'initial-note-04'];
-  const initialSubset = sorted.filter((n) => initialIds.includes(n.id));
-  assert.deepEqual(
-    initialSubset.map((n) => n.order),
-    [10, 20, 30, 40],
-  );
-  assert.deepEqual(
-    initialSubset.map((n) => n.id),
-    initialIds,
-  );
 });
 
 test('validates and normalizes notes including order bounds', () => {

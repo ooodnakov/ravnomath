@@ -66,6 +66,8 @@ export interface CreateAppOptions {
   logger?: AppLogger;
   isDev?: boolean;
   notesDir?: string;
+  initialHomeworkPath?: string;
+  starterBankPath?: string;
   modules?: AppModuleRegisterFn[];
 }
 
@@ -108,6 +110,8 @@ export function createApp({
   logger = createLogger({ service: 'anymath' }),
   isDev = false,
   notesDir = undefined,
+  initialHomeworkPath = undefined,
+  starterBankPath = undefined,
   modules = [],
 }: CreateAppOptions): AnyMathApp {
   if (!sql) throw new Error('createApp requires a sql instance');
@@ -143,9 +147,9 @@ export function createApp({
     if (!initPromise) {
       initPromise = (async () => {
         await runMigrations(sql, { logger });
-        await seedInitialContent(sql, { notesDir });
+        await seedInitialContent(sql, { notesDir, initialHomeworkPath });
         if (isDev) {
-          await seedDevPlatform(sql, { logger });
+          await seedDevPlatform(sql, { logger, starterBankPath });
         }
         initialized = true;
       })().catch((error: unknown) => {
@@ -174,6 +178,7 @@ export function createApp({
     ...(telegramOidcTokenUrl ? { telegramOidcTokenUrl } : {}),
     ...(telegramOidcJwksUrl ? { telegramOidcJwksUrl } : {}),
     ...(typeof publicSignupEnabled === 'boolean' ? { publicSignupEnabled } : {}),
+    ...(starterBankPath !== undefined ? { starterBankPath } : {}),
     isDev,
     auth,
     checkAccess,

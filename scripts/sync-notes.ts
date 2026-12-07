@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { validateNote, normalizeNote } from '../lib.ts';
 import { loadMarkdownNotes } from '../server/notes-sync.ts';
+import { resolveNotesDir } from '../server/shared/content-paths.ts';
 import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.ts';
 
 const DEFAULT_SITE = 'http://localhost:5173';
@@ -82,8 +83,7 @@ function loadSingleFile(filePath: string, baseDir: string): LocalSyncNote {
   };
 }
 
-function collectTargets(paths: string[]): LocalSyncNote[] {
-  const defaultDir = path.resolve(process.cwd(), 'content/notes');
+function collectTargets(paths: string[], defaultDir: string): LocalSyncNote[] {
   if (!paths.length) {
     return loadMarkdownNotes(defaultDir);
   }
@@ -123,23 +123,26 @@ if (help) {
   console.log(`Использование:
   bun scripts/sync-notes.ts [пути...] [--dry-run] [--force]
 
-Синхронизирует локальные .md-файлы (по умолчанию content/notes/) с сервером.
+Синхронизирует локальные .md-файлы (по умолчанию NOTES_DIR или <CONTENT_DIR>/notes) с сервером.
 Переменные окружения (.env.local / .env):
   SITE_URL       адрес сайта (по умолчанию ${DEFAULT_SITE})
-  ADMIN_SECRET   ключ администратора (для локального dev подходит ключ по умолчанию)`);
+  ADMIN_SECRET   ключ администратора (для локального dev подходит ключ по умолчанию)
+  CONTENT_DIR    корневой каталог внешнего контента (по умолчанию content)
+  NOTES_DIR      каталог Markdown-уроков (по умолчанию <CONTENT_DIR>/notes)`);
   process.exit(0);
 }
 
 const env = loadEnv();
 const siteUrl = (env.SITE_URL || DEFAULT_SITE).replace(/\/+$/, '');
 const adminSecret = env.ADMIN_SECRET;
+const defaultNotesDir = resolveNotesDir(env);
 
 if (!adminSecret) {
   console.error('ADMIN_SECRET не задан. Укажите его в окружении или в .env.local.');
   process.exit(1);
 }
 
-const notes = collectTargets(paths);
+const notes = collectTargets(paths, defaultNotesDir);
 if (!notes.length) {
   console.log('Подходящих .md-файлов не найдено.');
   process.exit(0);

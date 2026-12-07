@@ -499,7 +499,10 @@ export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       }
     }
 
-    await seedStarterBankIfEmpty(sql);
+    await seedStarterBankIfEmpty(
+      sql,
+      deps.starterBankPath !== undefined ? { bankPath: deps.starterBankPath } : {},
+    );
 
     const bankRows = await sql<BankPracticeRow>`
       SELECT id, topic, difficulty, question

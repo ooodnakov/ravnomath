@@ -6,6 +6,11 @@ import { getRequestListener } from '@hono/node-server';
 import { createApp } from '../server/app-hono.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
+import {
+  resolveInitialHomeworkPath,
+  resolveNotesDir,
+  resolveStarterBankPath,
+} from '../server/shared/content-paths.ts';
 import type { AnyMathApp, ManagedSqlClient } from '../server/types.ts';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
@@ -23,6 +28,10 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
     apply: 'serve',
     configureServer(server: ViteDevServer) {
       let ready: Promise<DevApiContext> | undefined;
+
+      const notesDir = resolveNotesDir(env);
+      const initialHomeworkPath = resolveInitialHomeworkPath(env);
+      const starterBankPath = resolveStarterBankPath(env);
 
       function ensure(): Promise<DevApiContext> {
         if (!ready) {
@@ -50,6 +59,9 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
               smtpPass: env.SMTP_PASS || env.MAIL_PASSWORD,
               smtpFrom: env.SMTP_FROM,
               uploadDir,
+              notesDir,
+              initialHomeworkPath,
+              starterBankPath,
               isDev: true,
             });
             const listener = getRequestListener(app.fetch);
@@ -60,7 +72,6 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
         return ready;
       }
 
-      const notesDir = path.resolve(process.cwd(), 'content/notes');
       const resync = async (filePath: string) => {
         if (!filePath || !filePath.startsWith(notesDir) || !/\.md$/i.test(filePath)) return;
         if (!ready) return;

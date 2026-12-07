@@ -11,6 +11,10 @@ services:
       HOST: "0.0.0.0"
       STATIC_DIR: "/app/dist"
       UPLOAD_DIR: "/data/uploads"
+      CONTENT_DIR: "/app/content"
+      NOTES_DIR: "${NOTES_DIR:-}"
+      STARTER_BANK_PATH: "${STARTER_BANK_PATH:-}"
+      INITIAL_HOMEWORK_PATH: "${INITIAL_HOMEWORK_PATH:-}"
       LANDING_HOST: "${LANDING_HOST:-}"
       APP_URL: "${APP_URL:-}"
       LANDING_URL: "${LANDING_URL:-}"
@@ -44,6 +48,7 @@ services:
       PG_POOL_MAX: "10"
     volumes:
       - anymath_uploads:/data/uploads
+      - ${CONTENT_HOST_DIR:-./content}:/app/content:ro
     ports:
       - "127.0.0.1:8095:8095"
     healthcheck:

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createTestContentFixtures } from './helpers/fixtures.ts';
 import { createApp } from '../server/app-hono.ts';
 import { seedInitialContent } from '../server/modules/legacy.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
@@ -33,11 +34,15 @@ interface ReqResult {
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-content-crud-'));
+  const fixtures = createTestContentFixtures('anymath-content-crud-fixtures-');
   const app = createApp({
     sql,
     adminSecret: ADMIN_SECRET,
     tutorSecret: TUTOR_SECRET,
     uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
     isDev: false,
   });
 
@@ -158,9 +163,10 @@ async function makeEnv() {
   async function cleanup() {
     await db.close();
     rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
   }
 
-  return { db, sql, app, uploadDir, req, mcpCall, bootstrapUsers, cleanup };
+  return { db, sql, app, uploadDir, fixtures, req, mcpCall, bootstrapUsers, cleanup };
 }
 
 function sampleHomework(title: string, extra: Record<string, unknown> = {}) {
@@ -513,7 +519,10 @@ test('Deleting homework cascades submissions, assignments, drafts, nulls plan_it
     assert.equal(marker.length, 1);
     assert.equal(marker[0].value, '1');
 
-    await seedInitialContent(sql);
+    await seedInitialContent(sql, {
+      notesDir: env.fixtures.notesDir,
+      initialHomeworkPath: env.fixtures.initialHomeworkPath,
+    });
     assert.equal((await sql`SELECT id FROM homework WHERE id = 'initial-homework-01'`).length, 0);
   } finally {
     await env.cleanup();
@@ -678,7 +687,7 @@ test('Teacher lesson (notes) CRUD and RBAC on /api/teacher/notes with repo tombs
     assert.equal(tombstone.length, 1);
     assert.ok(tombstone[0].value.length > 0);
 
-    await syncRepoNotes({ sql });
+    await syncRepoNotes({ sql, notesDir: env.fixtures.notesDir });
     assert.equal((await sql`SELECT id FROM notes WHERE id = 'initial-note-01'`).length, 0);
   } finally {
     await env.cleanup();

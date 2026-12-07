@@ -20,6 +20,13 @@ WAIT_SECONDS="${WAIT_SECONDS:-30}"
 git fetch --quiet origin main
 git reset --hard origin/main
 
+CONTENT_HOST_DIR="${CONTENT_HOST_DIR:-./content}"
+mkdir -p "$CONTENT_HOST_DIR"
+if [ -d "$CONTENT_HOST_DIR/.git" ]; then
+  echo "[update] syncing external content repo in ${CONTENT_HOST_DIR}..."
+  git -C "$CONTENT_HOST_DIR" pull --ff-only --quiet
+fi
+
 docker compose build anymath
 docker compose up -d anymath
 

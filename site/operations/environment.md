@@ -64,3 +64,4 @@
 | Telegram | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_HANDLE`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_LOGIN_CLIENT_ID`, `TELEGRAM_LOGIN_CLIENT_SECRET`, `ALERT_TELEGRAM_CHAT_ID`. Регистрация вебхука: `POST /api/admin/telegram/set-webhook`. |
 | Web Push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (если не заданы, ключи генерируются автоматически и сохраняются в `app_settings`). |
 | GPU OCR | `OCR_WORKER_SECRET` (≥ 32 символов) для внешнего pull-воркера (`scripts/ocr-worker/worker.py`). |
+| Внешний контент | `CONTENT_HOST_DIR` (каталог на хосте, монтируется в `/app/content:ro`), `CONTENT_DIR`, `NOTES_DIR`, `STARTER_BANK_PATH`, `INITIAL_HOMEWORK_PATH`. |

@@ -18,7 +18,7 @@
 | `lib.ts` | Общая валидация, разворачивание подзаданий, санитизация ответов и серверная проверка |
 | `dev/dev-api.ts` | Локальный dev-адаптер на PGlite и вотчер `content/notes/` |
 | `tests/` | 11 наборов тестов (`bun test`) с общим снимком мигрированной PGlite (`tests/helpers/db.ts`) |
-| `content/` | 14 уроков (`content/notes/`) и стартовый банк из 63 заданий (`content/bank/starter-bank.json`) |
+| `content/` | Опциональный внешний (gitignored) каталог с уроками (`content/notes/`), стартовым банком (`content/bank/starter-bank.json`) и стартовой работой (`content/homeworks/homework-01.json`) |
 | `scripts/`, `deploy/`, `plugins/anymath/` | CLI-инструменты, GPU OCR pull-воркер, скрипты деплоя/бэкапов/мониторинга и MCP-плагин |
 
 ## Ключевые инварианты

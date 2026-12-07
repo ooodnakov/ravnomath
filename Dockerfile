@@ -16,7 +16,8 @@ FROM oven/bun:1-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV UPLOAD_DIR=/data/uploads
-RUN mkdir -p /data/uploads
+ENV CONTENT_DIR=/app/content
+RUN mkdir -p /data/uploads /app/content
 COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
@@ -25,8 +26,6 @@ COPY shared ./shared
 COPY lib.ts ./
 COPY src/math/frontmatter.ts ./src/math/frontmatter.ts
 COPY src/math/expression.ts ./src/math/expression.ts
-COPY homework-01.json ./
-COPY content ./content
 COPY scripts/schema.sql ./scripts/schema.sql
 COPY scripts/s3-smoke.ts ./scripts/s3-smoke.ts
 COPY scripts/seed-bank.ts ./scripts/seed-bank.ts

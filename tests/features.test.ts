@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createTestContentFixtures } from './helpers/fixtures.ts';
 import { createApp } from '../server/app-hono.ts';
 import { createMailer, type SendRawEmailPayload } from '../server/shared/mailer.ts';
 import { detectAllowedMedia } from '../server/modules/media.ts';
@@ -54,11 +55,15 @@ interface ReqResult {
 async function makeEnv(appOptions: Record<string, unknown> = {}) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-features-uploads-'));
+  const fixtures = createTestContentFixtures('anymath-features-fixtures-');
   const app = createApp({
     sql,
     adminSecret: ADMIN_SECRET,
     tutorSecret: TUTOR_SECRET,
     uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
     isDev: false,
     ...appOptions,
   });
@@ -245,6 +250,7 @@ async function makeEnv(appOptions: Record<string, unknown> = {}) {
   async function cleanup() {
     await db.close();
     rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
   }
 
   return { db, sql, app, uploadDir, req, mcpCall, bootstrapUsers, cleanup };

@@ -51,6 +51,7 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'anymath')\gexec
 SQL
 
 echo "Собираю образ и запускаю контейнер…"
+mkdir -p "${CONTENT_HOST_DIR:-./content}"
 docker compose build anymath
 docker compose up -d anymath
 

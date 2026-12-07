@@ -1,14 +1,18 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { PGlite } from '@electric-sql/pglite';
 
 import { grade, validateHomework, validateNote, type AnswerValue, type LeafQuestion } from '../lib.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import {
+  createTestContentFixtures,
+  SYNTHETIC_NOTES,
+  SYNTHETIC_STARTER_BANK,
+} from './helpers/fixtures.ts';
 import { createApp } from '../server/app-hono.ts';
 import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
 import { loadStarterBank, seedStarterBankIfEmpty, type StarterBankItem } from '../server/modules/bank-seed.ts';
@@ -24,33 +28,13 @@ process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
-const CONTENT_NOTES_DIR = fileURLToPath(new URL('../content/notes', import.meta.url));
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
 
 const EXPECTED_STARTER_TOPICS = [
   'Дроби и проценты',
-  'Рациональные числа',
-  'Линейные уравнения',
-  'Пропорции и отношения',
   'Степени и корни',
-  'Формулы сокращённого умножения',
   'Квадратные уравнения',
   'Неравенства',
-  'Функции и графики',
-  'Геометрия: треугольники и площади',
-];
-
-const EXPECTED_NEW_LESSON_FILES = [
-  '01-drobi/03-desyatichnye-drobi.md',
-  '01-drobi/04-otnosheniya-i-masshtab.md',
-  '02-uravneniya/02-lineinye-neravenstva.md',
-  '02-uravneniya/03-sistemy-uravnenii.md',
-  '03-algebra/02-kvadratnye-korni.md',
-  '03-algebra/03-kvadratnye-uravneniya.md',
-  '03-algebra/04-kvadratnye-neravenstva.md',
-  '04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md',
-  '05-geometriya/01-treugolniki-i-pifagor.md',
-  '05-geometriya/02-okruzhnost-i-ploshchadi.md',
 ];
 
 interface ReqOptions {
@@ -70,11 +54,15 @@ interface ReqResult {
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-practice-uploads-'));
+  const fixtures = createTestContentFixtures('anymath-practice-content-');
   const app = createApp({
     sql,
     adminSecret: ADMIN_SECRET,
     tutorSecret: TUTOR_SECRET,
     uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
     isDev: false,
   });
 
@@ -107,9 +95,10 @@ async function makeEnv() {
   async function cleanup() {
     await db.close();
     rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
   }
 
-  return { db, sql, app, req, cleanup };
+  return { db, sql, app, req, cleanup, fixtures };
 }
 
 function buildCorrectAnswerForQuestion(q: LeafQuestion): AnswerValue {
@@ -121,71 +110,78 @@ function buildCorrectAnswerForQuestion(q: LeafQuestion): AnswerValue {
   return 'Подробное решение ученика.';
 }
 
-test('starter question bank validates all 63 questions across 10 topics and seeds idempotently', async () => {
-  const items: StarterBankItem[] = loadStarterBank();
-  assert.equal(items.length, 63);
-
-  const topicsPresent = new Set(items.map((item) => item.topic));
-  for (const expectedTopic of EXPECTED_STARTER_TOPICS) {
-    assert.ok(topicsPresent.has(expectedTopic), `missing topic: ${expectedTopic}`);
-    const topicItems = items.filter((i) => i.topic === expectedTopic);
-    assert.ok(topicItems.length >= 5, `topic ${expectedTopic} should have at least 5 items`);
-    assert.ok(
-      topicItems.filter((i) => i.question.type !== 'open').length >= 4,
-      `topic ${expectedTopic} should have at least 4 auto-gradable items`,
-    );
-  }
-
-  const typesSeen = new Set<string>();
-  for (const item of items) {
-    assert.match(item.id, /^qb-starter-\d{3}$/);
-    assert.equal(validateHomework({ title: 'check', questions: [item.question] }), null);
-    typesSeen.add(item.question.type);
-
-    const textBlob = [
-      item.topic,
-      item.question.prompt,
-      item.question.hint || '',
-      item.question.rubric || '',
-      typeof item.question.answer === 'string' ? item.question.answer : '',
-      ...(item.question.options || []),
-    ].join('\n');
-    assert.equal(textBlob.includes('!'), false, `unexpected exclamation mark in ${item.id}`);
-    assert.equal(EMOJI_RE.test(textBlob), false, `unexpected emoji in ${item.id}`);
-
-    // Verify self-grading works cleanly for every auto-gradable item
-    if (item.question.type !== 'open') {
-      const graded = grade(
-        { title: 't', questions: [item.question] },
-        { [item.question.id]: buildCorrectAnswerForQuestion(item.question) },
-      );
-      assert.equal(graded.error, undefined);
-      assert.equal(graded.results?.[item.question.id], true, `correct answer failed grade for ${item.id}`);
-    }
-  }
-  assert.deepEqual([...typesSeen].sort(), ['choice', 'expression', 'fraction', 'number', 'open']);
-
-  // Seed idempotently in PGlite
-  const { db, sql } = await createMigratedTestDb();
+test('external starter question bank validates all types, seeds idempotently, and handles missing files gracefully', async () => {
+  const fixtures = createTestContentFixtures('anymath-bank-seed-');
   try {
-    await runMigrations(sql);
-    const first = await seedStarterBankIfEmpty(sql);
-    assert.equal(first.seeded, true);
-    assert.equal(first.inserted, 63);
+    const missingPath = path.join(fixtures.rootDir, 'missing-bank.json');
+    assert.deepEqual(loadStarterBank(missingPath), []);
 
-    const second = await seedStarterBankIfEmpty(sql);
-    assert.equal(second.seeded, false);
-    assert.equal(second.inserted, 0);
-    assert.equal(second.existing, 63);
+    const items: StarterBankItem[] = loadStarterBank(fixtures.starterBankPath);
+    assert.equal(items.length, SYNTHETIC_STARTER_BANK.length);
 
-    const forced = await seedStarterBankIfEmpty(sql, { force: true });
-    assert.equal(forced.seeded, true);
-    assert.equal(forced.inserted, 0);
+    const topicsPresent = new Set(items.map((item) => item.topic));
+    for (const expectedTopic of EXPECTED_STARTER_TOPICS) {
+      assert.ok(topicsPresent.has(expectedTopic), `missing topic: ${expectedTopic}`);
+    }
 
-    const rows = await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`;
-    assert.equal(Number(rows[0].cnt), 63);
+    const typesSeen = new Set<string>();
+    for (const item of items) {
+      assert.match(item.id, /^qb-fixture-\d{3}$/);
+      assert.equal(validateHomework({ title: 'check', questions: [item.question] }), null);
+      typesSeen.add(item.question.type);
+
+      const textBlob = [
+        item.topic,
+        item.question.prompt,
+        item.question.hint || '',
+        item.question.rubric || '',
+        typeof item.question.answer === 'string' ? item.question.answer : '',
+        ...(item.question.options || []),
+      ].join('\n');
+      assert.equal(textBlob.includes('!'), false, `unexpected exclamation mark in ${item.id}`);
+      assert.equal(EMOJI_RE.test(textBlob), false, `unexpected emoji in ${item.id}`);
+
+      // Verify self-grading works cleanly for every auto-gradable item
+      if (item.question.type !== 'open') {
+        const graded = grade(
+          { title: 't', questions: [item.question] },
+          { [item.question.id]: buildCorrectAnswerForQuestion(item.question) },
+        );
+        assert.equal(graded.error, undefined);
+        assert.equal(graded.results?.[item.question.id], true, `correct answer failed grade for ${item.id}`);
+      }
+    }
+    assert.deepEqual([...typesSeen].sort(), ['choice', 'expression', 'fraction', 'number', 'open']);
+
+    // Seed idempotently in PGlite
+    const { db, sql } = await createMigratedTestDb();
+    try {
+      await runMigrations(sql);
+      const emptySeed = await seedStarterBankIfEmpty(sql, { bankPath: missingPath });
+      assert.equal(emptySeed.seeded, false);
+      assert.equal(emptySeed.inserted, 0);
+      assert.equal(emptySeed.total, 0);
+
+      const first = await seedStarterBankIfEmpty(sql, { bankPath: fixtures.starterBankPath });
+      assert.equal(first.seeded, true);
+      assert.equal(first.inserted, SYNTHETIC_STARTER_BANK.length);
+
+      const second = await seedStarterBankIfEmpty(sql, { bankPath: fixtures.starterBankPath });
+      assert.equal(second.seeded, false);
+      assert.equal(second.inserted, 0);
+      assert.equal(second.existing, SYNTHETIC_STARTER_BANK.length);
+
+      const forced = await seedStarterBankIfEmpty(sql, { force: true, bankPath: fixtures.starterBankPath });
+      assert.equal(forced.seeded, true);
+      assert.equal(forced.inserted, 0);
+
+      const rows = await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`;
+      assert.equal(Number(rows[0].cnt), SYNTHETIC_STARTER_BANK.length);
+    } finally {
+      await db.close();
+    }
   } finally {
-    await db.close();
+    fixtures.cleanup();
   }
 }, 30_000);
 
@@ -224,34 +220,33 @@ test('0012_fsrs_practice migration is idempotent and enforces source_kind constr
   }
 }, 30_000);
 
-test('all 10 new curated Markdown+KaTeX lessons load, validate, parse, and follow editorial invariants', () => {
-  for (const relPath of EXPECTED_NEW_LESSON_FILES) {
-    const fullPath = path.join(CONTENT_NOTES_DIR, relPath);
-    assert.equal(existsSync(fullPath), true, `missing lesson file: ${relPath}`);
-    const raw = readFileSync(fullPath, 'utf8');
-    assert.equal(raw.includes('!'), false, `exclamation mark found in ${relPath}`);
-    assert.equal(EMOJI_RE.test(raw), false, `emoji found in ${relPath}`);
-  }
-
-  const loaded = loadMarkdownNotes(CONTENT_NOTES_DIR);
-  assert.equal(loaded.length, 14);
-  for (const note of loaded) {
-    assert.equal(validateNote(note), null, `invalid note ${note.rel}`);
-    const blocks = parseMarkdown(note.content);
-    assert.ok(blocks.length >= 3, `expected structured markdown blocks in ${note.rel}`);
-    assert.ok(blocks.some((b) => b.type === 'heading'), `expected headings in ${note.rel}`);
-    if (note.id === 'lesson-funkcii-i-grafiki') {
-      assert.ok(
-        blocks.some((b) => b.type === 'diagram' && b.kind === 'plot'),
-        'expected plot diagram block in lesson-funkcii-i-grafiki',
-      );
+test('external Markdown+KaTeX lessons load, validate, parse diagrams, and follow editorial invariants', () => {
+  const fixtures = createTestContentFixtures('anymath-notes-parse-');
+  try {
+    const loaded = loadMarkdownNotes(fixtures.notesDir);
+    assert.equal(loaded.length, SYNTHETIC_NOTES.length);
+    for (const note of loaded) {
+      assert.equal(validateNote(note), null, `invalid note ${note.rel}`);
+      assert.equal(note.content.includes('!'), false, `exclamation mark found in ${note.rel}`);
+      assert.equal(EMOJI_RE.test(note.content), false, `emoji found in ${note.rel}`);
+      const blocks = parseMarkdown(note.content);
+      assert.ok(blocks.length >= 2, `expected structured markdown blocks in ${note.rel}`);
+      assert.ok(blocks.some((b) => b.type === 'heading'), `expected headings in ${note.rel}`);
+      if (note.id === 'fixture-note-plot') {
+        assert.ok(
+          blocks.some((b) => b.type === 'diagram' && b.kind === 'plot'),
+          'expected plot diagram block in fixture-note-plot',
+        );
+      }
+      if (note.id === 'fixture-note-geometry') {
+        assert.ok(
+          blocks.some((b) => b.type === 'diagram' && b.kind === 'geometry'),
+          'expected geometry diagram block in fixture-note-geometry',
+        );
+      }
     }
-    if (note.id === 'lesson-treugolniki-i-pifagor') {
-      assert.ok(
-        blocks.some((b) => b.type === 'diagram' && b.kind === 'geometry'),
-        'expected geometry diagram block in lesson-treugolniki-i-pifagor',
-      );
-    }
+  } finally {
+    fixtures.cleanup();
   }
 });
 
@@ -312,7 +307,7 @@ test('POST /api/me/practice/generate builds playable FSRS workouts, updates mast
     assert.ok(diagRes.json.topics.length >= 3, 'diagnostic workout should span multiple topics');
 
     // Starter bank is now seeded
-    assert.equal(Number((await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`)[0].cnt), 63);
+    assert.equal(Number((await sql`SELECT COUNT(*)::int AS cnt FROM question_bank`)[0].cnt), SYNTHETIC_STARTER_BANK.length);
 
     // Assignment has source_kind = 'fsrs_practice' and teacher_id = NULL
     const diagAssignRow = (

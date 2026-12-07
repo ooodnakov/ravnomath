@@ -58,7 +58,7 @@
 
 ## Уроки в Markdown + KaTeX
 
-Кураторские уроки лежат в [`content/notes/`](../content/notes/) и синхронизируются в таблицу `notes` автоматически при старте (и на лету в `bun run dev`) по `content_hash`. Ручные правки уроков в БД (`source = 'db'`) сохраняются.
+Уроки в формате `.md` можно хранить во внешнем каталоге `content/notes/` (или задать `CONTENT_DIR` / `NOTES_DIR`): при старте сервера и на лету в `bun run dev` файлы синхронизируются в таблицу `notes` по `content_hash`. Ручные правки уроков в БД (`source = 'db'`) сохраняются. Каталог `content/` добавлен в `.gitignore`, чтобы учебные материалы можно было вести в отдельном приватном репозитории.
 
 Поддерживаемые элементы:
 - YAML frontmatter (`title`, `topic`, `summary`, `order`).
@@ -69,7 +69,7 @@
 
 ## Стартовый банк и CLI-утилиты
 
-При пустой таблице `question_bank` платформа автоматически загружает 63 стартовых задания из [`content/bank/starter-bank.json`](../content/bank/starter-bank.json).
+Если подключён файл стартового банка (`content/bank/starter-bank.json` или путь из `STARTER_BANK_PATH` / `CONTENT_DIR`), при пустой таблице `question_bank` платформа автоматически загрузит задания из него. При отсутствии файла сервер запускается без ошибок, а задания можно добавлять через кабинет преподавателя, MCP или CLI.
 
 CLI-скрипты используют `TUTOR_SECRET` и `SITE_URL` (по умолчанию `http://localhost:5173`):
 
@@ -77,8 +77,8 @@ CLI-скрипты используют `TUTOR_SECRET` и `SITE_URL` (по ум�
 bun scripts/tutor.ts results           # сводка по попыткам и темам
 bun scripts/tutor.ts homework          # список опубликованных работ
 bun scripts/tutor.ts publish file.json # публикация работы из JSON
-bun scripts/sync-notes.ts              # синхронизация content/notes/**/*.md
-bun scripts/seed-bank.ts               # загрузка стартового банка заданий
+bun scripts/sync-notes.ts              # синхронизация уроков из content/notes/ (или NOTES_DIR)
+bun scripts/seed-bank.ts               # загрузка стартового банка из content/bank/starter-bank.json
 bun scripts/import-library.ts          # импорт задач из локальной library/ в банк
 bun scripts/s3-smoke.ts                # проверка S3 или локального хранилища
 ```

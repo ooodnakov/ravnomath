@@ -4,6 +4,7 @@ import { seedStarterBankIfEmpty } from './bank-seed.ts';
 
 export interface SeedDevPlatformOptions {
   logger?: AppLogger | null;
+  starterBankPath?: string;
 }
 
 export interface SeedDevPlatformResult {
@@ -32,9 +33,12 @@ interface DemoUserSeed {
  */
 export async function seedDevPlatform(
   sql: SqlClient,
-  { logger = null }: SeedDevPlatformOptions = {},
+  { logger = null, starterBankPath }: SeedDevPlatformOptions = {},
 ): Promise<SeedDevPlatformResult> {
-  const bankSeed: BankSeedSummary = await seedStarterBankIfEmpty(sql);
+  const bankSeed: BankSeedSummary = await seedStarterBankIfEmpty(
+    sql,
+    starterBankPath !== undefined ? { bankPath: starterBankPath } : {},
+  );
   if (bankSeed.seeded && bankSeed.inserted > 0) {
     logger?.info?.('dev_starter_bank_seeded', {
       inserted: bankSeed.inserted,
@@ -173,18 +177,31 @@ export async function seedDevPlatform(
     VALUES ('initial-homework-02', ${openHomework.title}, ${JSON.stringify(openHomework)}::jsonb, 'dev-mod-2', 'mixed', true, 'dev-teacher')
     ON CONFLICT (id) DO NOTHING
   `;
-  await sql`UPDATE homework SET module_id = 'dev-mod-1', created_by = 'dev-teacher' WHERE id = 'initial-homework-01' AND module_id IS NULL`;
+  const hw1Rows = await sql`SELECT id FROM homework WHERE id = 'initial-homework-01'`;
+  const hasHw1 = hw1Rows.length > 0;
+  if (hasHw1) {
+    await sql`UPDATE homework SET module_id = 'dev-mod-1', created_by = 'dev-teacher' WHERE id = 'initial-homework-01' AND module_id IS NULL`;
+  }
 
   const dueSoon = new Date(Date.now() + 3 * 86_400_000).toISOString();
   const dueWeek = new Date(Date.now() + 7 * 86_400_000).toISOString();
 
-  await sql`
-    INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
-    VALUES
-      ('dev-asgn-1', 'dev-student-1', 'initial-homework-01', 'dev-teacher', '', ${dueSoon}::timestamptz, 3, 'todo', true),
-      ('dev-asgn-2', 'dev-student-1', 'initial-homework-02', 'dev-teacher', '', ${dueWeek}::timestamptz, 3, 'todo', true)
-    ON CONFLICT (id) DO NOTHING
-  `;
+  if (hasHw1) {
+    await sql`
+      INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
+      VALUES
+        ('dev-asgn-1', 'dev-student-1', 'initial-homework-01', 'dev-teacher', '', ${dueSoon}::timestamptz, 3, 'todo', true),
+        ('dev-asgn-2', 'dev-student-1', 'initial-homework-02', 'dev-teacher', '', ${dueWeek}::timestamptz, 3, 'todo', true)
+      ON CONFLICT (id) DO NOTHING
+    `;
+  } else {
+    await sql`
+      INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
+      VALUES
+        ('dev-asgn-2', 'dev-student-1', 'initial-homework-02', 'dev-teacher', '', ${dueWeek}::timestamptz, 3, 'todo', true)
+      ON CONFLICT (id) DO NOTHING
+    `;
+  }
 
   await sql`
     INSERT INTO study_plans (id, student_id, teacher_id, title, active)
@@ -199,7 +216,7 @@ export async function seedDevPlatform(
     INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
     VALUES
       ('dev-pi-1', 'dev-plan-1', 'lesson', ${noteIds.has('initial-note-01') ? 'initial-note-01' : null}, NULL, 'Повторить основное свойство дроби', ${dueSoon}::timestamptz, 10, 'todo'),
-      ('dev-pi-2', 'dev-plan-1', 'assignment', NULL, 'dev-asgn-1', 'Дроби, проценты, пропорции и уравнения', ${dueSoon}::timestamptz, 20, 'todo'),
+      ('dev-pi-2', 'dev-plan-1', 'assignment', NULL, ${hasHw1 ? 'dev-asgn-1' : null}, 'Дроби, проценты, пропорции и уравнения', ${dueSoon}::timestamptz, 20, 'todo'),
       ('dev-pi-3', 'dev-plan-1', 'lesson', ${noteIds.has('initial-note-02') ? 'initial-note-02' : null}, NULL, 'Разобрать линейные уравнения', ${dueWeek}::timestamptz, 30, 'todo'),
       ('dev-pi-4', 'dev-plan-1', 'assignment', NULL, 'dev-asgn-2', 'Линейные уравнения и подробное решение', ${dueWeek}::timestamptz, 40, 'todo')
     ON CONFLICT (id) DO NOTHING

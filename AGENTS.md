@@ -39,7 +39,7 @@ bun run s3:smoke     # bun scripts/s3-smoke.ts (verifies S3 or local upload stor
 - `lib.ts` — shared homework (`choice`/`number`/`fraction`/`expression`/`open`/`group` with `subquestions` & custom `number`), note validation, flattening, grading, and sanitization.
 - `dev/dev-api.ts` — Vite dev middleware mounting the real Hono app on PGlite (`.dev/pgdata`, `.dev/uploads`) with `content/notes/` watcher and demo accounts (`admin|teacher|student|student2@math.local`, password `demo1234`, dev admin fallback `local-dev-admin-secret-0123456789abcdef`).
 - `tests/` — Bun test suites (`*.test.ts`) using `tests/helpers/db.ts` (`createMigratedTestDb` in-memory PGlite snapshot for fast isolated DB tests).
-- `content/` — repo-synced Markdown+KaTeX lessons (`content/notes/`) and starter question bank (`content/bank/starter-bank.json`).
+- `content/` — gitignored external content directory (optional): Markdown+KaTeX lessons (`notes/`), starter question bank (`bank/starter-bank.json`), and seed homework (`homeworks/homework-01.json`); configurable via `CONTENT_DIR` / `NOTES_DIR` / `STARTER_BANK_PATH` / `INITIAL_HOMEWORK_PATH` (`CONTENT_HOST_DIR` in Docker Compose).
 - `scripts/`, `deploy/`, `plugins/anymath/` — CLI tools, OCR pull-worker, local material scrapers (`scripts/library/` → gitignored `library/` + `.venv/`), deployment/backup/health-check scripts, and MCP plugin package.
 
 ## Verification & Deploy

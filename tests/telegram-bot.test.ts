@@ -8,6 +8,7 @@ import { PGlite } from '@electric-sql/pglite';
 
 import { createPgliteSql } from '../server/db.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createTestContentFixtures } from './helpers/fixtures.ts';
 import { createApp } from '../server/app-hono.ts';
 import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
 import { createJobQueue } from '../server/shared/jobs.ts';
@@ -154,6 +155,7 @@ async function makeEnv({
 }: MakeEnvOptions = {}) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-tgbot-test-'));
+  const fixtures = createTestContentFixtures('anymath-tgbot-fixtures-');
   const mock = createMockTelegramFetch(filesById);
   const mailer = createMailer({
     from: 'Математика <noreply@example.com>',
@@ -176,6 +178,9 @@ async function makeEnv({
     appUrl: APP_URL,
     fetchImpl: mock.fetchImpl,
     uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
     jobs,
     mailer,
     isDev: false,
@@ -269,6 +274,7 @@ async function makeEnv({
   async function cleanup() {
     await db.close();
     rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
   }
 
   return { app, sql, jobs, mailer, mock, req, bootstrap, cleanup, sentEmails };

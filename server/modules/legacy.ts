@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { Hono, Next } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
@@ -14,7 +16,6 @@ import {
   type HomeworkLike,
   type NoteInput,
 } from '../../lib.ts';
-import initialHomework from '../../homework-01.json' with { type: 'json' };
 import {
   toIso,
   type AssertSatisfies,
@@ -47,6 +48,7 @@ import {
   type NotesRpcApp,
 } from '../../shared/contracts/notes.ts';
 import { noteContentHash, syncRepoNotes } from '../notes-sync.ts';
+import { resolveInitialHomeworkPath } from '../shared/content-paths.ts';
 import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
@@ -64,11 +66,39 @@ interface InitialHomeworkQuestion {
   hint?: string;
 }
 
+interface InitialHomeworkFile {
+  title: string;
+  description?: string;
+  questions: InitialHomeworkQuestion[];
+}
+
 export type FormattedNoteRow = Note;
 export type FormattedHomeworkRow = AdminHomeworkRow;
 
 export interface SeedInitialContentOptions {
   notesDir?: string;
+  initialHomeworkPath?: string;
+}
+
+export function loadInitialHomework(
+  homeworkPath = resolveInitialHomeworkPath(),
+): InitialHomeworkFile | null {
+  const resolved = path.resolve(homeworkPath);
+  if (!existsSync(resolved)) return null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(resolved, 'utf8'));
+    const validationError = validateHomework(parsed);
+    if (validationError) {
+      console.warn(`[content-seed] Пропущена стартовая работа ${resolved}: ${validationError}`);
+      return null;
+    }
+    return parsed as InitialHomeworkFile;
+  } catch (error) {
+    console.warn(
+      `[content-seed] Не удалось прочитать стартовую работу ${resolved}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  }
 }
 
 type PublicSubmitTxResult =
@@ -159,12 +189,17 @@ function resolveGradingMode(hw: DbRow): GradingMode {
         : 'auto';
 }
 
-export async function seedTopicBackfill(sql: SqlClient): Promise<void> {
+export async function seedTopicBackfill(
+  sql: SqlClient,
+  initialHomework?: InitialHomeworkFile | null,
+): Promise<void> {
+  const sourceHomework = initialHomework === undefined ? loadInitialHomework() : initialHomework;
+  if (!sourceHomework) return;
   const rows = await sql`SELECT data FROM homework WHERE id = 'initial-homework-01'`;
   if (!rows.length) return;
   const data = rows[0].data as DbRow | null;
   const questions: DbRow[] = data && Array.isArray(data.questions) ? data.questions : [];
-  const sourceQuestions = initialHomework.questions as InitialHomeworkQuestion[];
+  const sourceQuestions = sourceHomework.questions as InitialHomeworkQuestion[];
   const topics = new Map<string, string | undefined>(sourceQuestions.map((q) => [q.id, q.topic]));
   const canonical = new Map<string, InitialHomeworkQuestion>(sourceQuestions.map((q) => [q.id, q]));
   let changed = false;
@@ -203,23 +238,26 @@ export async function seedTopicBackfill(sql: SqlClient): Promise<void> {
 
 export async function seedInitialContent(
   sql: SqlClient,
-  { notesDir }: SeedInitialContentOptions = {},
+  { notesDir, initialHomeworkPath }: SeedInitialContentOptions = {},
 ): Promise<void> {
-  const deletedSeed = await sql<{ key: string }>`
-    SELECT key
-    FROM app_meta
-    WHERE key = 'deleted_seed_homework:initial-homework-01'
-    LIMIT 1
-  `;
-  if (!deletedSeed.length) {
-    await sql`
-      INSERT INTO homework (id, title, data)
-      VALUES ('initial-homework-01', ${initialHomework.title}, ${JSON.stringify(initialHomework)}::jsonb)
-      ON CONFLICT (id) DO NOTHING
+  const initialHomework = loadInitialHomework(initialHomeworkPath);
+  if (initialHomework) {
+    const deletedSeed = await sql<{ key: string }>`
+      SELECT key
+      FROM app_meta
+      WHERE key = 'deleted_seed_homework:initial-homework-01'
+      LIMIT 1
     `;
-    await seedTopicBackfill(sql);
+    if (!deletedSeed.length) {
+      await sql`
+        INSERT INTO homework (id, title, data)
+        VALUES ('initial-homework-01', ${initialHomework.title}, ${JSON.stringify(initialHomework)}::jsonb)
+        ON CONFLICT (id) DO NOTHING
+      `;
+      await seedTopicBackfill(sql, initialHomework);
+    }
   }
-  await syncRepoNotes({ sql, ...(notesDir ? { notesDir } : {}) });
+  await syncRepoNotes({ sql, ...(notesDir !== undefined ? { notesDir } : {}) });
 }
 
 export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {

@@ -287,6 +287,7 @@ export interface AppDeps {
   telegramOidcTokenUrl?: string;
   telegramOidcJwksUrl?: string;
   publicSignupEnabled?: boolean;
+  starterBankPath?: string;
   isDev: boolean;
   auth: AuthMiddlewareSet;
   checkAccess: CheckAccessFn;
