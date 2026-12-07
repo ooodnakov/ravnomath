@@ -279,6 +279,7 @@ export interface AppDeps {
   tutorSecret?: string;
   ocrWorkerSecret?: string;
   telegramBotToken?: string;
+  telegramBotHandle?: string;
   telegramWebhookSecret?: string;
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;

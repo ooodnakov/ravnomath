@@ -82,6 +82,7 @@ const app = createApp({
   sql,
   adminSecret: process.env.ADMIN_SECRET,
   tutorSecret: process.env.TUTOR_SECRET,
+  telegramBotHandle,
   logger,
   isDev: false,
 });

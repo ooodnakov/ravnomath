@@ -186,6 +186,7 @@ async function dispatchReminderChannels({
           body,
           link,
           url: ctaUrl,
+          ctaLabel,
           ...payload,
         },
       });

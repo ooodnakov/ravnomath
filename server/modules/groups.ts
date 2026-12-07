@@ -570,6 +570,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
                 title: 'Новое задание',
                 body: displayTitle,
                 link: item.link,
+                ctaLabel: 'Открыть задание',
                 assignmentId: item.assignmentId,
                 homeworkId,
                 groupId: id,

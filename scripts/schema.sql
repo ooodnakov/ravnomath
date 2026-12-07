@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0014)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0020)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -637,3 +637,30 @@ CREATE INDEX IF NOT EXISTS note_textbooks_textbook_idx
 
 CREATE INDEX IF NOT EXISTS note_textbooks_note_idx
   ON note_textbooks (note_id, sort_order);
+
+-- 0020_telegram_bot_state
+CREATE TABLE IF NOT EXISTS telegram_bot_sessions (
+  user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  target_kind text CHECK (target_kind IN ('assignment', 'homework')),
+  target_id text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS telegram_link_tokens (
+  token_hash text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at timestamptz NOT NULL,
+  used_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_telegram_link_tokens_user_created
+  ON telegram_link_tokens (user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS telegram_processed_updates (
+  update_id bigint PRIMARY KEY,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_telegram_processed_updates_created
+  ON telegram_processed_updates (created_at);

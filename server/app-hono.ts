@@ -47,6 +47,7 @@ export interface CreateAppOptions {
   tutorSecret?: string;
   ocrWorkerSecret?: string;
   telegramBotToken?: string;
+  telegramBotHandle?: string;
   telegramWebhookSecret?: string;
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;
@@ -92,6 +93,7 @@ export function createApp({
   tutorSecret = process.env.TUTOR_SECRET,
   ocrWorkerSecret = process.env.OCR_WORKER_SECRET,
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
+  telegramBotHandle = process.env.TELEGRAM_BOT_HANDLE,
   telegramWebhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET,
   telegramLoginClientId = process.env.TELEGRAM_LOGIN_CLIENT_ID,
   telegramLoginClientSecret = process.env.TELEGRAM_LOGIN_CLIENT_SECRET,
@@ -139,7 +141,7 @@ export function createApp({
       logger,
     });
   const resolvedJobs =
-    jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, fetchImpl });
+    jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
   let initPromise: Promise<void> | null = null;
@@ -173,6 +175,7 @@ export function createApp({
     tutorSecret,
     ocrWorkerSecret,
     telegramBotToken,
+    telegramBotHandle,
     telegramWebhookSecret,
     telegramLoginClientId,
     telegramLoginClientSecret,

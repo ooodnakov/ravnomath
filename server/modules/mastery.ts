@@ -441,6 +441,184 @@ async function readOptionalJsonObject(c: AppContext): Promise<OptionalJsonResult
   }
 }
 
+export interface GeneratePracticeWorkoutInput {
+  count?: unknown;
+  topics?: unknown;
+  starterBankPath?: string;
+}
+
+export type GeneratePracticeWorkoutResult =
+  | {
+      ok: true;
+      assignmentId: string;
+      homeworkId: string;
+      title: string;
+      questionCount: number;
+      topics: string[];
+      isDiagnostic: boolean;
+    }
+  | {
+      ok: false;
+      status: 400 | 404 | 500;
+      error: string;
+    };
+
+/**
+ * Generates an FSRS-targeted (or diagnostic) practice assignment for a user
+ * from `question_bank`, seeding the starter bank when empty.
+ */
+export async function generatePracticeWorkoutForUser(
+  sql: SqlClient,
+  userId: string,
+  { count: rawCount, topics: rawTopics, starterBankPath }: GeneratePracticeWorkoutInput = {},
+): Promise<GeneratePracticeWorkoutResult> {
+  let count = 5;
+  if (rawCount !== undefined && rawCount !== null) {
+    const num = Number(rawCount);
+    if (!Number.isFinite(num)) {
+      return { ok: false, status: 400, error: 'Количество заданий должно быть числом от 3 до 10' };
+    }
+    count = clamp(Math.round(num), 3, 10);
+  }
+
+  const requestedTopics: string[] = [];
+  if (rawTopics !== undefined && rawTopics !== null) {
+    if (!Array.isArray(rawTopics)) {
+      return { ok: false, status: 400, error: 'Поле topics должно быть списком тем' };
+    }
+    const seen = new Set<string>();
+    for (const rawTopic of rawTopics) {
+      if (typeof rawTopic !== 'string') continue;
+      const clean = rawTopic.trim().slice(0, 60);
+      const key = clean.toLowerCase();
+      if (clean && !seen.has(key)) {
+        seen.add(key);
+        requestedTopics.push(clean);
+        if (requestedTopics.length >= 10) break;
+      }
+    }
+  }
+
+  await seedStarterBankIfEmpty(
+    sql,
+    starterBankPath !== undefined ? { bankPath: starterBankPath } : {},
+  );
+
+  const bankRows = await sql<BankPracticeRow>`
+    SELECT id, topic, difficulty, question
+    FROM question_bank
+    ORDER BY difficulty ASC, id ASC
+    LIMIT 500
+  `;
+  if (!bankRows.length) {
+    return { ok: false, status: 404, error: 'В банке заданий пока нет подходящих задач' };
+  }
+
+  let targetTopics = requestedTopics;
+  let isDiagnostic = false;
+
+  if (targetTopics.length === 0) {
+    const masteryRows = await sql`
+      SELECT * FROM topic_mastery
+      WHERE user_id = ${userId}
+    `;
+    if (masteryRows.length === 0) {
+      isDiagnostic = true;
+    } else {
+      const nowMs = Date.now();
+      const ranked = masteryRows
+        .map((row) => formatMasteryRow(row, nowMs))
+        .sort((a, b) => {
+          if (a.dueForReview !== b.dueForReview) return a.dueForReview ? -1 : 1;
+          if (a.masteryScore !== b.masteryScore) return a.masteryScore - b.masteryScore;
+          if (a.retrievability !== b.retrievability) return a.retrievability - b.retrievability;
+          return a.topic.localeCompare(b.topic, 'ru');
+        });
+      const dueOnly = ranked.filter((row) => row.dueForReview);
+      const focus = (dueOnly.length > 0 ? dueOnly : ranked).slice(0, 3);
+      targetTopics = focus.map((row) => row.topic);
+    }
+  }
+
+  const chosenRows = selectPracticeRows(bankRows, targetTopics, count, isDiagnostic);
+  if (!chosenRows.length) {
+    return { ok: false, status: 404, error: 'Не удалось подобрать задания для тренировки' };
+  }
+
+  const questions = chosenRows.map((row, index) => {
+    const q: DbRow = row.question || {};
+    const topic = normalizeTopic(row.topic || q.topic);
+    return {
+      id: `q${index + 1}`,
+      type: q.type,
+      topic,
+      prompt: q.prompt,
+      ...(Array.isArray(q.options) ? { options: q.options } : {}),
+      ...(q.answer !== undefined ? { answer: q.answer } : {}),
+      ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
+      ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
+      ...(typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
+      ...(typeof q.placeholder === 'string' && q.placeholder.trim()
+        ? { placeholder: q.placeholder.trim() }
+        : {}),
+      ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
+    };
+  });
+
+  const selectedTopics = [...new Set(questions.map((q) => q.topic))];
+  const title = buildPracticeTitle(selectedTopics, isDiagnostic);
+  const description = isDiagnostic
+    ? 'Подборка заданий из разных тем для первичной оценки уровня.'
+    : `Персональная тренировка по темам: ${selectedTopics.join(', ')}.`;
+
+  const hwData = { title, description, questions };
+  const validationError = validateHomework(hwData);
+  if (validationError) {
+    return { ok: false, status: 500, error: validationError };
+  }
+
+  const hasOpen = questions.some((q) => q.type === 'open');
+  const hasAuto = questions.some((q) => q.type !== 'open');
+  const gradingMode = hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
+
+  const homeworkId = `prac-${randomBytes(8).toString('hex')}`;
+  const assignmentId = randomUUID();
+
+  await runInTx(sql, async (txSql) => {
+    await txSql`
+      INSERT INTO homework (id, title, data, grading_mode, allow_attachments, created_by)
+      VALUES (${homeworkId}, ${title}, ${JSON.stringify(hwData)}::jsonb, ${gradingMode}, true, ${userId})
+    `;
+    await txSql`
+      INSERT INTO assignments (
+        id, student_id, homework_id, teacher_id, title_override,
+        max_attempts, status, show_answers_after_review, source_kind
+      )
+      VALUES (
+        ${assignmentId},
+        ${userId},
+        ${homeworkId},
+        ${null},
+        ${''},
+        3,
+        'todo',
+        true,
+        'fsrs_practice'
+      )
+    `;
+  });
+
+  return {
+    ok: true,
+    assignmentId,
+    homeworkId,
+    title,
+    questionCount: questions.length,
+    topics: selectedTopics,
+    isDiagnostic,
+  };
+}
+
 export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth } = deps;
   const { requireUser, requireRole } = auth;
@@ -472,150 +650,23 @@ export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
     const body = parsedBody.body;
 
-    let count = 5;
-    if (body.count !== undefined && body.count !== null) {
-      const num = Number(body.count);
-      if (!Number.isFinite(num)) {
-        return c.json({ error: 'Количество заданий должно быть числом от 3 до 10' }, 400);
-      }
-      count = clamp(Math.round(num), 3, 10);
-    }
-
-    const requestedTopics: string[] = [];
-    if (body.topics !== undefined && body.topics !== null) {
-      if (!Array.isArray(body.topics)) {
-        return c.json({ error: 'Поле topics должно быть списком тем' }, 400);
-      }
-      const seen = new Set<string>();
-      for (const rawTopic of body.topics) {
-        if (typeof rawTopic !== 'string') continue;
-        const clean = rawTopic.trim().slice(0, 60);
-        const key = clean.toLowerCase();
-        if (clean && !seen.has(key)) {
-          seen.add(key);
-          requestedTopics.push(clean);
-          if (requestedTopics.length >= 10) break;
-        }
-      }
-    }
-
-    await seedStarterBankIfEmpty(
-      sql,
-      deps.starterBankPath !== undefined ? { bankPath: deps.starterBankPath } : {},
-    );
-
-    const bankRows = await sql<BankPracticeRow>`
-      SELECT id, topic, difficulty, question
-      FROM question_bank
-      ORDER BY difficulty ASC, id ASC
-      LIMIT 500
-    `;
-    if (!bankRows.length) {
-      return c.json({ error: 'В банке заданий пока нет подходящих задач' }, 404);
-    }
-
-    let targetTopics = requestedTopics;
-    let isDiagnostic = false;
-
-    if (targetTopics.length === 0) {
-      const masteryRows = await sql`
-        SELECT * FROM topic_mastery
-        WHERE user_id = ${user.id}
-      `;
-      if (masteryRows.length === 0) {
-        isDiagnostic = true;
-      } else {
-        const nowMs = Date.now();
-        const ranked = masteryRows
-          .map((row) => formatMasteryRow(row, nowMs))
-          .sort((a, b) => {
-            if (a.dueForReview !== b.dueForReview) return a.dueForReview ? -1 : 1;
-            if (a.masteryScore !== b.masteryScore) return a.masteryScore - b.masteryScore;
-            if (a.retrievability !== b.retrievability) return a.retrievability - b.retrievability;
-            return a.topic.localeCompare(b.topic, 'ru');
-          });
-        const dueOnly = ranked.filter((row) => row.dueForReview);
-        const focus = (dueOnly.length > 0 ? dueOnly : ranked).slice(0, 3);
-        targetTopics = focus.map((row) => row.topic);
-      }
-    }
-
-    const chosenRows = selectPracticeRows(bankRows, targetTopics, count, isDiagnostic);
-    if (!chosenRows.length) {
-      return c.json({ error: 'Не удалось подобрать задания для тренировки' }, 404);
-    }
-
-    const questions = chosenRows.map((row, index) => {
-      const q: DbRow = row.question || {};
-      const topic = normalizeTopic(row.topic || q.topic);
-      return {
-        id: `q${index + 1}`,
-        type: q.type,
-        topic,
-        prompt: q.prompt,
-        ...(Array.isArray(q.options) ? { options: q.options } : {}),
-        ...(q.answer !== undefined ? { answer: q.answer } : {}),
-        ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
-        ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
-        ...(typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
-        ...(typeof q.placeholder === 'string' && q.placeholder.trim()
-          ? { placeholder: q.placeholder.trim() }
-          : {}),
-        ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
-      };
+    const result = await generatePracticeWorkoutForUser(sql, user.id, {
+      count: body.count,
+      topics: body.topics,
+      starterBankPath: deps.starterBankPath,
     });
-
-    const selectedTopics = [...new Set(questions.map((q) => q.topic))];
-    const title = buildPracticeTitle(selectedTopics, isDiagnostic);
-    const description = isDiagnostic
-      ? 'Подборка заданий из разных тем для первичной оценки уровня.'
-      : `Персональная тренировка по темам: ${selectedTopics.join(', ')}.`;
-
-    const hwData = { title, description, questions };
-    const validationError = validateHomework(hwData);
-    if (validationError) {
-      return c.json({ error: validationError }, 500);
+    if (!result.ok) {
+      return c.json({ error: result.error }, result.status);
     }
-
-    const hasOpen = questions.some((q) => q.type === 'open');
-    const hasAuto = questions.some((q) => q.type !== 'open');
-    const gradingMode = hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
-
-    const homeworkId = `prac-${randomBytes(8).toString('hex')}`;
-    const assignmentId = randomUUID();
-
-    await runInTx(sql, async (txSql) => {
-      await txSql`
-        INSERT INTO homework (id, title, data, grading_mode, allow_attachments, created_by)
-        VALUES (${homeworkId}, ${title}, ${JSON.stringify(hwData)}::jsonb, ${gradingMode}, true, ${user.id})
-      `;
-      await txSql`
-        INSERT INTO assignments (
-          id, student_id, homework_id, teacher_id, title_override,
-          max_attempts, status, show_answers_after_review, source_kind
-        )
-        VALUES (
-          ${assignmentId},
-          ${user.id},
-          ${homeworkId},
-          ${null},
-          ${''},
-          3,
-          'todo',
-          true,
-          'fsrs_practice'
-        )
-      `;
-    });
 
     return c.json(
       {
         ok: true,
-        assignmentId,
-        homeworkId,
-        title,
-        topics: selectedTopics,
-        questionCount: questions.length,
+        assignmentId: result.assignmentId,
+        homeworkId: result.homeworkId,
+        title: result.title,
+        topics: result.topics,
+        questionCount: result.questionCount,
       },
       201,
     );

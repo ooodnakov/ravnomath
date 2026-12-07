@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { buildSafeUrlButton, escapeHtml } from '../modules/telegram/api.ts';
 import { ensureVapidConfig, sendWebPushNotification } from './web-push.ts';
 import type {
   AppLogger,
@@ -20,6 +21,7 @@ export interface CreateJobQueueOptions {
   logger?: AppLogger | null;
   telegramBotToken?: string;
   mailer?: Mailer | null;
+  appUrl?: string;
   fetchImpl?: FetchLike;
 }
 
@@ -28,6 +30,7 @@ export function createJobQueue({
   logger = null,
   telegramBotToken = process.env.TELEGRAM_BOT_TOKEN,
   mailer = null,
+  appUrl = process.env.APP_URL || '',
   fetchImpl = globalThis.fetch,
 }: CreateJobQueueOptions): JobQueue {
   async function enqueueJob({
@@ -178,11 +181,32 @@ export function createJobQueue({
       chatId = rows[0]?.telegram_id || null;
     }
     if (!chatId) return;
-    const parts = [payload?.title, payload?.body].filter(Boolean);
-    const url = typeof payload?.url === 'string' ? payload.url.trim() : '';
-    if (url && !parts.some((part) => String(part).includes(url))) {
-      parts.push(url);
+    const titleRaw = typeof payload?.title === 'string' ? payload.title.trim() : '';
+    const bodyRaw = typeof payload?.body === 'string' ? payload.body.trim() : '';
+    const parts: string[] = [];
+    if (titleRaw) parts.push(`<b>${escapeHtml(titleRaw)}</b>`);
+    if (bodyRaw) parts.push(escapeHtml(bodyRaw));
+
+    const rawUrl = typeof payload?.url === 'string' ? payload.url.trim() : '';
+    const rawLink = typeof payload?.link === 'string' ? payload.link.trim() : '';
+    const cleanBase = String(appUrl || '').trim().replace(/\/+$/, '');
+    const url =
+      rawUrl ||
+      (/^https?:\/\//i.test(rawLink)
+        ? rawLink
+        : rawLink && cleanBase
+          ? `${cleanBase}${rawLink.startsWith('/') ? rawLink : `/${rawLink}`}`
+          : '');
+    const ctaLabel =
+      typeof payload?.ctaLabel === 'string' && payload.ctaLabel.trim()
+        ? payload.ctaLabel.trim()
+        : 'Открыть';
+    const urlButton = url ? buildSafeUrlButton(ctaLabel, url) : null;
+
+    if (url && !urlButton && !titleRaw.includes(url) && !bodyRaw.includes(url)) {
+      parts.push(escapeHtml(url));
     }
+
     const text = parts.join('\n\n') || 'Уведомление от Математика';
     const response = await fetchImpl(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
       method: 'POST',
@@ -190,7 +214,9 @@ export function createJobQueue({
       body: JSON.stringify({
         chat_id: chatId,
         text,
+        parse_mode: 'HTML',
         disable_web_page_preview: true,
+        ...(urlButton ? { reply_markup: { inline_keyboard: [[urlButton]] } } : {}),
       }),
       signal: AbortSignal.timeout(10_000),
     });

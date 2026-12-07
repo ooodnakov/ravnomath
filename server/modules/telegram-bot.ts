@@ -1,93 +1,68 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import path from 'node:path';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Hono } from 'hono';
 import type { AppDeps, AppEnv, DbRow } from '../types.ts';
-import { readJsonBody } from '../shared/http.ts';
+import { sha256Hex } from '../shared/crypto.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import { writeAuditLog } from './auth.ts';
-import { detectAllowedMedia } from './media.ts';
-import { formatMasteryRow } from './mastery.ts';
+import {
+  buildSafeUrlButton,
+  createTelegramApiClient,
+  escapeHtml,
+  scrubSecretText,
+  type TelegramBotCommand,
+  type TelegramCallbackQuery,
+  type TelegramMessage,
+  type TelegramUpdate,
+} from './telegram/api.ts';
+import {
+  buildActionRow,
+  formatInlineUrl,
+  menuFooterRow,
+  normalizeAppUrl,
+  parseCommand,
+  truncateText,
+  type TelegramScreen,
+} from './telegram/format.ts';
+import {
+  deleteDraftAttachmentFromBot,
+  handleMediaUpload,
+  validateAndSelectUploadTarget,
+} from './telegram/media.ts';
+import {
+  buildStudentDueScreen,
+  buildStudentGradesScreen,
+  buildStudentLessonsByTopicScreen,
+  buildStudentLessonsTopicsScreen,
+  buildStudentMenuScreen,
+  buildStudentPlanScreen,
+  buildStudentPracticeScreen,
+  buildStudentSettingsScreen,
+  buildStudentUploadScreen,
+  toggleStudentReminders,
+} from './telegram/student.ts';
+import {
+  buildTeacherMenuScreen,
+  buildTeacherOcrScreen,
+  buildTeacherQueueScreen,
+  buildTeacherStudentsScreen,
+} from './telegram/teacher.ts';
 
-const DEFAULT_APP_URL = 'http://localhost:8095';
-const MAX_TELEGRAM_UPLOAD_BYTES = 10 * 1024 * 1024;
-const MAX_DRAFT_ATTACHMENTS_PER_WORK = 20;
+const DEFAULT_BOT_COMMANDS: TelegramBotCommand[] = [
+  { command: 'start', description: 'Главное меню' },
+  { command: 'plan', description: 'План и задания' },
+  { command: 'due', description: 'Темы для повторения' },
+  { command: 'practice', description: 'Тренировка FSRS' },
+  { command: 'upload', description: 'Выбрать работу для фото' },
+  { command: 'grades', description: 'Оценки и проверка' },
+  { command: 'lessons', description: 'Каталог уроков' },
+  { command: 'settings', description: 'Настройки и напоминания' },
+  { command: 'help', description: 'Справка по командам' },
+];
 
-interface ParsedTelegramCommand {
-  command: string;
-  args: string;
-}
-
-interface TelegramPhotoSize {
-  file_id?: unknown;
-  file_size?: unknown;
-}
-
-interface TelegramDocument {
-  file_id?: unknown;
-  file_size?: unknown;
-  file_name?: unknown;
-  mime_type?: unknown;
-}
-
-interface TelegramMessage {
-  chat?: {
-    id?: string | number | null;
-    type?: string;
-  };
-  from?: {
-    id?: string | number | null;
-    is_bot?: boolean;
-  };
-  text?: unknown;
-  photo?: TelegramPhotoSize[];
-  document?: TelegramDocument;
-}
-
-interface TelegramFileInfo {
-  file_path: string;
-  file_size?: number;
-}
-
-interface MasterySummaryItem {
-  topic: string;
-  masteryScore: number;
-  retrievability: number;
-  dueForReview: boolean;
-}
-
-interface DetectedMedia {
-  mimeType: string;
-  ext: string;
-}
-
-type TelegramUploadTarget =
-  | {
-      kind: 'assignment';
-      id: string;
-      assignmentId: string;
-      homeworkId: null;
-      title: string;
-      url: string;
-    }
-  | {
-      kind: 'homework';
-      id: string;
-      assignmentId: null;
-      homeworkId: string;
-      title: string;
-      url: string;
-    };
-
-type BoundedDownloadResult =
-  | { tooLarge: true; buffer?: undefined }
-  | { tooLarge?: false; buffer: Buffer };
-
-interface SanitizedTelegramApiResponse {
-  ok: boolean;
-  result?: boolean;
-  description?: string;
-  error_code?: number;
-}
+type LinkBindResult =
+  | { ok: true; user: DbRow }
+  | { ok: false; message: string };
 
 export function computeTelegramWebhookSecret(
   botToken = '',
@@ -115,141 +90,13 @@ function verifyWebhookSecret(headerValue: unknown, expectedSecret: unknown): boo
   return timingSafeEqual(actual, expected);
 }
 
-function normalizeAppUrl(appUrl: unknown): string {
-  const clean = String(appUrl || process.env.APP_URL || DEFAULT_APP_URL)
-    .trim()
-    .replace(/\/+$/, '');
-  return clean || DEFAULT_APP_URL;
+function isStaffRole(role: unknown): boolean {
+  return role === 'teacher' || role === 'admin';
 }
 
-function parseCommand(text: unknown): ParsedTelegramCommand | null {
-  if (typeof text !== 'string') return null;
-  const trimmed = text.trim();
-  if (!trimmed.startsWith('/')) return null;
-  const match = /^\/([a-zA-Z0-9_]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/.exec(trimmed);
-  if (!match) return null;
-  return {
-    command: match[1].toLowerCase(),
-    args: (match[2] || '').trim(),
-  };
-}
-
-function pluralRu(count: unknown, one: string, few: string, many: string): string {
-  const n = Math.abs(Math.trunc(Number(count) || 0)) % 100;
-  const mod10 = n % 10;
-  if (n >= 11 && n <= 19) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
-function formatRuDateTime(value: string | number | Date | null | undefined, timeZone = 'Europe/Moscow'): string {
-  if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  const opts: Intl.DateTimeFormatOptions = {
-    day: 'numeric',
-    month: 'long',
-    hour: '2-digit',
-    minute: '2-digit',
-  };
-  try {
-    return new Intl.DateTimeFormat('ru-RU', {
-      ...opts,
-      timeZone: timeZone || 'Europe/Moscow',
-    }).format(date);
-  } catch {
-    return new Intl.DateTimeFormat('ru-RU', {
-      ...opts,
-      timeZone: 'Europe/Moscow',
-    }).format(date);
-  }
-}
-
-function sanitizeOriginalName(rawName: unknown, ext: string): string {
-  const base =
-    typeof rawName === 'string'
-      ? path
-          .basename(rawName)
-          .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '')
-          .trim()
-      : '';
-  if (!base) return `telegram-solution.${ext}`;
-  return base.slice(0, 200);
-}
-
-function sanitizeTelegramFilePath(rawPath: unknown): string {
-  if (typeof rawPath !== 'string') return '';
-  const cleaned = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (!cleaned || cleaned.includes('\0')) return '';
-  const segments = cleaned.split('/');
-  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return '';
-  return segments.map((seg) => encodeURIComponent(seg)).join('/');
-}
-
-function isAllowedDocumentMime(mimeType: unknown): boolean {
-  if (typeof mimeType !== 'string') return false;
-  const clean = mimeType.trim().toLowerCase();
-  return clean === 'application/pdf' || clean.startsWith('image/');
-}
-
-async function readResponseBounded(response: Response, maxBytes: number): Promise<BoundedDownloadResult> {
-  const lenHeader = response.headers?.get?.('content-length');
-  if (lenHeader) {
-    const parsed = Number(lenHeader);
-    if (Number.isFinite(parsed) && parsed > maxBytes) {
-      return { tooLarge: true };
-    }
-  }
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { tooLarge: true };
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return { buffer: Buffer.concat(chunks) };
-  }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.length > maxBytes) return { tooLarge: true };
-  return { buffer };
-}
-
-function scrubSecretText(value: unknown, secrets: string[]): string {
-  let out = String(value || '');
-  for (const secret of secrets) {
-    if (secret && secret.length >= 6) {
-      out = out.split(secret).join('[redacted]');
-    }
-  }
-  return out;
-}
-
-function sanitizeTelegramApiResponse(data: unknown, secrets: string[]): SanitizedTelegramApiResponse {
-  if (!data || typeof data !== 'object') {
-    return { ok: false };
-  }
-  const record = data as Record<string, unknown>;
-  const result: SanitizedTelegramApiResponse = {
-    ok: Boolean(record.ok),
-  };
-  if (typeof record.result === 'boolean') {
-    result.result = record.result;
-  }
-  if (typeof record.description === 'string') {
-    result.description = scrubSecretText(record.description, secrets);
-  }
-  if (typeof record.error_code === 'number') {
-    result.error_code = record.error_code;
-  }
-  return result;
+function cleanTelegramUsername(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/^@+/, '').trim().slice(0, 64);
 }
 
 export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
@@ -257,20 +104,30 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
     sql,
     storage,
     auth,
+    checkAccess,
     logger,
     telegramBotToken,
+    telegramBotHandle,
     telegramWebhookSecret,
-    appUrl = process.env.APP_URL || DEFAULT_APP_URL,
+    starterBankPath,
+    appUrl = process.env.APP_URL || '',
     fetchImpl = globalThis.fetch,
   } = ctx;
 
   const baseUrl = normalizeAppUrl(appUrl);
   const webhookLimiter = rateLimit({ windowMs: 60_000, max: 300 });
+  const linkCodeLimiter = rateLimit({ windowMs: 10 * 60_000, max: 20 });
 
   function resolveBotToken(): string {
     const raw =
       telegramBotToken !== undefined ? telegramBotToken : process.env.TELEGRAM_BOT_TOKEN || '';
     return String(raw || '').trim();
+  }
+
+  function resolveBotHandle(): string {
+    const raw =
+      telegramBotHandle !== undefined ? telegramBotHandle : process.env.TELEGRAM_BOT_HANDLE || '';
+    return String(raw || '').trim().replace(/^@+/, '');
   }
 
   function resolveWebhookSecret(botToken: string): string {
@@ -281,461 +138,229 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
     return computeTelegramWebhookSecret(botToken, explicit);
   }
 
-  async function sendTelegramMessage(botToken: string, chatId: string, text: string): Promise<boolean> {
-    try {
-      const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          disable_web_page_preview: true,
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) {
-        logger?.warn?.('telegram_bot_send_failed', { status: response.status });
-      }
-      return response.ok;
-    } catch (error) {
-      logger?.warn?.('telegram_bot_send_error', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return false;
-    }
+  function unlinkedMessageScreen(): TelegramScreen {
+    const profileUrl = `${baseUrl}/profile`;
+    const btnRow = buildActionRow(buildSafeUrlButton('Открыть профиль', profileUrl));
+    return {
+      text: [
+        'Ваш Telegram пока не привязан к аккаунту на платформе «Математика».',
+        formatInlineUrl('Привяжите его в профиле', profileUrl),
+      ].join('\n'),
+      keyboard: btnRow.length ? [btnRow] : [],
+    };
   }
 
-  async function buildPlanMessage(user: DbRow): Promise<string> {
-    const [assignments, planItems] = await Promise.all([
-      sql`
-        SELECT a.id, a.title_override, a.due_at, a.status, h.title AS homework_title
-        FROM assignments a
-        JOIN homework h ON h.id = a.homework_id
-        WHERE a.student_id = ${user.id}
-          AND a.status IN ('todo', 'in_progress', 'needs_revision')
-        ORDER BY
-          CASE WHEN a.due_at IS NULL THEN 1 ELSE 0 END ASC,
-          a.due_at ASC,
-          a.created_at DESC
-        LIMIT 8
-      `,
-      sql`
-        SELECT pi.id, pi.kind, pi.lesson_id, pi.assignment_id, pi.title, pi.due_at, pi.status
-        FROM plan_items pi
-        JOIN study_plans sp ON sp.id = pi.plan_id
-        WHERE sp.student_id = ${user.id}
-          AND sp.active = true
-          AND pi.status NOT IN ('done', 'submitted')
-        ORDER BY pi.sort_order ASC, pi.created_at ASC
-        LIMIT 8
-      `,
-    ]);
-
-    const listedAssignmentIds = new Set(assignments.map((a) => a.id));
-    const extraPlanItems = planItems.filter(
-      (item) => !item.assignment_id || !listedAssignmentIds.has(item.assignment_id),
-    );
-
-    if (!assignments.length && !extraPlanItems.length) {
-      return `Сейчас нет открытых заданий и незавершённых пунктов плана.\n\nУчебный план: ${baseUrl}/plan`;
+  async function buildRoleMenuScreen(user: DbRow, notice = ''): Promise<TelegramScreen> {
+    if (isStaffRole(user.role)) {
+      const screen = await buildTeacherMenuScreen({ sql, baseUrl, user });
+      if (!notice) return screen;
+      return {
+        text: `${escapeHtml(notice)}\n\n${screen.text}`,
+        keyboard: screen.keyboard,
+      };
     }
-
-    const lines: string[] = [];
-    if (assignments.length) {
-      lines.push('Открытые задания:');
-      for (const row of assignments) {
-        const title = row.title_override || row.homework_title || 'Задание';
-        const statusSuffix = row.status === 'needs_revision' ? ' (на доработке)' : '';
-        const dueStr = row.due_at ? `, срок до ${formatRuDateTime(row.due_at, user.timezone)}` : '';
-        lines.push(`- ${title}${statusSuffix}${dueStr}\n  ${baseUrl}/assignment/${row.id}`);
-      }
-    }
-
-    if (extraPlanItems.length) {
-      if (lines.length) lines.push('');
-      lines.push('Пункты учебного плана:');
-      for (const item of extraPlanItems) {
-        const dueStr = item.due_at ? ` (до ${formatRuDateTime(item.due_at, user.timezone)})` : '';
-        let itemUrl = '';
-        if (item.kind === 'lesson' && item.lesson_id) {
-          itemUrl = `${baseUrl}/notes/${item.lesson_id}`;
-        } else if (item.assignment_id) {
-          itemUrl = `${baseUrl}/assignment/${item.assignment_id}`;
-        }
-        lines.push(itemUrl ? `- ${item.title}${dueStr}\n  ${itemUrl}` : `- ${item.title}${dueStr}`);
-      }
-    }
-
-    lines.push('', `Весь план: ${baseUrl}/plan`);
-    return lines.join('\n');
+    return buildStudentMenuScreen({ sql, baseUrl, user, notice });
   }
 
-  async function buildDueMessage(user: DbRow): Promise<string> {
+  async function findLinkedUser(telegramId: string): Promise<DbRow | null> {
     const rows = await sql`
-      SELECT *
-      FROM topic_mastery
-      WHERE user_id = ${user.id}
-      ORDER BY mastery_score ASC, topic ASC
+      SELECT id, full_name, role, active, telegram_id, telegram_username,
+             telegram_reminders, timezone, grammatical_gender
+      FROM users
+      WHERE telegram_id = ${telegramId}
+        AND active = true
+      LIMIT 1
     `;
+    return rows[0] || null;
+  }
 
+  async function bindTelegramByLinkCode({
+    code,
+    telegramId,
+    telegramUsername,
+  }: {
+    code: string;
+    telegramId: string;
+    telegramUsername: string;
+  }): Promise<LinkBindResult> {
+    const cleanCode = code.trim();
+    if (!cleanCode || cleanCode.length > 128) {
+      return {
+        ok: false,
+        message: 'Ссылка для привязки недействительна. Получите новую ссылку в профиле.',
+      };
+    }
+
+    const tokenHash = sha256Hex(cleanCode);
+
+    try {
+      return await runInTx<LinkBindResult>(sql, async (txSql) => {
+        const tokenRows = await txSql<{
+          token_hash: string;
+          user_id: string;
+          expires_at: string | Date;
+          used_at: string | Date | null;
+        }>`
+          SELECT token_hash, user_id, expires_at, used_at
+          FROM telegram_link_tokens
+          WHERE token_hash = ${tokenHash}
+          FOR UPDATE
+        `;
+        if (!tokenRows.length) {
+          return {
+            ok: false,
+            message: 'Ссылка для привязки не найдена. Создайте новую ссылку в профиле.',
+          };
+        }
+        const tokenRow = tokenRows[0];
+        if (tokenRow.used_at !== null) {
+          return {
+            ok: false,
+            message: 'Эта ссылка для привязки уже использована. Создайте новую ссылку в профиле.',
+          };
+        }
+        if (new Date(tokenRow.expires_at).getTime() <= Date.now()) {
+          return {
+            ok: false,
+            message: 'Срок действия ссылки истёк. Создайте новую ссылку в профиле.',
+          };
+        }
+
+        const userRows = await txSql`
+          SELECT id, full_name, role, active, telegram_id, telegram_username,
+                 telegram_reminders, timezone, grammatical_gender
+          FROM users
+          WHERE id = ${tokenRow.user_id}
+            AND active = true
+          LIMIT 1
+        `;
+        if (!userRows.length) {
+          return {
+            ok: false,
+            message: 'Учётная запись для этой ссылки не найдена или отключена.',
+          };
+        }
+        const targetUser = userRows[0];
+
+        if (targetUser.telegram_id && String(targetUser.telegram_id) !== telegramId) {
+          return {
+            ok: false,
+            message:
+              'К этому аккаунту уже привязан другой Telegram. Сначала отвяжите его в профиле.',
+          };
+        }
+
+        const conflictRows = await txSql<{ id: string }>`
+          SELECT id
+          FROM users
+          WHERE telegram_id = ${telegramId}
+            AND id <> ${targetUser.id}
+          LIMIT 1
+        `;
+        if (conflictRows.length) {
+          return {
+            ok: false,
+            message: 'Этот Telegram уже привязан к другому аккаунту на платформе.',
+          };
+        }
+
+        const claimed = await txSql<{ user_id: string }>`
+          UPDATE telegram_link_tokens
+          SET used_at = now()
+          WHERE token_hash = ${tokenHash}
+            AND used_at IS NULL
+            AND expires_at > now()
+          RETURNING user_id
+        `;
+        if (!claimed.length) {
+          return {
+            ok: false,
+            message: 'Ссылка для привязки недействительна или уже использована.',
+          };
+        }
+
+        const updatedRows = await txSql`
+          UPDATE users
+          SET telegram_id = ${telegramId},
+              telegram_username = CASE
+                WHEN ${telegramUsername} <> '' THEN ${telegramUsername}
+                ELSE telegram_username
+              END
+          WHERE id = ${targetUser.id}
+          RETURNING id, full_name, role, active, telegram_id, telegram_username,
+                    telegram_reminders, timezone, grammatical_gender
+        `;
+        return { ok: true, user: updatedRows[0] || targetUser };
+      });
+    } catch (err: unknown) {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code?: unknown }).code === '23505'
+      ) {
+        return {
+          ok: false,
+          message: 'Этот Telegram уже привязан к другому аккаунту на платформе.',
+        };
+      }
+      throw err;
+    }
+  }
+
+  // POST /api/auth/telegram/link-code
+  app.post('/api/auth/telegram/link-code', auth.requireUser, linkCodeLimiter, async (c) => {
+    const user = c.get('user');
+    if (!user) {
+      return c.json({ error: 'Требуется вход в систему' }, 401);
+    }
+
+    const botToken = resolveBotToken();
+    if (!botToken) {
+      return c.json({ error: 'Telegram бот не настроен на сервере' }, 503);
+    }
+
+    const rows = await sql<{ id: string; telegram_id: string | null }>`
+      SELECT id, telegram_id
+      FROM users
+      WHERE id = ${user.id}
+      LIMIT 1
+    `;
     if (!rows.length) {
-      return `Пока нет статистики по темам. После первых выполненных заданий здесь появятся темы для повторения.\n\nПрогресс по темам: ${baseUrl}/mastery`;
+      return c.json({ error: 'Пользователь не найден' }, 404);
+    }
+    if (rows[0].telegram_id) {
+      return c.json({ error: 'Telegram уже привязан к вашему аккаунту' }, 409);
     }
 
-    const nowMs = Date.now();
-    const formatted: MasterySummaryItem[] = rows.map((row) => formatMasteryRow(row, nowMs));
-    const due = formatted
-      .filter((item) => item.dueForReview)
-      .sort((a, b) => a.retrievability - b.retrievability || a.masteryScore - b.masteryScore);
+    const code = randomBytes(16).toString('hex');
+    const tokenHash = sha256Hex(code);
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
 
-    if (!due.length) {
-      return `Все изученные темы сейчас в хорошем состоянии, срочного повторения не требуется.\n\nПрогресс по темам: ${baseUrl}/mastery`;
-    }
-
-    const lines = [
-      `Темы для повторения (${due.length} ${pluralRu(due.length, 'тема', 'темы', 'тем')}):`,
-    ];
-    for (const item of due.slice(0, 10)) {
-      const masteryPct = Math.round(item.masteryScore);
-      const memoryPct = Math.round(item.retrievability * 100);
-      lines.push(`- ${item.topic} — освоение ${masteryPct}%, память ${memoryPct}%`);
-    }
-    if (due.length > 10) {
-      const rest = due.length - 10;
-      lines.push(`И ещё ${rest} ${pluralRu(rest, 'тема', 'темы', 'тем')} в кабинете.`);
-    }
-    lines.push('', `Повторить темы: ${baseUrl}/mastery`);
-    return lines.join('\n');
-  }
-
-  async function resolveUploadTarget(userId: string): Promise<TelegramUploadTarget | null> {
-    const draftRows = await sql`
-      SELECT a.id, a.title_override, h.title AS homework_title
-      FROM drafts d
-      JOIN assignments a ON a.id = d.assignment_id
-      JOIN homework h ON h.id = a.homework_id
-      WHERE d.student_id = ${userId}
-        AND a.student_id = ${userId}
-        AND a.status IN ('todo', 'in_progress', 'needs_revision')
-        AND h.allow_attachments IS DISTINCT FROM false
-      ORDER BY d.updated_at DESC
-      LIMIT 1
+    await sql`
+      DELETE FROM telegram_link_tokens
+      WHERE user_id = ${user.id}
+        AND (expires_at < now() OR used_at IS NOT NULL)
     `;
-    if (draftRows.length) {
-      const row = draftRows[0];
-      const id = String(row.id);
-      return {
-        kind: 'assignment',
-        id,
-        assignmentId: id,
-        homeworkId: null,
-        title: String(row.title_override || row.homework_title || 'Задание'),
-        url: `${baseUrl}/assignment/${id}`,
-      };
-    }
-
-    const assignmentRows = await sql`
-      SELECT a.id, a.title_override, h.title AS homework_title
-      FROM assignments a
-      JOIN homework h ON h.id = a.homework_id
-      WHERE a.student_id = ${userId}
-        AND a.status IN ('todo', 'in_progress', 'needs_revision')
-        AND h.allow_attachments IS DISTINCT FROM false
-      ORDER BY a.created_at DESC
-      LIMIT 1
+    await sql`
+      INSERT INTO telegram_link_tokens (token_hash, user_id, expires_at)
+      VALUES (${tokenHash}, ${user.id}, ${expiresAt}::timestamptz)
     `;
-    if (assignmentRows.length) {
-      const row = assignmentRows[0];
-      const id = String(row.id);
-      return {
-        kind: 'assignment',
-        id,
-        assignmentId: id,
-        homeworkId: null,
-        title: String(row.title_override || row.homework_title || 'Задание'),
-        url: `${baseUrl}/assignment/${id}`,
-      };
-    }
 
-    const hwRows = await sql`
-      SELECT id, title
-      FROM homework
-      WHERE allow_attachments IS DISTINCT FROM false
-        AND id NOT LIKE 'prac-%'
-      ORDER BY created_at DESC, id DESC
-      LIMIT 1
-    `;
-    if (hwRows.length) {
-      const row = hwRows[0];
-      const id = String(row.id);
-      return {
-        kind: 'homework',
-        id,
-        assignmentId: null,
-        homeworkId: id,
-        title: String(row.title || 'Домашняя работа'),
-        url: `${baseUrl}/homework/${id}`,
-      };
-    }
+    const botHandle = resolveBotHandle();
+    const deepLink = botHandle ? `https://t.me/${botHandle}?start=link_${code}` : '';
 
-    return null;
-  }
-
-  async function handleMediaUpload(
-    botToken: string,
-    chatId: string,
-    user: DbRow,
-    message: TelegramMessage,
-  ): Promise<void> {
-    let fileId = '';
-    let declaredSize: number | null = null;
-    let rawFileName = '';
-
-    if (Array.isArray(message.photo) && message.photo.length > 0) {
-      const best = message.photo[message.photo.length - 1];
-      fileId = typeof best?.file_id === 'string' ? best.file_id.trim() : '';
-      declaredSize = typeof best?.file_size === 'number' ? best.file_size : null;
-      rawFileName = 'telegram-photo.jpg';
-    } else if (message.document && typeof message.document === 'object') {
-      const doc = message.document;
-      if (!isAllowedDocumentMime(doc.mime_type)) {
-        await sendTelegramMessage(
-          botToken,
-          chatId,
-          'Поддерживаются только изображения JPEG, PNG, WebP и документы PDF.',
-        );
-        return;
-      }
-      fileId = typeof doc.file_id === 'string' ? doc.file_id.trim() : '';
-      declaredSize = typeof doc.file_size === 'number' ? doc.file_size : null;
-      rawFileName = typeof doc.file_name === 'string' ? doc.file_name : '';
-    }
-
-    if (!fileId) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Не удалось прочитать файл из сообщения. Попробуйте отправить фото или PDF ещё раз.',
-      );
-      return;
-    }
-
-    if (declaredSize !== null && declaredSize > MAX_TELEGRAM_UPLOAD_BYTES) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Файл слишком большой. Максимальный размер — 10 МБ.',
-      );
-      return;
-    }
-
-    const userId = String(user.id);
-    const target = await resolveUploadTarget(userId);
-    if (!target) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        `Нет открытого задания для прикрепления файла. Сначала откройте работу в кабинете: ${baseUrl}/plan`,
-      );
-      return;
-    }
-
-    const [totalRows, orderRows] =
-      target.kind === 'assignment'
-        ? await Promise.all([
-            sql`
-              SELECT COUNT(*)::int AS cnt
-              FROM submission_attachments
-              WHERE assignment_id = ${target.assignmentId}
-                AND submission_id IS NULL
-            `,
-            sql`
-              SELECT COALESCE(MAX(page_order), -1)::int AS max_order
-              FROM submission_attachments
-              WHERE assignment_id = ${target.assignmentId}
-                AND question_id = ''
-                AND submission_id IS NULL
-            `,
-          ])
-        : await Promise.all([
-            sql`
-              SELECT COUNT(*)::int AS cnt
-              FROM submission_attachments
-              WHERE homework_id = ${target.homeworkId}
-                AND assignment_id IS NULL
-                AND uploader_id = ${userId}
-                AND submission_id IS NULL
-            `,
-            sql`
-              SELECT COALESCE(MAX(page_order), -1)::int AS max_order
-              FROM submission_attachments
-              WHERE homework_id = ${target.homeworkId}
-                AND assignment_id IS NULL
-                AND uploader_id = ${userId}
-                AND question_id = ''
-                AND submission_id IS NULL
-            `,
-          ]);
-
-    const currentCount = Number(totalRows[0]?.cnt || 0);
-    if (currentCount >= MAX_DRAFT_ATTACHMENTS_PER_WORK) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        `К работе «${target.title}» уже прикреплено максимум файлов (${MAX_DRAFT_ATTACHMENTS_PER_WORK}). Удалите лишние вложения в кабинете: ${target.url}`,
-      );
-      return;
-    }
-
-    let tgFileInfo: TelegramFileInfo;
-    try {
-      const getFileRes = await fetchImpl(`https://api.telegram.org/bot${botToken}/getFile`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ file_id: fileId }),
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!getFileRes.ok) {
-        throw new Error(`getFile HTTP ${getFileRes.status}`);
-      }
-      const data = (await getFileRes.json()) as { ok?: boolean; result?: TelegramFileInfo } | null;
-      if (!data?.ok || !data?.result?.file_path) {
-        throw new Error('Telegram getFile returned no file_path');
-      }
-      tgFileInfo = data.result;
-    } catch (error) {
-      logger?.warn?.('telegram_bot_get_file_failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Не получилось загрузить файл из Telegram. Попробуйте отправить его ещё раз.',
-      );
-      return;
-    }
-
-    if (typeof tgFileInfo.file_size === 'number' && tgFileInfo.file_size > MAX_TELEGRAM_UPLOAD_BYTES) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Файл слишком большой. Максимальный размер — 10 МБ.',
-      );
-      return;
-    }
-
-    const safePath = sanitizeTelegramFilePath(tgFileInfo.file_path);
-    if (!safePath) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Некорректный путь к файлу в Telegram. Попробуйте отправить файл ещё раз.',
-      );
-      return;
-    }
-
-    let downloaded: BoundedDownloadResult;
-    try {
-      const dlRes = await fetchImpl(`https://api.telegram.org/file/bot${botToken}/${safePath}`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!dlRes.ok) {
-        throw new Error(`download HTTP ${dlRes.status}`);
-      }
-      downloaded = await readResponseBounded(dlRes, MAX_TELEGRAM_UPLOAD_BYTES);
-    } catch (error) {
-      logger?.warn?.('telegram_bot_file_download_failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Не получилось скачать файл из Telegram. Попробуйте позже.',
-      );
-      return;
-    }
-
-    if (downloaded.tooLarge) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Файл слишком большой. Максимальный размер — 10 МБ.',
-      );
-      return;
-    }
-
-    const buffer = downloaded.buffer;
-    if (!buffer || buffer.length === 0) {
-      await sendTelegramMessage(botToken, chatId, 'Получен пустой файл.');
-      return;
-    }
-
-    const detected: DetectedMedia | null = detectAllowedMedia(buffer);
-    if (!detected) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        'Поддерживаются только изображения JPEG, PNG, WebP и документы PDF.',
-      );
-      return;
-    }
-
-    const id = randomUUID();
-    const storageKey = `submissions/${id}.${detected.ext}`;
-    const originalName = sanitizeOriginalName(
-      rawFileName || path.basename(tgFileInfo.file_path),
-      detected.ext,
-    );
-    const pageOrder = Number(orderRows[0]?.max_order ?? -1) + 1;
-
-    await storage.put(storageKey, buffer, { contentType: detected.mimeType });
-    try {
-      await sql`
-        INSERT INTO submission_attachments (
-          id, submission_id, assignment_id, homework_id, question_id, uploader_id,
-          storage_key, original_name, mime_type, size_bytes, page_order
-        )
-        VALUES (
-          ${id},
-          NULL,
-          ${target.assignmentId},
-          ${target.homeworkId},
-          '',
-          ${userId},
-          ${storageKey},
-          ${originalName},
-          ${detected.mimeType},
-          ${buffer.length},
-          ${pageOrder}
-        )
-      `;
-    } catch (error) {
-      await storage.delete(storageKey).catch(() => {});
-      throw error;
-    }
-
-    await writeAuditLog(sql, {
-      actorId: userId,
-      action: 'media.telegram_upload',
-      entityType: 'submission_attachment',
-      entityId: id,
-      meta: {
-        assignmentId: target.assignmentId,
-        homeworkId: target.homeworkId,
-        mimeType: detected.mimeType,
-        sizeBytes: buffer.length,
+    return c.json(
+      {
+        ok: true,
+        code,
+        botHandle,
+        deepLink,
+        expiresAt,
       },
-    });
-
-    const nextCount = currentCount + 1;
-    const filesLabel = pluralRu(nextCount, 'файл', 'файла', 'файлов');
-    await sendTelegramMessage(
-      botToken,
-      chatId,
-      `Файл прикреплён к работе «${target.title}».\nВсего в черновике: ${nextCount} ${filesLabel}.\nОткрыть работу: ${target.url}`,
+      201,
     );
-  }
+  });
 
   // POST /api/telegram/webhook
   app.post('/api/telegram/webhook', webhookLimiter, async (c) => {
@@ -750,11 +375,223 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
       return c.json({ error: 'Некорректный секрет вебхука' }, 401);
     }
 
-    const update = await readJsonBody(c);
+    const update = (await readJsonBody(c)) as TelegramUpdate | null;
     if (!update) {
       return c.json({ error: 'Некорректный JSON' }, 400);
     }
 
+    const rawUpdateId = update.update_id;
+    if (
+      typeof rawUpdateId === 'number' &&
+      Number.isInteger(rawUpdateId) &&
+      Number.isSafeInteger(rawUpdateId)
+    ) {
+      const claimed = await sql<{ update_id: string | number }>`
+        INSERT INTO telegram_processed_updates (update_id)
+        VALUES (${rawUpdateId})
+        ON CONFLICT (update_id) DO NOTHING
+        RETURNING update_id
+      `;
+      if (!claimed.length) {
+        return c.json({ ok: true, duplicate: true });
+      }
+      if (Math.abs(rawUpdateId) % 50 === 0) {
+        void sql`
+          DELETE FROM telegram_processed_updates
+          WHERE created_at < now() - interval '24 hours'
+        `.catch(() => {});
+      }
+    }
+
+    const api = createTelegramApiClient({
+      botToken,
+      fetchImpl,
+      logger,
+      secrets: [botToken, expectedSecret],
+    });
+
+    // 1. Handle inline keyboard callback queries
+    if (update.callback_query && typeof update.callback_query === 'object') {
+      const cq = update.callback_query as TelegramCallbackQuery;
+      const cbId = typeof cq.id === 'string' ? cq.id.trim() : '';
+      const msg = cq.message;
+      const chatType = msg?.chat?.type;
+      const rawChatId = msg?.chat?.id;
+      const rawFromId = cq.from?.id;
+
+      if (
+        chatType !== 'private' ||
+        rawChatId === undefined ||
+        rawChatId === null ||
+        rawFromId === undefined ||
+        rawFromId === null ||
+        cq.from?.is_bot === true
+      ) {
+        if (cbId) await api.answerCallbackQuery(cbId);
+        return c.json({ ok: true });
+      }
+
+      const chatId = String(rawChatId).trim();
+      const telegramId = String(rawFromId).trim();
+      const messageId = typeof msg?.message_id === 'number' ? msg.message_id : null;
+      const data = typeof cq.data === 'string' ? cq.data.trim() : '';
+
+      if (!chatId || !telegramId) {
+        if (cbId) await api.answerCallbackQuery(cbId);
+        return c.json({ ok: true });
+      }
+
+      let cbNotice = '';
+      let answered = false;
+      try {
+        const user = await findLinkedUser(telegramId);
+        if (!user) {
+          if (cbId) {
+            await api.answerCallbackQuery(cbId, 'Аккаунт не привязан');
+            answered = true;
+          }
+          const unlinked = unlinkedMessageScreen();
+          await api.editMessageText(chatId, messageId, unlinked.text, unlinked.keyboard);
+          return c.json({ ok: true });
+        }
+
+        let screen: TelegramScreen;
+        if (data === 'cb:menu') {
+          screen = await buildRoleMenuScreen(user);
+        } else if (data === 'cb:plan') {
+          screen = await buildStudentPlanScreen({ sql, baseUrl, user });
+        } else if (data === 'cb:due') {
+          screen = await buildStudentDueScreen({ sql, baseUrl, user });
+        } else if (data === 'cb:practice') {
+          screen = await buildStudentPracticeScreen({ sql, baseUrl, user, starterBankPath });
+        } else if (data === 'cb:grades') {
+          screen = await buildStudentGradesScreen({ sql, baseUrl, user });
+        } else if (data === 'cb:lessons') {
+          screen = await buildStudentLessonsTopicsScreen({ sql, baseUrl, user, checkAccess });
+        } else if (data.startsWith('cb:ltopic:')) {
+          const idx = Number.parseInt(data.slice('cb:ltopic:'.length), 10);
+          screen = await buildStudentLessonsByTopicScreen({
+            sql,
+            baseUrl,
+            user,
+            checkAccess,
+            topicIndex: idx,
+          });
+        } else if (data === 'cb:upload') {
+          screen = await buildStudentUploadScreen({ sql, baseUrl, user });
+        } else if (data.startsWith('cb:pick:a:') || data.startsWith('cb:pick:h:')) {
+          const isAssignment = data.startsWith('cb:pick:a:');
+          const targetId = data.slice(isAssignment ? 'cb:pick:a:'.length : 'cb:pick:h:'.length);
+          const selected = await validateAndSelectUploadTarget(
+            sql,
+            String(user.id),
+            isAssignment ? 'assignment' : 'homework',
+            targetId,
+            baseUrl,
+          );
+          if (selected) {
+            cbNotice = 'Работа выбрана';
+            screen = await buildStudentUploadScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: `Выбрана работа «${truncateText(selected.title, 60)}».`,
+            });
+          } else {
+            cbNotice = 'Работа недоступна';
+            screen = await buildStudentUploadScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Выбранная работа недоступна для загрузки вложений.',
+            });
+          }
+        } else if (data.startsWith('cb:delatt:')) {
+          const attId = data.slice('cb:delatt:'.length);
+          const delRes = await deleteDraftAttachmentFromBot(
+            sql,
+            storage,
+            String(user.id),
+            attId,
+          );
+          if (delRes.ok) {
+            cbNotice = 'Файл удалён';
+            screen = await buildStudentUploadScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Файл удалён из черновика.',
+            });
+          } else if (delRes.reason === 'already_submitted') {
+            cbNotice = 'Работа уже отправлена';
+            screen = await buildStudentUploadScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Нельзя удалить файл из уже отправленной работы.',
+            });
+          } else if (delRes.reason === 'forbidden') {
+            cbNotice = 'Нельзя удалить чужой файл';
+            screen = await buildStudentUploadScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Удалить можно только собственные черновые вложения.',
+            });
+          } else {
+            cbNotice = 'Файл не найден';
+            screen = await buildStudentUploadScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Файл не найден или уже удалён.',
+            });
+          }
+        } else if (data === 'cb:settings') {
+          screen = await buildStudentSettingsScreen({ sql, baseUrl, user });
+        } else if (data === 'cb:toggle_rem') {
+          const nextOn = await toggleStudentReminders(sql, String(user.id));
+          cbNotice = nextOn ? 'Напоминания включены' : 'Напоминания выключены';
+          screen = await buildStudentSettingsScreen({
+            sql,
+            baseUrl,
+            user,
+            notice: nextOn ? 'Напоминания включены.' : 'Напоминания выключены.',
+          });
+        } else if (data === 'cb:t_queue' || data === 'cb:t_students' || data === 'cb:t_ocr') {
+          if (!isStaffRole(user.role)) {
+            cbNotice = 'Недостаточно прав';
+            screen = await buildStudentMenuScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Этот раздел доступен только преподавателям и администраторам.',
+            });
+          } else if (data === 'cb:t_queue') {
+            screen = await buildTeacherQueueScreen({ sql, baseUrl, user });
+          } else if (data === 'cb:t_students') {
+            screen = await buildTeacherStudentsScreen({ sql, baseUrl, user });
+          } else {
+            screen = await buildTeacherOcrScreen({ sql, baseUrl, user });
+          }
+        } else {
+          screen = await buildRoleMenuScreen(user);
+        }
+
+        if (cbId) {
+          await api.answerCallbackQuery(cbId, cbNotice);
+          answered = true;
+        }
+        await api.editMessageText(chatId, messageId, screen.text, screen.keyboard);
+        return c.json({ ok: true });
+      } finally {
+        if (cbId && !answered) {
+          await api.answerCallbackQuery(cbId);
+        }
+      }
+    }
+
+    // 2. Handle standard private messages & media
     const message =
       update.message && typeof update.message === 'object'
         ? (update.message as TelegramMessage)
@@ -783,67 +620,152 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
       return c.json({ ok: true });
     }
 
-    const userRows = await sql`
-      SELECT id, full_name, role, telegram_id, timezone, grammatical_gender
-      FROM users
-      WHERE telegram_id = ${telegramId}
-        AND active = true
-      LIMIT 1
-    `;
-    const user = userRows[0] || null;
-    if (!user) {
-      await sendTelegramMessage(
-        botToken,
-        chatId,
-        `Ваш Telegram пока не привязан к аккаунту на платформе «Математика».\nПривяжите его в профиле: ${baseUrl}/profile`,
-      );
-      return c.json({ ok: true });
-    }
-
-    if ((Array.isArray(message.photo) && message.photo.length > 0) || message.document) {
-      await handleMediaUpload(botToken, chatId, user, message);
-      return c.json({ ok: true });
-    }
-
     const parsed = parseCommand(message.text);
-    if (parsed) {
-      if (parsed.command === 'start' || parsed.command === 'help') {
-        const greeting = user.full_name ? `Здравствуйте, ${user.full_name}.` : 'Здравствуйте.';
-        await sendTelegramMessage(
-          botToken,
+    const telegramUsername = cleanTelegramUsername(message.from?.username);
+
+    // Deep-link 1-click binding MUST run before requiring an already-linked user
+    if (parsed?.command === 'start' && parsed.args.startsWith('link_')) {
+      const code = parsed.args.slice('link_'.length);
+      const bindResult = await bindTelegramByLinkCode({
+        code,
+        telegramId,
+        telegramUsername,
+      });
+      if (!bindResult.ok) {
+        const profileUrl = `${baseUrl}/profile`;
+        const btnRow = buildActionRow(buildSafeUrlButton('Открыть профиль', profileUrl));
+        await api.sendMessage(
           chatId,
-          [
-            greeting,
-            '',
-            'Доступные команды:',
-            '/plan — активные задания, сроки и учебный план',
-            '/due — темы, которые пора повторить',
-            '',
-            'Также можно просто отправить фото или PDF тетради сюда — файл прикрепится к текущей работе.',
-            '',
-            `Кабинет: ${baseUrl}/plan`,
-          ].join('\n'),
+          `${escapeHtml(bindResult.message)}\n${formatInlineUrl('Профиль', profileUrl)}`,
+          btnRow.length ? [btnRow] : [],
         );
         return c.json({ ok: true });
       }
 
-      if (parsed.command === 'plan') {
-        const text = await buildPlanMessage(user);
-        await sendTelegramMessage(botToken, chatId, text);
-        return c.json({ ok: true });
+      await writeAuditLog(sql, {
+        actorId: String(bindResult.user.id),
+        action: 'telegram.bot_linked',
+        entityType: 'user',
+        entityId: String(bindResult.user.id),
+        meta: { telegramId, telegramUsername },
+      });
+
+      const welcomeScreen = await buildRoleMenuScreen(
+        bindResult.user,
+        'Аккаунт успешно привязан к Telegram.',
+      );
+      await api.sendMessage(chatId, welcomeScreen.text, welcomeScreen.keyboard);
+      return c.json({ ok: true });
+    }
+
+    const user = await findLinkedUser(telegramId);
+    if (!user) {
+      const unlinked = unlinkedMessageScreen();
+      await api.sendMessage(chatId, unlinked.text, unlinked.keyboard);
+      return c.json({ ok: true });
+    }
+
+    if (
+      parsed?.command === 'start' &&
+      (parsed.args.startsWith('upload_a_') || parsed.args.startsWith('upload_h_'))
+    ) {
+      const isAssignment = parsed.args.startsWith('upload_a_');
+      const targetId = parsed.args.slice(
+        isAssignment ? 'upload_a_'.length : 'upload_h_'.length,
+      );
+      const selected = await validateAndSelectUploadTarget(
+        sql,
+        String(user.id),
+        isAssignment ? 'assignment' : 'homework',
+        targetId,
+        baseUrl,
+      );
+      const screen = await buildStudentUploadScreen({
+        sql,
+        baseUrl,
+        user,
+        notice: selected
+          ? `Выбрана работа «${truncateText(selected.title, 60)}».`
+          : 'Работа не найдена или недоступна для загрузки вложений.',
+      });
+      await api.sendMessage(chatId, screen.text, screen.keyboard);
+      return c.json({ ok: true });
+    }
+
+    if ((Array.isArray(message.photo) && message.photo.length > 0) || message.document) {
+      await handleMediaUpload({
+        sql,
+        storage,
+        logger,
+        api,
+        baseUrl,
+        chatId,
+        user,
+        message,
+      });
+      return c.json({ ok: true });
+    }
+
+    if (parsed) {
+      let screen: TelegramScreen | null = null;
+      if (parsed.command === 'start' || parsed.command === 'menu' || parsed.command === 'help') {
+        screen = await buildRoleMenuScreen(user);
+      } else if (parsed.command === 'plan') {
+        screen = await buildStudentPlanScreen({ sql, baseUrl, user });
+      } else if (parsed.command === 'due') {
+        screen = await buildStudentDueScreen({ sql, baseUrl, user });
+      } else if (parsed.command === 'practice') {
+        screen = await buildStudentPracticeScreen({ sql, baseUrl, user, starterBankPath });
+      } else if (parsed.command === 'grades') {
+        screen = await buildStudentGradesScreen({ sql, baseUrl, user });
+      } else if (parsed.command === 'lessons') {
+        screen = await buildStudentLessonsTopicsScreen({ sql, baseUrl, user, checkAccess });
+      } else if (parsed.command === 'upload') {
+        screen = await buildStudentUploadScreen({ sql, baseUrl, user });
+      } else if (parsed.command === 'settings') {
+        screen = await buildStudentSettingsScreen({ sql, baseUrl, user });
+      } else if (parsed.command === 'queue') {
+        screen = isStaffRole(user.role)
+          ? await buildTeacherQueueScreen({ sql, baseUrl, user })
+          : await buildStudentMenuScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Команда /queue доступна только преподавателям и администраторам.',
+            });
+      } else if (parsed.command === 'students') {
+        screen = isStaffRole(user.role)
+          ? await buildTeacherStudentsScreen({ sql, baseUrl, user })
+          : await buildStudentMenuScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Команда /students доступна только преподавателям и администраторам.',
+            });
+      } else if (parsed.command === 'ocr') {
+        screen = isStaffRole(user.role)
+          ? await buildTeacherOcrScreen({ sql, baseUrl, user })
+          : await buildStudentMenuScreen({
+              sql,
+              baseUrl,
+              user,
+              notice: 'Команда /ocr доступна только преподавателям и администраторам.',
+            });
       }
 
-      if (parsed.command === 'due') {
-        const text = await buildDueMessage(user);
-        await sendTelegramMessage(botToken, chatId, text);
+      if (screen) {
+        await api.sendMessage(chatId, screen.text, screen.keyboard);
         return c.json({ ok: true });
       }
     }
 
-    await sendTelegramMessage(
-      botToken,
+    const hintCommands = isStaffRole(user.role)
+      ? '/queue, /students, /ocr, /lessons, /settings'
+      : '/plan, /due, /practice, /upload, /grades, /lessons, /settings';
+    await api.sendMessage(
       chatId,
-      'Используйте команды /plan или /due, либо отправьте фото или PDF тетради — файл прикрепится к текущей работе. Справка: /help',
+      `Используйте команды ${hintCommands}, либо отправьте фото или PDF тетради — файл прикрепится к выбранной работе. Справка: /help`,
+      [menuFooterRow('Главное меню')],
     );
     return c.json({ ok: true });
   });
@@ -858,21 +780,23 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
 
     const webhookUrl = `${baseUrl}/api/telegram/webhook`;
     const secretToken = resolveWebhookSecret(botToken);
+    const api = createTelegramApiClient({
+      botToken,
+      fetchImpl,
+      logger,
+      secrets: [botToken, secretToken],
+    });
 
     try {
-      const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/setWebhook`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: webhookUrl,
-          secret_token: secretToken,
-          allowed_updates: ['message'],
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const [webhookResult, commandsResult] = await Promise.all([
+        api.setWebhook(webhookUrl, secretToken, ['message', 'callback_query']),
+        api.setMyCommands(DEFAULT_BOT_COMMANDS),
+      ]);
 
-      const rawJson = await response.json().catch(() => null);
-      const sanitized = sanitizeTelegramApiResponse(rawJson, [botToken, secretToken]);
+      const okStatus =
+        webhookResult.status >= 200 &&
+        webhookResult.status < 300 &&
+        webhookResult.response.ok;
 
       await writeAuditLog(sql, {
         actorId: c.get('user')?.id || null,
@@ -881,12 +805,19 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
         entityId: 'webhook',
         meta: {
           webhookUrl,
-          ok: sanitized.ok,
-          status: response.status,
+          ok: webhookResult.response.ok,
+          commandsOk: commandsResult.ok,
+          status: webhookResult.status,
         },
       });
 
-      return c.json(sanitized, response.ok && sanitized.ok ? 200 : 502);
+      return c.json(
+        {
+          ...webhookResult.response,
+          commandsOk: commandsResult.ok,
+        },
+        okStatus ? 200 : 502,
+      );
     } catch (error) {
       logger?.warn?.('telegram_set_webhook_failed', {
         error: scrubSecretText(error instanceof Error ? error.message : String(error), [
@@ -896,5 +827,33 @@ export function registerTelegramBotRoutes(app: Hono<AppEnv>, ctx: AppDeps): void
       });
       return c.json({ ok: false, error: 'Не удалось связаться с Telegram API' }, 502);
     }
+  });
+
+  // GET /api/admin/telegram/status
+  app.get('/api/admin/telegram/status', requireAdmin, async (c) => {
+    const botToken = resolveBotToken();
+    const botHandle = resolveBotHandle();
+    if (!botToken) {
+      return c.json({
+        configured: false,
+        botHandle,
+        webhookInfo: null,
+      });
+    }
+
+    const secretToken = resolveWebhookSecret(botToken);
+    const api = createTelegramApiClient({
+      botToken,
+      fetchImpl,
+      logger,
+      secrets: [botToken, secretToken],
+    });
+    const infoResult = await api.getWebhookInfo();
+
+    return c.json({
+      configured: true,
+      botHandle,
+      webhookInfo: infoResult.webhookInfo,
+    });
   });
 }

@@ -54,6 +54,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
               tutorSecret: env.TUTOR_SECRET,
               ocrWorkerSecret: env.OCR_WORKER_SECRET || DEV_OCR_WORKER_SECRET,
               telegramBotToken: env.TELEGRAM_BOT_TOKEN,
+              telegramBotHandle: env.TELEGRAM_BOT_HANDLE,
               telegramLoginClientId: env.TELEGRAM_LOGIN_CLIENT_ID,
               telegramLoginClientSecret: env.TELEGRAM_LOGIN_CLIENT_SECRET,
               smtpHost: env.SMTP_HOST,

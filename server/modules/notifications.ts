@@ -200,6 +200,8 @@ export async function createNotification({
                 title,
                 body,
                 link,
+                ...(link ? { url: buildNotificationCtaUrl(resolvedAppUrl, link) } : {}),
+                ctaLabel: notificationCtaLabel(kind),
                 ...payload,
               },
             })

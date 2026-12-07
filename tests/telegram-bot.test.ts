@@ -36,10 +36,26 @@ interface MockTelegramFile {
   fileSize?: number;
 }
 
+interface MockTelegramButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+}
+
 interface MockTelegramMessage {
   chat_id: string;
+  message_id?: number;
   text: string;
+  parse_mode?: string;
+  reply_markup?: {
+    inline_keyboard?: MockTelegramButton[][];
+  };
   [key: string]: unknown;
+}
+
+interface MockCallbackAnswer {
+  callback_query_id: string;
+  text?: string;
 }
 
 interface ReqOptions {
@@ -60,15 +76,47 @@ interface ReqResult {
 
 interface MakeEnvOptions {
   botToken?: string;
+  botHandle?: string;
+  appUrl?: string;
   filesById?: Record<string, MockTelegramFile>;
   sentEmails?: SendMailInput[];
+  editMessageBehavior?: 'ok' | 'not_modified' | 'fail';
 }
 
-function createMockTelegramFetch(filesById: Record<string, MockTelegramFile> = {}) {
+function assertCleanBotCopy(msg: MockTelegramMessage | undefined, context: string) {
+  assert.ok(msg, `${context}: expected message`);
+  assert.ok(!msg.text.includes('!'), `${context}: bot copy must not contain '!'`);
+  assert.equal(/\p{Extended_Pictographic}/u.test(msg.text), false, `${context}: bot copy must not contain emoji`);
+  for (const row of msg.reply_markup?.inline_keyboard || []) {
+    for (const btn of row) {
+      assert.ok(!btn.text.includes('!'), `${context}: button label must not contain '!'`);
+      assert.equal(/\p{Extended_Pictographic}/u.test(btn.text), false, `${context}: button must not contain emoji`);
+      if (btn.url !== undefined) {
+        assert.ok(btn.url.startsWith('https://'), `${context}: inline url button must be https://, got ${btn.url}`);
+      }
+      if (btn.callback_data !== undefined) {
+        assert.ok(
+          Buffer.byteLength(btn.callback_data, 'utf8') <= 64,
+          `${context}: callback_data exceeds 64 bytes: ${btn.callback_data}`,
+        );
+      }
+    }
+  }
+}
+
+function createMockTelegramFetch(
+  filesById: Record<string, MockTelegramFile> = {},
+  { editBehavior = 'ok' }: { editBehavior?: 'ok' | 'not_modified' | 'fail' } = {},
+) {
   const sentMessages: MockTelegramMessage[] = [];
+  const editedMessages: MockTelegramMessage[] = [];
+  const callbackAnswers: MockCallbackAnswer[] = [];
   const setWebhookCalls: Array<Record<string, unknown>> = [];
+  const setMyCommandsCalls: Array<Record<string, unknown>> = [];
+  const getWebhookInfoCalls: number[] = [];
   const getFileCalls: string[] = [];
   const filePathToBytes = new Map<string, Buffer>();
+  let currentEditBehavior = editBehavior;
 
   for (const [, entry] of Object.entries(filesById)) {
     filePathToBytes.set(entry.filePath, entry.bytes);
@@ -87,6 +135,67 @@ function createMockTelegramFetch(filesById: Record<string, MockTelegramFile> = {
       sentMessages.push(jsonBody);
       return new Response(
         JSON.stringify({ ok: true, result: { message_id: sentMessages.length } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (urlStr.endsWith('/editMessageText') && method === 'POST') {
+      if (currentEditBehavior === 'not_modified') {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: 'Bad Request: message is not modified',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (currentEditBehavior === 'fail') {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error_code: 400,
+            description: 'Bad Request: message cannot be edited',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      editedMessages.push(jsonBody);
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: jsonBody?.message_id || 1 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (urlStr.endsWith('/answerCallbackQuery') && method === 'POST') {
+      callbackAnswers.push(jsonBody);
+      return new Response(
+        JSON.stringify({ ok: true, result: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (urlStr.endsWith('/setMyCommands') && method === 'POST') {
+      setMyCommandsCalls.push(jsonBody);
+      return new Response(
+        JSON.stringify({ ok: true, result: true }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (urlStr.endsWith('/getWebhookInfo') && method === 'GET') {
+      getWebhookInfoCalls.push(Date.now());
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            url: `${APP_URL}/api/telegram/webhook`,
+            has_custom_certificate: false,
+            pending_update_count: 2,
+            last_error_message: `Transient error with ${BOT_TOKEN}`,
+            allowed_updates: ['message', 'callback_query'],
+          },
+        }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
@@ -145,18 +254,33 @@ function createMockTelegramFetch(filesById: Record<string, MockTelegramFile> = {
     throw new Error(`Unexpected mock fetch call: ${method} ${urlStr}`);
   };
 
-  return { fetchImpl, sentMessages, setWebhookCalls, getFileCalls };
+  return {
+    fetchImpl,
+    sentMessages,
+    editedMessages,
+    callbackAnswers,
+    setWebhookCalls,
+    setMyCommandsCalls,
+    getWebhookInfoCalls,
+    getFileCalls,
+    setEditBehavior(next: 'ok' | 'not_modified' | 'fail') {
+      currentEditBehavior = next;
+    },
+  };
 }
 
 async function makeEnv({
   botToken = BOT_TOKEN,
+  botHandle = '@anymath_test_bot',
+  appUrl = APP_URL,
   filesById = {},
   sentEmails = [],
+  editMessageBehavior = 'ok',
 }: MakeEnvOptions = {}) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-tgbot-test-'));
   const fixtures = createTestContentFixtures('anymath-tgbot-fixtures-');
-  const mock = createMockTelegramFetch(filesById);
+  const mock = createMockTelegramFetch(filesById, { editBehavior: editMessageBehavior });
   const mailer = createMailer({
     from: 'Математика <noreply@example.com>',
     sendRaw: async (msg) => {
@@ -167,6 +291,7 @@ async function makeEnv({
     sql,
     telegramBotToken: botToken,
     mailer,
+    appUrl,
     fetchImpl: mock.fetchImpl,
   });
 
@@ -175,7 +300,8 @@ async function makeEnv({
     adminSecret: ADMIN_SECRET,
     tutorSecret: TUTOR_SECRET,
     telegramBotToken: botToken,
-    appUrl: APP_URL,
+    telegramBotHandle: botHandle,
+    appUrl,
     fetchImpl: mock.fetchImpl,
     uploadDir,
     notesDir: fixtures.notesDir,
@@ -710,18 +836,53 @@ test('POST /api/admin/telegram/set-webhook requires admin and never leaks token 
     });
     assert.equal(okRes.status, 200);
     assert.equal(okRes.json.ok, true);
+    assert.equal(okRes.json.commandsOk, true);
     assert.equal(env.mock.setWebhookCalls.length, 1);
     assert.deepEqual(env.mock.setWebhookCalls[0], {
       url: `${APP_URL}/api/telegram/webhook`,
       secret_token: expectedSecret,
-      allowed_updates: ['message'],
+      allowed_updates: ['message', 'callback_query'],
     });
+    assert.equal(env.mock.setMyCommandsCalls.length, 1);
+    const cmds = env.mock.setMyCommandsCalls[0].commands as Array<{ command: string; description: string }>;
+    assert.ok(Array.isArray(cmds) && cmds.some((c) => c.command === 'plan'));
+    assert.ok(cmds.some((c) => c.command === 'practice'));
+    assert.ok(cmds.some((c) => c.command === 'upload'));
 
     const serialized = JSON.stringify(okRes.json);
     assert.ok(!serialized.includes(BOT_TOKEN), 'response must never leak bot token');
     assert.ok(!serialized.includes(expectedSecret), 'response must never leak webhook secret');
+
+    // GET /api/admin/telegram/status requires admin and scrubs secrets from webhookInfo
+    assert.equal((await env.req('GET', '/api/admin/telegram/status')).status, 401);
+    assert.equal((await env.req('GET', '/api/admin/telegram/status', { cookie: student.cookie })).status, 403);
+    const statusRes = await env.req('GET', '/api/admin/telegram/status', { cookie: admin.cookie });
+    assert.equal(statusRes.status, 200);
+    assert.equal(statusRes.json.configured, true);
+    assert.equal(statusRes.json.botHandle, 'anymath_test_bot');
+    assert.equal(statusRes.json.webhookInfo.pendingUpdateCount, 2);
+    const statusJson = JSON.stringify(statusRes.json);
+    assert.ok(!statusJson.includes(BOT_TOKEN), 'status must never leak bot token');
+    assert.ok(!statusJson.includes(expectedSecret), 'status must never leak webhook secret');
+    assert.ok(statusRes.json.webhookInfo.lastErrorMessage.includes('[redacted]'));
   } finally {
     await env.cleanup();
+  }
+
+  const unconfigured = await makeEnv({ botToken: '', botHandle: '@unconfigured_bot' });
+  try {
+    const { admin } = await unconfigured.bootstrap();
+    const statusRes = await unconfigured.req('GET', '/api/admin/telegram/status', {
+      cookie: admin.cookie,
+    });
+    assert.equal(statusRes.status, 200);
+    assert.deepEqual(statusRes.json, {
+      configured: false,
+      botHandle: 'unconfigured_bot',
+      webhookInfo: null,
+    });
+  } finally {
+    await unconfigured.cleanup();
   }
 }, 30_000);
 
@@ -821,10 +982,22 @@ test('enqueueDueReminders dispatches 24h deadline & weekly FSRS reminders once a
       // drain
     }
     assert.equal(env.mock.sentMessages.length, 2);
+    assert.ok(env.mock.sentMessages.every((m) => m.parse_mode === 'HTML'));
     assert.ok(
-      env.mock.sentMessages.some((m) => m.text.includes(`${APP_URL}/assignment/${a1.json.assignment.id}`)),
+      env.mock.sentMessages.some(
+        (m) =>
+          m.reply_markup?.inline_keyboard?.[0]?.[0]?.url ===
+          `${APP_URL}/assignment/${a1.json.assignment.id}`,
+      ),
     );
-    assert.ok(env.mock.sentMessages.some((m) => m.text.includes(`${APP_URL}/mastery`)));
+    assert.ok(
+      env.mock.sentMessages.some(
+        (m) => m.reply_markup?.inline_keyboard?.[0]?.[0]?.url === `${APP_URL}/mastery`,
+      ),
+    );
+    for (const msg of env.mock.sentMessages) {
+      assertCleanBotCopy(msg, 'reminder');
+    }
     assert.equal(sentEmails.length, 2);
     assert.ok(sentEmails.every((e) => e.to === 'sofya@example.com'));
 
@@ -853,5 +1026,832 @@ test('enqueueDueReminders dispatches 24h deadline & weekly FSRS reminders once a
     assert.equal(run2.emailEnqueued, 0);
   } finally {
     await env.cleanup();
+  }
+}, 30_000);
+
+
+test('0020_telegram_bot_state migration is idempotent and mirrored in scripts/schema.sql', async () => {
+  const db = new PGlite();
+  await db.waitReady;
+  const sql = createPgliteSql(db);
+  try {
+    const first = await runMigrations(sql);
+    assert.ok(first.applied.includes('0020_telegram_bot_state'));
+
+    const second = await runMigrations(sql);
+    assert.equal(second.applied.length, 0);
+
+    const ddl = readFileSync(
+      new URL('../server/migrations/0020_telegram_bot_state.sql', import.meta.url),
+      'utf8',
+    );
+    for (const stmt of splitSqlStatements(ddl)) {
+      await sql.query(stmt, []);
+    }
+
+    const schemaSql = readFileSync(new URL('../scripts/schema.sql', import.meta.url), 'utf8');
+    for (const table of ['telegram_bot_sessions', 'telegram_link_tokens', 'telegram_processed_updates']) {
+      assert.ok(schemaSql.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `schema.sql must mirror ${table}`);
+      const existsRows = await sql<{ reg: string | null }>`SELECT to_regclass(${table}) AS reg`;
+      assert.ok(existsRows[0]?.reg, `table ${table} must exist after migrations`);
+    }
+  } finally {
+    await db.close();
+  }
+}, 30_000);
+
+test('webhook deduplicates update_id and handles 1-click deep-link binding lifecycle', async () => {
+  const unconfigured = await makeEnv({ botToken: '' });
+  try {
+    const { student } = await unconfigured.bootstrap();
+    const unconfRes = await unconfigured.req('POST', '/api/auth/telegram/link-code', {
+      cookie: student.cookie,
+    });
+    assert.equal(unconfRes.status, 503);
+  } finally {
+    await unconfigured.cleanup();
+  }
+
+  const noHandleEnv = await makeEnv({ botHandle: '' });
+  try {
+    const { studentInvCode } = await noHandleEnv.bootstrap();
+    const freshStu = await noHandleEnv.req('POST', '/api/auth/register', {
+      body: {
+        email: 'nohandle@example.com',
+        password: 'password123',
+        fullName: 'Ученик Без Ручки',
+        inviteCode: studentInvCode,
+      },
+    });
+    assert.equal(freshStu.status, 201);
+    const codeRes = await noHandleEnv.req('POST', '/api/auth/telegram/link-code', {
+      cookie: freshStu.cookie,
+    });
+    assert.equal(codeRes.status, 201);
+    assert.equal(codeRes.json.botHandle, '');
+    assert.equal(codeRes.json.deepLink, '');
+    assert.ok(codeRes.json.code.length >= 16);
+  } finally {
+    await noHandleEnv.cleanup();
+  }
+
+  const env = await makeEnv();
+  try {
+    const { student, studentInvCode } = await env.bootstrap();
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+
+    // Already linked student gets 409
+    const dupLinkCode = await env.req('POST', '/api/auth/telegram/link-code', {
+      cookie: student.cookie,
+    });
+    assert.equal(dupLinkCode.status, 409);
+
+    // Register unlinked student + second unlinked student
+    const freshStu = await env.req('POST', '/api/auth/register', {
+      body: {
+        email: 'linkme@example.com',
+        password: 'password123',
+        fullName: 'Анна Смирнова',
+        inviteCode: studentInvCode,
+      },
+    });
+    assert.equal(freshStu.status, 201);
+    const freshUserId = freshStu.json.user.id;
+
+    const otherStu = await env.req('POST', '/api/auth/register', {
+      body: {
+        email: 'otherlink@example.com',
+        password: 'password123',
+        fullName: 'Борис Никитин',
+        inviteCode: studentInvCode,
+      },
+    });
+    assert.equal(otherStu.status, 201);
+
+    const linkRes = await env.req('POST', '/api/auth/telegram/link-code', {
+      cookie: freshStu.cookie,
+    });
+    assert.equal(linkRes.status, 201);
+    assert.equal(linkRes.json.ok, true);
+    assert.equal(linkRes.json.botHandle, 'anymath_test_bot');
+    assert.equal(
+      linkRes.json.deepLink,
+      `https://t.me/anymath_test_bot?start=link_${linkRes.json.code}`,
+    );
+
+    const postWebhook = (updateId: number, fromId: number, text: string, username = '') =>
+      env.req('POST', '/api/telegram/webhook', {
+        headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+        body: {
+          update_id: updateId,
+          message: {
+            chat: { id: fromId, type: 'private' },
+            from: { id: fromId, ...(username ? { username } : {}) },
+            text,
+          },
+        },
+      });
+
+    // 1. Update deduplication
+    const first = await postWebhook(7001, 555001, '/plan');
+    assert.equal(first.status, 200);
+    assert.equal(first.json.duplicate, undefined);
+    const countAfterFirst = env.mock.sentMessages.length;
+    const second = await postWebhook(7001, 555001, '/plan');
+    assert.equal(second.status, 200);
+    assert.equal(second.json.duplicate, true);
+    assert.equal(env.mock.sentMessages.length, countAfterFirst);
+
+    // 2. Invalid code rejected cleanly
+    await postWebhook(7002, 777001, '/start link_bad_code_value');
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('не найдена'));
+    assertCleanBotCopy(env.mock.sentMessages.at(-1), 'bad-link-code');
+
+    // 3. Conflict: chat_id already bound to another user (555001) cannot hijack freshStu
+    await postWebhook(7003, 555001, `/start link_${linkRes.json.code}`);
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('привязан к другому аккаунту'));
+    const checkStillUnlinked = (
+      await env.sql`SELECT telegram_id FROM users WHERE id = ${freshUserId}`
+    )[0];
+    assert.equal(checkStillUnlinked.telegram_id, null);
+
+    // 4. Valid deep-link binds user + username + writes audit log + greets with menu
+    await postWebhook(7004, 777001, `/start link_${linkRes.json.code}`, '@anna_math');
+    const linkedUser = (
+      await env.sql`SELECT telegram_id, telegram_username FROM users WHERE id = ${freshUserId}`
+    )[0];
+    assert.equal(linkedUser.telegram_id, '777001');
+    assert.equal(linkedUser.telegram_username, 'anna_math');
+    const welcome = env.mock.sentMessages.at(-1);
+    assert.ok(welcome?.text.includes('успешно привязан'));
+    assert.ok(welcome?.text.includes('Анна Смирнова'));
+    assertCleanBotCopy(welcome, 'link-welcome');
+
+    const auditRows = await env.sql`
+      SELECT action FROM audit_log WHERE actor_id = ${freshUserId} AND action = 'telegram.bot_linked'
+    `;
+    assert.equal(auditRows.length, 1);
+
+    // 5. Single-use enforcement: replay fails
+    await postWebhook(7005, 777001, `/start link_${linkRes.json.code}`);
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('уже использована'));
+
+    // 6. Expiry enforcement
+    const expRes = await env.req('POST', '/api/auth/telegram/link-code', {
+      cookie: otherStu.cookie,
+    });
+    assert.equal(expRes.status, 201);
+    await env.sql`
+      UPDATE telegram_link_tokens
+      SET expires_at = now() - interval '1 minute'
+      WHERE user_id = ${otherStu.json.user.id}
+    `;
+    await postWebhook(7006, 777002, `/start link_${expRes.json.code}`);
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('Срок действия'));
+    const otherCheck = (
+      await env.sql`SELECT telegram_id FROM users WHERE id = ${otherStu.json.user.id}`
+    )[0];
+    assert.equal(otherCheck.telegram_id, null);
+  } finally {
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('interactive callback_query screens: /practice, /grades (hiding needs_revision auto-verdicts), /lessons, /settings & non-HTTPS fallback', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher, student } = await env.bootstrap();
+    const studentId = student.json.user.id;
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+
+    // Seed homework with secret answer/rubric + create 2 assignments & submissions (reviewed + needs_revision)
+    const hwRes = await env.req('POST', '/api/teacher/homework', {
+      cookie: teacher.cookie,
+      body: {
+        title: 'Контрольная с секретным ключом',
+        questions: [
+          { id: 'q1', type: 'number', topic: 'Дроби', prompt: 'Найдите $2+2$', answer: 4, maxPoints: 2 },
+          {
+            id: 'q2',
+            type: 'open',
+            topic: 'Уравнения',
+            prompt: 'Докажите тождество',
+            rubric: 'СЕКРЕТНЫЙ_КРИТЕРИЙ_ОЦЕНКИ',
+            modelAnswer: 'СЕКРЕТНЫЙ_ЭТАЛОННЫЙ_ОТВЕТ',
+            maxPoints: 3,
+          },
+        ],
+      },
+    });
+    assert.equal(hwRes.status, 201);
+    const hwId = hwRes.json.id;
+
+    const aRevRes = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId, homeworkId: hwId, titleOverride: 'Проверенная работа' },
+    });
+    const aNeedsRes = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId, homeworkId: hwId, titleOverride: 'Работа на доработке' },
+    });
+    assert.equal(aRevRes.status, 201);
+    assert.equal(aNeedsRes.status, 201);
+
+    const subRev = await env.req('POST', `/api/assignments/${aRevRes.json.assignment.id}/submit`, {
+      cookie: student.cookie,
+      body: { answers: { q1: 4, q2: 'Решение 1' }, skipped: [], selfChecks: {}, hintsOpened: [] },
+    });
+    assert.equal(subRev.status, 201);
+    await env.req('POST', `/api/teacher/submissions/${subRev.json.submission.id}/review`, {
+      cookie: teacher.cookie,
+      body: { questionId: 'q2', verdict: 'correct', points: 3, maxPoints: 3, commentMd: 'Отлично' },
+    });
+    await env.req('POST', `/api/teacher/submissions/${subRev.json.submission.id}/finalize`, {
+      cookie: teacher.cookie,
+      body: { status: 'reviewed', summaryComment: 'Полный зачёт' },
+    });
+
+    const subNeeds = await env.req('POST', `/api/assignments/${aNeedsRes.json.assignment.id}/submit`, {
+      cookie: student.cookie,
+      body: { answers: { q1: 4, q2: 'Черновик' }, skipped: [], selfChecks: {}, hintsOpened: [] },
+    });
+    assert.equal(subNeeds.status, 201);
+    // Notice q1 was auto_score = 2! Finalize as needs_revision WITHOUT manual_score override
+    await env.sql`
+      UPDATE submissions
+      SET status = 'needs_revision',
+          manual_score = NULL,
+          summary_comment = 'Допишите шаг 2',
+          reviewed_at = now()
+      WHERE id = ${subNeeds.json.submission.id}
+    `;
+
+    // Seed gated lesson in a module (student not enrolled!) + public lesson with textbook
+    const courseRes = await env.req('POST', '/api/courses', {
+      cookie: teacher.cookie,
+      body: { title: 'Закрытый курс', slug: 'closed-course' },
+    });
+    assert.equal(courseRes.status, 201);
+    const modRes = await env.req('POST', `/api/courses/${courseRes.json.course.id}/modules`, {
+      cookie: teacher.cookie,
+      body: { title: 'Закрытый модуль', topic: 'Тайная тема' },
+    });
+    assert.equal(modRes.status, 201);
+    await env.sql`
+      INSERT INTO notes (id, title, topic, summary, content, module_id, sort_order)
+      VALUES ('gated-note-1', 'Закрытый конспект', 'Тайная тема', 'Скрыто', 'Текст', ${modRes.json.module.id}, 1)
+    `;
+
+    let upd = 8000;
+    const sendCb = (data: string, fromId = 555001) => {
+      upd += 1;
+      return env.req('POST', '/api/telegram/webhook', {
+        headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+        body: {
+          update_id: upd,
+          callback_query: {
+            id: `cbq-${upd}`,
+            from: { id: fromId },
+            message: { message_id: 42, chat: { id: fromId, type: 'private' } },
+            data,
+          },
+        },
+      });
+    };
+
+    // 1. cb:menu & cb:grades
+    assert.equal((await sendCb('cb:menu')).status, 200);
+    assertCleanBotCopy(env.mock.editedMessages.at(-1), 'cb:menu');
+
+    assert.equal((await sendCb('cb:grades')).status, 200);
+    const gradesMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(gradesMsg, 'cb:grades');
+    assert.ok(gradesMsg!.text.includes('Проверенная работа'));
+    assert.ok(gradesMsg!.text.includes('5 из 5'));
+    assert.ok(gradesMsg!.text.includes('Полный зачёт'));
+    assert.ok(gradesMsg!.text.includes('Работа на доработке'));
+    assert.ok(gradesMsg!.text.includes('Допишите шаг 2'));
+    assert.ok(!gradesMsg!.text.includes('2 из 5'), 'must hide auto_score on needs_revision');
+    assert.ok(!gradesMsg!.text.includes('СЕКРЕТНЫЙ_КРИТЕРИЙ_ОЦЕНКИ'));
+    assert.ok(!gradesMsg!.text.includes('СЕКРЕТНЫЙ_ЭТАЛОННЫЙ_ОТВЕТ'));
+
+    // 2. cb:practice creates real fsrs_practice assignment
+    assert.equal((await sendCb('cb:practice')).status, 200);
+    const pracMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(pracMsg, 'cb:practice');
+    assert.ok(pracMsg!.text.includes(`${APP_URL}/assignment/`));
+    const pracRows = await env.sql`
+      SELECT id FROM assignments WHERE student_id = ${studentId} AND source_kind = 'fsrs_practice'
+    `;
+    assert.equal(pracRows.length, 1);
+
+    // 3. cb:lessons + cb:ltopic:0 (hides gated module lesson & includes textbook citation)
+    assert.equal((await sendCb('cb:lessons')).status, 200);
+    const topicsMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(topicsMsg, 'cb:lessons');
+    assert.ok(!topicsMsg!.text.includes('Тайная тема'), 'gated module lesson must not appear');
+
+    assert.equal((await sendCb('cb:ltopic:0')).status, 200);
+    const topicLessonsMsg = env.mock.editedMessages.at(-1);
+    assertCleanBotCopy(topicLessonsMsg, 'cb:ltopic:0');
+    assert.ok(topicLessonsMsg!.text.includes(`${APP_URL}/notes/`));
+    assert.ok(topicLessonsMsg!.text.includes('Математика. 6 класс'));
+    assert.ok(!topicLessonsMsg!.text.includes('Закрытый конспект'));
+    assert.ok(env.mock.callbackAnswers.length >= 4);
+
+    // 4. cb:settings + cb:toggle_rem flips telegram_reminders in DB
+    assert.equal((await sendCb('cb:settings')).status, 200);
+    assert.ok(env.mock.editedMessages.at(-1)!.text.includes('включены'));
+    assert.equal((await sendCb('cb:toggle_rem')).status, 200);
+    assert.ok(env.mock.editedMessages.at(-1)!.text.includes('выключены'));
+    const remOff = (await env.sql`SELECT telegram_reminders FROM users WHERE id = ${studentId}`)[0];
+    assert.equal(remOff.telegram_reminders, false);
+    assert.equal((await sendCb('cb:toggle_rem')).status, 200);
+    assert.ok(env.mock.editedMessages.at(-1)!.text.includes('включены'));
+
+    // 5. editMessageText "message is not modified" is ignored cleanly; non-modifiable falls back to sendMessage
+    env.mock.setEditBehavior('not_modified');
+    const sentBefore = env.mock.sentMessages.length;
+    assert.equal((await sendCb('cb:menu')).status, 200);
+    assert.equal(env.mock.sentMessages.length, sentBefore, 'not_modified must not send duplicate message');
+
+    env.mock.setEditBehavior('fail');
+    assert.equal((await sendCb('cb:due')).status, 200);
+    assert.equal(env.mock.sentMessages.length, sentBefore + 1, 'edit failure must fall back to sendMessage');
+    assertCleanBotCopy(env.mock.sentMessages.at(-1), 'edit-fallback');
+  } finally {
+    await env.cleanup();
+  }
+
+  // Non-HTTPS appUrl fallback check (http://localhost:5173)
+  const localEnv = await makeEnv({ appUrl: 'http://localhost:5173' });
+  try {
+    await localEnv.bootstrap();
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+    await localEnv.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 8501,
+        message: { chat: { id: 555001, type: 'private' }, from: { id: 555001 }, text: '/start' },
+      },
+    });
+    const localMsg = localEnv.mock.sentMessages.at(-1);
+    assert.ok(localMsg);
+    assert.ok(localMsg.text.includes('http://localhost:5173/plan'));
+    for (const row of localMsg.reply_markup?.inline_keyboard || []) {
+      for (const btn of row) {
+        assert.equal(btn.url, undefined, 'http://localhost must NEVER be attached as an inline URL button');
+      }
+    }
+  } finally {
+    await localEnv.cleanup();
+  }
+}, 30_000);
+
+test('upload target switching, /start upload_a_*, and draft attachment deletion with strict RBAC', async () => {
+  const filesById = {
+    'photo-1': { filePath: 'photos/p1.jpg', bytes: VALID_JPEG },
+  };
+  const env = await makeEnv({ filesById });
+  try {
+    const { teacher, student, studentInvCode } = await env.bootstrap();
+    const studentId = student.json.user.id;
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+
+    const student2 = await env.req('POST', '/api/auth/register', {
+      body: {
+        email: 'stu2@example.com',
+        password: 'password123',
+        fullName: 'Другой Ученик',
+        inviteCode: studentInvCode,
+      },
+    });
+    assert.equal(student2.status, 201);
+    const student2Id = student2.json.user.id;
+    await env.sql`UPDATE users SET telegram_id = '555099' WHERE id = ${student2Id}`;
+
+    const a1 = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId, homeworkId: 'initial-homework-01', titleOverride: 'Первая работа' },
+    });
+    const a2 = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId, homeworkId: 'initial-homework-01', titleOverride: 'Вторая работа' },
+    });
+    const aOther = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId: student2Id, homeworkId: 'initial-homework-01', titleOverride: 'Чужая работа' },
+    });
+    assert.equal(a1.status, 201);
+    assert.equal(a2.status, 201);
+    assert.equal(aOther.status, 201);
+
+    // Save draft on a1 so default priority would pick a1
+    await env.req('PUT', `/api/assignments/${a1.json.assignment.id}/draft`, {
+      cookie: student.cookie,
+      body: { payload: { answers: { q1: 1 } } },
+    });
+
+    // Switch target to a2 via callback cb:pick:a:<id>
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9001,
+        callback_query: {
+          id: 'cbq-pick-1',
+          from: { id: 555001 },
+          message: { message_id: 10, chat: { id: 555001, type: 'private' } },
+          data: `cb:pick:a:${a2.json.assignment.id}`,
+        },
+      },
+    });
+    assert.ok(env.mock.editedMessages.at(-1)?.text.includes('Вторая работа'));
+
+    // Upload photo -> must attach to a2 (saved session target)
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9002,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          photo: [{ file_id: 'photo-1', width: 800, height: 600, file_size: VALID_JPEG.length }],
+        },
+      },
+    });
+    const uploadMsg = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(uploadMsg, 'upload-switched');
+    assert.ok(uploadMsg!.text.includes('Вторая работа'));
+
+    const draft2 = await env.req('GET', `/api/media/draft?assignmentId=${a2.json.assignment.id}`, {
+      cookie: student.cookie,
+    });
+    assert.equal(draft2.json.attachments.length, 1);
+    const attId = draft2.json.attachments[0].id;
+
+    // Cross-user delete attempt via cb:delatt:<attId> by student2 MUST fail
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9003,
+        callback_query: {
+          id: 'cbq-del-cross',
+          from: { id: 555099 },
+          message: { message_id: 11, chat: { id: 555099, type: 'private' } },
+          data: `cb:delatt:${attId}`,
+        },
+      },
+    });
+    assert.ok(env.mock.editedMessages.at(-1)?.text.includes('собственные черновые'));
+    const stillExists = await env.req('GET', `/api/media/draft?assignmentId=${a2.json.assignment.id}`, {
+      cookie: student.cookie,
+    });
+    assert.equal(stillExists.json.attachments.length, 1);
+
+    // Owner delete via cb:delatt:<attId> succeeds & cleans DB + storage + audits
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9004,
+        callback_query: {
+          id: 'cbq-del-owner',
+          from: { id: 555001 },
+          message: { message_id: 12, chat: { id: 555001, type: 'private' } },
+          data: `cb:delatt:${attId}`,
+        },
+      },
+    });
+    assert.ok(env.mock.editedMessages.at(-1)?.text.includes('удалён'));
+    const afterDel = await env.req('GET', `/api/media/draft?assignmentId=${a2.json.assignment.id}`, {
+      cookie: student.cookie,
+    });
+    assert.equal(afterDel.json.attachments.length, 0);
+
+    // /start upload_a_<otherStudentAssignment> rejected cleanly
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9005,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          text: `/start upload_a_${aOther.json.assignment.id}`,
+        },
+      },
+    });
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('не найдена или недоступна'));
+
+    // /start upload_a_<ownAssignment> switches back to a1
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9006,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          text: `/start upload_a_${a1.json.assignment.id}`,
+        },
+      },
+    });
+    assert.ok(env.mock.sentMessages.at(-1)?.text.includes('Первая работа'));
+
+    // Submitted attachment cannot be deleted via cb:delatt:<id>
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9007,
+        message: {
+          chat: { id: 555001, type: 'private' },
+          from: { id: 555001 },
+          photo: [{ file_id: 'photo-1', width: 800, height: 600, file_size: VALID_JPEG.length }],
+        },
+      },
+    });
+    const draft1 = await env.req('GET', `/api/media/draft?assignmentId=${a1.json.assignment.id}`, {
+      cookie: student.cookie,
+    });
+    const submittedAttId = draft1.json.attachments[0].id;
+    const subRes = await env.req('POST', `/api/assignments/${a1.json.assignment.id}/submit`, {
+      cookie: student.cookie,
+      body: {
+        answers: { q1: '$\\frac{3}{4}$', q2: 3, q3: { numerator: 2, denominator: 3 } },
+        skipped: [],
+        selfChecks: {},
+        hintsOpened: [],
+        attachmentIds: [submittedAttId],
+      },
+    });
+    assert.equal(subRes.status, 201);
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: 9008,
+        callback_query: {
+          id: 'cbq-del-submitted',
+          from: { id: 555001 },
+          message: { message_id: 14, chat: { id: 555001, type: 'private' } },
+          data: `cb:delatt:${submittedAttId}`,
+        },
+      },
+    });
+    assert.ok(env.mock.editedMessages.at(-1)?.text.includes('уже отправленной'));
+    const attRow = (await env.sql`SELECT submission_id FROM submission_attachments WHERE id = ${submittedAttId}`)[0];
+    assert.ok(attRow?.submission_id, 'submitted attachment must remain intact');
+  } finally {
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('teacher and admin screens (/queue, /students, /ocr) enforce strict teacher_students RBAC and block students', async () => {
+  const env = await makeEnv();
+  try {
+    const { admin, teacher, student } = await env.bootstrap();
+    const studentId = student.json.user.id;
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+
+    // Create teacher2 & unlinked studentB (linked ONLY to teacher2, NOT teacher1)
+    const t2Inv = await env.req('POST', '/api/teacher/invites', {
+      cookie: admin.cookie,
+      body: { role: 'teacher', maxUses: 1 },
+    });
+    const teacher2 = await env.req('POST', '/api/auth/register', {
+      body: {
+        email: 'teacher2@tgbot.local',
+        password: 'password123',
+        fullName: 'Другой Преподаватель',
+        inviteCode: t2Inv.json.code,
+      },
+    });
+    const sBInv = await env.req('POST', '/api/teacher/invites', {
+      cookie: teacher2.cookie,
+      body: { role: 'student', maxUses: 1 },
+    });
+    const studentB = await env.req('POST', '/api/auth/register', {
+      body: {
+        email: 'hidden-student@example.com',
+        password: 'password123',
+        fullName: 'Скрытый Ученик',
+        inviteCode: sBInv.json.code,
+      },
+    });
+    const studentBId = studentB.json.user.id;
+
+    // Bind Telegram IDs to teacher1 & admin
+    await env.sql`UPDATE users SET telegram_id = '666001' WHERE id = ${teacher.json.user.id}`;
+    await env.sql`UPDATE users SET telegram_id = '666000' WHERE id = ${admin.json.user.id}`;
+
+    // Create submissions for studentA and studentB
+    const aA = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher.cookie,
+      body: { studentId, homeworkId: 'initial-homework-01', titleOverride: 'Работа Софьи' },
+    });
+    const aB = await env.req('POST', '/api/teacher/assignments', {
+      cookie: teacher2.cookie,
+      body: { studentId: studentBId, homeworkId: 'initial-homework-01', titleOverride: 'Работа Скрытого' },
+    });
+    const subA = await env.req('POST', `/api/assignments/${aA.json.assignment.id}/submit`, {
+      cookie: student.cookie,
+      body: {
+        answers: { q1: '$\\frac{3}{4}$', q2: 3, q3: { numerator: 2, denominator: 3 } },
+        skipped: [],
+        selfChecks: {},
+        hintsOpened: [],
+      },
+    });
+    const subB = await env.req('POST', `/api/assignments/${aB.json.assignment.id}/submit`, {
+      cookie: studentB.cookie,
+      body: {
+        answers: { q1: '$\\frac{3}{4}$', q2: 3, q3: { numerator: 2, denominator: 3 } },
+        skipped: [],
+        selfChecks: {},
+        hintsOpened: [],
+      },
+    });
+    assert.equal(subA.status, 201);
+    assert.equal(subB.status, 201);
+
+    // Seed online OCR worker heartbeat & queued OCR job
+    await env.sql`
+      INSERT INTO app_settings (key, value_json, updated_at)
+      VALUES (
+        'ocr_workers_registry',
+        ${JSON.stringify({
+          'gpu-home-1': {
+            workerId: 'gpu-home-1',
+            seenAt: new Date().toISOString(),
+            model: 'Qwen3-VL-30B',
+            state: 'idle',
+            gpuFreeMb: 21500,
+            gpuTotalMb: 24576,
+            currentJobId: null,
+            currentSubmissionId: null,
+            currentHomeworkTitle: null,
+          },
+        })}::jsonb,
+        now()
+      )
+      ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()
+    `;
+    const job = await env.jobs.enqueueJob({
+      queue: 'ocr_homework',
+      payload: { submissionId: subB.json.submission.id },
+    });
+    await env.sql`
+      INSERT INTO submission_ocr_runs (id, submission_id, job_id, status)
+      VALUES (${randomUUID()}, ${subB.json.submission.id}, ${job.id}, 'queued')
+    `;
+
+    let upd = 9500;
+    const sendCmd = (fromId: number, text: string) => {
+      upd += 1;
+      return env.req('POST', '/api/telegram/webhook', {
+        headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+        body: {
+          update_id: upd,
+          message: { chat: { id: fromId, type: 'private' }, from: { id: fromId }, text },
+        },
+      });
+    };
+
+    // 1. Student MUST be denied on /queue, /students, /ocr and cb:t_*
+    for (const cmd of ['/queue', '/students', '/ocr']) {
+      await sendCmd(555001, cmd);
+      const msg = env.mock.sentMessages.at(-1);
+      assertCleanBotCopy(msg, `student-deny-${cmd}`);
+      assert.ok(msg!.text.includes('только преподавателям'));
+      assert.ok(!msg!.text.includes('Работа Софьи'));
+      assert.ok(!msg!.text.includes('Скрытый Ученик'));
+    }
+
+    upd += 1;
+    await env.req('POST', '/api/telegram/webhook', {
+      headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+      body: {
+        update_id: upd,
+        callback_query: {
+          id: `cbq-${upd}`,
+          from: { id: 555001 },
+          message: { message_id: 99, chat: { id: 555001, type: 'private' } },
+          data: 'cb:t_queue',
+        },
+      },
+    });
+    assert.ok(env.mock.editedMessages.at(-1)?.text.includes('только преподавателям'));
+
+    // 2. Teacher sees teacher menu on /start, and strictly scoped /queue, /students, /ocr
+    await sendCmd(666001, '/start');
+    const tMenu = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(tMenu, 'teacher-menu');
+    assert.ok(tMenu!.text.includes('Очередь проверки') || tMenu!.text.includes('/queue'));
+    assert.ok(tMenu!.text.includes('Работ в очереди проверки: <b>1</b>'));
+
+    await sendCmd(666001, '/queue');
+    const tQueue = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(tQueue, 'teacher-queue');
+    assert.ok(tQueue!.text.includes('Работа Софьи'));
+    assert.ok(tQueue!.text.includes(`${APP_URL}/teacher/submissions/${subA.json.submission.id}`));
+    assert.ok(!tQueue!.text.includes('Работа Скрытого'), 'teacher must not see unlinked student submissions');
+
+    await sendCmd(666001, '/students');
+    const tStudents = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(tStudents, 'teacher-students');
+    assert.ok(tStudents!.text.includes('Софья Орлова'));
+    assert.ok(!tStudents!.text.includes('Скрытый Ученик'), 'teacher must not see unlinked students');
+
+    await sendCmd(666001, '/ocr');
+    const tOcr = env.mock.sentMessages.at(-1);
+    assertCleanBotCopy(tOcr, 'teacher-ocr');
+    assert.ok(tOcr!.text.includes('gpu-home-1'));
+    assert.ok(tOcr!.text.includes('ожидают <b>1</b>'));
+    assert.ok(!tOcr!.text.includes('Работа Скрытого'), 'teacher must not see unlinked student OCR runs');
+
+    // Callback variants cb:t_students and cb:t_ocr work for teacher
+    for (const cbData of ['cb:t_students', 'cb:t_ocr'] as const) {
+      upd += 1;
+      await env.req('POST', '/api/telegram/webhook', {
+        headers: { 'X-Telegram-Bot-Api-Secret-Token': secret },
+        body: {
+          update_id: upd,
+          callback_query: {
+            id: `cbq-${upd}`,
+            from: { id: 666001 },
+            message: { message_id: 101, chat: { id: 666001, type: 'private' } },
+            data: cbData,
+          },
+        },
+      });
+      assertCleanBotCopy(env.mock.editedMessages.at(-1), cbData);
+    }
+
+    // 3. Admin sees all students & queue items
+    await sendCmd(666000, '/queue');
+    const aQueue = env.mock.sentMessages.at(-1);
+    assert.ok(aQueue!.text.includes('Работа Софьи'));
+    assert.ok(aQueue!.text.includes('Работа Скрытого'));
+
+    await sendCmd(666000, '/students');
+    const aStudents = env.mock.sentMessages.at(-1);
+    assert.ok(aStudents!.text.includes('Софья Орлова'));
+    assert.ok(aStudents!.text.includes('Скрытый Ученик'));
+  } finally {
+    await env.cleanup();
+  }
+}, 30_000);
+
+test('handleTelegramNotify escapes HTML and attaches HTTPS inline button vs non-HTTPS text fallback', async () => {
+  const httpsEnv = await makeEnv({ appUrl: 'https://app.example.com' });
+  try {
+    const { student } = await httpsEnv.bootstrap();
+    while (await httpsEnv.jobs.processNext()) {}
+    httpsEnv.mock.sentMessages.length = 0;
+
+    await httpsEnv.jobs.enqueueJob({
+      queue: 'telegram_notify',
+      payload: {
+        userId: student.json.user.id,
+        title: 'Проверка <script> & ответа',
+        body: 'Комментарий: x < y & z > 0',
+        url: 'https://app.example.com/submission/sub-1',
+        ctaLabel: 'Открыть разбор',
+      },
+    });
+    while (await httpsEnv.jobs.processNext()) {}
+    const msg = httpsEnv.mock.sentMessages.at(-1);
+    assert.ok(msg);
+    assert.equal(msg.parse_mode, 'HTML');
+    assert.ok(msg.text.includes('<b>Проверка &lt;script&gt; &amp; ответа</b>'));
+    assert.ok(msg.text.includes('Комментарий: x &lt; y &amp; z &gt; 0'));
+    assert.ok(!msg.text.includes('https://app.example.com/submission/sub-1'));
+    assert.deepEqual(msg.reply_markup, {
+      inline_keyboard: [[{ text: 'Открыть разбор', url: 'https://app.example.com/submission/sub-1' }]],
+    });
+  } finally {
+    await httpsEnv.cleanup();
+  }
+
+  const httpEnv = await makeEnv({ appUrl: 'http://localhost:5173' });
+  try {
+    const { student } = await httpEnv.bootstrap();
+    while (await httpEnv.jobs.processNext()) {}
+    httpEnv.mock.sentMessages.length = 0;
+
+    await httpEnv.jobs.enqueueJob({
+      queue: 'telegram_notify',
+      payload: {
+        userId: student.json.user.id,
+        title: 'Новое задание',
+        body: 'Решите тест',
+        url: 'http://localhost:5173/assignment/a-1',
+        ctaLabel: 'Открыть',
+      },
+    });
+    while (await httpEnv.jobs.processNext()) {}
+    const msg = httpEnv.mock.sentMessages.at(-1);
+    assert.ok(msg);
+    assert.equal(msg.parse_mode, 'HTML');
+    assert.equal(msg.reply_markup, undefined);
+    assert.ok(msg.text.includes('http://localhost:5173/assignment/a-1'));
+  } finally {
+    await httpEnv.cleanup();
   }
 }, 30_000);
