@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pymupdf
-from PIL import Image
+from PIL import Image, ImageOps
 
 DEFAULT_LLAMA_BINS = (
     "llama-server",
@@ -159,22 +159,55 @@ def http_json(
         return json.loads(raw) if raw.strip() else {}
 
 
+def http_json_with_retry(
+    url: str,
+    *,
+    method: str = "POST",
+    body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 30.0,
+    attempts: int = 3,
+) -> dict[str, Any]:
+    retryable_codes = {408, 429, 500, 502, 503, 504}
+    last_err: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return http_json(url, method=method, body=body, headers=headers, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code not in retryable_codes or attempt + 1 >= attempts:
+                raise
+            last_err = exc
+            delay = 2.0 * (2**attempt)
+            log(f"HTTP {exc.code} on {method} {url}; retrying in {delay:.0f}s...")
+            time.sleep(delay)
+        except Exception as exc:
+            if attempt + 1 >= attempts:
+                raise
+            last_err = exc
+            delay = 2.0 * (2**attempt)
+            log(f"Network error on {method} {url} ({exc}); retrying in {delay:.0f}s...")
+            time.sleep(delay)
+    raise RuntimeError(f"Request failed for {url}: {last_err}")
+
+
 def download_bytes(url: str, headers: dict[str, str] | None = None, timeout: float = 60.0) -> bytes:
     last_err: Exception | None = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers=headers or {}, method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except Exception as exc:
             last_err = exc
-            time.sleep(1.5 * (attempt + 1))
+            if attempt + 1 < 3:
+                time.sleep(1.5 * (attempt + 1))
     raise RuntimeError(f"Download failed for {url}: {last_err}")
 
 
-def normalize_image_to_png(raw_bytes: bytes) -> bytes:
+def normalize_image_for_vlm(raw_bytes: bytes) -> tuple[bytes, str]:
     with Image.open(io.BytesIO(raw_bytes)) as img:
-        rgb = img.convert("RGB")
+        transposed = ImageOps.exif_transpose(img)
+        rgb = transposed.convert("RGB")
         max_side = max(rgb.width, rgb.height)
         if max_side > MAX_IMAGE_EDGE:
             scale = MAX_IMAGE_EDGE / max_side
@@ -183,16 +216,53 @@ def normalize_image_to_png(raw_bytes: bytes) -> bytes:
                 Image.Resampling.LANCZOS,
             )
         buf = io.BytesIO()
-        rgb.save(buf, format="PNG")
-        return buf.getvalue()
+        rgb.save(buf, format="JPEG", quality=92, subsampling=0, optimize=True)
+        return buf.getvalue(), "image/jpeg"
 
 
-def attachment_to_pages(raw_bytes: bytes, mime_type: str, original_name: str) -> list[tuple[int, bytes]]:
+def crop_bbox_for_vlm(
+    image_bytes: bytes,
+    bbox_2d: list[Any],
+    pad_ratio: float = 0.05,
+) -> tuple[bytes, str] | None:
+    if not isinstance(bbox_2d, list) or len(bbox_2d) != 4:
+        return None
+    try:
+        vals = [float(v) for v in bbox_2d]
+    except (TypeError, ValueError):
+        return None
+    scale = 1000.0 if any(v > 1.001 for v in vals) else 1.0
+    x1, x2 = sorted((vals[0] / scale, vals[2] / scale))
+    y1, y2 = sorted((vals[1] / scale, vals[3] / scale))
+    x1 = max(0.0, min(1.0, x1))
+    x2 = max(0.0, min(1.0, x2))
+    y1 = max(0.0, min(1.0, y1))
+    y2 = max(0.0, min(1.0, y2))
+    if (x2 - x1) < 0.02 or (y2 - y1) < 0.02:
+        return None
+
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        rgb = img.convert("RGB")
+        w, h = rgb.width, rgb.height
+        px1 = max(0, int((x1 - pad_ratio) * w))
+        py1 = max(0, int((y1 - pad_ratio) * h))
+        px2 = min(w, int((x2 + pad_ratio) * w))
+        py2 = min(h, int((y2 + pad_ratio) * h))
+        if (px2 - px1) < 24 or (py2 - py1) < 24:
+            return None
+        cropped = rgb.crop((px1, py1, px2, py2))
+        buf = io.BytesIO()
+        cropped.save(buf, format="JPEG", quality=94, subsampling=0, optimize=True)
+        return buf.getvalue(), "image/jpeg"
+
+
+def attachment_to_pages(raw_bytes: bytes, mime_type: str, original_name: str) -> list[tuple[int, bytes, str]]:
     is_pdf = mime_type.lower() == "application/pdf" or original_name.lower().endswith(".pdf")
     if not is_pdf:
-        return [(0, normalize_image_to_png(raw_bytes))]
+        img_bytes, out_mime = normalize_image_for_vlm(raw_bytes)
+        return [(0, img_bytes, out_mime)]
 
-    pages: list[tuple[int, bytes]] = []
+    pages: list[tuple[int, bytes, str]] = []
     doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
     try:
         limit = min(doc.page_count, MAX_PDF_PAGES)
@@ -207,13 +277,13 @@ def attachment_to_pages(raw_bytes: bytes, mime_type: str, original_name: str) ->
             else:
                 scale = dpi_scale
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale))
-            pages.append((idx, pix.tobytes("png")))
+            pages.append((idx, pix.tobytes("png"), "image/png"))
     finally:
         doc.close()
     return pages
 
 
-def build_ocr_prompt(questions: list[dict[str, Any]], page_label: str) -> str:
+def build_ocr_system_prompt(questions: list[dict[str, Any]]) -> str:
     compact_q = []
     for q in questions:
         entry: dict[str, Any] = {
@@ -230,14 +300,14 @@ def build_ocr_prompt(questions: list[dict[str, Any]], page_label: str) -> str:
 
     q_json = json.dumps(compact_q, ensure_ascii=False, indent=2)
     return (
-        f"Ты OCR-парсер школьной тетради по математике. Перед тобой {page_label} работы ученика.\n"
+        "Ты OCR-парсер школьной тетради по математике.\n"
         "Список заданий домашней работы (БЕЗ правильных ответов):\n"
         f"{q_json}\n\n"
         "Инструкции:\n"
-        "1. Найди ВСЕ задания из списка, решения или ответы которых видны на этом изображении. "
+        "1. Найди ВСЕ задания из списка, решения или ответы которых видны на изображении страницы. "
         "Учитывай, что рукописный знак '№1', '№2', '№3' часто похож на '√1', '√2', '√3', "
         "а подпункты могут быть записаны как '1.2а', '2б)', 'б)', '3)'. "
-        "Если решение началось на предыдущей странице или без номера — всё равно определи задание по условию и переменным.\n"
+        "Если решение началось на предыдущей странице или без номера — всё равно определи задание по условию, переменным и контексту предыдущих страниц.\n"
         "2. Для КАЖДОГО найденного задания добавь объект в массив items:\n"
         "   - questionId: точный id задания из списка выше\n"
         "   - writtenLabel: как номер написан на листе (например '№1', '2б', или '' если без номера)\n"
@@ -258,6 +328,133 @@ def build_ocr_prompt(questions: list[dict[str, Any]], page_label: str) -> str:
         "3. Если на странице нет ни одного задания из списка, верни {\"items\": [], \"pageSummary\": \"...\"}.\n"
         "Верни ТОЛЬКО валидный JSON-объект вида {\"items\": [...], \"pageSummary\": \"...\"}."
     )
+
+
+def build_ocr_user_prompt(
+    page_label: str,
+    *,
+    attachment_hint: str = "",
+    previous_pages_context: str = "",
+) -> str:
+    parts = [f"Перед тобой {page_label} работы ученика."]
+    if attachment_hint:
+        parts.append(attachment_hint)
+    if previous_pages_context:
+        parts.append(previous_pages_context)
+    parts.append("Распознай все видимые решения и ответы на этом листе строго по заданной JSON-схеме.")
+    return "\n".join(parts)
+
+
+def build_ocr_response_schema(questions: list[dict[str, Any]]) -> dict[str, Any]:
+    qids = [str(q["id"]).strip() for q in questions if q.get("id")]
+    qid_prop: dict[str, Any] = {"type": "string"}
+    if qids:
+        qid_prop["enum"] = qids
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "ocr_page_result",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "questionId": qid_prop,
+                                "writtenLabel": {"type": "string"},
+                                "bbox_2d": {
+                                    "type": "array",
+                                    "items": {"type": "integer"},
+                                    "minItems": 4,
+                                    "maxItems": 4,
+                                },
+                                "solutionMd": {"type": "string"},
+                                "extractedAnswer": {"type": ["string", "null"]},
+                                "confidence": {
+                                    "type": "string",
+                                    "enum": ["high", "medium", "low"],
+                                },
+                                "issues": {"type": "string"},
+                            },
+                            "required": [
+                                "questionId",
+                                "writtenLabel",
+                                "bbox_2d",
+                                "solutionMd",
+                                "extractedAnswer",
+                                "confidence",
+                                "issues",
+                            ],
+                            "additionalProperties": False,
+                        },
+                    },
+                    "pageSummary": {"type": "string"},
+                },
+                "required": ["items", "pageSummary"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def build_crop_refine_prompt(
+    question: dict[str, Any],
+    *,
+    written_label: str,
+    draft_solution_md: str,
+    draft_issues: str,
+) -> tuple[str, str]:
+    q_num = question.get("displayNumber") or question.get("number") or question.get("id") or ""
+    q_type = question.get("type") or "open"
+    q_prompt = question.get("prompt") or ""
+    system_prompt = (
+        "Ты OCR-парсер школьной тетради по математике. Тебе дан увеличенный фрагмент (кроп) ОДНОГО задания.\n"
+        "Внимательно перепроверь мелкие символы: степени, индексы, знаки минус/плюс, дроби, скобки и итоговый ответ.\n"
+        "КРИТИЧНО: НЕ исправляй арифметические, алгебраические или терминологические ошибки ученика "
+        "(транскрибируй строго ДОСЛОВНО то, что написано рукой). Зачёркивания помечай через \\cancel{...}. "
+        "Если символ действительно неразборчив — помечай (нечитаемо).\n"
+        "Верни ТОЛЬКО валидный JSON-объект по схеме."
+    )
+    user_parts = [
+        f"Задание №{q_num} (type={q_type}): {q_prompt}",
+    ]
+    if question.get("options"):
+        user_parts.append(f"Варианты ответа: {json.dumps(question['options'], ensure_ascii=False)}")
+    if written_label:
+        user_parts.append(f"Пометка номера на листе: {written_label}")
+    if draft_issues:
+        user_parts.append(f"Проблемы первого прохода: {draft_issues}")
+    if draft_solution_md:
+        user_parts.append(f"Черновая транскрипция первого прохода (перепроверь по изображению):\n{draft_solution_md[:1500]}")
+    user_parts.append("Выполни точную дословную транскрипцию этого фрагмента.")
+    return system_prompt, "\n".join(user_parts)
+
+
+def build_crop_refine_schema() -> dict[str, Any]:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "ocr_crop_refine_result",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "solutionMd": {"type": "string"},
+                    "extractedAnswer": {"type": ["string", "null"]},
+                    "confidence": {
+                        "type": "string",
+                        "enum": ["high", "medium", "low"],
+                    },
+                    "issues": {"type": "string"},
+                },
+                "required": ["solutionMd", "extractedAnswer", "confidence", "issues"],
+                "additionalProperties": False,
+            },
+        },
+    }
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -293,9 +490,17 @@ class LlamaServerManager:
         ple: str,
         port: int,
         ctx_size: int,
+        max_tokens: int,
         image_min_tokens: int,
         image_max_tokens: int,
         idle_unload_sec: int,
+        n_cpu_moe: int = 0,
+        moe_cache_mib: int = 0,
+        moe_cache_cpu_share: float | None = None,
+        lazy_mode: str = "",
+        threads: int = 0,
+        mtp_draft_max: int = 0,
+        llama_log_file: str = "",
     ) -> None:
         self.external_url = external_url.rstrip("/")
         self.binary = binary
@@ -304,10 +509,20 @@ class LlamaServerManager:
         self.ple = ple
         self.port = port
         self.ctx_size = ctx_size
+        self.max_tokens = max_tokens
         self.image_min_tokens = image_min_tokens
         self.image_max_tokens = image_max_tokens
         self.idle_unload_sec = idle_unload_sec
+        self.n_cpu_moe = max(0, n_cpu_moe)
+        self.moe_cache_mib = max(0, moe_cache_mib)
+        self.moe_cache_cpu_share = moe_cache_cpu_share
+        self.lazy_mode = lazy_mode.strip()
+        self.threads = max(0, threads)
+        self.mtp_draft_max = max(0, mtp_draft_max)
+        self.llama_log_file = llama_log_file.strip()
+        self._mtp_disabled = False
         self.proc: subprocess.Popen[bytes] | None = None
+        self._log_fh: io.BufferedWriter | None = None
         self.last_used_at: float = 0.0
 
     @property
@@ -319,6 +534,127 @@ class LlamaServerManager:
         if self.external_url:
             return True
         return self.proc is not None and self.proc.poll() is None
+
+    def _build_cmd(self, *, use_mtp: bool) -> list[str]:
+        cmd = [
+            self.binary,
+            "-m",
+            self.model,
+            "-mm",
+            self.mmproj,
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(self.port),
+            "-np",
+            "1",
+            "-c",
+            str(self.ctx_size),
+            "-fa",
+            "on",
+            "-ctk",
+            "q8_0",
+            "-ctv",
+            "q8_0",
+            "--image-min-tokens",
+            str(self.image_min_tokens),
+            "--image-max-tokens",
+            str(self.image_max_tokens),
+            "--reasoning",
+            "off",
+        ]
+        if self.n_cpu_moe > 0:
+            # Explicit -ngl conflicts with -fit on; use LRU MoE offloading instead.
+            cmd.extend(["-ngl", "99", "-ncmoe", str(self.n_cpu_moe)])
+        else:
+            cmd.extend(["-fit", "on"])
+
+        if self.moe_cache_mib > 0:
+            cmd.extend(["--moe-cache-mib", str(self.moe_cache_mib)])
+            if self.moe_cache_cpu_share is not None:
+                cmd.extend(["--moe-cache-cpu-share", f"{self.moe_cache_cpu_share:g}"])
+
+        if self.lazy_mode:
+            cmd.extend(["--lazy-mode", self.lazy_mode])
+
+        if self.threads > 0:
+            cmd.extend(["-t", str(self.threads), "-tb", str(self.threads)])
+
+        if use_mtp and self.mtp_draft_max > 0:
+            cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(self.mtp_draft_max)])
+
+        if self.ple and Path(self.ple).is_file():
+            cmd.extend(["--ple", self.ple])
+
+        return cmd
+
+    def _open_llama_log(self, cmd: list[str]) -> io.BufferedWriter | None:
+        if not self.llama_log_file:
+            return None
+        try:
+            p = Path(self.llama_log_file)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if p.is_file() and p.stat().st_size > 10 * 1024 * 1024:
+                p.unlink(missing_ok=True)
+            fh = p.open("ab")
+            banner = f"\n=== [{time.strftime('%Y-%m-%d %H:%M:%S')}] {' '.join(cmd)} ===\n"
+            fh.write(banner.encode("utf-8", errors="replace"))
+            fh.flush()
+            return fh
+        except Exception as exc:
+            log(f"Warning: could not open llama-server log {self.llama_log_file}: {exc}")
+            return None
+
+    def _read_llama_log_tail(self, max_bytes: int = 2000) -> str:
+        if not self.llama_log_file:
+            return ""
+        try:
+            p = Path(self.llama_log_file)
+            if not p.is_file():
+                return ""
+            data = p.read_bytes()
+            return data[-max_bytes:].decode("utf-8", errors="replace").strip()
+        except Exception:
+            return ""
+
+    def _start_once(self, *, use_mtp: bool) -> None:
+        cmd = self._build_cmd(use_mtp=use_mtp)
+        flags_summary = (
+            f"ncmoe={self.n_cpu_moe}, moe_cache={self.moe_cache_mib}MiB"
+            if self.n_cpu_moe > 0
+            else "fit=on"
+        )
+        if use_mtp and self.mtp_draft_max > 0:
+            flags_summary += f", mtp={self.mtp_draft_max}"
+        log(f"Starting llama-server on :{self.port} ({Path(self.model).name}; {flags_summary})...")
+
+        self._log_fh = self._open_llama_log(cmd)
+        out_sink: Any = self._log_fh if self._log_fh is not None else subprocess.DEVNULL
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=out_sink,
+            stderr=subprocess.STDOUT if self._log_fh is not None else subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        deadline = time.time() + 180.0
+        while time.time() < deadline:
+            if self.proc.poll() is not None:
+                code = self.proc.returncode
+                self.stop()
+                tail = self._read_llama_log_tail(600)
+                detail = f" ({tail.splitlines()[-1]})" if tail else ""
+                raise RuntimeError(f"llama-server exited prematurely with code {code}{detail}")
+            try:
+                data = http_json(f"{self.base_url}/health", method="GET", timeout=2.0)
+                if data.get("status") == "ok":
+                    self.last_used_at = time.time()
+                    log("llama-server is ready.")
+                    return
+            except Exception:
+                pass
+            time.sleep(0.5)
+        self.stop()
+        raise RuntimeError("Timed out waiting for llama-server /health")
 
     def ensure_started(self) -> None:
         if self.external_url:
@@ -335,62 +671,19 @@ class LlamaServerManager:
         if not Path(self.mmproj).is_file():
             raise RuntimeError(f"mmproj file not found: {self.mmproj}")
 
-        cmd = [
-            self.binary,
-            "-m",
-            self.model,
-            "-mm",
-            self.mmproj,
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(self.port),
-            "-np",
-            "1",
-            "-c",
-            str(self.ctx_size),
-            "-fit",
-            "on",
-            "-fa",
-            "on",
-            "-ctk",
-            "q8_0",
-            "-ctv",
-            "q8_0",
-            "--image-min-tokens",
-            str(self.image_min_tokens),
-            "--image-max-tokens",
-            str(self.image_max_tokens),
-            "--reasoning",
-            "off",
-        ]
-        if self.ple and Path(self.ple).is_file():
-            cmd.extend(["--ple", self.ple])
-
-        log(f"Starting llama-server on :{self.port} ({Path(self.model).name})...")
-        self.proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        deadline = time.time() + 120.0
-        while time.time() < deadline:
-            if self.proc.poll() is not None:
-                code = self.proc.returncode
-                self.proc = None
-                raise RuntimeError(f"llama-server exited prematurely with code {code}")
-            try:
-                data = http_json(f"{self.base_url}/health", method="GET", timeout=2.0)
-                if data.get("status") == "ok":
-                    self.last_used_at = time.time()
-                    log("llama-server is ready.")
-                    return
-            except Exception:
-                pass
-            time.sleep(0.5)
-        self.stop()
-        raise RuntimeError("Timed out waiting for llama-server /health")
+        use_mtp = self.mtp_draft_max > 0 and not self._mtp_disabled
+        try:
+            self._start_once(use_mtp=use_mtp)
+        except RuntimeError as exc:
+            if use_mtp:
+                log(
+                    f"llama-server failed to start with draft-mtp ({exc}); "
+                    "retrying without speculative MTP..."
+                )
+                self._mtp_disabled = True
+                self._start_once(use_mtp=False)
+                return
+            raise
 
     def maybe_unload_idle(self) -> None:
         if self.external_url or self.idle_unload_sec <= 0 or not self.is_running:
@@ -400,46 +693,180 @@ class LlamaServerManager:
             self.stop()
 
     def stop(self) -> None:
-        if self.proc is None:
-            return
-        try:
-            self.proc.terminate()
-            self.proc.wait(timeout=10)
-        except Exception:
+        if self.proc is not None:
             try:
-                self.proc.kill()
+                if self.proc.poll() is None:
+                    self.proc.terminate()
+                    self.proc.wait(timeout=10)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            finally:
+                self.proc = None
+        if self._log_fh is not None:
+            try:
+                self._log_fh.close()
             except Exception:
                 pass
-        finally:
-            self.proc = None
+            self._log_fh = None
 
-    def infer_page(self, png_bytes: bytes, prompt: str) -> tuple[dict[str, Any], str]:
+    def infer_chat_json(
+        self,
+        *,
+        image_bytes: bytes,
+        mime_type: str,
+        system_prompt: str,
+        user_prompt: str,
+        response_format: dict[str, Any],
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+    ) -> tuple[dict[str, Any], str, dict[str, Any]]:
         self.ensure_started()
-        b64 = base64.b64encode(png_bytes).decode("ascii")
+        b64 = base64.b64encode(image_bytes).decode("ascii")
         payload = {
-            "model": Path(self.model).stem,
-            "temperature": 0.0,
-            "max_tokens": 3072,
-            "response_format": {"type": "json_object"},
+            "model": Path(self.model).stem if self.model else "vlm",
+            "temperature": temperature,
+            "max_tokens": max_tokens or self.max_tokens,
+            "response_format": response_format,
             "messages": [
+                {"role": "system", "content": system_prompt},
                 {
                     "role": "user",
                     "content": [
-                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                        {"type": "text", "text": prompt},
+                        {"type": "text", "text": user_prompt},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{b64}"}},
                     ],
-                }
+                },
             ],
         }
-        resp = http_json(
-            f"{self.base_url}/v1/chat/completions",
-            method="POST",
-            body=payload,
-            timeout=240.0,
-        )
+        try:
+            resp = http_json(
+                f"{self.base_url}/v1/chat/completions",
+                method="POST",
+                body=payload,
+                timeout=240.0,
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code in (400, 422) and response_format.get("type") == "json_schema":
+                err_body = exc.read().decode("utf-8", errors="replace")[:240]
+                log(f"json_schema rejected with HTTP {exc.code} ({err_body}); falling back to json_object.")
+                payload["response_format"] = {"type": "json_object"}
+                resp = http_json(
+                    f"{self.base_url}/v1/chat/completions",
+                    method="POST",
+                    body=payload,
+                    timeout=240.0,
+                )
+            else:
+                raise
         self.last_used_at = time.time()
         raw_content = resp["choices"][0]["message"]["content"] or ""
-        return extract_json_object(raw_content), raw_content
+        timings = resp.get("timings") if isinstance(resp.get("timings"), dict) else {}
+        return extract_json_object(raw_content), raw_content, timings
+
+    def infer_page(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        response_schema: dict[str, Any],
+        temperature: float = 0.0,
+    ) -> tuple[dict[str, Any], str, dict[str, Any]]:
+        return self.infer_chat_json(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_format=response_schema,
+            temperature=temperature,
+            max_tokens=self.max_tokens,
+        )
+
+    def infer_crop(
+        self,
+        image_bytes: bytes,
+        mime_type: str,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.0,
+    ) -> tuple[dict[str, Any], str, dict[str, Any]]:
+        return self.infer_chat_json(
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_format=build_crop_refine_schema(),
+            temperature=temperature,
+            max_tokens=min(self.max_tokens, 3072),
+        )
+
+
+def format_previous_pages_context(seen_questions: dict[str, dict[str, Any]]) -> str:
+    if not seen_questions:
+        return ""
+    done_labels: list[str] = []
+    open_labels: list[str] = []
+    for qid, info in seen_questions.items():
+        num = info.get("number") or qid
+        has_answer = bool(info.get("hasAnswer"))
+        issues = str(info.get("issues") or "").strip()
+        if has_answer and not issues:
+            done_labels.append(f"№{num}")
+        else:
+            note = f", примечание: {issues[:80]}" if issues else ""
+            open_labels.append(f'№{num} (id="{qid}"{note})')
+    lines = ["Контекст предыдущих страниц работы:"]
+    if done_labels:
+        lines.append(f"- Уже распознаны с ответом: {', '.join(done_labels[:12])}.")
+    if open_labels:
+        lines.append(
+            "- Начаты без итогового ответа или с пометкой об обрыве "
+            f"(если на этом листе продолжение без номера — привяжи к нужному id): {'; '.join(open_labels[:8])}."
+        )
+    return "\n".join(lines)
+
+
+def _format_timings_suffix(timings: dict[str, Any]) -> str:
+    parts: list[str] = []
+    prompt_n = timings.get("prompt_n")
+    cache_n = timings.get("cache_n")
+    pred_n = timings.get("predicted_n")
+    pred_tps = timings.get("predicted_per_second")
+    if isinstance(cache_n, (int, float)) and cache_n > 0:
+        parts.append(f"cache={int(cache_n)}")
+    if isinstance(prompt_n, (int, float)):
+        parts.append(f"pp={int(prompt_n)}")
+    if isinstance(pred_n, (int, float)):
+        parts.append(f"tg={int(pred_n)}")
+    if isinstance(pred_tps, (int, float)) and pred_tps > 0:
+        parts.append(f"{pred_tps:.1f}t/s")
+    return f" [{', '.join(parts)}]" if parts else ""
+
+
+def _parse_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    return int(raw)
+
+
+def _parse_optional_float_env(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return None
+    return float(raw)
+
+
+def _parse_bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in ("0", "false", "no", "off")
 
 
 def process_job(
@@ -450,6 +877,8 @@ def process_job(
     model_label: str,
     llama: LlamaServerManager,
     job: dict[str, Any],
+    crop_refine: bool = True,
+    max_crops_per_page: int = 3,
 ) -> bool:
     job_id = str(job["id"])
     submission_id = str(job["submissionId"])
@@ -487,57 +916,175 @@ def process_job(
     try:
         all_matches: list[dict[str, Any]] = []
         raw_pages: list[dict[str, Any]] = []
+        question_by_id = {str(q.get("id") or "").strip(): q for q in questions if q.get("id")}
+        system_prompt = build_ocr_system_prompt(questions)
+        response_schema = build_ocr_response_schema(questions)
+        seen_questions: dict[str, dict[str, Any]] = {}
+        pending_crops: list[dict[str, Any]] = []
 
         total_pages = 0
+        succeeded_pages = 0
+        failed_pages = 0
+
         for att_idx, att in enumerate(attachments, 1):
             att_id = str(att["id"])
+            att_qid = str(att.get("questionId") or "").strip()
             download_url = str(att.get("downloadUrl") or "")
             if download_url.startswith("/"):
                 download_url = f"{api_base}{download_url}"
             mime_type = str(att.get("mimeType") or "")
             orig_name = str(att.get("originalName") or f"page-{att_idx}")
 
-            raw_bytes = download_bytes(download_url)
-            pages = attachment_to_pages(raw_bytes, mime_type, orig_name)
-            for page_index, png_bytes in pages:
+            attachment_hint = ""
+            if att_qid and att_qid in question_by_id:
+                q_meta = question_by_id[att_qid]
+                q_num = q_meta.get("displayNumber") or q_meta.get("number") or att_qid
+                attachment_hint = (
+                    f'Подсказка: ученик прикрепил этот файл к заданию id="{att_qid}" (№{q_num}), '
+                    "но проверь, нет ли на странице решений и других заданий из списка."
+                )
+
+            try:
+                raw_bytes = download_bytes(download_url)
+                pages = attachment_to_pages(raw_bytes, mime_type, orig_name)
+            except Exception as exc:
+                failed_pages += 1
+                log(f"  attachment {orig_name} failed to load/render: {exc}")
+                raw_pages.append(
+                    {
+                        "attachmentId": att_id,
+                        "pageIndex": 0,
+                        "text": f"[Ошибка загрузки файла «{orig_name}»: {exc}]",
+                        "durationMs": 0,
+                    }
+                )
+                continue
+
+            for page_index, page_bytes, page_mime in pages:
                 total_pages += 1
                 page_label = (
                     f"страница {page_index + 1} файла «{orig_name}» (лист {total_pages})"
                     if len(pages) > 1
                     else f"фото «{orig_name}» (лист {total_pages})"
                 )
-                prompt = build_ocr_prompt(questions, page_label)
+                prev_ctx = format_previous_pages_context(seen_questions)
+                user_prompt = build_ocr_user_prompt(
+                    page_label,
+                    attachment_hint=attachment_hint,
+                    previous_pages_context=prev_ctx,
+                )
+
                 t0 = time.time()
-                parsed, raw_content = llama.infer_page(png_bytes, prompt)
+                parsed: dict[str, Any] | None = None
+                raw_content = ""
+                timings: dict[str, Any] = {}
+                last_page_err: Exception | None = None
+                for attempt in range(2):
+                    try:
+                        temp = 0.0 if attempt == 0 else 0.1
+                        parsed, raw_content, timings = llama.infer_page(
+                            page_bytes,
+                            page_mime,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            response_schema=response_schema,
+                            temperature=temp,
+                        )
+                        last_page_err = None
+                        break
+                    except Exception as exc:
+                        last_page_err = exc
+                        if attempt == 0:
+                            log(
+                                f"  page {total_pages} ({orig_name}#{page_index}) attempt 1 failed "
+                                f"({exc}); retrying..."
+                            )
+                            time.sleep(2.0)
+
                 dt_ms = int((time.time() - t0) * 1000)
+                if parsed is None:
+                    failed_pages += 1
+                    log(f"  page {total_pages} ({orig_name}#{page_index}) failed after retry: {last_page_err}")
+                    raw_pages.append(
+                        {
+                            "attachmentId": att_id,
+                            "pageIndex": page_index,
+                            "text": f"[Ошибка распознавания страницы: {last_page_err}]",
+                            "durationMs": dt_ms,
+                        }
+                    )
+                    continue
+
+                succeeded_pages += 1
 
                 items = parsed.get("items")
                 if not isinstance(items, list):
                     items = []
+                crops_done = 0
                 for item in items:
                     if not isinstance(item, dict):
                         continue
                     qid = str(item.get("questionId") or "").strip()
                     if not qid:
                         continue
+                    written_label = str(item.get("writtenLabel") or "").strip()
+                    solution_md = str(item.get("solutionMd") or "").strip()
+                    extracted_answer = (
+                        str(item["extractedAnswer"]).strip()
+                        if item.get("extractedAnswer") is not None
+                        and str(item["extractedAnswer"]).strip()
+                        else None
+                    )
+                    confidence = str(item.get("confidence") or "medium").strip().lower()
+                    if confidence not in ("high", "medium", "low"):
+                        confidence = "medium"
+                    issues = str(item.get("issues") or "").strip()
+                    bbox = item.get("bbox_2d")
+                    has_bbox = isinstance(bbox, list) and len(bbox) == 4
+
                     region: dict[str, Any] = {"attachmentId": att_id, "pageIndex": page_index}
-                    if isinstance(item.get("bbox_2d"), list) and len(item["bbox_2d"]) == 4:
-                        region["bbox_2d"] = item["bbox_2d"]
+                    if has_bbox:
+                        region["bbox_2d"] = bbox
                     match_entry: dict[str, Any] = {
                         "questionId": qid,
-                        "writtenLabel": str(item.get("writtenLabel") or "").strip(),
-                        "solutionMd": str(item.get("solutionMd") or "").strip(),
-                        "extractedAnswer": (
-                            str(item["extractedAnswer"]).strip()
-                            if item.get("extractedAnswer") is not None
-                            and str(item.get("extractedAnswer")).strip()
-                            else None
-                        ),
-                        "confidence": str(item.get("confidence") or "medium"),
-                        "issues": str(item.get("issues") or "").strip(),
+                        "writtenLabel": written_label,
+                        "solutionMd": solution_md,
+                        "extractedAnswer": extracted_answer,
+                        "confidence": confidence,
+                        "issues": issues,
                         "regions": [region] if "bbox_2d" in region else [],
                     }
                     all_matches.append(match_entry)
+
+                    # P2: Queue low-confidence or illegible fragments for post-scan crop refinement
+                    # so slot 0 keeps the main system_prompt KV-cache hot across pages 2..N.
+                    if (
+                        crop_refine
+                        and crops_done < max_crops_per_page
+                        and has_bbox
+                        and qid in question_by_id
+                        and (confidence == "low" or "(нечитаемо)" in solution_md.lower())
+                    ):
+                        cropped = crop_bbox_for_vlm(page_bytes, bbox)
+                        if cropped is not None:
+                            pending_crops.append(
+                                {
+                                    "match": match_entry,
+                                    "question": question_by_id[qid],
+                                    "crop_bytes": cropped[0],
+                                    "crop_mime": cropped[1],
+                                }
+                            )
+                            crops_done += 1
+
+                    q_meta = question_by_id.get(qid) or {}
+                    q_num = q_meta.get("displayNumber") or q_meta.get("number") or written_label or qid
+                    prev_info = seen_questions.get(qid)
+                    seen_questions[qid] = {
+                        "number": q_num,
+                        "hasAnswer": bool(extracted_answer) or bool(prev_info and prev_info.get("hasAnswer")),
+                        "issues": issues,
+                    }
 
                 raw_pages.append(
                     {
@@ -549,11 +1096,59 @@ def process_job(
                 )
                 log(
                     f"  page {total_pages} ({orig_name}#{page_index}): "
-                    f"{len(items)} match(es) in {dt_ms / 1000:.1f}s"
+                    f"{len(items)} match(es) in {dt_ms / 1000:.1f}s{_format_timings_suffix(timings)}"
                 )
 
+        for crop_task in pending_crops:
+            match_ref = crop_task["match"]
+            qid = str(match_ref["questionId"])
+            old_conf = str(match_ref["confidence"])
+            crop_sys, crop_usr = build_crop_refine_prompt(
+                crop_task["question"],
+                written_label=str(match_ref["writtenLabel"]),
+                draft_solution_md=str(match_ref["solutionMd"]),
+                draft_issues=str(match_ref["issues"]),
+            )
+            try:
+                ct0 = time.time()
+                refined, _raw_crop, crop_timings = llama.infer_crop(
+                    crop_task["crop_bytes"],
+                    crop_task["crop_mime"],
+                    system_prompt=crop_sys,
+                    user_prompt=crop_usr,
+                )
+                cdt = time.time() - ct0
+                ref_sol = str(refined.get("solutionMd") or "").strip()
+                ref_ans = (
+                    str(refined["extractedAnswer"]).strip()
+                    if refined.get("extractedAnswer") is not None
+                    and str(refined["extractedAnswer"]).strip()
+                    else None
+                )
+                ref_conf = str(refined.get("confidence") or old_conf).strip().lower()
+                if ref_conf not in ("high", "medium", "low"):
+                    ref_conf = old_conf
+                ref_issues = str(refined.get("issues") or "").strip()
+                if ref_sol:
+                    log(
+                        f"    crop-refine q={qid}: conf {old_conf}->{ref_conf} "
+                        f"in {cdt:.1f}s{_format_timings_suffix(crop_timings)}"
+                    )
+                    match_ref["solutionMd"] = ref_sol
+                    if ref_ans is not None or match_ref["extractedAnswer"] is None:
+                        match_ref["extractedAnswer"] = ref_ans
+                    match_ref["confidence"] = ref_conf
+                    match_ref["issues"] = ref_issues
+            except Exception as crop_exc:
+                log(f"    crop-refine skipped for q={qid}: {crop_exc}")
+
+        if succeeded_pages == 0 and total_pages > 0:
+            raise RuntimeError(f"All {total_pages} page(s) failed during OCR recognition")
+        if succeeded_pages == 0 and failed_pages > 0:
+            raise RuntimeError(f"All {failed_pages} attachment(s) failed to load or render")
+
         duration_ms = int((time.time() - started) * 1000)
-        res = http_json(
+        res = http_json_with_retry(
             f"{api_base}/api/worker/ocr/{job_id}/complete",
             method="POST",
             headers=api_headers,
@@ -566,21 +1161,24 @@ def process_job(
                 "rawPages": raw_pages,
             },
             timeout=30.0,
+            attempts=3,
         )
+        partial_note = f", failedPages={failed_pages}" if failed_pages else ""
         log(
             f"Completed job {job_id[:8]} in {duration_ms / 1000:.1f}s "
-            f"(matched={res.get('matchedCount')})"
+            f"(matched={res.get('matchedCount')}{partial_note})"
         )
         return True
     except Exception as exc:
         log(f"Job {job_id[:8]} failed: {exc}")
         try:
-            http_json(
+            http_json_with_retry(
                 f"{api_base}/api/worker/ocr/{job_id}/fail",
                 method="POST",
                 headers=api_headers,
                 body={"error": str(exc)},
                 timeout=15.0,
+                attempts=2,
             )
         except Exception as fail_exc:
             log(f"Also failed to report error for {job_id[:8]}: {fail_exc}")
@@ -600,29 +1198,85 @@ def main() -> None:
     ap.add_argument("--model", default=os.environ.get("OCR_MODEL_PATH", DEFAULT_MODEL))
     ap.add_argument("--mmproj", default=os.environ.get("OCR_MMPROJ_PATH", DEFAULT_MMPROJ))
     ap.add_argument("--ple", default=os.environ.get("OCR_PLE_PATH", DEFAULT_PLE))
-    ap.add_argument("--llama-port", type=int, default=int(os.environ.get("LLAMA_PORT", "18089")))
-    ap.add_argument("--ctx-size", type=int, default=int(os.environ.get("LLAMA_CTX_SIZE", "8192")))
-    ap.add_argument("--image-min-tokens", type=int, default=1024)
-    ap.add_argument("--image-max-tokens", type=int, default=3072)
+    ap.add_argument("--llama-port", type=int, default=_parse_int_env("LLAMA_PORT", 18089))
+    ap.add_argument("--ctx-size", type=int, default=_parse_int_env("LLAMA_CTX_SIZE", 16384))
+    ap.add_argument("--max-tokens", type=int, default=_parse_int_env("OCR_MAX_TOKENS", 6144))
+    ap.add_argument("--image-min-tokens", type=int, default=_parse_int_env("OCR_IMAGE_MIN_TOKENS", 1024))
+    ap.add_argument("--image-max-tokens", type=int, default=_parse_int_env("OCR_IMAGE_MAX_TOKENS", 3072))
+    ap.add_argument(
+        "--n-cpu-moe",
+        type=int,
+        default=_parse_int_env("OCR_N_CPU_MOE", 0),
+        help="Keep MoE weights of the first N layers on CPU (-ngl 99 -ncmoe N; disables -fit on)",
+    )
+    ap.add_argument(
+        "--moe-cache-mib",
+        type=int,
+        default=_parse_int_env("OCR_MOE_CACHE_MIB", 0),
+        help="GPU LRU cache size in MiB for CPU-offloaded MoE experts",
+    )
+    ap.add_argument(
+        "--moe-cache-cpu-share",
+        type=float,
+        default=_parse_optional_float_env("OCR_MOE_CACHE_CPU_SHARE"),
+        help="Fraction [0..1] of MoE cache misses computed on CPU",
+    )
+    ap.add_argument(
+        "--lazy-mode",
+        default=os.environ.get("OCR_LAZY_MODE", ""),
+        help="llama-server --lazy-mode value (e.g. on, auto, off)",
+    )
+    ap.add_argument(
+        "--threads",
+        type=int,
+        default=_parse_int_env("OCR_THREADS", 0),
+        help="CPU thread count for -t and -tb (0 lets llama-server auto-detect)",
+    )
+    ap.add_argument(
+        "--mtp-draft-max",
+        type=int,
+        default=_parse_int_env("OCR_MTP_DRAFT_MAX", 0),
+        help="Enable built-in draft-mtp speculative decoding with max N tokens (0 disables)",
+    )
+    ap.add_argument(
+        "--crop-refine",
+        action=argparse.BooleanOptionalAction,
+        default=_parse_bool_env("OCR_CROP_REFINE", True),
+        help="Run second-pass crop refinement on low-confidence or illegible items",
+    )
+    ap.add_argument(
+        "--max-crops-per-page",
+        type=int,
+        default=_parse_int_env("OCR_MAX_CROPS_PER_PAGE", 3),
+        help="Maximum second-pass crops per page",
+    )
     ap.add_argument(
         "--idle-unload-sec",
         type=int,
-        default=int(os.environ.get("OCR_IDLE_UNLOAD_SEC", "180")),
+        default=_parse_int_env("OCR_IDLE_UNLOAD_SEC", 180),
         help="Unload llama-server after N idle seconds (0 disables auto-unload)",
     )
     ap.add_argument(
         "--min-free-vram-mb",
         type=int,
-        default=int(os.environ.get("OCR_MIN_FREE_VRAM_MB", "11500")),
+        default=_parse_int_env("OCR_MIN_FREE_VRAM_MB", 11500),
         help="Skip claiming new jobs when llama-server is unloaded and free VRAM is below this threshold",
     )
-    ap.add_argument("--poll-sec", type=float, default=float(os.environ.get("OCR_POLL_INTERVAL_SEC", "4")))
+    ap.add_argument("--poll-sec", type=float, default=float(os.environ.get("OCR_POLL_INTERVAL_SEC", "4") or "4"))
     ap.add_argument("--status-file", default=os.environ.get("OCR_STATUS_FILE", ""))
     ap.add_argument("--log-file", default=os.environ.get("OCR_LOG_FILE", ""))
+    ap.add_argument("--llama-log-file", default=os.environ.get("OCR_LLAMA_LOG_FILE", ""))
     ap.add_argument("--once", action="store_true", help="Claim at most one job and exit")
     args = ap.parse_args()
 
     configure_logging(args.log_file)
+
+    llama_log_file = args.llama_log_file.strip()
+    if not llama_log_file:
+        if args.log_file.strip():
+            llama_log_file = str(Path(args.log_file.strip()).with_name("llama-server.log"))
+        else:
+            llama_log_file = str(Path(__file__).resolve().with_name("llama-server.log"))
 
     api_base = args.api_url.rstrip("/")
     if not args.secret or len(args.secret) < 32:
@@ -642,9 +1296,17 @@ def main() -> None:
         ple=args.ple,
         port=args.llama_port,
         ctx_size=args.ctx_size,
+        max_tokens=args.max_tokens,
         image_min_tokens=args.image_min_tokens,
         image_max_tokens=args.image_max_tokens,
         idle_unload_sec=args.idle_unload_sec,
+        n_cpu_moe=args.n_cpu_moe,
+        moe_cache_mib=args.moe_cache_mib,
+        moe_cache_cpu_share=args.moe_cache_cpu_share,
+        lazy_mode=args.lazy_mode,
+        threads=args.threads,
+        mtp_draft_max=args.mtp_draft_max,
+        llama_log_file=llama_log_file,
     )
 
     stopping = False
@@ -752,6 +1414,8 @@ def main() -> None:
                     model_label=model_label,
                     llama=llama,
                     job=job,
+                    crop_refine=args.crop_refine,
+                    max_crops_per_page=max(0, args.max_crops_per_page),
                 )
                 if ok:
                     jobs_done += 1

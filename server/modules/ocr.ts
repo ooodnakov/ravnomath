@@ -81,8 +81,12 @@ export interface OcrWorkerHeartbeat {
   gpuFreeMb: number | null;
 }
 
-const FRACTION_TEXT_RE = /^\s*([+-]?\d+)\s*\/\s*([+-]?\d+)\s*$/;
-const LATEX_FRAC_RE = /^\s*([+-])?\s*\\(?:d|t)?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}\s*$/;
+const PLAIN_MIXED_FRAC_RE = /^([+-])?\s*(\d+)\s+(\d+)\s*\/\s*(\d+)$/;
+const LATEX_MIXED_FRAC_RE =
+  /^([+-])?\s*(\d+)\s*\\(?:d|t)?frac\s*\{\s*(\d+)\s*\}\s*\{\s*(\d+)\s*\}$/;
+const FRACTION_TEXT_RE = /^([+-])?\s*(\d+)\s*\/\s*([+-]?\d+)$/;
+const LATEX_FRAC_RE =
+  /^([+-])?\s*\\(?:d|t)?frac\s*\{\s*([+-]?\d[\d ]*)\s*\}\s*\{\s*([+-]?\d[\d ]*)\s*\}$/;
 
 function stripMathWrappers(raw: string): string {
   let s = raw.trim();
@@ -100,42 +104,89 @@ function stripMathWrappers(raw: string): string {
   return s;
 }
 
+function stripNumericAnswerPrefix(raw: string): string {
+  let s = stripMathWrappers(raw);
+  s = s.replace(/^(?:ответ|answer)\s*[:=—–-]?\s*/i, '').trim();
+  s = stripMathWrappers(s);
+  s = s.replace(/^[a-zA-Zа-яА-ЯёЁ](?:_\{?\d+\}?)?\s*=\s*/, '').trim();
+  return stripMathWrappers(s);
+}
+
+function normalizeNumericSpacingAndSigns(raw: string): string {
+  return raw
+    .replace(/[\u2212\u2013]/g, '-')
+    .replace(/\\(?:[,;:! ]|quad|qquad)|[~]/g, ' ')
+    .replace(/[\u00a0\u2000-\u200b\u202f\u205f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function parseFractionLike(raw: string): { numerator: number; denominator: number } | null {
-  const cleaned = stripMathWrappers(raw).replace(/\s+/g, '');
-  const plain = FRACTION_TEXT_RE.exec(cleaned);
-  if (plain) {
-    const num = Number(plain[1]);
-    const den = Number(plain[2]);
+  const s = normalizeNumericSpacingAndSigns(stripNumericAnswerPrefix(raw));
+  if (!s) return null;
+
+  const latexMixed = LATEX_MIXED_FRAC_RE.exec(s);
+  if (latexMixed) {
+    const sign = latexMixed[1] === '-' ? -1 : 1;
+    const whole = Number(latexMixed[2]);
+    const num = Number(latexMixed[3]);
+    const den = Number(latexMixed[4]);
+    const totalNum = sign * (whole * den + num);
+    if (Number.isSafeInteger(totalNum) && Number.isSafeInteger(den) && den > 0) {
+      return { numerator: totalNum, denominator: den };
+    }
+    return null;
+  }
+
+  const plainMixed = PLAIN_MIXED_FRAC_RE.exec(s);
+  if (plainMixed) {
+    const sign = plainMixed[1] === '-' ? -1 : 1;
+    const whole = Number(plainMixed[2]);
+    const num = Number(plainMixed[3]);
+    const den = Number(plainMixed[4]);
+    const totalNum = sign * (whole * den + num);
+    if (Number.isSafeInteger(totalNum) && Number.isSafeInteger(den) && den > 0) {
+      return { numerator: totalNum, denominator: den };
+    }
+    return null;
+  }
+
+  const tex = LATEX_FRAC_RE.exec(s);
+  if (tex) {
+    const sign = tex[1] === '-' ? -1 : 1;
+    const num = sign * Number(tex[2].replace(/\s+/g, ''));
+    const den = Number(tex[3].replace(/\s+/g, ''));
     if (Number.isSafeInteger(num) && Number.isSafeInteger(den) && den !== 0) {
       return { numerator: num, denominator: den };
     }
     return null;
   }
-  const tex = LATEX_FRAC_RE.exec(stripMathWrappers(raw));
-  if (tex) {
-    const sign = tex[1] === '-' ? -1 : 1;
-    const num = sign * Number(tex[2]);
-    const den = Number(tex[3]);
+
+  const plain = FRACTION_TEXT_RE.exec(s);
+  if (plain) {
+    const sign = plain[1] === '-' ? -1 : 1;
+    const num = sign * Number(plain[2]);
+    const den = Number(plain[3]);
     if (Number.isSafeInteger(num) && Number.isSafeInteger(den) && den !== 0) {
       return { numerator: num, denominator: den };
     }
+    return null;
   }
   return null;
 }
 
 function parseNumberLike(raw: string): number | null {
-  const cleaned = stripMathWrappers(raw)
-    .replace(/\u2212/g, '-')
-    .replace(/,/g, '.')
-    .replace(/\s+/g, '');
+  const s = normalizeNumericSpacingAndSigns(stripNumericAnswerPrefix(raw));
+  if (!s) return null;
+  const frac = parseFractionLike(s);
+  if (frac) {
+    const n = frac.numerator / frac.denominator;
+    return Number.isFinite(n) ? n : null;
+  }
+  const cleaned = s.replace(/,/g, '.').replace(/\s+/g, '');
   if (!cleaned) return null;
   if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(cleaned)) {
     const n = Number(cleaned);
-    return Number.isFinite(n) ? n : null;
-  }
-  const frac = parseFractionLike(raw);
-  if (frac) {
-    const n = frac.numerator / frac.denominator;
     return Number.isFinite(n) ? n : null;
   }
   return null;

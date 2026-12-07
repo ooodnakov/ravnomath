@@ -23,10 +23,21 @@ OCR_WORKER_SECRET=<тот-же-ключ-что-на-сервере>
 LLAMA_SERVER_BIN=C:\path\to\llama.cpp\llama-server.exe
 OCR_MODEL_PATH=C:\path\to\models\vision-model.gguf
 OCR_MMPROJ_PATH=C:\path\to\models\mmproj.gguf
-# OCR_PLE_PATH=C:\path\to\models\ngram.gguf   # опционально, если модель использует PLE/n-gram
+# OCR_PLE_PATH=C:\path\to\models\ngram.gguf   # опционально, если модель использует отдельный PLE/n-gram файл
 OCR_MODEL_LABEL=vision-vlm
+LLAMA_CTX_SIZE=16384
+OCR_MAX_TOKENS=6144
 OCR_IDLE_UNLOAD_SEC=180
 OCR_MIN_FREE_VRAM_MB=11500
+# Тюнинг MoE LRU-кэша, MTP и двухпроходного кроп-уточнения:
+# OCR_N_CPU_MOE=40
+# OCR_MOE_CACHE_MIB=8192
+# OCR_MOE_CACHE_CPU_SHARE=0.85
+# OCR_LAZY_MODE=on
+# OCR_THREADS=8
+# OCR_MTP_DRAFT_MAX=2
+# OCR_CROP_REFINE=1
+# OCR_MAX_CROPS_PER_PAGE=3
 ```
 
 Для локальной отладки против `bun run dev`:

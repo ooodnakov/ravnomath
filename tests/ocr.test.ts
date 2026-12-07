@@ -158,17 +158,47 @@ test('evaluateExtractedAnswer checks number, fraction, expression, choice, and o
   const qNum: FlattenedQuestion = { id: '1', type: 'number', prompt: 'p', answer: 2.5, number: '1', displayNumber: '1' };
   assert.equal(evaluateExtractedAnswer(qNum, '2,5'), true);
   assert.equal(evaluateExtractedAnswer(qNum, '$\\frac{5}{2}$'), true);
+  assert.equal(evaluateExtractedAnswer(qNum, '2 1/2'), true);
+  assert.equal(evaluateExtractedAnswer(qNum, '$2\\frac{1}{2}$'), true);
+  assert.equal(evaluateExtractedAnswer(qNum, 'x = 2,5'), true);
+  assert.equal(evaluateExtractedAnswer(qNum, 'Ответ: $x_1 = 2\\frac{1}{2}$'), true);
   assert.equal(evaluateExtractedAnswer(qNum, '3'), false);
   assert.equal(evaluateExtractedAnswer(qNum, null), null);
+
+  const qBigNum: FlattenedQuestion = { id: '1b', type: 'number', prompt: 'p', answer: 1200, number: '1б', displayNumber: '1б' };
+  assert.equal(evaluateExtractedAnswer(qBigNum, '1 200'), true);
+  assert.equal(evaluateExtractedAnswer(qBigNum, '$1\\,200$'), true);
+  assert.equal(evaluateExtractedAnswer(qBigNum, '$1\\ 200$'), true);
+  assert.equal(evaluateExtractedAnswer(qBigNum, 'Ответ: 1\u00a0200'), true);
+
+  const qNegNum: FlattenedQuestion = { id: '1c', type: 'number', prompt: 'p', answer: -2.75, number: '1в', displayNumber: '1в' };
+  assert.equal(evaluateExtractedAnswer(qNegNum, '-2 3/4'), true);
+  assert.equal(evaluateExtractedAnswer(qNegNum, '$-2\\dfrac{3}{4}$'), true);
+  assert.equal(evaluateExtractedAnswer(qNegNum, 'x = \u22122 3/4'), true);
+  assert.equal(evaluateExtractedAnswer(qNegNum, '-1 1/4'), false);
 
   const qFrac: FlattenedQuestion = { id: '2', type: 'fraction', prompt: 'p', answer: '1/2', number: '2', displayNumber: '2' };
   assert.equal(evaluateExtractedAnswer(qFrac, '$\\frac{2}{4}$'), true);
   assert.equal(evaluateExtractedAnswer(qFrac, '3/6'), true);
+  assert.equal(evaluateExtractedAnswer(qFrac, 'x = 2/4'), true);
   assert.equal(evaluateExtractedAnswer(qFrac, '1/3'), false);
+
+  const qMixedFrac: FlattenedQuestion = { id: '2b', type: 'fraction', prompt: 'p', answer: '7/3', number: '2б', displayNumber: '2б' };
+  assert.equal(evaluateExtractedAnswer(qMixedFrac, '2 1/3'), true);
+  assert.equal(evaluateExtractedAnswer(qMixedFrac, '$2\\frac{1}{3}$'), true);
+  assert.equal(evaluateExtractedAnswer(qMixedFrac, 'Ответ: $x = 2\\dfrac{2}{6}$'), true);
+  assert.equal(evaluateExtractedAnswer(qMixedFrac, '-2 1/3'), false);
+
+  const qNegMixedFrac: FlattenedQuestion = { id: '2c', type: 'fraction', prompt: 'p', answer: '-7/5', number: '2в', displayNumber: '2в' };
+  assert.equal(evaluateExtractedAnswer(qNegMixedFrac, '-1 2/5'), true);
+  assert.equal(evaluateExtractedAnswer(qNegMixedFrac, '$-1\\dfrac{2}{5}$'), true);
+  assert.equal(evaluateExtractedAnswer(qNegMixedFrac, '1 2/5'), false);
 
   const qExpr: FlattenedQuestion = { id: '3', type: 'expression', prompt: 'p', answer: '2(x + 2)', number: '3', displayNumber: '3' };
   assert.equal(evaluateExtractedAnswer(qExpr, '$2x + 4$'), true);
   assert.equal(evaluateExtractedAnswer(qExpr, '2x + 5'), false);
+  // Variable prefix stripping must NOT alter expression grading
+  assert.equal(evaluateExtractedAnswer(qExpr, 'y = 2x + 4'), false);
 
   const qHugeExpr: FlattenedQuestion = {
     id: '3b',

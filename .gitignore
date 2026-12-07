@@ -17,6 +17,7 @@ __pycache__/
 
 # локальные логи и статус OCR-воркера
 scripts/ocr-worker/worker.log
+scripts/ocr-worker/llama-server.log
 scripts/ocr-worker/status.json
 scripts/ocr-worker/status.tmp
 
