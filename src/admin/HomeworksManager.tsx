@@ -214,29 +214,45 @@ export function HomeworksManager({
       </div>
 
       {topicStats.length > 1 ? (
-        <div className="admin-hw__topics" role="group" aria-label="Фильтр по темам">
-          <button
-            type="button"
-            className={`admin-hw__pill${selectedTopic === ALL_TOPICS ? ' admin-hw__pill--active' : ''}`}
-            aria-pressed={selectedTopic === ALL_TOPICS}
-            onClick={() => setSelectedTopic(ALL_TOPICS)}
+        <>
+          <select
+            className="input admin-hw__topic-select"
+            aria-label="Фильтр по теме"
+            value={selectedTopic}
+            onChange={(event) => setSelectedTopic(event.target.value)}
           >
-            <span>Все темы</span>
-            <span className="admin-hw__pill-count num">{homeworks.length}</span>
-          </button>
-          {topicStats.map(({ topic, count }) => (
+            <option value={ALL_TOPICS}>Все темы ({homeworks.length})</option>
+            {topicStats.map(({ topic, count }) => (
+              <option key={topic} value={topic}>
+                {topic} ({count})
+              </option>
+            ))}
+          </select>
+
+          <div className="admin-hw__topics" role="group" aria-label="Фильтр по темам">
             <button
-              key={topic}
               type="button"
-              className={`admin-hw__pill${selectedTopic === topic ? ' admin-hw__pill--active' : ''}`}
-              aria-pressed={selectedTopic === topic}
-              onClick={() => setSelectedTopic(topic)}
+              className={`admin-hw__pill${selectedTopic === ALL_TOPICS ? ' admin-hw__pill--active' : ''}`}
+              aria-pressed={selectedTopic === ALL_TOPICS}
+              onClick={() => setSelectedTopic(ALL_TOPICS)}
             >
-              <span>{topic}</span>
-              <span className="admin-hw__pill-count num">{count}</span>
+              <span>Все темы</span>
+              <span className="admin-hw__pill-count num">{homeworks.length}</span>
             </button>
-          ))}
-        </div>
+            {topicStats.map(({ topic, count }) => (
+              <button
+                key={topic}
+                type="button"
+                className={`admin-hw__pill${selectedTopic === topic ? ' admin-hw__pill--active' : ''}`}
+                aria-pressed={selectedTopic === topic}
+                onClick={() => setSelectedTopic(topic)}
+              >
+                <span>{topic}</span>
+                <span className="admin-hw__pill-count num">{count}</span>
+              </button>
+            ))}
+          </div>
+        </>
       ) : null}
 
       {homeworks.length === 0 ? (
@@ -302,6 +318,8 @@ export function HomeworksManager({
                   </span>
 
                   <div className="admin-hw__main">
+                    <p className="admin-hw__title">{hw.title}</p>
+
                     {shownTopics.length > 0 || modeLabel ? (
                       <div className="admin-hw__head">
                         {shownTopics.map((topic) => (
@@ -317,8 +335,6 @@ export function HomeworksManager({
                         ) : null}
                       </div>
                     ) : null}
-
-                    <p className="admin-hw__title">{hw.title}</p>
 
                     {hw.data.description?.trim() ? (
                       <p className="admin-hw__description">

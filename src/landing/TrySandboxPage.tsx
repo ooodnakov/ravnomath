@@ -15,6 +15,7 @@ import {
   buildAppHref,
   getDisplayLandingHost,
   isExternalAppNavigation,
+  isLocalHostname,
 } from '../platform/hosts';
 import type { SelfCheck } from '../types';
 import './landing.css';
@@ -30,7 +31,7 @@ const SANDBOX_LESSON_MD = `> **Правило.** Чтобы сложить др�
 4. Если итоговую дробь можно сократить, разделите числитель и знаменатель на их наибольший общий делитель.
 
 > **Пример.** Сложим $\\frac{1}{6}$ и $\\frac{1}{4}$. Наименьший общий знаменатель для $6$ и $4$ равен $12$:
-> $$\\begin{aligned}\\frac{1}{6} + \\frac{1}{4} &= \\frac{1 \\cdot 2}{12} + \\frac{1 \\cdot 3}{12} \\\\ &= \\frac{2 + 3}{12} = \\frac{5}{12}\\end{aligned}$$
+> $$\\begin{aligned}\\frac{1}{6} + \\frac{1}{4} &= \\frac{1 \\cdot 2}{12} + \\frac{1 \\cdot 3}{12} \\\\[6pt] &= \\frac{2 + 3}{12} = \\frac{5}{12}\\end{aligned}$$
 
 > **Важно.** Знаменатели никогда не складываются напрямую: $\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6}$, а не $\\frac{2}{5}$.`;
 
@@ -145,6 +146,7 @@ function LocalLink({
 export function TrySandboxPage() {
   const uid = useId();
   const landingHost = getDisplayLandingHost();
+  const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
 
   const [activeNoteId, setActiveNoteId] = useState<string>(SAMPLE_NOTES[0].id);
 
@@ -229,8 +231,8 @@ export function TrySandboxPage() {
               <span>Математика</span>
             </LocalLink>
 
-            <div className="lp-header__actions">
-              <AppLink path="/login" className="btn btn--quiet lp-header__secondary lp-btn-step">
+            <div className="lp-header__actions lp-header__actions--try">
+              <AppLink path="/login" className="btn btn--quiet lp-btn-step">
                 Войти
               </AppLink>
               <AppLink path="/register" className="btn lp-btn-step">
@@ -244,14 +246,10 @@ export function TrySandboxPage() {
       <main id="try-main" className="lp-try-main">
         <div className="lp-wrap">
           <div className="lp-try-head">
-            <span className="lp-kicker">
-              <span className="lp-kicker__dot" aria-hidden="true" />
-              Интерактивный пробный урок · без регистрации
-            </span>
             <h1 className="lp-try-title">Сложение дробей с разными знаменателями</h1>
             <p className="lp-try-lead">
-              Слева — конспект с формулами KaTeX и примером личных заметок, справа — три задачи
-              разных типов с подсказками, самопроверкой и мгновенным разбором.
+              Пробный урок без регистрации: конспект с формулами KaTeX и примером личных заметок,
+              а рядом — три задачи с подсказками, самопроверкой и разбором.
             </p>
           </div>
 
@@ -259,10 +257,10 @@ export function TrySandboxPage() {
             {/* Panel 1: Mini-lesson */}
             <section className="lp-try-panel" aria-labelledby="try-lesson-heading">
               <div className="lp-try-panel__bar">
-                <span className="lp-try-panel__label">
+                <h2 className="lp-try-panel__label" id="try-lesson-heading">
                   <BookOpen size={16} aria-hidden="true" />
-                  <span id="try-lesson-heading">Мини-урок · Обыкновенные дроби</span>
-                </span>
+                  <span>Мини-урок · Обыкновенные дроби</span>
+                </h2>
                 <span className="lp-pill-status lp-pill-status--accent">KaTeX + заметки</span>
               </div>
 
@@ -311,9 +309,9 @@ export function TrySandboxPage() {
             {/* Panel 2: 3 Interactive Mini-Tasks */}
             <section className="lp-try-panel" aria-labelledby="try-tasks-heading">
               <div className="lp-try-panel__bar">
-                <span className="lp-try-panel__label" id="try-tasks-heading">
+                <h2 className="lp-try-panel__label" id="try-tasks-heading">
                   Мини-тренажёр · 3 задачи
-                </span>
+                </h2>
                 <span className="meta num">
                   Отвечено: {evaluation.answeredCount} из 3
                 </span>
@@ -645,7 +643,7 @@ export function TrySandboxPage() {
               </h2>
               <p className="lp-close-sheet__text">
                 Создайте аккаунт ученика, чтобы отслеживать освоение тем по FSRS, вести заметки в
-                уроках и загружать фотографии тетради с телефона по QR-коду.
+                уроках и загружать фотографии тетради с телефона по{'\u00A0'}QR-коду.
               </p>
             </div>
             <div className="lp-close-sheet__actions">
@@ -669,7 +667,9 @@ export function TrySandboxPage() {
                 <span className="wordmark__mark" aria-hidden="true" />
                 <span>Математика</span>
               </LocalLink>
-              <span className="lp-footer__note">{landingHost} · пробный урок</span>
+              <span className="lp-footer__note">
+                {isLocalHost ? 'Пробный урок · без регистрации' : `${landingHost} · пробный урок`}
+              </span>
             </div>
 
             <nav className="lp-footer__links" aria-label="Ссылки платформы">

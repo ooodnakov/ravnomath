@@ -115,6 +115,9 @@ export function QrUploadPage({ token }: QrUploadPageProps) {
 
   return (
     <div className="qr-page">
+      <a className="skip-link" href="#main-content">
+        Перейти к содержанию
+      </a>
       <header className="qr-page__bar">
         <div className="qr-page__bar-inner">
           <span className="wordmark">
@@ -129,7 +132,7 @@ export function QrUploadPage({ token }: QrUploadPageProps) {
         </div>
       </header>
 
-      <main className="qr-page__main page-enter">
+      <main id="main-content" className="qr-page__main page-enter">
         {status === 'loading' ? (
           <p className="notice" role="status" aria-live="polite">
             Проверяем ссылку…

@@ -34,6 +34,7 @@ interface LoadData {
 }
 
 type LoadResult = { ok: true } | { ok: false; message: string };
+type AdminTab = 'results' | 'progress' | 'publish' | 'homeworks' | 'notes';
 
 function messageOf(error: unknown): string {
   return error instanceof Error && error.message ? error.message : GENERIC_ERROR;
@@ -237,11 +238,21 @@ export function AdminApp() {
 
   return (
     <>
-      <AppHeader wide />
-      <main className="wrap page admin-login-page">
+      <a className="skip-link" href="#main-content">
+        Перейти к содержимому
+      </a>
+      <AppHeader
+        wide
+        actions={
+          <a className="btn btn--quiet" href="/">
+            На сайт
+          </a>
+        }
+      />
+      <main id="main-content" className="wrap page admin-login-page">
         <section className="sheet admin-login page-enter" aria-live="polite">
           <div className="admin-login__intro">
-            <h1>Кабинет преподавателя</h1>
+            <h1>Панель администратора</h1>
             <p className="muted">Ключ задан в настройках сайта.</p>
           </div>
 
@@ -318,6 +329,7 @@ function AdminWorkspace({
   const resultsCount = results?.length ?? 0;
   const homeworksCount = homeworks?.length ?? 0;
   const notesCount = notes?.length ?? 0;
+  const [activeTab, setActiveTab] = useState<AdminTab>('results');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
 
@@ -392,14 +404,18 @@ function AdminWorkspace({
 
   return (
     <>
+      <a className="skip-link" href="#main-content">
+        Перейти к содержимому
+      </a>
       <AppHeader
         wide
         actions={
           <>
-            <a className="btn btn--quiet" href="/teacher">
-              Кабинет преподавателя
+            <a className="btn btn--quiet admin-header-teacher" href="/teacher">
+              <span className="admin-header-teacher__full">Кабинет преподавателя</span>
+              <span className="admin-header-teacher__short">Кабинет</span>
             </a>
-            <a className="btn btn--quiet" href="/">
+            <a className="btn btn--quiet admin-header-home" href="/">
               На сайт
             </a>
             <button className="btn btn--quiet" type="button" onClick={onLogout}>
@@ -409,11 +425,28 @@ function AdminWorkspace({
         }
       />
 
-      <main className="wrap wrap--wide page page-enter">
-        <h1 className="admin-title">Кабинет преподавателя</h1>
+      <main id="main-content" className="wrap wrap--wide page page-enter">
+        <h1 className="admin-title">Панель администратора</h1>
 
-        <Tabs.Root defaultValue="results" className="admin-tabs">
+        <Tabs.Root
+          value={activeTab}
+          onValueChange={(value) => setActiveTab(value as AdminTab)}
+          className="admin-tabs"
+        >
           <div className="admin-tabbar">
+            <select
+              className="input admin-mobile-nav"
+              aria-label="Раздел панели администратора"
+              value={activeTab}
+              onChange={(event) => setActiveTab(event.target.value as AdminTab)}
+            >
+              <option value="results">Ответы ({resultsCount})</option>
+              <option value="progress">Прогресс</option>
+              <option value="publish">Публикация</option>
+              <option value="homeworks">Задания ({homeworksCount})</option>
+              <option value="notes">Уроки ({notesCount})</option>
+            </select>
+
             <Tabs.List className="admin-tablist">
               <Tabs.Tab className="admin-tab" value="results">
                 Ответы ({resultsCount})

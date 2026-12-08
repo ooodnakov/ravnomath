@@ -56,8 +56,11 @@ export function TeacherLoginView({
 
   return (
     <>
+      <a className="skip-link" href="#main-content">
+        Перейти к содержанию
+      </a>
       <TeacherAuthHeader onAnchor={onAnchor} />
-      <main className="wrap page teacher-auth-page">
+      <main id="main-content" className="wrap page teacher-auth-page">
         <section className="sheet teacher-auth-card page-enter" aria-live="polite">
           <div className="teacher-auth-card__intro">
             <h1>Кабинет преподавателя</h1>
@@ -149,8 +152,11 @@ export function TeacherStudentOnlyView({
 }) {
   return (
     <>
+      <a className="skip-link" href="#main-content">
+        Перейти к содержанию
+      </a>
       <TeacherAuthHeader onAnchor={onAnchor} />
-      <main className="wrap page teacher-auth-page">
+      <main id="main-content" className="wrap page teacher-auth-page">
         <section className="sheet teacher-auth-card page-enter">
           <div className="teacher-auth-card__intro">
             <h1>Доступ только для преподавателей</h1>

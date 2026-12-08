@@ -245,7 +245,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
     <div className="teacher-stack">
       <section className="sheet teacher-panel-card" aria-label="Пользователи платформы">
         <div className="teacher-panel-card__head">
-          <h3>Пользователи ({users.length})</h3>
+          <h2>Пользователи ({users.length})</h2>
         </div>
 
         <div className="queue-controls">
@@ -282,7 +282,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
         </div>
 
         <div className="teacher-table-wrap">
-          <table className="teacher-table">
+          <table className="teacher-table teacher-table--responsive">
             <thead>
               <tr>
                 <th>Пользователь</th>
@@ -298,7 +298,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                 const isBusy = busyUserId === u.id;
                 return (
                   <tr key={u.id}>
-                    <td>
+                    <td className="teacher-table__primary-cell">
                       <div className="user-cell">
                         <span className="user-cell__name">
                           {u.fullName}
@@ -315,7 +315,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                         </span>
                       </div>
                     </td>
-                    <td>
+                    <td data-label="Роль">
                       <select
                         className="input teacher-select teacher-select--compact"
                         aria-label={`Роль пользователя ${u.fullName}`}
@@ -330,7 +330,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                         <option value="admin">Администратор</option>
                       </select>
                     </td>
-                    <td>
+                    <td data-label="Статус">
                       <button
                         type="button"
                         className={`teacher-status-toggle${u.active ? ' teacher-status-toggle--on' : ' teacher-status-toggle--off'}`}
@@ -340,14 +340,14 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                         {u.active ? 'Активен' : 'Отключён'}
                       </button>
                     </td>
-                    <td>{formatDate(u.createdAt)}</td>
+                    <td data-label="Регистрация">{formatDate(u.createdAt)}</td>
                     <td className="teacher-table__action-col">
                       {isSelf ? (
                         <span className="meta">—</span>
                       ) : (
                         <button
                           type="button"
-                          className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+                          className="btn btn--quiet teacher-btn-sm teacher-danger-link teacher-danger-link--visible"
                           aria-label={`Удалить пользователя ${u.fullName}`}
                           disabled={isBusy}
                           onClick={() => setConfirmAction({ kind: 'deleteUser', user: u })}
@@ -367,7 +367,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
 
       <section className="sheet teacher-panel-card" aria-label="Связи преподаватель и ученик">
         <div className="teacher-panel-card__head">
-          <h3>Закрепление учеников за преподавателями</h3>
+          <h2>Закрепление учеников за преподавателями</h2>
         </div>
 
         {teachers.length > 0 && students.length > 0 ? (
@@ -442,7 +442,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
           <p className="meta">Связей преподаватель — ученик пока нет.</p>
         ) : (
           <div className="teacher-table-wrap">
-            <table className="teacher-table">
+            <table className="teacher-table teacher-table--responsive">
               <thead>
                 <tr>
                   <th>Преподаватель</th>
@@ -457,13 +457,19 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                   const student = userById.get(link.studentId);
                   return (
                     <tr key={`${link.teacherId}:${link.studentId}`}>
-                      <td>{teacher ? teacher.fullName : link.teacherId}</td>
-                      <td>{student ? student.fullName : link.studentId}</td>
-                      <td className="meta">{link.notes || '—'}</td>
+                      <td data-label="Преподаватель">
+                        {teacher ? teacher.fullName : link.teacherId}
+                      </td>
+                      <td data-label="Ученик">
+                        {student ? student.fullName : link.studentId}
+                      </td>
+                      <td data-label="Заметка" className="meta">
+                        {link.notes || '—'}
+                      </td>
                       <td className="teacher-table__action-col">
                         <button
                           type="button"
-                          className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+                          className="btn btn--quiet teacher-btn-sm teacher-danger-link teacher-danger-link--visible"
                           onClick={() =>
                             setConfirmAction({
                               kind: 'unlink',

@@ -100,7 +100,7 @@ export function ProgressView({ submissions }: { submissions: AdminSubmission[] }
   }
 
   return (
-    <div className="progress-table">
+    <div className="sheet progress-table">
       <div className="progress-head">
         <span>Тема</span>
         <span>Верно</span>
@@ -116,6 +116,7 @@ export function ProgressView({ submissions }: { submissions: AdminSubmission[] }
             <li className="progress-row" key={row.topic}>
               <span className="progress-row__name">{row.topic}</span>
               <span className="progress-row__total num">
+                <span className="progress-row__mobile-label">Верно: </span>
                 {row.correct}/{row.answered}
               </span>
               <span className="progress-history">

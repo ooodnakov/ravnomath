@@ -195,7 +195,7 @@ export function ResultsView({
                   </span>
                   <span className="results-aside">
                     <span className="results-score num">
-                      {correct} из {answered}
+                      {answered > 0 ? `${correct} из ${answered}` : 'На проверке'}
                     </span>
                     {skipped > 0 && (
                       <span className="results-skipped">пропущено {skipped}</span>
@@ -221,7 +221,7 @@ export function ResultsView({
                         <span className="results-topic__name">{topic.topic}</span>
                         <span className="results-topic__score">
                           <span className="num">
-                            {topic.correct}/{topic.answered}
+                            {topic.answered > 0 ? `${topic.correct}/${topic.answered}` : 'На проверке'}
                           </span>
                           {topic.skipped > 0 && (
                             <span className="results-topic__skipped muted">

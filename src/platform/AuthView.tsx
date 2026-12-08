@@ -416,6 +416,9 @@ export function AuthView({
 
   return (
     <div className="auth-page">
+      <a className="skip-link" href="#main-content">
+        Перейти к содержанию
+      </a>
       <div className="auth-shell page-enter">
         <div className="auth-top">
           <a href="/" className="wordmark" onClick={handleNavClick('/')}>
@@ -428,7 +431,7 @@ export function AuthView({
           </a>
         </div>
 
-        <main className="sheet auth-card">
+        <main id="main-content" className="sheet auth-card">
           {checking && mode !== 'reset' ? (
             <p className="meta" role="status" aria-live="polite">
               Проверяем сессию…
@@ -851,30 +854,17 @@ export function AuthView({
                 </button>
 
                 {mode === 'login' ? (
-                  <>
-                    <a
-                      href="/register"
-                      className="btn btn--secondary btn--block"
-                      onClick={(event) => {
-                        if (!isPlainLeftClick(event)) return;
-                        event.preventDefault();
-                        handleModeSwitch('register');
-                      }}
-                    >
-                      Создать аккаунт
-                    </a>
-                    <a
-                      href="/forgot-password"
-                      className="btn btn--quiet btn--block"
-                      onClick={(event) => {
-                        if (!isPlainLeftClick(event)) return;
-                        event.preventDefault();
-                        handleModeSwitch('forgot');
-                      }}
-                    >
-                      Забыли пароль?
-                    </a>
-                  </>
+                  <a
+                    href="/forgot-password"
+                    className="btn btn--quiet auth-forgot-link"
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      handleModeSwitch('forgot');
+                    }}
+                  >
+                    Забыли пароль?
+                  </a>
                 ) : null}
               </form>
 

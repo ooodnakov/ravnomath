@@ -244,7 +244,7 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
     <div className="teacher-stack">
       <section className="sheet teacher-panel-card" aria-label="Ссылки-приглашения">
         <div className="teacher-panel-card__head">
-          <h3>Приглашения</h3>
+          <h2>Приглашения</h2>
           <span className="meta">
             Ученик переходит по ссылке, задаёт пароль и автоматически привязывается к вашему
             кабинету.
@@ -253,21 +253,22 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
 
         <form className="teacher-form" onSubmit={handleCreateInvite}>
           <div className="teacher-form-row">
-            <div className="field field--kind">
-              <label className="field__label" htmlFor={`${uid}-inv-role`}>
-                Роль
-              </label>
-              <select
-                id={`${uid}-inv-role`}
-                className="input teacher-select"
-                value={isAdmin ? inviteRole : 'student'}
-                disabled={!isAdmin}
-                onChange={(event) => setInviteRole(event.target.value as 'student' | 'teacher')}
-              >
-                <option value="student">Ученик</option>
-                {isAdmin ? <option value="teacher">Преподаватель</option> : null}
-              </select>
-            </div>
+            {isAdmin ? (
+              <div className="field field--kind">
+                <label className="field__label" htmlFor={`${uid}-inv-role`}>
+                  Роль
+                </label>
+                <select
+                  id={`${uid}-inv-role`}
+                  className="input teacher-select"
+                  value={inviteRole}
+                  onChange={(event) => setInviteRole(event.target.value as 'student' | 'teacher')}
+                >
+                  <option value="student">Ученик</option>
+                  <option value="teacher">Преподаватель</option>
+                </select>
+              </div>
+            ) : null}
 
             {courses.length > 0 ? (
               <div className="field">
@@ -356,7 +357,7 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
           <p className="meta">Активных приглашений пока нет.</p>
         ) : (
           <div className="teacher-table-wrap">
-            <table className="teacher-table">
+            <table className="teacher-table teacher-table--responsive">
               <thead>
                 <tr>
                   <th>Код</th>
@@ -370,21 +371,25 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
               <tbody>
                 {invites.map((inv) => (
                   <tr key={inv.id}>
-                    <td>
+                    <td data-label="Код">
                       <code className="teacher-code" translate="no">
                         {inv.codePreview || '—'}
                       </code>
                     </td>
-                    <td>{ROLE_LABELS[inv.role]}</td>
-                    <td>{inv.courseId ? courseNameMap.get(inv.courseId) ?? 'Курс' : '—'}</td>
-                    <td className="num">
+                    <td data-label="Роль">{ROLE_LABELS[inv.role]}</td>
+                    <td data-label="Курс">
+                      {inv.courseId ? courseNameMap.get(inv.courseId) ?? 'Курс' : '—'}
+                    </td>
+                    <td data-label="Использовано" className="num">
                       {inv.usedCount} / {inv.maxUses}
                     </td>
-                    <td>{inv.expiresAt ? formatDate(inv.expiresAt) : 'Бессрочно'}</td>
+                    <td data-label="Действует до">
+                      {inv.expiresAt ? formatDate(inv.expiresAt) : 'Бессрочно'}
+                    </td>
                     <td className="teacher-table__action-col">
                       <button
                         type="button"
-                        className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+                        className="btn btn--quiet teacher-btn-sm teacher-danger-link teacher-danger-link--visible"
                         disabled={revokingInviteId === inv.id}
                         onClick={() =>
                           setConfirmRevoke({
@@ -408,7 +413,7 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
 
       <section className="sheet teacher-panel-card" aria-label="Персональные MCP-токены">
         <div className="teacher-panel-card__head">
-          <h3>Персональные MCP-токены</h3>
+          <h2>Персональные MCP-токены</h2>
           <span className="meta">
             Доступ ИИ-помощника только к вашим ученикам, работам и банку заданий.
           </span>
@@ -538,7 +543,7 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
           <p className="meta">Персональных MCP-токенов пока нет.</p>
         ) : (
           <div className="teacher-table-wrap">
-            <table className="teacher-table">
+            <table className="teacher-table teacher-table--responsive">
               <thead>
                 <tr>
                   <th>Название</th>
@@ -550,15 +555,15 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
               <tbody>
                 {tokens.map((tok) => (
                   <tr key={tok.id}>
-                    <td>{tok.label}</td>
-                    <td>{formatDate(tok.createdAt)}</td>
-                    <td>
+                    <td className="teacher-table__primary-cell">{tok.label}</td>
+                    <td data-label="Создан">{formatDate(tok.createdAt)}</td>
+                    <td data-label="Последнее использование">
                       {tok.lastUsedAt ? formatDateTime(tok.lastUsedAt) : 'Ещё не использовался'}
                     </td>
                     <td className="teacher-table__action-col">
                       <button
                         type="button"
-                        className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+                        className="btn btn--quiet teacher-btn-sm teacher-danger-link teacher-danger-link--visible"
                         disabled={revokingTokenId === tok.id}
                         onClick={() =>
                           setConfirmRevoke({

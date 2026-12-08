@@ -260,7 +260,7 @@ export function ReviewQuestionCard({
                 {currentOcrMatch.regions.length > 0 && onJumpToWholeFiles ? (
                   <button
                     type="button"
-                    className="btn btn--quiet teacher-btn-sm"
+                    className="btn btn--secondary teacher-btn-sm split-ocr-card__jump"
                     onClick={onJumpToWholeFiles}
                   >
                     Показать на фото

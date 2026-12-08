@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
-import { RefreshCw, X } from 'lucide-react';
+import { RefreshCw, UserRound, X } from 'lucide-react';
 import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
 import { HomeworksManager } from '../admin/HomeworksManager';
 import { NotesManager } from '../admin/NotesManager';
@@ -186,8 +186,12 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
   if (booting) {
     return (
       <>
+        <a className="skip-link" href="#main-content">
+          Перейти к содержанию
+        </a>
         <TeacherAuthHeader onAnchor={handleAnchor} />
-        <main className="wrap page teacher-auth-page">
+        <main id="main-content" className="wrap page teacher-auth-page">
+          <h1 className="sr-only">Кабинет преподавателя</h1>
           <section className="sheet teacher-auth-card" role="status">
             <p className="muted">Проверяем доступ…</p>
           </section>
@@ -444,6 +448,19 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     [loadCoreData],
   );
 
+  const roleLabel = isAdmin ? 'Администратор' : 'Преподаватель';
+  const showRoleInBadge = user.fullName.trim().toLowerCase() !== roleLabel.toLowerCase();
+  const pageTitleMap: Record<TeacherTab, string> = {
+    queue: route.submissionId ? 'Проверка работы' : 'Очередь проверки',
+    students: route.studentId ? 'Профиль ученика' : 'Ученики и группы',
+    homeworks: 'Задания',
+    lessons: 'Уроки',
+    courses: 'Курсы и банк задач',
+    invites: 'Инвайты и MCP',
+    ocr: 'Мониторинг OCR',
+    users: 'Пользователи',
+  };
+
   return (
     <>
       <a className="skip-link" href="#teacher-main">
@@ -458,7 +475,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             <span className="teacher-wordmark-sep" aria-hidden="true">
               ·
             </span>
-            <span className="teacher-wordmark-sub">Преподаватель</span>
+            <span className="teacher-wordmark-sub">{roleLabel}</span>
           </a>
 
           <nav className="app-header__nav teacher-header-actions" aria-label="Действия">
@@ -469,10 +486,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               aria-label="Открыть профиль и настройки"
               onClick={() => onNavigate('/profile')}
             >
+              <UserRound size={17} className="teacher-user-badge__icon" aria-hidden="true" />
               <span className="teacher-user-badge__name">{user.fullName}</span>
-              <span className="teacher-user-badge__role meta">
-                {isAdmin ? 'Администратор' : 'Преподаватель'}
-              </span>
+              {showRoleInBadge ? (
+                <span className="teacher-user-badge__role meta">{roleLabel}</span>
+              ) : null}
             </button>
             <a className="btn btn--quiet" href="/" onClick={onAnchor('/')}>
               На сайт
@@ -485,12 +503,42 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       </header>
 
       <main id="teacher-main" className="teacher-wrap teacher-page page-enter">
+        <h1 className="sr-only">
+          Кабинет — {pageTitleMap[route.tab]}
+        </h1>
         <Tabs.Root
           value={route.tab}
           onValueChange={(val) => handleTabChange(val as TeacherTab)}
           className="teacher-tabs"
         >
           <div className="teacher-tabbar">
+            <div className="teacher-mobile-nav">
+              <label className="sr-only" htmlFor="teacher-mobile-section">
+                Раздел кабинета
+              </label>
+              <select
+                id="teacher-mobile-section"
+                className="input teacher-select"
+                value={route.tab}
+                onChange={(event) => handleTabChange(event.target.value as TeacherTab)}
+              >
+                <option value="queue">
+                  {pendingCount > 0 ? `Проверка (${pendingCount})` : 'Проверка'}
+                </option>
+                <option value="students">Ученики</option>
+                <option value="homeworks">Задания</option>
+                <option value="lessons">Уроки</option>
+                <option value="courses">Курсы и банк</option>
+                <option value="invites">Инвайты и MCP</option>
+                <option value="ocr">
+                  {ocrStatus && ocrStatus.onlineWorkersCount > 0
+                    ? `OCR (${ocrStatus.onlineWorkersCount})`
+                    : 'OCR'}
+                </option>
+                {isAdmin ? <option value="users">Пользователи</option> : null}
+              </select>
+            </div>
+
             <Tabs.List className="teacher-tablist" aria-label="Разделы кабинета преподавателя">
               <Tabs.Tab className="teacher-tab" value="queue">
                 <span>Проверка</span>

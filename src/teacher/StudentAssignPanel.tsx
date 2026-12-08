@@ -30,6 +30,7 @@ export interface StudentAssignPanelProps {
   homeworks: Homework[];
   assignments: TeacherAssignment[];
   activePlan: StudyPlan | null;
+  wide?: boolean;
   onAssignmentCreated: (created: TeacherAssignment) => void;
   onRefreshPlans: () => Promise<void>;
   onRequestDeleteAssignment: (item: TeacherAssignment) => void;
@@ -41,6 +42,7 @@ export function StudentAssignPanel({
   homeworks,
   assignments,
   activePlan,
+  wide = false,
   onAssignmentCreated,
   onRefreshPlans,
   onRequestDeleteAssignment,
@@ -113,7 +115,10 @@ export function StudentAssignPanel({
   };
 
   return (
-    <section className="sheet teacher-panel-card" aria-label="Назначить домашнюю работу">
+    <section
+      className={`sheet teacher-panel-card${wide ? ' student-detail__wide' : ''}`}
+      aria-label="Назначить домашнюю работу"
+    >
       <div className="teacher-panel-card__head">
         <h3>Назначить работу</h3>
         <button
@@ -167,7 +172,7 @@ export function StudentAssignPanel({
               />
             </div>
 
-            <div className="field">
+            <div className="field field--date">
               <label className="field__label" htmlFor="assign-due-date">
                 Срок сдачи
               </label>

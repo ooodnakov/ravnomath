@@ -2,7 +2,7 @@
 
 .editor {
   min-width: 0;
-  max-width: 760px;
+  max-width: 820px;
 }
 
 .editor--managed {
@@ -66,9 +66,11 @@
     color 160ms var(--ease-out);
 }
 
-.editor-mode:hover {
-  background: rgba(21, 27, 32, 0.04);
-  color: var(--ink-2);
+@media (hover: hover) and (pointer: fine) {
+  .editor-mode:hover {
+    background: rgba(21, 27, 32, 0.04);
+    color: var(--ink-2);
+  }
 }
 
 .editor-mode[data-active] {
@@ -80,6 +82,7 @@
 
 .editor-panel {
   min-width: 0;
+  padding: 24px 28px;
 }
 
 /* Shared field layout */
@@ -116,7 +119,7 @@
 }
 
 .editor-select {
-  min-height: 44px;
+  min-height: 46px;
 }
 
 .editor-rule {
@@ -368,9 +371,20 @@
 }
 
 @media (max-width: 560px) {
-  .editor-grid,
-  .editor-grid--meta {
+  .editor-panel {
+    padding: 18px 16px;
+  }
+
+  .editor-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .editor-grid--meta {
+    grid-template-columns: 88px minmax(0, 1fr);
+  }
+
+  .editor-grid--meta > :nth-child(3) {
+    grid-column: 1 / -1;
   }
 
   .editor-publish .btn,

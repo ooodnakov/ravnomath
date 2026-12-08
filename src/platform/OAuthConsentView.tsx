@@ -252,6 +252,9 @@ export function OAuthConsentView({ search }: OAuthConsentViewProps) {
 
   return (
     <div className="auth-page">
+      <a className="skip-link" href="#main-content">
+        Перейти к содержанию
+      </a>
       <div className="auth-shell oauth-shell">
         <div className="auth-top">
           <a
@@ -265,7 +268,7 @@ export function OAuthConsentView({ search }: OAuthConsentViewProps) {
           <span className="wordmark">Математика</span>
         </div>
 
-        <main className="sheet auth-card oauth-card">
+        <main id="main-content" className="sheet auth-card oauth-card">
           {checkingAuth ? (
             <p className="notice" role="status" aria-live="polite">
               Проверяем сессию…

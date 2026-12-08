@@ -79,12 +79,14 @@ export function WorkbenchTabBar({
   const tabTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const tabItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
+  const showDocumentTabs = !isMobileDrawerMode && tabs.length > 0;
+
   useEffect(() => {
-    if (!activeItem) return;
+    if (!showDocumentTabs || !activeItem) return;
     const key = makeItemKey(activeItem.kind, activeItem.id);
     const tabEl = tabItemRefs.current[key] ?? tabTriggerRefs.current[key];
     tabEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [activeItem?.kind, activeItem?.id, tabs.length]);
+  }, [showDocumentTabs, activeItem?.kind, activeItem?.id, tabs.length]);
 
   const handleNavLinkClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainLeftClick(event)) return;
@@ -179,10 +181,10 @@ export function WorkbenchTabBar({
         </a>
       </nav>
 
-      {tabs.length > 0 ? <span className="wb-topbar__sep" aria-hidden="true" /> : null}
+      {showDocumentTabs ? <span className="wb-topbar__sep" aria-hidden="true" /> : null}
 
       <div className="wb-topbar__rail">
-        {tabs.length > 0 ? (
+        {showDocumentTabs ? (
           <div
             className="wb-tabs"
             role="tablist"

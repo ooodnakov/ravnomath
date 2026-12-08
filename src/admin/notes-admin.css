@@ -89,10 +89,19 @@
   cursor: pointer;
 }
 
-.admin-notes__filter-select {
-  flex: 0 1 210px;
+.admin-notes__filter-selects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
-  min-height: 44px;
+}
+
+.admin-notes__filter-select {
+  flex: 0 1 200px;
+  min-width: 0;
+  min-height: 46px;
   cursor: pointer;
 }
 
@@ -264,6 +273,11 @@
   text-wrap: pretty;
 }
 
+.admin-note__meta {
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .admin-note__actions {
   display: flex;
   flex-wrap: wrap;
@@ -351,23 +365,30 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
 }
 
 .note-editor__file-btn {
   font-size: var(--text-sm);
 }
 
-.note-editor__meta {
+.note-editor__meta-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+
+.note-editor__primary-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(110px, 0.55fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 12px 14px;
 }
 
 .note-editor__curriculum {
   display: grid;
-  grid-template-columns: minmax(150px, 0.7fr) minmax(0, 1.3fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(136px, 0.72fr) minmax(0, 1fr) 104px;
+  gap: 12px 14px;
 }
 
 .note-editor__summary-preview {
@@ -567,9 +588,60 @@
 /* Views switcher & textbooks catalog in NotesManager + editor sources */
 
 .admin-notes__views {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.admin-notes__view-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    color 160ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .admin-notes__view-tab:not(.admin-notes__view-tab--active):hover {
+    background: rgba(21, 27, 32, 0.045);
+    color: var(--ink-2);
+  }
+}
+
+.admin-notes__view-tab--active {
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(18, 24, 32, 0.06);
+  color: var(--ink);
+}
+
+.admin-notes__view-count {
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.admin-notes__view-tab--active .admin-notes__view-count {
+  color: var(--ink-2);
 }
 
 .admin-textbooks {
@@ -765,6 +837,14 @@
 }
 
 @media (max-width: 780px) {
+  .note-editor__primary-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .note-editor__curriculum {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .note-editor__source-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -779,11 +859,36 @@
 }
 
 @media (max-width: 680px) {
-  .note-editor__meta {
-    grid-template-columns: minmax(0, 1fr) minmax(110px, 0.5fr);
+  .admin-notes__topics {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
   }
 
-  .note-editor__meta-title {
+  .admin-notes__topics::-webkit-scrollbar {
+    display: none;
+  }
+
+  .admin-topic-pill {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  .admin-notes__filter-selects {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    flex-basis: 100%;
+  }
+
+  .admin-notes__filter-select {
+    width: 100%;
+    flex: none;
+  }
+
+  .admin-notes__filter-select:last-child:nth-child(odd) {
     grid-column: 1 / -1;
   }
 
@@ -806,6 +911,12 @@
     outline-offset: 4px;
   }
 
+  .admin-notes__views {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .admin-notes__toolbar-actions {
     width: 100%;
   }
@@ -814,22 +925,16 @@
     flex: 1 1 auto;
   }
 
-  .note-editor__meta,
-  .note-editor__curriculum {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .admin-notes__filter-select {
-    flex: 1 1 100%;
-    width: 100%;
-  }
-
-  .note-editor__meta-title {
-    grid-column: auto;
+  .note-editor__meta-card {
+    padding: 14px;
   }
 
   .note-editor__file-actions {
-    margin-left: -10px;
+    width: 100%;
+  }
+
+  .note-editor__file-btn {
+    flex: 1 1 auto;
   }
 
   .admin-note {

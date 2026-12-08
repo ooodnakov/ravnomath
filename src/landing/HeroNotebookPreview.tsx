@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { BookOpen, CheckCircle2, ClipboardList, FileImage, QrCode } from 'lucide-react';
 import { MathText } from '../math/MathText';
-import { getConfiguredAppHost } from '../platform/hosts';
+import { getConfiguredAppHost, isLocalHostname } from '../platform/hosts';
 
 type HeroTab = 'sheet' | 'note';
 type CheckResult =
@@ -83,7 +83,11 @@ export function HeroNotebookPreview() {
             Урок · Дроби
           </button>
         </div>
-        <span className="lp-app-frame__host">{getConfiguredAppHost()}</span>
+        <span className="lp-app-frame__host">
+          {isLocalHostname(getConfiguredAppHost().split(':')[0] || '')
+            ? 'Учебная тетрадь'
+            : getConfiguredAppHost()}
+        </span>
       </div>
 
       <div className="lp-sheet-body">

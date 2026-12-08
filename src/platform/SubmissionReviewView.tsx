@@ -41,7 +41,7 @@ const SUBMISSION_STATUS_META: Record<
   SubmissionStatus,
   { label: string; tone: 'neutral' | 'accent' | 'warn' | 'success' }
 > = {
-  submitted: { label: 'На проверке', tone: 'neutral' },
+  submitted: { label: 'На проверке', tone: 'accent' },
   in_review: { label: 'Проверяется', tone: 'accent' },
   needs_revision: { label: 'На доработке', tone: 'warn' },
   reviewed: { label: 'Проверено', tone: 'success' },

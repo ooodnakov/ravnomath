@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
-import { ChevronRight, Search, Trash2, UserPlus, Users } from 'lucide-react';
+import { ChevronRight, GraduationCap, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { ApiError } from '../api';
 import { plural } from '../format';
 import { GroupsPanel } from './GroupsPanel';
@@ -141,6 +141,7 @@ export function StudentsView({
             className={`teacher-segmented__btn${subTab === 'students' ? ' teacher-segmented__btn--active' : ''}`}
             onClick={() => setSubTab('students')}
           >
+            <GraduationCap size={15} aria-hidden="true" />
             <span>Ученики</span>
             <span className="teacher-segmented__count num">{students.length}</span>
           </button>

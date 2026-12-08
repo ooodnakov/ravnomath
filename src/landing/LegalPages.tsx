@@ -8,6 +8,7 @@ import {
   getConfiguredSupportEmail,
   getDisplayLandingHost,
   isExternalAppNavigation,
+  isLocalHostname,
 } from '../platform/hosts';
 import './landing.css';
 
@@ -71,6 +72,7 @@ function LegalShell({
   children: ReactNode;
 }) {
   const landingHost = getDisplayLandingHost();
+  const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
 
   useEffect(() => {
     document.title = `${title} — Математика`;
@@ -116,12 +118,11 @@ function LegalShell({
 
           <article className="sheet lp-legal-sheet">
             <header className="lp-legal-head">
-              <span className="lp-kicker">
-                <span className="lp-kicker__dot" aria-hidden="true" />
-                {kicker}
-              </span>
               <h1 className="lp-legal-title">{title}</h1>
-              <p className="meta">Редакция от {updatedAt} · {landingHost}</p>
+              <p className="meta">
+                {kicker} · редакция от {updatedAt}
+                {!isLocalHost ? ` · ${landingHost}` : ''}
+              </p>
             </header>
 
             <div className="lp-legal-body">{children}</div>
@@ -137,7 +138,9 @@ function LegalShell({
                 <span className="wordmark__mark" aria-hidden="true" />
                 <span>Математика</span>
               </LocalLink>
-              <span className="lp-footer__note">{landingHost} · правовая информация</span>
+              <span className="lp-footer__note">
+                {isLocalHost ? 'Правовая информация' : `${landingHost} · правовая информация`}
+              </span>
             </div>
 
             <nav className="lp-footer__links" aria-label="Правовые ссылки">
@@ -161,18 +164,28 @@ function LegalShell({
   );
 }
 
+function buildPublicHostsLabel(landingHost: string, appHost: string): ReactNode {
+  const publicHosts = Array.from(
+    new Set(
+      [landingHost, appHost].filter(
+        (host) => Boolean(host) && !isLocalHostname(host.split(':')[0] || ''),
+      ),
+    ),
+  );
+  if (publicHosts.length === 0) return null;
+  if (publicHosts.length === 1) return <span translate="no">{publicHosts[0]}</span>;
+  return (
+    <>
+      <span translate="no">{publicHosts[0]}</span> и <span translate="no">{publicHosts[1]}</span>
+    </>
+  );
+}
+
 export function PrivacyPolicyPage() {
   const landingHost = getDisplayLandingHost();
   const appHost = getConfiguredAppHost();
   const supportEmail = getConfiguredSupportEmail();
-  const hostsLabel =
-    appHost && appHost !== landingHost ? (
-      <>
-        <span translate="no">{landingHost}</span> и <span translate="no">{appHost}</span>
-      </>
-    ) : (
-      <span translate="no">{landingHost}</span>
-    );
+  const hostsLabel = buildPublicHostsLabel(landingHost, appHost);
 
   return (
     <LegalShell
@@ -184,8 +197,9 @@ export function PrivacyPolicyPage() {
         <h2>1. Общие положения</h2>
         <p>
           Настоящая Политика конфиденциальности определяет порядок обработки и защиты персональных
-          данных пользователей учебной платформы «Математика», доступной по адресу {hostsLabel}, в
-          соответствии с Федеральным законом от 27.07.2006 № 152-ФЗ «О персональных данных».
+          данных пользователей учебной платформы «Математика»
+          {hostsLabel ? <>, доступной по адресу {hostsLabel},</> : null} в соответствии с
+          Федеральным законом от 27.07.2006 № 152-ФЗ «О персональных данных».
         </p>
         <p>
           Используя платформу, создавая учётную запись или загружая учебные материалы, пользователь
@@ -287,14 +301,8 @@ export function TermsOfUsePage() {
   const landingHost = getDisplayLandingHost();
   const appHost = getConfiguredAppHost();
   const supportEmail = getConfiguredSupportEmail();
-  const hostsLabel =
-    appHost && appHost !== landingHost ? (
-      <>
-        <span translate="no">{landingHost}</span> и <span translate="no">{appHost}</span>
-      </>
-    ) : (
-      <span translate="no">{landingHost}</span>
-    );
+  const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
+  const hostsLabel = buildPublicHostsLabel(landingHost, appHost);
 
   return (
     <LegalShell
@@ -305,9 +313,10 @@ export function TermsOfUsePage() {
       <section className="lp-legal-section">
         <h2>1. Назначение сервиса</h2>
         <p>
-          Платформа «Математика» ({hostsLabel}) предназначена для индивидуальных и групповых
-          занятий математикой: изучения конспектов с формулами, выполнения домашних заданий,
-          загрузки фотографий тетрадей, проверки решений преподавателем и планирования повторений.
+          Платформа «Математика»{hostsLabel ? <> ({hostsLabel})</> : null} предназначена для
+          индивидуальных и групповых занятий математикой: изучения конспектов с формулами,
+          выполнения домашних заданий, загрузки фотографий тетрадей, проверки решений преподавателем
+          и планирования повторений.
         </p>
       </section>
 
@@ -362,7 +371,8 @@ export function TermsOfUsePage() {
         <h2>5. Контакты и обновление условий</h2>
         <p>
           Условия использования могут обновляться при развитии функциональности платформы. Актуальная
-          версия всегда доступна по адресу <span translate="no">{landingHost}/terms</span>.
+          версия всегда доступна по адресу{' '}
+          <span translate="no">{isLocalHost ? '/terms' : `${landingHost}/terms`}</span>.
           {supportEmail ? (
             <>
               {' '}

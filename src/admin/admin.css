@@ -33,6 +33,10 @@
   margin-bottom: 18px;
 }
 
+.admin-header-teacher__short {
+  display: none;
+}
+
 .admin-tabs {
   min-width: 0;
 }
@@ -41,16 +45,21 @@
 
 .admin-tabbar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   border-bottom: 1px solid var(--line);
+}
+
+.admin-mobile-nav {
+  display: none;
 }
 
 .admin-tablist {
   position: relative;
   display: flex;
   flex: 1 1 auto;
+  align-self: stretch;
   align-items: stretch;
   gap: 24px;
   overflow-x: auto;
@@ -66,8 +75,8 @@
 
 .admin-tab {
   flex: 0 0 auto;
-  min-height: 44px;
-  padding: 10px 0;
+  min-height: 48px;
+  padding: 12px 0;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -80,8 +89,10 @@
   transition: color 160ms var(--ease-out);
 }
 
-.admin-tab:hover {
-  color: var(--ink-2);
+@media (hover: hover) and (pointer: fine) {
+  .admin-tab:hover {
+    color: var(--ink-2);
+  }
 }
 
 .admin-tab[data-active] {
@@ -103,11 +114,12 @@
 
 .admin-refresh {
   flex: none;
-  margin-bottom: 10px;
+  margin-bottom: 0;
 }
 
 .admin-panel {
   min-width: 0;
+  padding-top: 20px;
 }
 
 .admin-load-error {
@@ -126,16 +138,18 @@
 .admin-clear {
   display: flex;
   justify-content: flex-end;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
 }
 
 .admin-clear__button {
-  color: var(--ink-3);
+  color: var(--danger);
 }
 
-.admin-clear__button:hover {
-  color: var(--danger);
-  background: var(--danger-soft);
+@media (hover: hover) and (pointer: fine) {
+  .admin-clear__button:hover {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
 }
 
 /* Published homeworks */
@@ -255,27 +269,55 @@
     opacity 160ms var(--ease-out);
 }
 
-.admin-toast__close:hover {
-  background: rgba(255, 255, 255, 0.14);
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .admin-toast__close:hover {
+    background: rgba(255, 255, 255, 0.14);
+    opacity: 1;
+  }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px) {
+  .admin-header-teacher__full {
+    display: none;
+  }
+
+  .admin-header-teacher__short {
+    display: inline;
+  }
+
+  .admin-header-home {
+    display: none;
+  }
+
+  .admin-tabbar {
+    gap: 10px;
+    padding-bottom: 14px;
+  }
+
   .admin-tablist {
-    gap: 18px;
+    display: none;
+  }
+
+  .admin-mobile-nav {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    font-weight: 600;
   }
 
   .admin-refresh {
     width: 44px;
     min-height: 44px;
-    margin-bottom: 9px;
     padding: 0;
   }
 
   .admin-refresh__label {
     display: none;
   }
+}
 
+@media (max-width: 560px) {
   .admin-result__trigger {
     gap: 10px;
     padding: 12px 14px;

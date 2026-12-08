@@ -1148,7 +1148,11 @@ export function HomeworkEditor({
             {isEditing ? 'Редактирование работы' : 'Новая работа'}
           </h2>
         </div>
-      ) : null}
+      ) : (
+        <h2 className="sr-only">
+          {isEditing ? 'Редактирование работы' : 'Конструктор домашней работы'}
+        </h2>
+      )}
 
       <Tabs.Root defaultValue="constructor">
       <Tabs.List className="editor-modes" aria-label="Режим редактирования">
@@ -1166,7 +1170,7 @@ export function HomeworkEditor({
         ))}
       </datalist>
 
-      <Tabs.Panel className="editor-panel" value="constructor">
+      <Tabs.Panel className="sheet editor-panel" value="constructor">
         <div className="editor-fields">
           <Field.Root className="field">
             <Field.Label htmlFor={`${uid}-title`}>Название работы</Field.Label>
@@ -1315,7 +1319,7 @@ export function HomeworkEditor({
                     />
                     <p className="field__hint">
                       Формулы пишите в <code>$...$</code>, например{' '}
-                      <MathText text="$\\frac{1}{2}$" />.
+                      <MathText text={'$\\frac{1}{2}$'} />.
                     </p>
                     {draft.prompt.trim() ? (
                       <div className="editor-preview">
@@ -1578,7 +1582,7 @@ export function HomeworkEditor({
         </div>
       </Tabs.Panel>
 
-      <Tabs.Panel className="editor-panel" value="json">
+      <Tabs.Panel className="sheet editor-panel" value="json">
         <div className="editor-json">
           <Field.Root className="field">
             <Field.Label htmlFor={`${uid}-json`}>JSON работы</Field.Label>

@@ -205,7 +205,7 @@ export function MasteryView({
                 <span>
                   {generatingKey === '__weak__'
                     ? 'Подбираем задания…'
-                    : 'Потренировать слабые темы'}
+                    : 'Начать тренировку'}
                 </span>
               </button>
             </section>

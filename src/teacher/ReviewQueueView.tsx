@@ -256,36 +256,22 @@ export function ReviewQueueView({
                     </div>
                     <div className="queue-row__meta meta">
                       <span className="queue-row__student">{item.studentName}</span>
-                      <span aria-hidden="true"> · </span>
                       <span>Попытка {item.attemptNo}</span>
                       {item.submittedAt ? (
-                        <>
-                          <span aria-hidden="true"> · </span>
-                          <span>{formatDateTime(item.submittedAt)}</span>
-                        </>
+                        <span>{formatDateTime(item.submittedAt)}</span>
                       ) : null}
                       {item.attachmentCount > 0 ? (
                         <>
-                          <span aria-hidden="true"> · </span>
                           <span className="queue-row__files num">
                             <Paperclip size={13} aria-hidden="true" />
                             <span>{item.attachmentCount}</span>
                           </span>
                           {item.ocrStatus === 'done' ? (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="queue-row__ocr">OCR готов</span>
-                            </>
+                            <span className="queue-row__ocr">OCR готов</span>
                           ) : item.ocrStatus === 'processing' ? (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="queue-row__ocr">OCR…</span>
-                            </>
+                            <span className="queue-row__ocr">OCR…</span>
                           ) : item.ocrStatus === 'queued' ? (
-                            <>
-                              <span aria-hidden="true"> · </span>
-                              <span className="queue-row__ocr">OCR в очереди</span>
-                            </>
+                            <span className="queue-row__ocr">OCR в очереди</span>
                           ) : null}
                         </>
                       ) : null}

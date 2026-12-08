@@ -11,7 +11,11 @@
 .teacher-panel .admin-hw,
 .teacher-panel .admin-notes,
 .teacher-panel .note-editor,
-.teacher-panel .editor--managed {
+.teacher-panel .editor--managed,
+.admin-panel .admin-hw,
+.admin-panel .admin-notes,
+.admin-panel .note-editor,
+.admin-panel .editor--managed {
   padding-top: 0;
 }
 
@@ -55,6 +59,10 @@
   min-height: 44px;
   padding-left: 36px;
   font-size: var(--text-sm);
+}
+
+.admin-hw__topic-select {
+  display: none;
 }
 
 .admin-hw__topics {
@@ -272,6 +280,17 @@
 
 .admin-hw__delete:active {
   transform: scale(0.95);
+}
+
+@media (max-width: 640px) {
+  .admin-hw__topic-select {
+    display: block;
+    width: 100%;
+  }
+
+  .admin-hw__topics {
+    display: none;
+  }
 }
 
 @media (max-width: 560px) {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { Cpu, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react';
+import { Cpu, ExternalLink, RotateCcw } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDateTime, plural } from '../format';
 import { fetchOcrStatus, rerunSubmissionOcr } from './teacherApi';
@@ -73,7 +73,6 @@ export function OcrMonitorView({
   const toast = Toast.useToastManager();
   const [status, setStatus] = useState<OcrDashboardStatus | null>(initialStatus);
   const [loading, setLoading] = useState(!initialStatus);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [runFilter, setRunFilter] = useState<RunFilter>('all');
   const [rerunningId, setRerunningId] = useState<string | null>(null);
@@ -88,7 +87,6 @@ export function OcrMonitorView({
 
   const reload = useCallback(
     async (silent = false, signal?: AbortSignal) => {
-      if (!silent) setRefreshing(true);
       try {
         const fresh = await fetchOcrStatus(signal);
         if (signal?.aborted) return;
@@ -104,7 +102,6 @@ export function OcrMonitorView({
       } finally {
         if (!signal?.aborted) {
           setLoading(false);
-          setRefreshing(false);
         }
       }
     },
@@ -197,15 +194,6 @@ export function OcrMonitorView({
             Автообновление каждые 10 секунд.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn--secondary ocr-monitor__refresh"
-          disabled={refreshing}
-          onClick={() => void reload(false)}
-        >
-          <RefreshCw size={16} aria-hidden="true" />
-          <span>{refreshing ? 'Обновляем…' : 'Обновить'}</span>
-        </button>
       </div>
 
       {!data.configured ? (
@@ -218,7 +206,7 @@ export function OcrMonitorView({
       ) : null}
 
       <div className="ocr-kpi-grid">
-        <article className="card ocr-kpi-card">
+        <article className="sheet ocr-kpi-card">
           <div className="ocr-kpi-card__label">Воркеры онлайн</div>
           <div className="ocr-kpi-card__value num">
             <span
@@ -235,7 +223,7 @@ export function OcrMonitorView({
           </div>
         </article>
 
-        <article className="card ocr-kpi-card">
+        <article className="sheet ocr-kpi-card">
           <div className="ocr-kpi-card__label">Очередь сейчас</div>
           <div className="ocr-kpi-card__value num">{data.queuedCount + data.processingCount}</div>
           <div className="ocr-kpi-card__hint muted">
@@ -243,17 +231,17 @@ export function OcrMonitorView({
           </div>
         </article>
 
-        <article className="card ocr-kpi-card">
+        <article className="sheet ocr-kpi-card">
           <div className="ocr-kpi-card__label">Распознано работ</div>
           <div className="ocr-kpi-card__value num">{summary.doneRuns}</div>
           <div className="ocr-kpi-card__hint muted">
             {summary.successRate !== null
-              ? `Успешно ${summary.successRate}% · за 24 ч: ${summary.runsLast24h} · за 7 дн.: ${summary.runsLast7d}`
+              ? `Успешно ${summary.successRate}% · за 24\u00A0ч: ${summary.runsLast24h} · за 7\u00A0дн.: ${summary.runsLast7d}`
               : 'Завершённых запусков пока нет'}
           </div>
         </article>
 
-        <article className="card ocr-kpi-card">
+        <article className="sheet ocr-kpi-card">
           <div className="ocr-kpi-card__label">Средняя скорость</div>
           <div className="ocr-kpi-card__value num">{formatDurationSec(summary.avgDurationMs)}</div>
           <div className="ocr-kpi-card__hint muted">
@@ -276,7 +264,7 @@ export function OcrMonitorView({
         </div>
 
         {data.workers.length === 0 ? (
-          <div className="card ocr-empty">
+          <div className="sheet ocr-empty">
             <Cpu size={20} aria-hidden="true" />
             <p>
               Воркеры ещё не подключались к этому серверу. Запустите иконку «AnyMath OCR» на одном
@@ -332,11 +320,11 @@ export function OcrMonitorView({
         </div>
 
         {filteredRuns.length === 0 ? (
-          <div className="card ocr-empty">
+          <div className="sheet ocr-empty">
             <p className="muted">В выбранной категории запусков пока нет.</p>
           </div>
         ) : (
-          <div className="card ocr-runs-card">
+          <div className="sheet ocr-runs-card">
             <div className="ocr-runs-list" role="list">
               {filteredRuns.map((run) => (
                 <div key={run.id} className="ocr-run-row" role="listitem">
@@ -429,7 +417,7 @@ function WorkerCard({
       : null;
 
   return (
-    <article className="card ocr-worker-card">
+    <article className="sheet ocr-worker-card">
       <div className="ocr-worker-card__head">
         <div className="ocr-worker-card__id">
           <span className={`ocr-dot ocr-dot--${worker.state}`} aria-hidden="true" />

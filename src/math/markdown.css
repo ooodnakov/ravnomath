@@ -148,10 +148,11 @@
 
 .md-quote .md-formula {
   margin: 2px 0;
-  padding: 12px 14px;
-  border-color: var(--line);
-  border-radius: 10px;
-  background: var(--surface);
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
 /* Lists */

@@ -19,6 +19,7 @@ import {
   getConfiguredAppOrigin,
   getDisplayLandingHost,
   isExternalAppNavigation,
+  isLocalHostname,
 } from '../platform/hosts';
 import { encodeQrSvg } from '../platform/qr';
 import { HeroNotebookPreview } from './HeroNotebookPreview';
@@ -91,6 +92,9 @@ export function LandingPage() {
 
   const appHost = getConfiguredAppHost();
   const landingHost = getDisplayLandingHost();
+  const isLocalHost =
+    isLocalHostname(appHost.split(':')[0] || '') ||
+    isLocalHostname(landingHost.split(':')[0] || '');
   const appOrigin =
     getConfiguredAppOrigin() ||
     (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin || '')
@@ -235,11 +239,6 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-hero__grid">
               <div className="lp-hero__copy">
-                <span className="lp-kicker">
-                  <span className="lp-kicker__dot" aria-hidden="true" />
-                  {landingHost} · учебная платформа по математике · 5–11 класс
-                </span>
-
                 <h1 id="lp-hero-title" className="lp-hero__title">
                   Задачи, уроки и проверка тетрадей в одном рабочем пространстве
                 </h1>
@@ -383,39 +382,30 @@ export function LandingPage() {
                 </div>
               </div>
 
-              <ol className="lp-steps-list">
+              <ul className="lp-steps-list">
                 <li className="lp-step-row">
-                  <span className="lp-step-row__num">01</span>
-                  <div>
-                    <h3 className="lp-step-row__title">Автосохранение черновиков и самооценка</h3>
-                    <p className="lp-step-row__text">
-                      Ответы, открытые подсказки и отметка «самостоятельно», «с подсказкой» или «не
-                      получилось» сохраняются на сервере. Вопрос можно пропустить без блокировки сдачи.
-                    </p>
-                  </div>
+                  <h3 className="lp-step-row__title">Автосохранение черновиков и самооценка</h3>
+                  <p className="lp-step-row__text">
+                    Ответы, открытые подсказки и отметка «самостоятельно», «с подсказкой» или «не
+                    получилось» сохраняются на сервере. Вопрос можно пропустить без блокировки сдачи.
+                  </p>
                 </li>
                 <li className="lp-step-row">
-                  <span className="lp-step-row__num">02</span>
-                  <div>
-                    <h3 className="lp-step-row__title">Две панели и личные заметки в уроках</h3>
-                    <p className="lp-step-row__text">
-                      Держите урок с формулами KaTeX слева, а бланк домашнего задания справа.
-                      Выделяйте фрагменты текста и прикрепляйте к ним личные заметки — все они
-                      сохраняются в профиле.
-                    </p>
-                  </div>
+                  <h3 className="lp-step-row__title">Две панели и личные заметки в уроках</h3>
+                  <p className="lp-step-row__text">
+                    Держите урок с формулами KaTeX слева, а бланк домашнего задания справа.
+                    Выделяйте фрагменты текста и прикрепляйте к ним личные заметки — все они
+                    сохраняются в профиле.
+                  </p>
                 </li>
                 <li className="lp-step-row">
-                  <span className="lp-step-row__num">03</span>
-                  <div>
-                    <h3 className="lp-step-row__title">Фото тетради с компьютера или по QR-коду</h3>
-                    <p className="lp-step-row__text">
-                      Для развёрнутых задач поддерживаются JPEG, PNG, WebP и PDF до 10 МБ. Файлы
-                      можно прикрепить прямо в браузере или снять с телефона по одноразовому QR.
-                    </p>
-                  </div>
+                  <h3 className="lp-step-row__title">Фото тетради с компьютера или по QR-коду</h3>
+                  <p className="lp-step-row__text">
+                    Для развёрнутых задач поддерживаются JPEG, PNG, WebP и PDF до 10 МБ. Файлы
+                    можно прикрепить прямо в браузере или снять с телефона по одноразовому QR.
+                  </p>
                 </li>
-              </ol>
+              </ul>
             </div>
           </div>
         </section>
@@ -543,7 +533,9 @@ export function LandingPage() {
                   </div>
                   <div className="lp-mcp-meta">
                     <span>Ключи в /profile</span>
-                    <code className="lp-mcp-host">{appHost}/api/mcp</code>
+                    <code className="lp-mcp-host">
+                      {isLocalHost ? '/api/mcp' : `${appHost}/api/mcp`}
+                    </code>
                   </div>
                 </div>
               </article>
@@ -612,7 +604,9 @@ export function LandingPage() {
             <div className="lp-close-sheet">
               <div className="lp-close-sheet__copy">
                 <h2 className="lp-close-sheet__title">
-                  Рабочее пространство открыто на {appHost}
+                  {isLocalHost
+                    ? 'Рабочее пространство открыто для занятий'
+                    : `Рабочее пространство открыто на ${appHost}`}
                 </h2>
                 <p className="lp-close-sheet__text">
                   Переходите к задачам, урокам с формулами или войдите через Telegram и электронную
@@ -641,7 +635,11 @@ export function LandingPage() {
                 <span className="wordmark__mark" aria-hidden="true" />
                 <span>Математика</span>
               </a>
-              <span className="lp-footer__note">{landingHost} · учебная платформа</span>
+              <span className="lp-footer__note">
+                {isLocalHost
+                  ? 'Учебная платформа по математике · 5–11 класс'
+                  : `${landingHost} · учебная платформа`}
+              </span>
             </div>
 
             <nav className="lp-footer__links" aria-label="Ссылки платформы">

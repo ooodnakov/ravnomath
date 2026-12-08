@@ -264,9 +264,9 @@
 
 .profile-preview__sheet {
   padding: 14px 16px;
-  border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
+  box-shadow: 0 1px 2px rgba(18, 24, 32, 0.05);
 }
 
 .profile-preview__controls {
@@ -375,9 +375,9 @@
 
 .profile-note-item__quote {
   margin: 2px 0;
-  padding: 5px 10px;
-  border-left: 3px solid var(--accent);
-  border-radius: 0 6px 6px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
   background: var(--surface-2);
   font-size: 13px;
   line-height: 1.45;
@@ -678,7 +678,12 @@
   }
 
   .gender-picker {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .gender-picker__btn {
+    padding: 8px 4px;
+    font-size: 13px;
   }
 }
 
@@ -692,6 +697,11 @@
   }
 
   .gender-picker {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .gender-picker__btn {
+    padding: 8px 4px;
+    font-size: 13px;
   }
 }

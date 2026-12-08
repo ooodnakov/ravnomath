@@ -202,7 +202,7 @@ export function CoursesPanel({
   return (
     <div className="courses-layout">
       <form className="sheet teacher-panel-card teacher-form" onSubmit={handleCreateCourse}>
-        <h3>Новый курс</h3>
+        <h2>Новый курс</h2>
         <div className="teacher-form-row">
           <div className="field">
             <label className="field__label" htmlFor={`${uid}-course-title`}>
@@ -298,7 +298,7 @@ export function CoursesPanel({
                 <div className="course-card__head">
                   <div>
                     <div className="course-card__title-row">
-                      <h3>{course.title}</h3>
+                      <h2>{course.title}</h2>
                       {course.gradeRange ? (
                         <span className="meta">{course.gradeRange} кл.</span>
                       ) : null}
@@ -322,7 +322,7 @@ export function CoursesPanel({
                 </div>
 
                 <div className="course-modules">
-                  <h4 className="teacher-sublist__title">Модули ({course.modules.length})</h4>
+                  <h3 className="teacher-sublist__title">Модули ({course.modules.length})</h3>
                   {course.modules.length === 0 ? (
                     <p className="meta">Модулей пока нет.</p>
                   ) : (

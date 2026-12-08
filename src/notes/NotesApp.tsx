@@ -271,20 +271,32 @@ export function NoteReader({
             <span>Все уроки</span>
           </a>
           {breadcrumbParts.length > 0 ? (
-            breadcrumbParts.map((part, idx) => (
-              <span key={`${part}-${idx}`} className="note-breadcrumbs__item">
-                <span className="note-breadcrumbs__sep" aria-hidden="true">
-                  /
-                </span>
-                <span className="note-breadcrumbs__topic meta">{part}</span>
-              </span>
-            ))
-          ) : noteTopicText ? (
             <>
-              <span className="note-breadcrumbs__sep" aria-hidden="true">
+              <span
+                className="note-breadcrumbs__sep note-breadcrumbs__sep--lead"
+                aria-hidden="true"
+              >
                 /
               </span>
-              <span className="note-breadcrumbs__topic meta">{noteTopicText}</span>
+              <span className="note-breadcrumbs__trail">
+                {breadcrumbParts.map((part, idx) => (
+                  <span key={`${part}-${idx}`} className="note-breadcrumbs__item">
+                    <span className="note-breadcrumbs__topic meta">{part}</span>
+                  </span>
+                ))}
+              </span>
+            </>
+          ) : noteTopicText ? (
+            <>
+              <span
+                className="note-breadcrumbs__sep note-breadcrumbs__sep--lead"
+                aria-hidden="true"
+              >
+                /
+              </span>
+              <span className="note-breadcrumbs__trail">
+                <span className="note-breadcrumbs__topic meta">{noteTopicText}</span>
+              </span>
             </>
           ) : null}
         </div>
@@ -407,6 +419,11 @@ export function NoteReader({
                       {headings.map((heading) => {
                         const isSub = heading.level >= 3;
                         if (!isSub) majorIndex += 1;
+                        const firstNode = heading.children[0];
+                        const hasLeadingNumber =
+                          !isSub &&
+                          firstNode?.type === 'text' &&
+                          /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
                         const scopedId = `${headingIdPrefix}-${heading.id}`;
                         return (
                           <li
@@ -418,9 +435,11 @@ export function NoteReader({
                               href={`#${scopedId}`}
                               onClick={handleJumpHeading(scopedId)}
                             >
-                              <span className="note-toc__marker num" aria-hidden="true">
-                                {isSub ? '—' : majorIndex}
-                              </span>
+                              {!hasLeadingNumber ? (
+                                <span className="note-toc__marker num" aria-hidden="true">
+                                  {isSub ? '—' : majorIndex}
+                                </span>
+                              ) : null}
                               <span className="note-toc__text">
                                 {renderInlineNodes(heading.children)}
                               </span>

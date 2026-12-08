@@ -552,23 +552,23 @@ export function NotesManager({
       <div className="admin-notes__views" role="group" aria-label="Разделы материалов">
         <button
           type="button"
-          className={`admin-topic-pill${view === 'lessons' ? ' admin-topic-pill--active' : ''}`}
+          className={`admin-notes__view-tab${view === 'lessons' ? ' admin-notes__view-tab--active' : ''}`}
           aria-pressed={view === 'lessons'}
           onClick={() => setView('lessons')}
         >
           <FileText size={16} aria-hidden="true" />
           <span>Уроки</span>
-          <span className="admin-topic-pill__count num">{notes.length}</span>
+          <span className="admin-notes__view-count num">{notes.length}</span>
         </button>
         <button
           type="button"
-          className={`admin-topic-pill${view === 'textbooks' ? ' admin-topic-pill--active' : ''}`}
+          className={`admin-notes__view-tab${view === 'textbooks' ? ' admin-notes__view-tab--active' : ''}`}
           aria-pressed={view === 'textbooks'}
           onClick={() => setView('textbooks')}
         >
           <BookMarked size={16} aria-hidden="true" />
           <span>Учебники</span>
-          <span className="admin-topic-pill__count num">{textbooks.length}</span>
+          <span className="admin-notes__view-count num">{textbooks.length}</span>
         </button>
       </div>
 
@@ -784,11 +784,11 @@ export function NotesManager({
                           <BookMarked size={18} />
                         </span>
                         <div className="admin-textbook__main">
+                          <p className="admin-note__title">{tb.title}</p>
                           <div className="admin-note__head">
                             <code className="admin-textbook__id">{tb.id}</code>
                             <span className="meta num">{noteCountLabel(tb.lessonCount)}</span>
                           </div>
-                          <p className="admin-note__title">{tb.title}</p>
                           {metaParts.length > 0 ? (
                             <p className="meta num">{metaParts.join(' · ')}</p>
                           ) : null}
@@ -922,7 +922,7 @@ export function NotesManager({
               <input
                 type="search"
                 className="input admin-notes__search-input"
-                placeholder="Поиск по названию, теме, предмету или id"
+                placeholder="Поиск урока"
                 aria-label="Поиск уроков"
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
@@ -939,55 +939,61 @@ export function NotesManager({
               ) : null}
             </div>
 
-            {gradeStats.grades.length > 0 ? (
-              <select
-                className="input admin-notes__filter-select"
-                aria-label="Фильтр по классу"
-                value={selectedGrade}
-                onChange={(event) => setSelectedGrade(event.target.value)}
-              >
-                <option value={ALL_GRADES}>Все классы ({notes.length})</option>
-                {gradeStats.grades.map(({ grade, count }) => (
-                  <option key={grade} value={String(grade)}>
-                    {grade} класс ({count})
-                  </option>
-                ))}
-                {gradeStats.withoutGrade > 0 ? (
-                  <option value={NO_GRADE}>Без класса ({gradeStats.withoutGrade})</option>
+            {gradeStats.grades.length > 0 ||
+            subjectStats.length > 0 ||
+            topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
+              <div className="admin-notes__filter-selects">
+                {gradeStats.grades.length > 0 ? (
+                  <select
+                    className="input admin-notes__filter-select"
+                    aria-label="Фильтр по классу"
+                    value={selectedGrade}
+                    onChange={(event) => setSelectedGrade(event.target.value)}
+                  >
+                    <option value={ALL_GRADES}>Все классы</option>
+                    {gradeStats.grades.map(({ grade, count }) => (
+                      <option key={grade} value={String(grade)}>
+                        {grade} класс ({count})
+                      </option>
+                    ))}
+                    {gradeStats.withoutGrade > 0 ? (
+                      <option value={NO_GRADE}>Без класса ({gradeStats.withoutGrade})</option>
+                    ) : null}
+                  </select>
                 ) : null}
-              </select>
-            ) : null}
 
-            {subjectStats.length > 0 ? (
-              <select
-                className="input admin-notes__filter-select"
-                aria-label="Фильтр по предмету"
-                value={selectedSubject}
-                onChange={(event) => setSelectedSubject(event.target.value)}
-              >
-                <option value={ALL_SUBJECTS}>Все предметы</option>
-                {subjectStats.map(({ subject, count }) => (
-                  <option key={subject} value={subject}>
-                    {subject} ({count})
-                  </option>
-                ))}
-              </select>
-            ) : null}
+                {subjectStats.length > 0 ? (
+                  <select
+                    className="input admin-notes__filter-select"
+                    aria-label="Фильтр по предмету"
+                    value={selectedSubject}
+                    onChange={(event) => setSelectedSubject(event.target.value)}
+                  >
+                    <option value={ALL_SUBJECTS}>Все предметы</option>
+                    {subjectStats.map(({ subject, count }) => (
+                      <option key={subject} value={subject}>
+                        {subject} ({count})
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
 
-            {topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
-              <select
-                className="input admin-notes__filter-select"
-                aria-label="Фильтр по теме"
-                value={selectedTopic}
-                onChange={(event) => setSelectedTopic(event.target.value)}
-              >
-                <option value={ALL_TOPICS}>Все темы ({topicStats.length})</option>
-                {topicStats.map(({ topic, count }) => (
-                  <option key={topic} value={topic}>
-                    {topic} ({count})
-                  </option>
-                ))}
-              </select>
+                {topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
+                  <select
+                    className="input admin-notes__filter-select"
+                    aria-label="Фильтр по теме"
+                    value={selectedTopic}
+                    onChange={(event) => setSelectedTopic(event.target.value)}
+                  >
+                    <option value={ALL_TOPICS}>Все темы ({topicStats.length})</option>
+                    {topicStats.map(({ topic, count }) => (
+                      <option key={topic} value={topic}>
+                        {topic} ({count})
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+              </div>
             ) : null}
 
             {hasActiveFilters ? (
@@ -1082,6 +1088,7 @@ export function NotesManager({
                     <FileText size={18} />
                   </span>
                   <div className="admin-note__main">
+                    <p className="admin-note__title">{note.title}</p>
                     <div className="admin-note__head">
                       {grade !== null ? (
                         <span className="admin-note__source num">{grade} класс</span>
@@ -1091,15 +1098,14 @@ export function NotesManager({
                       {note.source === 'repo' ? (
                         <span className="admin-note__source">Из файла</span>
                       ) : null}
-                      {metaParts.length > 0 ? (
-                        <span className="meta num">{metaParts.join(', ')}</span>
-                      ) : null}
                     </div>
-                    <p className="admin-note__title">{note.title}</p>
                     {note.summary ? (
                       <p className="admin-note__summary">
                         <MathText text={note.summary} />
                       </p>
+                    ) : null}
+                    {metaParts.length > 0 ? (
+                      <p className="meta num admin-note__meta">{metaParts.join(' · ')}</p>
                     ) : null}
                   </div>
 

@@ -467,9 +467,9 @@ function CheckBlockView({
             <span>{KIND_LABELS.check}</span>
           </span>
           {spec.title ? (
-            <h4 className="ix-card__title">
+            <h3 className="ix-card__title">
               <MathText text={spec.title} />
-            </h4>
+            </h3>
           ) : null}
         </div>
         {solved ? <span className="ix-badge ix-badge--solved">Решено</span> : null}
@@ -555,9 +555,9 @@ function StepsBlockView({
             <span>{KIND_LABELS.steps}</span>
           </span>
           {spec.title ? (
-            <h4 className="ix-card__title">
+            <h3 className="ix-card__title">
               <MathText text={spec.title} />
-            </h4>
+            </h3>
           ) : null}
         </div>
         <span className="ix-steps-counter">
@@ -756,9 +756,9 @@ function ExploreBlockView({
             <span>{KIND_LABELS.explore}</span>
           </span>
           {spec.title ? (
-            <h4 className="ix-card__title">
+            <h3 className="ix-card__title">
               <MathText text={spec.title} />
-            </h4>
+            </h3>
           ) : null}
         </div>
         {isComplete ? (
@@ -1218,9 +1218,9 @@ function OrderBlockView({
             <span>{KIND_LABELS.order}</span>
           </span>
           {spec.title ? (
-            <h4 className="ix-card__title">
+            <h3 className="ix-card__title">
               <MathText text={spec.title} />
-            </h4>
+            </h3>
           ) : null}
         </div>
         {isDone ? <span className="ix-badge ix-badge--solved">Решено</span> : null}
@@ -1453,9 +1453,9 @@ function MatchBlockView({
             <span>{KIND_LABELS.match}</span>
           </span>
           {spec.title ? (
-            <h4 className="ix-card__title">
+            <h3 className="ix-card__title">
               <MathText text={spec.title} />
-            </h4>
+            </h3>
           ) : null}
         </div>
         <span className={isDone ? 'ix-badge ix-badge--solved' : 'ix-badge ix-badge--neutral'}>

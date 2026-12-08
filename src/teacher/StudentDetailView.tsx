@@ -293,7 +293,7 @@ export function StudentDetailView({
           ) : null}
           <button
             type="button"
-            className="btn btn--quiet teacher-btn-sm teacher-danger-link"
+            className="btn btn--quiet teacher-btn-sm teacher-danger-link teacher-danger-link--visible"
             onClick={() =>
               setConfirmDelete({
                 kind: 'student',
@@ -309,7 +309,10 @@ export function StudentDetailView({
       </header>
 
       <div className="student-detail__grid">
-        <section className="sheet teacher-panel-card" aria-label="Освоение тем">
+        <section
+          className={`sheet teacher-panel-card${sortedMastery.length === 0 ? ' student-detail__wide' : ''}`}
+          aria-label="Освоение тем"
+        >
           <div className="teacher-panel-card__head">
             <h3>Освоение тем</h3>
             <span className="meta num">
@@ -366,6 +369,7 @@ export function StudentDetailView({
           homeworks={homeworks}
           assignments={assignments}
           activePlan={activePlan}
+          wide={sortedMastery.length === 0}
           onAssignmentCreated={(created) => setAssignments((prev) => [created, ...prev])}
           onRefreshPlans={refreshPlans}
           onRequestDeleteAssignment={(item) =>

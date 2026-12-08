@@ -289,14 +289,20 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
           Объединяйте учеников по классам или потокам, чтобы назначать домашние работы всей группе в
           одно нажатие.
         </p>
-        <button
-          type="button"
-          className="btn teacher-btn-sm"
-          onClick={() => setCreatingOpen((prev) => !prev)}
-        >
-          {creatingOpen ? <X size={16} aria-hidden="true" /> : <Plus size={16} aria-hidden="true" />}
-          <span>{creatingOpen ? 'Скрыть форму' : 'Создать группу'}</span>
-        </button>
+        {groups.length > 0 || creatingOpen ? (
+          <button
+            type="button"
+            className="btn teacher-btn-sm"
+            onClick={() => setCreatingOpen((prev) => !prev)}
+          >
+            {creatingOpen ? (
+              <X size={16} aria-hidden="true" />
+            ) : (
+              <Plus size={16} aria-hidden="true" />
+            )}
+            <span>{creatingOpen ? 'Скрыть форму' : 'Создать группу'}</span>
+          </button>
+        ) : null}
       </div>
 
       {creatingOpen ? (

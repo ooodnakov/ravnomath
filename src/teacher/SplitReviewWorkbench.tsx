@@ -481,42 +481,8 @@ export function SplitReviewWorkbench({
     });
   }, []);
 
-  if (loading) {
-    return (
-      <div className="teacher-state-card sheet" role="status">
-        <p className="muted">Загружаем работу для проверки…</p>
-      </div>
-    );
-  }
-
-  if (error || !detail) {
-    return (
-      <div className="teacher-state-card sheet">
-        <div className="notice notice--error" role="alert">
-          {error ?? 'Работа не найдена.'}
-        </div>
-        <div className="teacher-state-card__actions">
-          <button type="button" className="btn btn--secondary" onClick={onBack}>
-            <ArrowLeft size={16} aria-hidden="true" />
-            <span>К очереди</span>
-          </button>
-          <button type="button" className="btn" onClick={() => void loadSubmission()}>
-            Повторить
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const questions = detail.questions ?? [];
+  const questions = detail?.questions ?? [];
   const currentQuestion = questions[selectedIndex] ?? null;
-  const currentDraft = currentQuestion ? drafts[currentQuestion.id] : null;
-  const currentMax = currentQuestion ? questionMaxPoints(currentQuestion) : 1;
-  const currentAuto = currentQuestion ? detail.results?.[currentQuestion.id] : undefined;
-  const currentSkipped = currentQuestion ? detail.skipped.includes(currentQuestion.id) : false;
-  const currentAttachments = currentQuestion
-    ? questionAttachments.filter((att) => att.questionId === currentQuestion.id)
-    : [];
   const currentOcrMatch = currentQuestion
     ? (ocrMatchByQuestion.get(currentQuestion.id) ?? null)
     : null;
@@ -549,6 +515,41 @@ export function SplitReviewWorkbench({
     }
     return null;
   }, [currentOcrMatch, wholeWorkAttachments]);
+
+  if (loading) {
+    return (
+      <div className="teacher-state-card sheet" role="status">
+        <p className="muted">Загружаем работу для проверки…</p>
+      </div>
+    );
+  }
+
+  if (error || !detail) {
+    return (
+      <div className="teacher-state-card sheet">
+        <div className="notice notice--error" role="alert">
+          {error ?? 'Работа не найдена.'}
+        </div>
+        <div className="teacher-state-card__actions">
+          <button type="button" className="btn btn--secondary" onClick={onBack}>
+            <ArrowLeft size={16} aria-hidden="true" />
+            <span>К очереди</span>
+          </button>
+          <button type="button" className="btn" onClick={() => void loadSubmission()}>
+            Повторить
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const currentDraft = currentQuestion ? drafts[currentQuestion.id] : null;
+  const currentMax = currentQuestion ? questionMaxPoints(currentQuestion) : 1;
+  const currentAuto = currentQuestion ? detail.results?.[currentQuestion.id] : undefined;
+  const currentSkipped = currentQuestion ? detail.skipped.includes(currentQuestion.id) : false;
+  const currentAttachments = currentQuestion
+    ? questionAttachments.filter((att) => att.questionId === currentQuestion.id)
+    : [];
 
   const updateCurrentDraft = (patch: Partial<QuestionGradeDraft>) => {
     if (!currentQuestion) return;

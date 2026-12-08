@@ -414,7 +414,7 @@ export function LessonEditorForm({
             />
             <button
               type="button"
-              className="btn btn--quiet note-editor__file-btn"
+              className="btn btn--secondary note-editor__file-btn"
               onClick={() => loadFileRef.current?.click()}
               disabled={saving}
             >
@@ -423,7 +423,7 @@ export function LessonEditorForm({
             </button>
             <button
               type="button"
-              className="btn btn--quiet note-editor__file-btn"
+              className="btn btn--secondary note-editor__file-btn"
               onClick={handleExportCurrent}
               disabled={saving || (!draft.title.trim() && !draft.content.trim())}
             >
@@ -434,156 +434,158 @@ export function LessonEditorForm({
         </div>
       </div>
 
-      <div className="note-editor__meta">
-        <Field.Root className="field note-editor__meta-title">
-          <Field.Label className="field__label">Название</Field.Label>
-          <Field.Control
-            ref={titleRef}
-            name="note-title"
-            autoComplete="off"
-            className="input"
-            value={draft.title}
-            maxLength={160}
-            placeholder="Например: Дроби и проценты"
-            aria-invalid={errors.title ? true : undefined}
-            onChange={(event) => updateField('title', event.target.value)}
-          />
-          {errors.title ? (
-            <p className="field__error" role="alert">
-              {errors.title}
-            </p>
-          ) : null}
-        </Field.Root>
+      <div className="sheet note-editor__meta-card">
+        <div className="note-editor__primary-row">
+          <Field.Root className="field">
+            <Field.Label className="field__label">Название</Field.Label>
+            <Field.Control
+              ref={titleRef}
+              name="note-title"
+              autoComplete="off"
+              className="input"
+              value={draft.title}
+              maxLength={160}
+              placeholder="Например: Дроби и проценты"
+              aria-invalid={errors.title ? true : undefined}
+              onChange={(event) => updateField('title', event.target.value)}
+            />
+            {errors.title ? (
+              <p className="field__error" role="alert">
+                {errors.title}
+              </p>
+            ) : null}
+          </Field.Root>
 
-        <Field.Root className="field">
-          <Field.Label className="field__label">Тема</Field.Label>
-          <Field.Control
-            ref={topicRef}
-            name="note-topic"
-            autoComplete="off"
-            className="input"
-            list={topicListId}
-            value={draft.topic}
-            maxLength={60}
-            placeholder="Например: Дроби"
-            aria-invalid={errors.topic ? true : undefined}
-            onChange={(event) => updateField('topic', event.target.value)}
-          />
-          <datalist id={topicListId}>
-            {topics.map((topic) => (
-              <option key={topic} value={topic} />
-            ))}
-          </datalist>
-          {errors.topic ? (
-            <p className="field__error" role="alert">
-              {errors.topic}
-            </p>
-          ) : null}
-        </Field.Root>
+          <Field.Root className="field">
+            <Field.Label className="field__label">Краткое описание</Field.Label>
+            <Field.Control
+              ref={summaryRef}
+              name="note-summary"
+              autoComplete="off"
+              className="input"
+              value={draft.summary}
+              maxLength={300}
+              placeholder="Кратко о теме урока"
+              aria-invalid={errors.summary ? true : undefined}
+              onChange={(event) => updateField('summary', event.target.value)}
+            />
+            {summaryHasMath ? (
+              <div className="note-editor__summary-preview">
+                <span className="meta">Предпросмотр:</span>
+                <MathText className="note-editor__summary-preview-value" text={draft.summary} />
+              </div>
+            ) : null}
+            {errors.summary ? (
+              <p className="field__error" role="alert">
+                {errors.summary}
+              </p>
+            ) : null}
+          </Field.Root>
+        </div>
 
-        <Field.Root className="field">
-          <Field.Label className="field__label">Порядок</Field.Label>
-          <Field.Control
-            ref={orderRef}
-            type="number"
-            inputMode="numeric"
-            step={1}
-            min={-100000}
-            max={100000}
-            name="note-order"
-            autoComplete="off"
-            className="input num"
-            value={orderInput}
-            placeholder="1000"
-            aria-invalid={errors.order ? true : undefined}
-            onChange={(event) => updateOrderInput(event.target.value)}
-          />
-          {errors.order ? (
-            <p className="field__error" role="alert">
-              {errors.order}
-            </p>
-          ) : null}
-        </Field.Root>
+        <div className="note-editor__curriculum">
+          <Field.Root className="field">
+            <Field.Label className="field__label">Тема</Field.Label>
+            <Field.Control
+              ref={topicRef}
+              name="note-topic"
+              autoComplete="off"
+              className="input"
+              list={topicListId}
+              value={draft.topic}
+              maxLength={60}
+              placeholder="Дроби"
+              aria-invalid={errors.topic ? true : undefined}
+              onChange={(event) => updateField('topic', event.target.value)}
+            />
+            <datalist id={topicListId}>
+              {topics.map((topic) => (
+                <option key={topic} value={topic} />
+              ))}
+            </datalist>
+            {errors.topic ? (
+              <p className="field__error" role="alert">
+                {errors.topic}
+              </p>
+            ) : null}
+          </Field.Root>
+
+          <Field.Root className="field">
+            <Field.Label className="field__label">Класс</Field.Label>
+            <select
+              name="note-grade"
+              className="input"
+              value={typeof draft.grade === 'number' ? String(draft.grade) : ''}
+              aria-invalid={errors.grade ? true : undefined}
+              onChange={(event) => {
+                const raw = event.target.value;
+                updateField('grade', raw ? Number(raw) : null);
+              }}
+            >
+              <option value="">Не указан</option>
+              {GRADE_OPTIONS.map((g) => (
+                <option key={g} value={String(g)}>
+                  {g} класс
+                </option>
+              ))}
+            </select>
+            {errors.grade ? (
+              <p className="field__error" role="alert">
+                {errors.grade}
+              </p>
+            ) : null}
+          </Field.Root>
+
+          <Field.Root className="field">
+            <Field.Label className="field__label">Предмет</Field.Label>
+            <Field.Control
+              name="note-subject"
+              autoComplete="off"
+              className="input"
+              list={subjectListId}
+              value={draft.subject ?? ''}
+              maxLength={80}
+              placeholder="Алгебра"
+              aria-invalid={errors.subject ? true : undefined}
+              onChange={(event) => updateField('subject', event.target.value)}
+            />
+            <datalist id={subjectListId}>
+              {SUBJECT_SUGGESTIONS.map((item) => (
+                <option key={item} value={item} />
+              ))}
+            </datalist>
+            {errors.subject ? (
+              <p className="field__error" role="alert">
+                {errors.subject}
+              </p>
+            ) : null}
+          </Field.Root>
+
+          <Field.Root className="field">
+            <Field.Label className="field__label">Порядок</Field.Label>
+            <Field.Control
+              ref={orderRef}
+              type="number"
+              inputMode="numeric"
+              step={1}
+              min={-100000}
+              max={100000}
+              name="note-order"
+              autoComplete="off"
+              className="input num"
+              value={orderInput}
+              placeholder="1000"
+              aria-invalid={errors.order ? true : undefined}
+              onChange={(event) => updateOrderInput(event.target.value)}
+            />
+            {errors.order ? (
+              <p className="field__error" role="alert">
+                {errors.order}
+              </p>
+            ) : null}
+          </Field.Root>
+        </div>
       </div>
-
-      <div className="note-editor__curriculum">
-        <Field.Root className="field">
-          <Field.Label className="field__label">Класс</Field.Label>
-          <select
-            name="note-grade"
-            className="input"
-            value={typeof draft.grade === 'number' ? String(draft.grade) : ''}
-            aria-invalid={errors.grade ? true : undefined}
-            onChange={(event) => {
-              const raw = event.target.value;
-              updateField('grade', raw ? Number(raw) : null);
-            }}
-          >
-            <option value="">Не указан</option>
-            {GRADE_OPTIONS.map((g) => (
-              <option key={g} value={String(g)}>
-                {g} класс
-              </option>
-            ))}
-          </select>
-          {errors.grade ? (
-            <p className="field__error" role="alert">
-              {errors.grade}
-            </p>
-          ) : null}
-        </Field.Root>
-
-        <Field.Root className="field">
-          <Field.Label className="field__label">Предмет</Field.Label>
-          <Field.Control
-            name="note-subject"
-            autoComplete="off"
-            className="input"
-            list={subjectListId}
-            value={draft.subject ?? ''}
-            maxLength={80}
-            placeholder="Например: Алгебра"
-            aria-invalid={errors.subject ? true : undefined}
-            onChange={(event) => updateField('subject', event.target.value)}
-          />
-          <datalist id={subjectListId}>
-            {SUBJECT_SUGGESTIONS.map((item) => (
-              <option key={item} value={item} />
-            ))}
-          </datalist>
-          {errors.subject ? (
-            <p className="field__error" role="alert">
-              {errors.subject}
-            </p>
-          ) : null}
-        </Field.Root>
-      </div>
-
-      <Field.Root className="field">
-        <Field.Label className="field__label">Краткое описание</Field.Label>
-        <Field.Control
-          ref={summaryRef}
-          name="note-summary"
-          autoComplete="off"
-          className="input"
-          value={draft.summary}
-          maxLength={300}
-          placeholder="Коротко: о чём этот урок (показывается в списке)"
-          aria-invalid={errors.summary ? true : undefined}
-          onChange={(event) => updateField('summary', event.target.value)}
-        />
-        {summaryHasMath ? (
-          <div className="note-editor__summary-preview">
-            <span className="meta">Предпросмотр:</span>
-            <MathText className="note-editor__summary-preview-value" text={draft.summary} />
-          </div>
-        ) : null}
-        {errors.summary ? (
-          <p className="field__error" role="alert">
-            {errors.summary}
-          </p>
-        ) : null}
-      </Field.Root>
 
       <section className="note-editor__sources" aria-label="Учебники и источники">
         <div className="note-editor__sources-head">

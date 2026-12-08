@@ -388,8 +388,6 @@ export function WorkbenchSidebar({
                 <a
                   href="/profile"
                   className="wb-user-strip__meta wb-user-strip__profile-link"
-                  data-active={route.view === 'profile' || undefined}
-                  aria-current={route.view === 'profile' ? 'page' : undefined}
                   title="Открыть профиль и настройки"
                   onClick={handleNavLinkClick('/profile')}
                 >
@@ -397,11 +395,13 @@ export function WorkbenchSidebar({
                   <span className="wb-user-strip__role">{userSubtitle}</span>
                 </a>
                 <div className="wb-user-strip__controls">
-                  <NotificationsPopover
-                    unreadCount={unreadNotifications}
-                    onUnreadChange={onUnreadChange}
-                    onNavigate={onNavigate}
-                  />
+                  {!isMobileDrawerMode ? (
+                    <NotificationsPopover
+                      unreadCount={unreadNotifications}
+                      onUnreadChange={onUnreadChange}
+                      onNavigate={onNavigate}
+                    />
+                  ) : null}
                   <button
                     type="button"
                     className="wb-icon-btn"

@@ -184,10 +184,12 @@ export function PhotoReviewPreview() {
         </div>
 
         <div className="lp-kbd-row">
-          <span>Переход по задачам в проверке:</span>
-          <kbd className="lp-kbd">J</kbd>
-          <kbd className="lp-kbd">K</kbd>
-          <span>· повторная попытка сохраняет историю прошлых пометок</span>
+          <span className="lp-kbd-group">
+            <span>Переход по задачам в проверке:</span>
+            <kbd className="lp-kbd">J</kbd>
+            <kbd className="lp-kbd">K</kbd>
+          </span>
+          <span>Повторная попытка сохраняет историю прошлых пометок.</span>
         </div>
       </div>
     </div>

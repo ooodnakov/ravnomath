@@ -41,7 +41,7 @@
   display: flex;
   flex: none;
   align-items: flex-start;
-  padding: 10px 10px 10px 0;
+  padding: 12px 10px 12px 0;
 }
 
 .student-card__delete {
@@ -76,7 +76,7 @@
 
 .student-card__head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   width: 100%;
