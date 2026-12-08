@@ -1,3 +1,10 @@
+import {
+  computeDeterministicShuffle,
+  isInteractiveKind,
+  parseInteractiveBlock,
+} from '../../../src/math/interactive.ts';
+import type { InteractiveKind } from '../../../src/math/interactive.ts';
+
 const SENTINEL_START = '\uE000';
 const SENTINEL_END = '\uE001';
 const LBRACE_TOKEN = '\uE002';
@@ -725,6 +732,127 @@ function renderDiagramPlaceholder(
   return `<blockquote><i>${escapeTelegramHtml(heading)}</i>${linkSuffix}</blockquote>`;
 }
 
+const INTERACTIVE_TG_LABELS: Record<InteractiveKind, string> = {
+  check: 'Проверь себя',
+  steps: 'Пошаговый разбор',
+  explore: 'Исследуй модель',
+  order: 'Собери по порядку',
+  match: 'Сопоставь пары',
+};
+
+const INTERACTIVE_OPTION_LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'] as const;
+
+function renderInteractiveTelegramBlock(
+  kind: InteractiveKind,
+  source: string,
+  diagramLink?: string,
+): string {
+  const label = INTERACTIVE_TG_LABELS[kind];
+  const cleanLink = typeof diagramLink === 'string' ? diagramLink.trim() : '';
+  const hasHttpsLink = cleanLink.startsWith('https://');
+  const parsed = parseInteractiveBlock(kind, source);
+
+  if (!parsed.ok) {
+    const linkSuffix = hasHttpsLink
+      ? ` — <a href="${escapeTelegramHtmlAttr(cleanLink)}">открыть на сайте</a>`
+      : '';
+    return `<blockquote><i>${escapeTelegramHtml(label)}</i>${linkSuffix}</blockquote>`;
+  }
+
+  const out: string[] = [];
+  const headingSuffix = parsed.title
+    ? `: ${stripWrappingBold(renderInlineMarkdown(parsed.title))}`
+    : '';
+  out.push(`<b>${escapeTelegramHtml(label)}${headingSuffix}</b>`);
+
+  if (parsed.kind === 'check') {
+    out.push(renderInlineMarkdown(parsed.prompt));
+    if (parsed.type === 'choice' && parsed.options) {
+      parsed.options.forEach((opt, idx) => {
+        const key = INTERACTIVE_OPTION_LETTERS[idx] ?? String(idx + 1);
+        out.push(`${key}) ${renderInlineMarkdown(opt)}`);
+      });
+    }
+    if (parsed.hint) {
+      out.push(`<i>Подсказка:</i> ${renderInlineMarkdown(parsed.hint)}`);
+    }
+  } else if (parsed.kind === 'steps') {
+    if (parsed.prompt) {
+      out.push(renderInlineMarkdown(parsed.prompt));
+    }
+    parsed.steps.forEach((step, idx) => {
+      const stepHead = step.title
+        ? `<b>Шаг ${idx + 1}. ${stripWrappingBold(renderInlineMarkdown(step.title))}</b>`
+        : `<b>Шаг ${idx + 1}.</b>`;
+      out.push(`${stepHead} ${renderInlineMarkdown(step.body)}`);
+      if (step.check) {
+        out.push(`<i>Проверка:</i> ${renderInlineMarkdown(step.check.prompt)}`);
+        if (step.check.type === 'choice' && step.check.options) {
+          step.check.options.forEach((opt, optIdx) => {
+            const key = INTERACTIVE_OPTION_LETTERS[optIdx] ?? String(optIdx + 1);
+            out.push(`  ${key}) ${renderInlineMarkdown(opt)}`);
+          });
+        }
+      }
+    });
+  } else if (parsed.kind === 'explore') {
+    if (parsed.prompt) {
+      out.push(renderInlineMarkdown(parsed.prompt));
+    }
+    if (parsed.fns.length > 0) {
+      const fnList = parsed.fns
+        .map((fn) =>
+          fn.label.includes('$')
+            ? renderInlineMarkdown(fn.label)
+            : `<code>${escapeTelegramHtml(latexToReadableUnicode(fn.label))}</code>`,
+        )
+        .join(', ');
+      out.push(`Функции: ${fnList}`);
+    }
+    const sliderList = parsed.sliders
+      .map((s) => `${escapeTelegramHtml(s.name)} ∈ [${s.min}; ${s.max}]`)
+      .join(', ');
+    out.push(`Параметры: ${sliderList}`);
+    if (parsed.goal) {
+      out.push(`<i>Задание:</i> ${renderInlineMarkdown(parsed.goal.prompt)}`);
+    }
+  } else if (parsed.kind === 'order') {
+    out.push(renderInlineMarkdown(parsed.prompt));
+    const order = computeDeterministicShuffle(parsed.items.length, `${parsed.prompt}\n${source}`);
+    for (const origIdx of order) {
+      out.push(`• ${renderInlineMarkdown(parsed.items[origIdx])}`);
+    }
+    if (parsed.hint) {
+      out.push(`<i>Подсказка:</i> ${renderInlineMarkdown(parsed.hint)}`);
+    }
+  } else if (parsed.kind === 'match') {
+    out.push(renderInlineMarkdown(parsed.prompt));
+    parsed.pairs.forEach((pair, idx) => {
+      out.push(`${idx + 1}. ${renderInlineMarkdown(pair.left)}`);
+    });
+    const rightOrder = computeDeterministicShuffle(
+      parsed.pairs.length,
+      `${parsed.prompt}\n${source}`,
+    );
+    out.push('<i>Варианты соответствия:</i>');
+    rightOrder.forEach((origIdx, idx) => {
+      const key = INTERACTIVE_OPTION_LETTERS[idx] ?? String(idx + 1);
+      out.push(`${key}) ${renderInlineMarkdown(parsed.pairs[origIdx].right)}`);
+    });
+    if (parsed.hint) {
+      out.push(`<i>Подсказка:</i> ${renderInlineMarkdown(parsed.hint)}`);
+    }
+  }
+
+  if (hasHttpsLink) {
+    out.push(
+      `<i>Интерактивная версия: <a href="${escapeTelegramHtmlAttr(cleanLink)}">открыть на сайте</a></i>`,
+    );
+  }
+
+  return `<blockquote>${out.join('\n')}</blockquote>`;
+}
+
 function stripWrappingBold(html: string): string {
   return html.replace(/<\/?b>/g, '');
 }
@@ -762,6 +890,15 @@ function renderMarkdownBlocks(
         const placeholder = renderDiagramPlaceholder(lang, bodyLines, options.diagramLink);
         blocks.push(
           inBlockquote ? placeholder.replace(/^<blockquote[^>]*>|<\/blockquote>$/g, '') : placeholder,
+        );
+      } else if (isInteractiveKind(lang)) {
+        const rendered = renderInteractiveTelegramBlock(
+          lang,
+          bodyLines.join('\n'),
+          options.diagramLink,
+        );
+        blocks.push(
+          inBlockquote ? rendered.replace(/^<blockquote[^>]*>|<\/blockquote>$/g, '') : rendered,
         );
       } else {
         blocks.push(`<pre>${escapeTelegramHtml(bodyLines.join('\n'))}</pre>`);

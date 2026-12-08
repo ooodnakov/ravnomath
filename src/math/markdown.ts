@@ -5,6 +5,11 @@
  * are never corrupted.
  */
 
+import { isInteractiveKind } from './interactive.ts';
+import type { InteractiveKind } from './interactive.ts';
+
+export type { InteractiveKind };
+
 export type InlineNode =
   | { type: 'text'; value: string }
   | { type: 'break' }
@@ -34,6 +39,7 @@ export type BlockNode =
   | { type: 'table'; alignments: TableAlign[]; header: InlineNode[][]; rows: InlineNode[][][] }
   | { type: 'code_block'; lang: string; value: string }
   | { type: 'diagram'; kind: DiagramKind; source: string }
+  | { type: 'interactive'; kind: InteractiveKind; source: string }
   | { type: 'hr' };
 
 export interface HeadingSummary {
@@ -510,6 +516,8 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
       const source = body.join('\n');
       if (lowerLang === 'plot' || lowerLang === 'geometry') {
         blocks.push({ type: 'diagram', kind: lowerLang, source });
+      } else if (isInteractiveKind(lowerLang)) {
+        blocks.push({ type: 'interactive', kind: lowerLang, source });
       } else {
         blocks.push({ type: 'code_block', lang, value: source });
       }
