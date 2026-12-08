@@ -3,20 +3,25 @@ import type { MouseEvent } from 'react';
 import { ArrowLeft, BookMarked, BookOpen, Check, ChevronRight, ExternalLink, NotebookPen } from 'lucide-react';
 import { ApiError, fetchNoteById, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
-import { TOPIC_FALLBACK } from '../format';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
 import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
 import type { Note } from '../types';
+import {
+  cleanChapterTitle,
+  findNextCurriculumNote,
+  formatGradeLabel,
+  formatSubjectLabel,
+  isChapterRedundantWithSubject,
+} from './curriculumOrder';
+import type { NextNoteSuggestion } from './curriculumOrder';
 import { LessonSelectionNotes } from './LessonSelectionNotes';
 import {
   NotesCatalog,
-  formatGradeLabel,
   formatNoteDate,
   formatNoteMeta,
-  noteTopic,
 } from './LessonsCatalog';
 import './notes.css';
 
@@ -28,6 +33,26 @@ export {
   parseStudentGrade,
 } from './LessonsCatalog';
 export type { NoteTopicGroup, NotesCatalogProps } from './LessonsCatalog';
+export {
+  CANONICAL_SUBJECTS,
+  buildSidebarLessonFolders,
+  cleanChapterTitle,
+  compareSubjects,
+  findNextCurriculumNote,
+  formatSubjectLabel,
+  groupNotesByGradeCurriculum,
+  groupNotesBySubjectAndChapter,
+  resolveDefaultGrade,
+  sortNotesInCurriculumOrder,
+} from './curriculumOrder';
+export type {
+  CurriculumChapter,
+  CurriculumGradeSection,
+  CurriculumSubjectSection,
+  NextNoteSuggestion,
+  SidebarLessonFolder,
+  SidebarLessonItem,
+} from './curriculumOrder';
 export { LessonSelectionNotes } from './LessonSelectionNotes';
 export type { LessonSelectionNotesProps } from './LessonSelectionNotes';
 
@@ -38,12 +63,6 @@ interface NotesState {
   status: 'loading' | 'error' | 'ready';
   notes: Note[];
   message: string;
-}
-
-interface NextNoteSuggestion {
-  note: Note;
-  label: string;
-  sameTopic: boolean;
 }
 
 function isSafeHttpsUrl(raw: string): boolean {
@@ -58,22 +77,8 @@ function formatPagesLabel(raw: string): string {
   return `с. ${trimmed}`;
 }
 
-function findNextNote(notes: Note[], current: Note): NextNoteSuggestion | null {
-  if (notes.length <= 1) return null;
-  const currentTopic = noteTopic(current);
-  const sameTopicNotes = notes.filter((item) => noteTopic(item) === currentTopic);
-  if (sameTopicNotes.length > 1) {
-    const index = sameTopicNotes.findIndex((item) => item.id === current.id);
-    const next = sameTopicNotes[(index + 1) % sameTopicNotes.length];
-    const label =
-      currentTopic === TOPIC_FALLBACK
-        ? 'Ещё в этом разделе'
-        : `Ещё по теме «${currentTopic}»`;
-    return { note: next, label, sameTopic: true };
-  }
-  const allIndex = notes.findIndex((item) => item.id === current.id);
-  const next = notes[(allIndex + 1) % notes.length];
-  return { note: next, label: 'Следующий урок', sameTopic: false };
+export function findNextNote(notes: Note[], current: Note): NextNoteSuggestion | null {
+  return findNextCurriculumNote(notes, current);
 }
 
 export interface NoteReaderProps {
@@ -243,6 +248,16 @@ export function NoteReader({
   const noteTopicText = note ? note.topic.trim() : '';
   const noteSubjectText = note ? (note.subject ?? '').trim() : '';
   const noteGrade = note && typeof note.grade === 'number' ? note.grade : null;
+  const cleanedChapterText = note ? cleanChapterTitle(note.topic, noteSubjectText) : '';
+  const displayChapterText =
+    cleanedChapterText && !isChapterRedundantWithSubject(cleanedChapterText, noteSubjectText)
+      ? cleanedChapterText
+      : '';
+  const breadcrumbParts = [
+    noteGrade !== null ? formatGradeLabel(noteGrade) : '',
+    noteSubjectText ? formatSubjectLabel(noteSubjectText, true) : '',
+    displayChapterText,
+  ].filter(Boolean);
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
 
   let majorIndex = 0;
@@ -255,7 +270,16 @@ export function NoteReader({
             <ArrowLeft size={17} aria-hidden="true" />
             <span>Все уроки</span>
           </a>
-          {noteTopicText ? (
+          {breadcrumbParts.length > 0 ? (
+            breadcrumbParts.map((part, idx) => (
+              <span key={`${part}-${idx}`} className="note-breadcrumbs__item">
+                <span className="note-breadcrumbs__sep" aria-hidden="true">
+                  /
+                </span>
+                <span className="note-breadcrumbs__topic meta">{part}</span>
+              </span>
+            ))
+          ) : noteTopicText ? (
             <>
               <span className="note-breadcrumbs__sep" aria-hidden="true">
                 /
@@ -305,13 +329,13 @@ export function NoteReader({
         <article className="note-article">
           <div className="sheet note-sheet">
             <header className="note-head">
-              {noteTopicText || noteGrade !== null || noteSubjectText || noteMeta ? (
+              {displayChapterText || noteGrade !== null || noteSubjectText || noteMeta ? (
                 <div className="note-head__meta">
                   {noteGrade !== null ? (
                     <span className="note-meta-badge num">{formatGradeLabel(noteGrade)}</span>
                   ) : null}
                   {noteSubjectText ? <span className="note-meta-badge">{noteSubjectText}</span> : null}
-                  {noteTopicText ? <span className="topic-tag">{noteTopicText}</span> : null}
+                  {displayChapterText ? <span className="topic-tag">{displayChapterText}</span> : null}
                   {noteMeta ? <span className="meta num">{noteMeta}</span> : null}
                 </div>
               ) : null}
@@ -496,8 +520,8 @@ export function NoteReader({
                 <span className="note-next__body">
                   <span className="note-next__head">
                     <span className="meta">{nextSuggestion.label}</span>
-                    {!nextSuggestion.sameTopic && nextSuggestion.note.topic.trim() ? (
-                      <span className="topic-tag">{nextSuggestion.note.topic.trim()}</span>
+                    {!nextSuggestion.sameTopic && nextSuggestion.chapterTag ? (
+                      <span className="topic-tag">{nextSuggestion.chapterTag}</span>
                     ) : null}
                   </span>
                   <span className="note-next__title">{nextSuggestion.note.title}</span>

@@ -8,7 +8,6 @@ import {
   ChevronRight,
   ClipboardList,
   Columns2,
-  FileText,
   GraduationCap,
   LogIn,
   LogOut,
@@ -19,9 +18,18 @@ import {
 } from 'lucide-react';
 import { isPlainLeftClick } from '../navigation';
 import { flattenQuestions } from '../questions';
-import { formatGradeLabel, groupNotesByTopic, parseStudentGrade } from '../notes/NotesApp';
+import {
+  ALL_GRADES,
+  buildSidebarLessonFolders,
+  cleanChapterTitle,
+  collectGradeStats,
+  noteGrade,
+  noteSubject,
+  parseStudentGrade,
+  resolveDefaultGrade,
+} from '../notes/curriculumOrder';
+import type { NoteTopicGroup, SidebarLessonFolder } from '../notes/curriculumOrder';
 import type { StudentRoute } from '../navigation';
-import type { NoteTopicGroup } from '../notes/NotesApp';
 import { NotificationsPopover } from '../platform/NotificationsPopover';
 import { assignmentStatusMeta } from '../platform/StudyPlanView';
 import type { PlatformUser, StudentAssignment } from '../platform/studentTypes';
@@ -87,7 +95,6 @@ export function WorkbenchSidebar({
   homeworksState,
   notesState,
   assignmentsState,
-  allNoteGroups,
   onCloseMobileDrawer,
   onCollapseSidebar,
   onUnreadChange,
@@ -101,57 +108,95 @@ export function WorkbenchSidebar({
   onRetryAssignments,
 }: WorkbenchSidebarProps) {
   const [sidebarQuery, setSidebarQuery] = useState('');
-  const [sidebarGrade, setSidebarGrade] = useState<string>('all');
   const [assignmentsOpen, setAssignmentsOpen] = useState(true);
   const [homeworksOpen, setHomeworksOpen] = useState(true);
   const [notesOpen, setNotesOpen] = useState(true);
-  const [topicOverrides, setTopicOverrides] = useState<Record<string, boolean>>({});
+  const [folderOverrides, setFolderOverrides] = useState<Record<string, boolean>>({});
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const userTouchedGradeRef = useRef(false);
+  const userPickedAllRef = useRef(false);
+  const lastSyncedNoteIdRef = useRef<string | null>(null);
 
   const normalizedSidebarQuery = sidebarQuery.trim().toLowerCase();
   const studentGradeNum = useMemo(() => parseStudentGrade(user?.grade), [user?.grade]);
 
-  const availableGrades = useMemo(() => {
-    const counts = new Map<number, number>();
-    for (const note of notesState.items) {
-      if (typeof note.grade === 'number' && note.grade >= 5 && note.grade <= 11) {
-        counts.set(note.grade, (counts.get(note.grade) ?? 0) + 1);
+  const availableGrades = useMemo(
+    () => collectGradeStats(notesState.items),
+    [notesState.items],
+  );
+  const availableGradeNumbers = useMemo(
+    () => availableGrades.map((item) => item.grade),
+    [availableGrades],
+  );
+
+  const currentOpenNote = useMemo(() => {
+    if (route.view !== 'note') return null;
+    return notesState.items.find((item) => item.id === route.id) ?? null;
+  }, [route, notesState.items]);
+
+  const [sidebarGrade, setSidebarGrade] = useState<string>(() => {
+    const initialGrades = collectGradeStats(notesState.items).map((item) => item.grade);
+    const activeLessonGrade =
+      route.view === 'note'
+        ? noteGrade(
+            notesState.items.find((item) => item.id === route.id) ?? { grade: null },
+          )
+        : null;
+    return resolveDefaultGrade(initialGrades, user?.grade, activeLessonGrade);
+  });
+
+  // Default sidebar grade to active lesson's grade, else student's grade, else first grade (e.g. 5 класс).
+  useEffect(() => {
+    if (availableGradeNumbers.length === 0) {
+      if (sidebarGrade !== ALL_GRADES) setSidebarGrade(ALL_GRADES);
+      return;
+    }
+
+    if (!userTouchedGradeRef.current) {
+      const preferred = currentOpenNote ? noteGrade(currentOpenNote) : null;
+      const nextDefault = resolveDefaultGrade(
+        availableGradeNumbers,
+        user?.grade,
+        preferred,
+      );
+      if (currentOpenNote) {
+        lastSyncedNoteIdRef.current = currentOpenNote.id;
       }
+      if (sidebarGrade !== nextDefault) {
+        setSidebarGrade(nextDefault);
+        setFolderOverrides({});
+      }
+      return;
     }
-    return Array.from(counts.entries())
-      .map(([grade, count]) => ({ grade, count }))
-      .sort((a, b) => a.grade - b.grade);
-  }, [notesState.items]);
 
-  useEffect(() => {
     if (
-      sidebarGrade !== 'all' &&
-      !availableGrades.some((item) => String(item.grade) === sidebarGrade)
+      sidebarGrade !== ALL_GRADES &&
+      !availableGradeNumbers.some((grade) => String(grade) === sidebarGrade)
     ) {
-      setSidebarGrade('all');
+      setSidebarGrade(resolveDefaultGrade(availableGradeNumbers, user?.grade));
+      setFolderOverrides({});
     }
-  }, [sidebarGrade, availableGrades]);
+  }, [availableGradeNumbers, user?.grade, currentOpenNote, sidebarGrade]);
 
-  // Default sidebar grade filter to student's grade in multi-grade catalogs (unless opening a lesson from another grade)
+  // Auto-sync sidebar grade when the user opens a lesson from another grade (unless they explicitly picked "Все классы").
   useEffect(() => {
-    if (userTouchedGradeRef.current) return;
-    if (studentGradeNum === null || availableGrades.length <= 1) return;
-    if (!availableGrades.some((item) => item.grade === studentGradeNum)) return;
-    if (route.view === 'note') {
-      const current = notesState.items.find((n) => n.id === route.id);
-      if (current && current.grade !== studentGradeNum) return;
-    }
-    setSidebarGrade(String(studentGradeNum));
-    userTouchedGradeRef.current = true;
-  }, [studentGradeNum, availableGrades, route, notesState.items]);
+    if (route.view !== 'note' || !currentOpenNote) return;
+    if (lastSyncedNoteIdRef.current === currentOpenNote.id) return;
+    lastSyncedNoteIdRef.current = currentOpenNote.id;
 
-  const gradeScopedGroups = useMemo(() => {
-    if (sidebarGrade === 'all') return allNoteGroups;
-    const target = Number(sidebarGrade);
-    const matching = notesState.items.filter((note) => note.grade === target);
-    return groupNotesByTopic(matching);
-  }, [sidebarGrade, allNoteGroups, notesState.items]);
+    if (userPickedAllRef.current || sidebarGrade === ALL_GRADES) return;
+    const openedGrade = noteGrade(currentOpenNote);
+    if (openedGrade === null || !availableGradeNumbers.includes(openedGrade)) return;
+    if (String(openedGrade) !== sidebarGrade) {
+      setSidebarGrade(String(openedGrade));
+      setFolderOverrides({});
+    }
+  }, [route, currentOpenNote, sidebarGrade, availableGradeNumbers]);
+
+  const gradeScopedFolders = useMemo(
+    () => buildSidebarLessonFolders(notesState.items, sidebarGrade),
+    [notesState.items, sidebarGrade],
+  );
 
   const filteredAssignments = useMemo(() => {
     if (!normalizedSidebarQuery) return assignmentsState.items;
@@ -175,49 +220,84 @@ export function WorkbenchSidebar({
     );
   }, [homeworksState.items, normalizedSidebarQuery]);
 
-  const filteredNoteGroups = useMemo(() => {
-    if (!normalizedSidebarQuery) return gradeScopedGroups;
-    return gradeScopedGroups
-      .map((group) => {
-        const topicMatches = group.topic.toLowerCase().includes(normalizedSidebarQuery);
-        if (topicMatches) return group;
-        const matchingNotes = group.notes.filter((note) => {
-          const gradeText = typeof note.grade === 'number' ? `${note.grade} класс` : '';
-          return (
-            note.title.toLowerCase().includes(normalizedSidebarQuery) ||
-            note.summary.toLowerCase().includes(normalizedSidebarQuery) ||
-            (note.subject ?? '').toLowerCase().includes(normalizedSidebarQuery) ||
-            gradeText.includes(normalizedSidebarQuery)
-          );
-        });
-        return { ...group, notes: matchingNotes };
+  const matchesSidebarNote = (note: Note, q: string): boolean => {
+    const grade = noteGrade(note);
+    const gradeText = grade !== null ? `${grade} класс` : '';
+    const cleanedTopic = cleanChapterTitle(note.topic, note.subject);
+    return (
+      note.title.toLowerCase().includes(q) ||
+      note.summary.toLowerCase().includes(q) ||
+      note.topic.toLowerCase().includes(q) ||
+      cleanedTopic.toLowerCase().includes(q) ||
+      noteSubject(note).toLowerCase().includes(q) ||
+      gradeText.includes(q)
+    );
+  };
+
+  const filteredLessonFolders = useMemo(() => {
+    if (!normalizedSidebarQuery) return gradeScopedFolders;
+    return gradeScopedFolders
+      .map((folder) => {
+        const folderMatches =
+          folder.label.toLowerCase().includes(normalizedSidebarQuery) ||
+          folder.fullLabel.toLowerCase().includes(normalizedSidebarQuery);
+        if (folderMatches) return folder;
+        const matchingItems = folder.items.filter(({ note }) =>
+          matchesSidebarNote(note, normalizedSidebarQuery),
+        );
+        return { ...folder, items: matchingItems };
       })
-      .filter((group) => group.notes.length > 0);
-  }, [gradeScopedGroups, normalizedSidebarQuery]);
+      .filter((folder) => folder.items.length > 0);
+  }, [gradeScopedFolders, normalizedSidebarQuery]);
 
   const filteredNoteCount = useMemo(
-    () => filteredNoteGroups.reduce((sum, group) => sum + group.notes.length, 0),
-    [filteredNoteGroups],
+    () => filteredLessonFolders.reduce((sum, folder) => sum + folder.items.length, 0),
+    [filteredLessonFolders],
   );
 
-  const autoCollapseTopics = filteredNoteCount > 25;
+  const globalSidebarNoteMatches = useMemo(() => {
+    if (!normalizedSidebarQuery || sidebarGrade === ALL_GRADES) return 0;
+    let count = 0;
+    for (const note of notesState.items) {
+      if (matchesSidebarNote(note, normalizedSidebarQuery)) count += 1;
+    }
+    return count;
+  }, [notesState.items, normalizedSidebarQuery, sidebarGrade]);
 
-  const isTopicExpanded = (group: NoteTopicGroup): boolean => {
-    if (normalizedSidebarQuery !== '') return true;
-    if (group.topic in topicOverrides) return topicOverrides[group.topic];
-    if (!autoCollapseTopics) return true;
-    return group.notes.some((note) => {
+  const folderContainsActiveItem = (folder: SidebarLessonFolder): boolean =>
+    folder.items.some(({ note }) => {
       const key = makeItemKey('note', note.id);
       return activeKey === key || (isSplitActive && splitKey === key);
     });
+
+  const hasActiveFolder = useMemo(
+    () => filteredLessonFolders.some((folder) => folderContainsActiveItem(folder)),
+    [filteredLessonFolders, activeKey, isSplitActive, splitKey],
+  );
+
+  const autoCollapseFolders = filteredNoteCount > 25;
+
+  const isFolderExpanded = (folder: SidebarLessonFolder, index: number): boolean => {
+    if (normalizedSidebarQuery !== '') return true;
+    if (folder.key in folderOverrides) return folderOverrides[folder.key];
+    if (!autoCollapseFolders) return true;
+    if (folderContainsActiveItem(folder)) return true;
+    return !hasActiveFolder && index === 0;
   };
 
-  const toggleTopicFolder = (group: NoteTopicGroup) => {
-    const currentlyExpanded = isTopicExpanded(group);
-    setTopicOverrides((current) => ({
+  const toggleFolder = (folder: SidebarLessonFolder, index: number) => {
+    const currentlyExpanded = isFolderExpanded(folder, index);
+    setFolderOverrides((current) => ({
       ...current,
-      [group.topic]: !currentlyExpanded,
+      [folder.key]: !currentlyExpanded,
     }));
+  };
+
+  const handleSelectSidebarGrade = (value: string) => {
+    userTouchedGradeRef.current = true;
+    userPickedAllRef.current = value === ALL_GRADES;
+    setSidebarGrade(value);
+    setFolderOverrides({});
   };
 
   const handleSidebarSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -245,7 +325,8 @@ export function WorkbenchSidebar({
     normalizedSidebarQuery !== '' &&
     filteredHomeworks.length === 0 &&
     filteredAssignments.length === 0 &&
-    filteredNoteCount === 0;
+    filteredNoteCount === 0 &&
+    globalSidebarNoteMatches === 0;
 
   const isStaff = user?.role === 'teacher' || user?.role === 'admin';
   const userSubtitle = user
@@ -618,45 +699,79 @@ export function WorkbenchSidebar({
                   ) : (
                     <>
                       {availableGrades.length > 0 ? (
-                        <div className="wb-grade-filter">
-                          <select
-                            className="wb-grade-select"
-                            aria-label="Фильтр уроков по классу"
-                            value={sidebarGrade}
-                            onChange={(event) => {
-                              userTouchedGradeRef.current = true;
-                              setSidebarGrade(event.target.value);
-                              setTopicOverrides({});
-                            }}
-                          >
-                            <option value="all">Все классы ({notesState.items.length})</option>
-                            {availableGrades.map(({ grade, count }) => (
-                              <option key={grade} value={String(grade)}>
-                                {formatGradeLabel(grade)}
-                                {studentGradeNum === grade ? ' · ваш' : ''} ({count})
-                              </option>
-                            ))}
-                          </select>
+                        <div className="wb-grade-filter" role="group" aria-label="Класс">
+                          <div className="wb-grade-pills">
+                            {availableGrades.map(({ grade }) => {
+                              const isActive = sidebarGrade === String(grade);
+                              const isStudent = studentGradeNum === grade;
+                              return (
+                                <button
+                                  key={grade}
+                                  type="button"
+                                  className={`wb-grade-pill num${isActive ? ' wb-grade-pill--active' : ''}${isStudent ? ' wb-grade-pill--student' : ''}`}
+                                  aria-pressed={isActive}
+                                  aria-label={
+                                    isStudent ? `${grade} класс, ваш класс` : `${grade} класс`
+                                  }
+                                  title={isStudent ? `${grade} класс — ваш класс` : `${grade} класс`}
+                                  onClick={() => handleSelectSidebarGrade(String(grade))}
+                                >
+                                  <span>{grade} кл</span>
+                                  {isStudent ? (
+                                    <span className="wb-grade-pill__dot" aria-hidden="true" />
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              className={`wb-grade-pill wb-grade-pill--all${sidebarGrade === ALL_GRADES ? ' wb-grade-pill--active' : ''}`}
+                              aria-pressed={sidebarGrade === ALL_GRADES}
+                              aria-label="Все классы"
+                              title="Все классы"
+                              onClick={() => handleSelectSidebarGrade(ALL_GRADES)}
+                            >
+                              Все
+                            </button>
+                          </div>
                         </div>
                       ) : null}
 
-                      {filteredNoteGroups.length === 0 ? (
-                        <p className="wb-sidebar__hint meta">
-                          {normalizedSidebarQuery || sidebarGrade !== 'all'
-                            ? 'Нет совпадений'
-                            : 'Пока нет уроков'}
-                        </p>
+                      {filteredLessonFolders.length === 0 ? (
+                        <div className="wb-sidebar__hint wb-sidebar__hint--stack">
+                          <p className="meta">
+                            {normalizedSidebarQuery || sidebarGrade !== ALL_GRADES
+                              ? 'Нет совпадений'
+                              : 'Пока нет уроков'}
+                          </p>
+                          {normalizedSidebarQuery &&
+                          sidebarGrade !== ALL_GRADES &&
+                          globalSidebarNoteMatches > 0 ? (
+                            <button
+                              type="button"
+                              className="wb-inline-retry"
+                              onClick={() => handleSelectSidebarGrade(ALL_GRADES)}
+                            >
+                              Искать во всех классах ({globalSidebarNoteMatches})
+                            </button>
+                          ) : null}
+                        </div>
                       ) : (
                         <div className="wb-topic-tree">
-                          {filteredNoteGroups.map((group) => {
-                            const isExpanded = isTopicExpanded(group);
+                          {filteredLessonFolders.map((folder, folderIndex) => {
+                            const isExpanded = isFolderExpanded(folder, folderIndex);
                             return (
-                              <div key={group.topic} className="wb-folder">
+                              <div key={folder.key} className="wb-folder">
                                 <button
                                   type="button"
                                   className="wb-folder__toggle"
                                   aria-expanded={isExpanded}
-                                  onClick={() => toggleTopicFolder(group)}
+                                  title={
+                                    folder.fullLabel !== folder.label
+                                      ? folder.fullLabel
+                                      : undefined
+                                  }
+                                  onClick={() => toggleFolder(folder, folderIndex)}
                                 >
                                   <ChevronRight
                                     size={14}
@@ -664,13 +779,15 @@ export function WorkbenchSidebar({
                                     data-expanded={isExpanded || undefined}
                                     aria-hidden="true"
                                   />
-                                  <span className="wb-folder__name">{group.topic}</span>
-                                  <span className="wb-folder__count num">{group.notes.length}</span>
+                                  <span className="wb-folder__name">{folder.label}</span>
+                                  <span className="wb-folder__count num">
+                                    {folder.items.length}
+                                  </span>
                                 </button>
 
                                 {isExpanded ? (
                                   <ul className="wb-nav-list wb-nav-list--nested">
-                                    {group.notes.map((note) => {
+                                    {folder.items.map(({ note, lessonNumber }) => {
                                       const key = makeItemKey('note', note.id);
                                       const isActive = activeKey === key;
                                       const isInSplit = isSplitActive && splitKey === key;
@@ -689,11 +806,12 @@ export function WorkbenchSidebar({
                                             title={note.title}
                                             onClick={handleItemLinkClick('note', note.id)}
                                           >
-                                            <FileText
-                                              size={15}
-                                              className="wb-nav-icon"
+                                            <span
+                                              className="wb-lesson-index num"
                                               aria-hidden="true"
-                                            />
+                                            >
+                                              {lessonNumber}
+                                            </span>
                                             <span className="wb-nav-label">{note.title}</span>
                                             {isDone ? (
                                               <span
