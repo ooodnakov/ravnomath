@@ -26,6 +26,7 @@ COPY shared ./shared
 COPY lib.ts ./
 COPY src/math/frontmatter.ts ./src/math/frontmatter.ts
 COPY src/math/expression.ts ./src/math/expression.ts
+COPY src/math/interactive.ts ./src/math/interactive.ts
 COPY scripts/schema.sql ./scripts/schema.sql
 COPY scripts/s3-smoke.ts ./scripts/s3-smoke.ts
 COPY scripts/seed-bank.ts ./scripts/seed-bank.ts
