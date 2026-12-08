@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, RefObject } from 'react';
 import {
   BarChart3,
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { isPlainLeftClick } from '../navigation';
 import { flattenQuestions } from '../questions';
+import { formatGradeLabel, groupNotesByTopic, parseStudentGrade } from '../notes/NotesApp';
 import type { StudentRoute } from '../navigation';
 import type { NoteTopicGroup } from '../notes/NotesApp';
 import { NotificationsPopover } from '../platform/NotificationsPopover';
@@ -100,13 +101,57 @@ export function WorkbenchSidebar({
   onRetryAssignments,
 }: WorkbenchSidebarProps) {
   const [sidebarQuery, setSidebarQuery] = useState('');
+  const [sidebarGrade, setSidebarGrade] = useState<string>('all');
   const [assignmentsOpen, setAssignmentsOpen] = useState(true);
   const [homeworksOpen, setHomeworksOpen] = useState(true);
   const [notesOpen, setNotesOpen] = useState(true);
-  const [collapsedTopics, setCollapsedTopics] = useState<Set<string>>(() => new Set());
+  const [topicOverrides, setTopicOverrides] = useState<Record<string, boolean>>({});
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
+  const userTouchedGradeRef = useRef(false);
 
   const normalizedSidebarQuery = sidebarQuery.trim().toLowerCase();
+  const studentGradeNum = useMemo(() => parseStudentGrade(user?.grade), [user?.grade]);
+
+  const availableGrades = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const note of notesState.items) {
+      if (typeof note.grade === 'number' && note.grade >= 5 && note.grade <= 11) {
+        counts.set(note.grade, (counts.get(note.grade) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([grade, count]) => ({ grade, count }))
+      .sort((a, b) => a.grade - b.grade);
+  }, [notesState.items]);
+
+  useEffect(() => {
+    if (
+      sidebarGrade !== 'all' &&
+      !availableGrades.some((item) => String(item.grade) === sidebarGrade)
+    ) {
+      setSidebarGrade('all');
+    }
+  }, [sidebarGrade, availableGrades]);
+
+  // Default sidebar grade filter to student's grade in multi-grade catalogs (unless opening a lesson from another grade)
+  useEffect(() => {
+    if (userTouchedGradeRef.current) return;
+    if (studentGradeNum === null || availableGrades.length <= 1) return;
+    if (!availableGrades.some((item) => item.grade === studentGradeNum)) return;
+    if (route.view === 'note') {
+      const current = notesState.items.find((n) => n.id === route.id);
+      if (current && current.grade !== studentGradeNum) return;
+    }
+    setSidebarGrade(String(studentGradeNum));
+    userTouchedGradeRef.current = true;
+  }, [studentGradeNum, availableGrades, route, notesState.items]);
+
+  const gradeScopedGroups = useMemo(() => {
+    if (sidebarGrade === 'all') return allNoteGroups;
+    const target = Number(sidebarGrade);
+    const matching = notesState.items.filter((note) => note.grade === target);
+    return groupNotesByTopic(matching);
+  }, [sidebarGrade, allNoteGroups, notesState.items]);
 
   const filteredAssignments = useMemo(() => {
     if (!normalizedSidebarQuery) return assignmentsState.items;
@@ -131,33 +176,48 @@ export function WorkbenchSidebar({
   }, [homeworksState.items, normalizedSidebarQuery]);
 
   const filteredNoteGroups = useMemo(() => {
-    if (!normalizedSidebarQuery) return allNoteGroups;
-    return allNoteGroups
+    if (!normalizedSidebarQuery) return gradeScopedGroups;
+    return gradeScopedGroups
       .map((group) => {
         const topicMatches = group.topic.toLowerCase().includes(normalizedSidebarQuery);
         if (topicMatches) return group;
-        const matchingNotes = group.notes.filter(
-          (note) =>
+        const matchingNotes = group.notes.filter((note) => {
+          const gradeText = typeof note.grade === 'number' ? `${note.grade} класс` : '';
+          return (
             note.title.toLowerCase().includes(normalizedSidebarQuery) ||
-            note.summary.toLowerCase().includes(normalizedSidebarQuery),
-        );
+            note.summary.toLowerCase().includes(normalizedSidebarQuery) ||
+            (note.subject ?? '').toLowerCase().includes(normalizedSidebarQuery) ||
+            gradeText.includes(normalizedSidebarQuery)
+          );
+        });
         return { ...group, notes: matchingNotes };
       })
       .filter((group) => group.notes.length > 0);
-  }, [allNoteGroups, normalizedSidebarQuery]);
+  }, [gradeScopedGroups, normalizedSidebarQuery]);
 
   const filteredNoteCount = useMemo(
     () => filteredNoteGroups.reduce((sum, group) => sum + group.notes.length, 0),
     [filteredNoteGroups],
   );
 
-  const toggleTopicFolder = (topic: string) => {
-    setCollapsedTopics((current) => {
-      const next = new Set(current);
-      if (next.has(topic)) next.delete(topic);
-      else next.add(topic);
-      return next;
+  const autoCollapseTopics = filteredNoteCount > 25;
+
+  const isTopicExpanded = (group: NoteTopicGroup): boolean => {
+    if (normalizedSidebarQuery !== '') return true;
+    if (group.topic in topicOverrides) return topicOverrides[group.topic];
+    if (!autoCollapseTopics) return true;
+    return group.notes.some((note) => {
+      const key = makeItemKey('note', note.id);
+      return activeKey === key || (isSplitActive && splitKey === key);
     });
+  };
+
+  const toggleTopicFolder = (group: NoteTopicGroup) => {
+    const currentlyExpanded = isTopicExpanded(group);
+    setTopicOverrides((current) => ({
+      ...current,
+      [group.topic]: !currentlyExpanded,
+    }));
   };
 
   const handleSidebarSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -555,92 +615,120 @@ export function WorkbenchSidebar({
                         Повторить
                       </button>
                     </div>
-                  ) : filteredNoteGroups.length === 0 ? (
-                    <p className="wb-sidebar__hint meta">
-                      {normalizedSidebarQuery ? 'Нет совпадений' : 'Пока нет уроков'}
-                    </p>
                   ) : (
-                    <div className="wb-topic-tree">
-                      {filteredNoteGroups.map((group) => {
-                        const isExpanded =
-                          normalizedSidebarQuery !== '' || !collapsedTopics.has(group.topic);
-                        return (
-                          <div key={group.topic} className="wb-folder">
-                            <button
-                              type="button"
-                              className="wb-folder__toggle"
-                              aria-expanded={isExpanded}
-                              onClick={() => toggleTopicFolder(group.topic)}
-                            >
-                              <ChevronRight
-                                size={14}
-                                className="wb-folder__chevron"
-                                data-expanded={isExpanded || undefined}
-                                aria-hidden="true"
-                              />
-                              <span className="wb-folder__name">{group.topic}</span>
-                              <span className="wb-folder__count num">{group.notes.length}</span>
-                            </button>
+                    <>
+                      {availableGrades.length > 0 ? (
+                        <div className="wb-grade-filter">
+                          <select
+                            className="wb-grade-select"
+                            aria-label="Фильтр уроков по классу"
+                            value={sidebarGrade}
+                            onChange={(event) => {
+                              userTouchedGradeRef.current = true;
+                              setSidebarGrade(event.target.value);
+                              setTopicOverrides({});
+                            }}
+                          >
+                            <option value="all">Все классы ({notesState.items.length})</option>
+                            {availableGrades.map(({ grade, count }) => (
+                              <option key={grade} value={String(grade)}>
+                                {formatGradeLabel(grade)}
+                                {studentGradeNum === grade ? ' · ваш' : ''} ({count})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : null}
 
-                            {isExpanded ? (
-                              <ul className="wb-nav-list wb-nav-list--nested">
-                                {group.notes.map((note) => {
-                                  const key = makeItemKey('note', note.id);
-                                  const isActive = activeKey === key;
-                                  const isInSplit = isSplitActive && splitKey === key;
-                                  const isDone = Boolean(user && completedLessonIds.has(note.id));
-                                  return (
-                                    <li
-                                      key={note.id}
-                                      className="wb-nav-item"
-                                      data-active={isActive || undefined}
-                                      data-in-split={isInSplit || undefined}
-                                    >
-                                      <a
-                                        href={`/notes/${encodeURIComponent(note.id)}`}
-                                        className="wb-nav-link wb-nav-link--nested"
-                                        aria-current={isActive ? 'page' : undefined}
-                                        title={note.title}
-                                        onClick={handleItemLinkClick('note', note.id)}
-                                      >
-                                        <FileText
-                                          size={15}
-                                          className="wb-nav-icon"
-                                          aria-hidden="true"
-                                        />
-                                        <span className="wb-nav-label">{note.title}</span>
-                                        {isDone ? (
-                                          <span
-                                            className="wb-note-done"
-                                            title="Изучено"
-                                            aria-label="Изучено"
-                                          >
-                                            <Check size={12} aria-hidden="true" />
-                                          </span>
-                                        ) : null}
-                                      </a>
-                                      {isDesktopSplitAllowed ? (
-                                        <button
-                                          type="button"
-                                          className="wb-nav-split-btn"
-                                          aria-label={`Открыть «${note.title}» рядом`}
-                                          title="Открыть рядом"
-                                          onClick={() => onOpenInSplit('note', note.id)}
+                      {filteredNoteGroups.length === 0 ? (
+                        <p className="wb-sidebar__hint meta">
+                          {normalizedSidebarQuery || sidebarGrade !== 'all'
+                            ? 'Нет совпадений'
+                            : 'Пока нет уроков'}
+                        </p>
+                      ) : (
+                        <div className="wb-topic-tree">
+                          {filteredNoteGroups.map((group) => {
+                            const isExpanded = isTopicExpanded(group);
+                            return (
+                              <div key={group.topic} className="wb-folder">
+                                <button
+                                  type="button"
+                                  className="wb-folder__toggle"
+                                  aria-expanded={isExpanded}
+                                  onClick={() => toggleTopicFolder(group)}
+                                >
+                                  <ChevronRight
+                                    size={14}
+                                    className="wb-folder__chevron"
+                                    data-expanded={isExpanded || undefined}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="wb-folder__name">{group.topic}</span>
+                                  <span className="wb-folder__count num">{group.notes.length}</span>
+                                </button>
+
+                                {isExpanded ? (
+                                  <ul className="wb-nav-list wb-nav-list--nested">
+                                    {group.notes.map((note) => {
+                                      const key = makeItemKey('note', note.id);
+                                      const isActive = activeKey === key;
+                                      const isInSplit = isSplitActive && splitKey === key;
+                                      const isDone = Boolean(user && completedLessonIds.has(note.id));
+                                      return (
+                                        <li
+                                          key={note.id}
+                                          className="wb-nav-item"
+                                          data-active={isActive || undefined}
+                                          data-in-split={isInSplit || undefined}
                                         >
-                                          <span className="wb-hit-visual">
-                                            <Columns2 size={15} aria-hidden="true" />
-                                          </span>
-                                        </button>
-                                      ) : null}
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            ) : null}
-                          </div>
-                        );
-                      })}
-                    </div>
+                                          <a
+                                            href={`/notes/${encodeURIComponent(note.id)}`}
+                                            className="wb-nav-link wb-nav-link--nested"
+                                            aria-current={isActive ? 'page' : undefined}
+                                            title={note.title}
+                                            onClick={handleItemLinkClick('note', note.id)}
+                                          >
+                                            <FileText
+                                              size={15}
+                                              className="wb-nav-icon"
+                                              aria-hidden="true"
+                                            />
+                                            <span className="wb-nav-label">{note.title}</span>
+                                            {isDone ? (
+                                              <span
+                                                className="wb-note-done"
+                                                title="Изучено"
+                                                aria-label="Изучено"
+                                              >
+                                                <Check size={12} aria-hidden="true" />
+                                              </span>
+                                            ) : null}
+                                          </a>
+                                          {isDesktopSplitAllowed ? (
+                                            <button
+                                              type="button"
+                                              className="wb-nav-split-btn"
+                                              aria-label={`Открыть «${note.title}» рядом`}
+                                              title="Открыть рядом"
+                                              onClick={() => onOpenInSplit('note', note.id)}
+                                            >
+                                              <span className="wb-hit-visual">
+                                                <Columns2 size={15} aria-hidden="true" />
+                                              </span>
+                                            </button>
+                                          ) : null}
+                                        </li>
+                                      );
+                                    })}
+                                  </ul>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               ) : null}

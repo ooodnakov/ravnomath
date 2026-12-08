@@ -197,5 +197,7 @@ export interface NoteInput {
   summary: string;
   content: string;
   order?: number | null;
+  grade?: number | null;
+  subject?: string;
   textbooks?: NoteTextbookRefInput[];
 }

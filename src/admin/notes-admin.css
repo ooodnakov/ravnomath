@@ -40,6 +40,67 @@
   text-align: center;
 }
 
+.admin-notes__filters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-notes__search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-notes__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.admin-notes__search-icon {
+  position: absolute;
+  left: 13px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
+.admin-notes__search-input {
+  width: 100%;
+  padding-left: 38px;
+  padding-right: 46px;
+}
+
+.admin-notes__search-clear {
+  position: absolute;
+  right: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.admin-notes__filter-select {
+  flex: 0 1 210px;
+  min-width: 0;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.admin-notes__filter-reset {
+  flex: none;
+  font-size: var(--text-sm);
+}
+
 .admin-notes__topics {
   display: flex;
   flex-wrap: wrap;
@@ -300,6 +361,12 @@
 .note-editor__meta {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(110px, 0.55fr);
+  gap: 14px;
+}
+
+.note-editor__curriculum {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.7fr) minmax(0, 1.3fr);
   gap: 14px;
 }
 
@@ -747,8 +814,14 @@
     flex: 1 1 auto;
   }
 
-  .note-editor__meta {
+  .note-editor__meta,
+  .note-editor__curriculum {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .admin-notes__filter-select {
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .note-editor__meta-title {

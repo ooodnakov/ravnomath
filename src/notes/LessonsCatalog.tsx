@@ -4,12 +4,16 @@ import { Check, ChevronRight, FileText, Search, X } from 'lucide-react';
 import { AppHeader } from '../components/AppHeader';
 import { TOPIC_FALLBACK, formatDate, noteCountLabel, sectionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
-import { extractHeadings, parseMarkdown } from '../math/markdown';
+import { countMarkdownSections } from '../math/frontmatter';
 import { isPlainLeftClick } from '../navigation';
 import type { Note } from '../types';
 
 const ALL_TOPICS = '__all__';
+const ALL_GRADES = 'all';
+const ALL_SUBJECTS = '__all__';
 const DEFAULT_ORDER = 1000;
+const AUTO_COLLAPSE_THRESHOLD = 25;
+const TOPIC_PILL_LIMIT = 12;
 
 export interface NoteTopicGroup {
   topic: string;
@@ -19,6 +23,18 @@ export interface NoteTopicGroup {
 export function noteTopic(note: Note): string {
   const trimmed = note.topic.trim();
   return trimmed ? trimmed : TOPIC_FALLBACK;
+}
+
+export function parseStudentGrade(raw?: string | null): number | null {
+  if (!raw) return null;
+  const match = /\b(10|11|[5-9])\b/.exec(raw);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isInteger(num) && num >= 5 && num <= 11 ? num : null;
+}
+
+export function formatGradeLabel(grade: number): string {
+  return `${grade} класс`;
 }
 
 function noteOrder(note: Note): number {
@@ -72,10 +88,11 @@ export function formatNoteDate(note: Note): string {
   return updated || created;
 }
 
-function countNoteSections(content: string): number {
-  const headings = extractHeadings(parseMarkdown(content));
-  const major = headings.filter((heading) => heading.level <= 2).length;
-  return major > 0 ? major : headings.length;
+function noteSectionCount(note: Note): number {
+  if (typeof note.sectionCount === 'number' && note.sectionCount >= 0) {
+    return note.sectionCount;
+  }
+  return note.content ? countMarkdownSections(note.content) : 0;
 }
 
 export function formatNoteMeta(sectionCount: number, date: string): string {
@@ -92,6 +109,7 @@ export interface NotesCatalogProps {
   onRetry: () => void;
   onOpenNote: (id: string) => void;
   completedLessonIds?: ReadonlySet<string>;
+  studentGrade?: string | null;
   initialTopic?: string;
   embedded?: boolean;
 }
@@ -103,34 +121,109 @@ export function NotesCatalog({
   onRetry,
   onOpenNote,
   completedLessonIds,
+  studentGrade,
   initialTopic,
   embedded = false,
 }: NotesCatalogProps) {
+  const studentGradeNum = useMemo(() => parseStudentGrade(studentGrade), [studentGrade]);
+  const [selectedGrade, setSelectedGrade] = useState<string>(ALL_GRADES);
+  const [selectedSubject, setSelectedSubject] = useState<string>(ALL_SUBJECTS);
   const [selectedTopic, setSelectedTopic] = useState<string>(
     () => (initialTopic && initialTopic.trim() ? initialTopic.trim() : ALL_TOPICS),
   );
   const [query, setQuery] = useState('');
+  const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const userTouchedGradeRef = useRef(false);
 
   useEffect(() => {
     if (initialTopic && initialTopic.trim()) {
       setSelectedTopic(initialTopic.trim());
+      setSelectedGrade(ALL_GRADES);
+      setSelectedSubject(ALL_SUBJECTS);
     }
   }, [initialTopic]);
 
   const sectionCountById = useMemo(() => {
     const map = new Map<string, number>();
     for (const note of notes) {
-      map.set(note.id, countNoteSections(note.content));
+      map.set(note.id, noteSectionCount(note));
     }
     return map;
   }, [notes]);
 
-  const allTopicGroups = useMemo(() => groupNotesByTopic(notes), [notes]);
+  const gradeStats = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const note of notes) {
+      if (typeof note.grade === 'number' && note.grade >= 5 && note.grade <= 11) {
+        counts.set(note.grade, (counts.get(note.grade) ?? 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([grade, count]) => ({ grade, count }))
+      .sort((a, b) => a.grade - b.grade);
+  }, [notes]);
+
+  useEffect(() => {
+    if (
+      selectedGrade !== ALL_GRADES &&
+      !gradeStats.some((item) => String(item.grade) === selectedGrade)
+    ) {
+      setSelectedGrade(ALL_GRADES);
+    }
+  }, [selectedGrade, gradeStats]);
+
+  // Pre-select student's own grade when browsing a multi-grade catalog without explicit topic link
+  useEffect(() => {
+    if (userTouchedGradeRef.current) return;
+    if (initialTopic && initialTopic.trim()) return;
+    if (studentGradeNum === null) return;
+    if (gradeStats.length <= 1) return;
+    if (!gradeStats.some((item) => item.grade === studentGradeNum)) return;
+    setSelectedGrade(String(studentGradeNum));
+    userTouchedGradeRef.current = true;
+  }, [studentGradeNum, gradeStats, initialTopic]);
+
+  const notesByGrade = useMemo(() => {
+    if (selectedGrade === ALL_GRADES) return notes;
+    const target = Number(selectedGrade);
+    return notes.filter((note) => note.grade === target);
+  }, [notes, selectedGrade]);
+
+  const subjectStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of notesByGrade) {
+      const subject = (note.subject ?? '').trim();
+      if (!subject) continue;
+      counts.set(subject, (counts.get(subject) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([subject, count]) => ({ subject, count }))
+      .sort((a, b) => a.subject.localeCompare(b.subject, 'ru'));
+  }, [notesByGrade]);
+
+  useEffect(() => {
+    if (
+      selectedSubject !== ALL_SUBJECTS &&
+      !subjectStats.some((item) => item.subject === selectedSubject)
+    ) {
+      setSelectedSubject(ALL_SUBJECTS);
+    }
+  }, [selectedSubject, subjectStats]);
+
+  const notesByGradeAndSubject = useMemo(() => {
+    if (selectedSubject === ALL_SUBJECTS) return notesByGrade;
+    return notesByGrade.filter((note) => (note.subject ?? '').trim() === selectedSubject);
+  }, [notesByGrade, selectedSubject]);
+
+  const scopedTopicGroups = useMemo(
+    () => groupNotesByTopic(notesByGradeAndSubject),
+    [notesByGradeAndSubject],
+  );
 
   const topicStats = useMemo(
-    () => allTopicGroups.map((group) => ({ topic: group.topic, count: group.notes.length })),
-    [allTopicGroups],
+    () => scopedTopicGroups.map((group) => ({ topic: group.topic, count: group.notes.length })),
+    [scopedTopicGroups],
   );
 
   useEffect(() => {
@@ -144,22 +237,66 @@ export function NotesCatalog({
 
   const filteredNotes = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
-    return notes.filter((note) => {
+    return notesByGradeAndSubject.filter((note) => {
       if (selectedTopic !== ALL_TOPICS && noteTopic(note) !== selectedTopic) {
         return false;
       }
       if (!normalizedQuery) return true;
+      const gradeText = typeof note.grade === 'number' ? `${note.grade} класс` : '';
       return (
         note.title.toLowerCase().includes(normalizedQuery) ||
         note.topic.toLowerCase().includes(normalizedQuery) ||
+        (note.subject ?? '').toLowerCase().includes(normalizedQuery) ||
+        gradeText.includes(normalizedQuery) ||
         note.summary.toLowerCase().includes(normalizedQuery) ||
-        note.content.toLowerCase().includes(normalizedQuery)
+        (note.content ? note.content.toLowerCase().includes(normalizedQuery) : false)
       );
     });
-  }, [notes, selectedTopic, query]);
+  }, [notesByGradeAndSubject, selectedTopic, query]);
 
   const showGroupedByTopic =
-    selectedTopic === ALL_TOPICS && query.trim() === '' && topicStats.length > 1;
+    selectedTopic === ALL_TOPICS && query.trim() === '' && scopedTopicGroups.length > 1;
+
+  const autoCollapseGroups = filteredNotes.length > AUTO_COLLAPSE_THRESHOLD;
+
+  const isGroupExpanded = (topic: string, index: number): boolean => {
+    if (topic in groupOverrides) {
+      return groupOverrides[topic];
+    }
+    return autoCollapseGroups ? index === 0 : true;
+  };
+
+  const expandedGroupCount = useMemo(() => {
+    if (!showGroupedByTopic) return 0;
+    return scopedTopicGroups.filter((group, index) => isGroupExpanded(group.topic, index)).length;
+  }, [showGroupedByTopic, scopedTopicGroups, groupOverrides, autoCollapseGroups]);
+
+  const toggleGroup = (topic: string, index: number) => {
+    setGroupOverrides((prev) => ({
+      ...prev,
+      [topic]: !isGroupExpanded(topic, index),
+    }));
+  };
+
+  const handleToggleAllGroups = () => {
+    const shouldExpandAll = expandedGroupCount < scopedTopicGroups.length;
+    const next: Record<string, boolean> = {};
+    for (const group of scopedTopicGroups) {
+      next[group.topic] = shouldExpandAll;
+    }
+    setGroupOverrides(next);
+  };
+
+  const handleSelectGrade = (value: string) => {
+    userTouchedGradeRef.current = true;
+    setSelectedGrade(value);
+    setGroupOverrides({});
+  };
+
+  const handleSelectSubject = (value: string) => {
+    setSelectedSubject(value);
+    setGroupOverrides({});
+  };
 
   const handleOpenNote = (id: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainLeftClick(event)) return;
@@ -181,11 +318,23 @@ export function NotesCatalog({
   };
 
   const handleResetFilters = () => {
+    userTouchedGradeRef.current = true;
+    setSelectedGrade(ALL_GRADES);
+    setSelectedSubject(ALL_SUBJECTS);
     setSelectedTopic(ALL_TOPICS);
     setQuery('');
+    setGroupOverrides({});
   };
 
-  const hasFilters = selectedTopic !== ALL_TOPICS || query.trim() !== '';
+  const hasFilters =
+    selectedGrade !== ALL_GRADES ||
+    selectedSubject !== ALL_SUBJECTS ||
+    selectedTopic !== ALL_TOPICS ||
+    query.trim() !== '';
+
+  const showTopicSelect = topicStats.length > TOPIC_PILL_LIMIT;
+  const showGradeMetaOnRow = selectedGrade === ALL_GRADES && gradeStats.length > 0;
+  const showSubjectMetaOnRow = selectedSubject === ALL_SUBJECTS && subjectStats.length > 0;
 
   const content = (
     <div className="wrap">
@@ -223,7 +372,68 @@ export function NotesCatalog({
       {status === 'ready' && notes.length > 0 ? (
         <>
           <section className="notes-controls" aria-label="Фильтр уроков">
-            {topicStats.length > 1 ? (
+            {gradeStats.length > 0 ? (
+              <div className="notes-grades" role="group" aria-label="Класс">
+                <button
+                  type="button"
+                  className={`notes-topic-pill notes-grade-pill${selectedGrade === ALL_GRADES ? ' notes-topic-pill--active' : ''}`}
+                  aria-pressed={selectedGrade === ALL_GRADES}
+                  onClick={() => handleSelectGrade(ALL_GRADES)}
+                >
+                  <span>Все классы</span>
+                  <span className="notes-topic-pill__count num">{notes.length}</span>
+                </button>
+                {gradeStats.map(({ grade, count }) => {
+                  const isActive = selectedGrade === String(grade);
+                  const isStudentGrade = studentGradeNum === grade;
+                  return (
+                    <button
+                      key={grade}
+                      type="button"
+                      className={`notes-topic-pill notes-grade-pill${isActive ? ' notes-topic-pill--active' : ''}${isStudentGrade ? ' notes-grade-pill--student' : ''}`}
+                      aria-pressed={isActive}
+                      aria-label={isStudentGrade ? `${grade} класс, ваш класс` : `${grade} класс`}
+                      title={isStudentGrade ? 'Ваш класс' : `${grade} класс`}
+                      onClick={() => handleSelectGrade(String(grade))}
+                    >
+                      <span className="num">{grade}</span>
+                      {isStudentGrade ? (
+                        <span className="notes-grade-pill__dot" aria-hidden="true" />
+                      ) : null}
+                      <span className="notes-topic-pill__count num">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {subjectStats.length > 1 ? (
+              <div className="notes-subjects" role="group" aria-label="Предмет">
+                <button
+                  type="button"
+                  className={`notes-topic-pill${selectedSubject === ALL_SUBJECTS ? ' notes-topic-pill--active' : ''}`}
+                  aria-pressed={selectedSubject === ALL_SUBJECTS}
+                  onClick={() => handleSelectSubject(ALL_SUBJECTS)}
+                >
+                  <span>Все предметы</span>
+                  <span className="notes-topic-pill__count num">{notesByGrade.length}</span>
+                </button>
+                {subjectStats.map(({ subject, count }) => (
+                  <button
+                    key={subject}
+                    type="button"
+                    className={`notes-topic-pill${selectedSubject === subject ? ' notes-topic-pill--active' : ''}`}
+                    aria-pressed={selectedSubject === subject}
+                    onClick={() => handleSelectSubject(subject)}
+                  >
+                    <span>{subject}</span>
+                    <span className="notes-topic-pill__count num">{count}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {topicStats.length > 1 && !showTopicSelect ? (
               <div className="notes-topics" role="group" aria-label="Темы">
                 <button
                   type="button"
@@ -232,7 +442,9 @@ export function NotesCatalog({
                   onClick={() => setSelectedTopic(ALL_TOPICS)}
                 >
                   <span>Все темы</span>
-                  <span className="notes-topic-pill__count num">{notes.length}</span>
+                  <span className="notes-topic-pill__count num">
+                    {notesByGradeAndSubject.length}
+                  </span>
                 </button>
                 {topicStats.map(({ topic, count }) => (
                   <button
@@ -250,29 +462,47 @@ export function NotesCatalog({
             ) : null}
 
             {notes.length > 1 ? (
-              <div className="notes-search">
-                <Search className="notes-search__icon" size={17} aria-hidden="true" />
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  name="notes-search"
-                  autoComplete="off"
-                  className="input notes-search__input"
-                  placeholder="Поиск по темам и формулам"
-                  aria-label="Поиск по урокам"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={handleSearchKeyDown}
-                />
-                {query ? (
-                  <button
-                    type="button"
-                    className="notes-search__clear"
-                    aria-label="Очистить поиск"
-                    onClick={handleClearSearch}
+              <div className="notes-search-row">
+                <div className="notes-search">
+                  <Search className="notes-search__icon" size={17} aria-hidden="true" />
+                  <input
+                    ref={searchInputRef}
+                    type="search"
+                    name="notes-search"
+                    autoComplete="off"
+                    className="input notes-search__input"
+                    placeholder="Поиск по названию, теме или описанию"
+                    aria-label="Поиск по урокам"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={handleSearchKeyDown}
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="notes-search__clear"
+                      aria-label="Очистить поиск"
+                      onClick={handleClearSearch}
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {showTopicSelect ? (
+                  <select
+                    className="input notes-topic-select"
+                    aria-label="Фильтр по теме"
+                    value={selectedTopic}
+                    onChange={(event) => setSelectedTopic(event.target.value)}
                   >
-                    <X size={16} aria-hidden="true" />
-                  </button>
+                    <option value={ALL_TOPICS}>Все темы ({topicStats.length})</option>
+                    {topicStats.map(({ topic, count }) => (
+                      <option key={topic} value={topic}>
+                        {topic} ({count})
+                      </option>
+                    ))}
+                  </select>
                 ) : null}
               </div>
             ) : null}
@@ -281,7 +511,7 @@ export function NotesCatalog({
           {filteredNotes.length === 0 ? (
             <div className="sheet notes-empty" role="status" aria-live="polite">
               <p className="notes-empty__title">Ничего не нашлось</p>
-              <p className="meta">Попробуйте другую тему или очистите поиск.</p>
+              <p className="meta">Попробуйте другой класс, тему или очистите поиск.</p>
               {hasFilters ? (
                 <button
                   type="button"
@@ -293,37 +523,89 @@ export function NotesCatalog({
               ) : null}
             </div>
           ) : showGroupedByTopic ? (
-            <div className="note-groups">
-              {allTopicGroups.map((group, groupIndex) => (
-                <section
-                  key={group.topic}
-                  className="note-group"
-                  aria-labelledby={`notes-topic-group-${groupIndex}`}
-                >
-                  <header className="note-group__head">
-                    <h2 id={`notes-topic-group-${groupIndex}`} className="note-group__title">
-                      {group.topic}
-                    </h2>
-                    <span className="note-group__rule" aria-hidden="true" />
-                    <span className="note-group__count meta num">
-                      {noteCountLabel(group.notes.length)}
-                    </span>
-                  </header>
-                  <div className="sheet note-sheet-list">
-                    {group.notes.map((note) => (
-                      <NoteRow
-                        key={note.id}
-                        note={note}
-                        sectionCount={sectionCountById.get(note.id) ?? 0}
-                        showTopic={false}
-                        completed={Boolean(completedLessonIds?.has(note.id))}
-                        onOpen={handleOpenNote(note.id)}
-                      />
-                    ))}
+            <>
+              {hasFilters || autoCollapseGroups ? (
+                <div className="notes-status-bar">
+                  <p className="meta num" role="status" aria-live="polite">
+                    Показано: {noteCountLabel(filteredNotes.length)} в {scopedTopicGroups.length}{' '}
+                    {scopedTopicGroups.length === 1 ? 'теме' : 'темах'}
+                  </p>
+                  <div className="notes-status-bar__actions">
+                    <button
+                      type="button"
+                      className="btn btn--quiet notes-reset"
+                      onClick={handleToggleAllGroups}
+                    >
+                      {expandedGroupCount < scopedTopicGroups.length
+                        ? 'Развернуть все'
+                        : 'Свернуть все'}
+                    </button>
+                    {hasFilters ? (
+                      <button
+                        type="button"
+                        className="btn btn--quiet notes-reset"
+                        onClick={handleResetFilters}
+                      >
+                        Сбросить
+                      </button>
+                    ) : null}
                   </div>
-                </section>
-              ))}
-            </div>
+                </div>
+              ) : null}
+
+              <div className="note-groups">
+                {scopedTopicGroups.map((group, groupIndex) => {
+                  const expanded = isGroupExpanded(group.topic, groupIndex);
+                  const panelId = `notes-topic-panel-${groupIndex}`;
+                  return (
+                    <section
+                      key={group.topic}
+                      className="note-group"
+                      aria-labelledby={`notes-topic-group-${groupIndex}`}
+                    >
+                      <button
+                        type="button"
+                        className="note-group__head note-group__toggle"
+                        aria-expanded={expanded}
+                        aria-controls={panelId}
+                        onClick={() => toggleGroup(group.topic, groupIndex)}
+                      >
+                        <ChevronRight
+                          size={16}
+                          className="note-group__chevron"
+                          data-expanded={expanded || undefined}
+                          aria-hidden="true"
+                        />
+                        <h2 id={`notes-topic-group-${groupIndex}`} className="note-group__title">
+                          {group.topic}
+                        </h2>
+                        <span className="note-group__rule" aria-hidden="true" />
+                        <span className="note-group__count meta num">
+                          {noteCountLabel(group.notes.length)}
+                        </span>
+                      </button>
+
+                      {expanded ? (
+                        <div id={panelId} className="sheet note-sheet-list">
+                          {group.notes.map((note) => (
+                            <NoteRow
+                              key={note.id}
+                              note={note}
+                              sectionCount={sectionCountById.get(note.id) ?? 0}
+                              showTopic={false}
+                              showGrade={showGradeMetaOnRow}
+                              showSubject={showSubjectMetaOnRow}
+                              completed={Boolean(completedLessonIds?.has(note.id))}
+                              onOpen={handleOpenNote(note.id)}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                })}
+              </div>
+            </>
           ) : (
             <>
               {hasFilters ? (
@@ -347,6 +629,8 @@ export function NotesCatalog({
                     note={note}
                     sectionCount={sectionCountById.get(note.id) ?? 0}
                     showTopic
+                    showGrade={showGradeMetaOnRow}
+                    showSubject={showSubjectMetaOnRow}
                     completed={Boolean(completedLessonIds?.has(note.id))}
                     onOpen={handleOpenNote(note.id)}
                   />
@@ -380,13 +664,27 @@ interface NoteRowProps {
   note: Note;
   sectionCount: number;
   showTopic: boolean;
+  showGrade: boolean;
+  showSubject: boolean;
   completed?: boolean;
   onOpen: (event: MouseEvent<HTMLAnchorElement>) => void;
 }
 
-function NoteRow({ note, sectionCount, showTopic, completed = false, onOpen }: NoteRowProps) {
+function NoteRow({
+  note,
+  sectionCount,
+  showTopic,
+  showGrade,
+  showSubject,
+  completed = false,
+  onOpen,
+}: NoteRowProps) {
   const topic = note.topic.trim();
+  const subject = (note.subject ?? '').trim();
+  const grade = typeof note.grade === 'number' ? note.grade : null;
   const metaText = formatNoteMeta(sectionCount, formatNoteDate(note));
+  const hasTags =
+    (showGrade && grade !== null) || (showSubject && Boolean(subject)) || (showTopic && Boolean(topic));
 
   return (
     <a
@@ -398,7 +696,15 @@ function NoteRow({ note, sectionCount, showTopic, completed = false, onOpen }: N
         <FileText size={18} />
       </span>
       <span className="note-row__body">
-        {showTopic && topic ? <span className="topic-tag">{topic}</span> : null}
+        {hasTags ? (
+          <span className="note-row__tags">
+            {showGrade && grade !== null ? (
+              <span className="note-meta-badge num">{formatGradeLabel(grade)}</span>
+            ) : null}
+            {showSubject && subject ? <span className="note-meta-badge">{subject}</span> : null}
+            {showTopic && topic ? <span className="topic-tag">{topic}</span> : null}
+          </span>
+        ) : null}
         <span className="note-row__title">{note.title}</span>
         {note.summary ? (
           <span className="note-row__summary">

@@ -55,10 +55,59 @@
   margin-bottom: 24px;
 }
 
+.notes-grades,
+.notes-subjects,
 .notes-topics {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.notes-grade-pill {
+  min-width: 44px;
+  justify-content: center;
+}
+
+.notes-grade-pill--student {
+  border-color: rgba(31, 79, 216, 0.34);
+}
+
+.notes-grade-pill__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex: none;
+}
+
+.notes-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.notes-search-row .notes-search {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.notes-topic-select {
+  flex: 0 1 260px;
+  min-width: 0;
+  min-height: 44px;
+  border-width: 1px;
+  border-color: var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .notes-topic-select {
+    flex: 1 1 100%;
+    width: 100%;
+  }
 }
 
 .notes-topic-pill {
@@ -180,6 +229,13 @@
   margin-bottom: 10px;
 }
 
+.notes-status-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
 .notes-reset {
   margin-right: -10px;
   font-size: var(--text-sm);
@@ -191,7 +247,7 @@
 .note-groups {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 20px;
 }
 
 .note-group {
@@ -203,21 +259,52 @@
 .note-group__head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding-inline: 2px;
 }
 
-.note-group__title {
+.note-group__toggle {
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 6px;
+  margin-inline: -6px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-group__toggle:hover {
+    background: rgba(21, 27, 32, 0.04);
+  }
+}
+
+.note-group__chevron {
   flex: none;
+  color: var(--ink-3);
+  transition: transform 160ms var(--ease-out);
+}
+
+.note-group__chevron[data-expanded] {
+  transform: rotate(90deg);
+}
+
+.note-group__title {
+  flex: 0 1 auto;
+  min-width: 0;
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 600;
   line-height: 1.25;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .note-group__rule {
-  flex: 1 1 auto;
+  flex: 1 1 24px;
   height: 1px;
   background: var(--line);
 }
@@ -225,6 +312,28 @@
 .note-group__count {
   flex: none;
   white-space: nowrap;
+}
+
+.note-row__tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.note-meta-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 /* Notion-style clean sheet page list */

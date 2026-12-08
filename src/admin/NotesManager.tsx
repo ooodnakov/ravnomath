@@ -3,7 +3,7 @@ import type { ChangeEvent, DragEvent, FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
 import { Toast } from '@base-ui/react/toast';
-import { BookMarked, Download, ExternalLink, FileText, Pencil, Plus, Trash2, Upload } from 'lucide-react';
+import { BookMarked, Download, ExternalLink, FileText, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import {
   ApiError,
   createNote,
@@ -37,6 +37,10 @@ import './admin-dialog.css';
 import './notes-admin.css';
 
 const ALL_TOPICS = '__all__';
+const ALL_GRADES = 'all';
+const NO_GRADE = 'none';
+const ALL_SUBJECTS = '__all__';
+const ADMIN_TOPIC_PILL_LIMIT = 12;
 
 type ManagerView = 'lessons' | 'textbooks';
 
@@ -100,6 +104,9 @@ export function NotesManager({
   const [importing, setImporting] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [selectedTopic, setSelectedTopic] = useState<string>(ALL_TOPICS);
+  const [selectedGrade, setSelectedGrade] = useState<string>(ALL_GRADES);
+  const [selectedSubject, setSelectedSubject] = useState<string>(ALL_SUBJECTS);
+  const [searchQuery, setSearchQuery] = useState<string>('');
 
   const [textbooks, setTextbooks] = useState<TextbookItem[]>([]);
   const [textbooksLoading, setTextbooksLoading] = useState(false);
@@ -147,14 +154,61 @@ export function NotesManager({
   const sectionCountById = useMemo(() => {
     const map = new Map<string, number>();
     for (const note of notes) {
-      map.set(note.id, countNoteSections(note.content));
+      map.set(
+        note.id,
+        typeof note.sectionCount === 'number' ? note.sectionCount : countNoteSections(note.content),
+      );
     }
     return map;
   }, [notes]);
 
-  const topicStats = useMemo(() => {
+  const gradeStats = useMemo(() => {
+    const counts = new Map<number, number>();
+    let withoutGrade = 0;
+    for (const note of notes) {
+      if (typeof note.grade === 'number' && note.grade >= 5 && note.grade <= 11) {
+        counts.set(note.grade, (counts.get(note.grade) ?? 0) + 1);
+      } else {
+        withoutGrade += 1;
+      }
+    }
+    return {
+      grades: Array.from(counts.entries())
+        .map(([grade, count]) => ({ grade, count }))
+        .sort((a, b) => a.grade - b.grade),
+      withoutGrade,
+    };
+  }, [notes]);
+
+  const subjectStats = useMemo(() => {
     const counts = new Map<string, number>();
     for (const note of notes) {
+      const subject = (note.subject ?? '').trim();
+      if (!subject) continue;
+      counts.set(subject, (counts.get(subject) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([subject, count]) => ({ subject, count }))
+      .sort((a, b) => a.subject.localeCompare(b.subject, 'ru'));
+  }, [notes]);
+
+  const notesByMeta = useMemo(() => {
+    return notes.filter((note) => {
+      if (selectedGrade === NO_GRADE) {
+        if (typeof note.grade === 'number') return false;
+      } else if (selectedGrade !== ALL_GRADES) {
+        if (note.grade !== Number(selectedGrade)) return false;
+      }
+      if (selectedSubject !== ALL_SUBJECTS) {
+        if ((note.subject ?? '').trim() !== selectedSubject) return false;
+      }
+      return true;
+    });
+  }, [notes, selectedGrade, selectedSubject]);
+
+  const topicStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const note of notesByMeta) {
       const topic = noteTopic(note);
       counts.set(topic, (counts.get(topic) ?? 0) + 1);
     }
@@ -165,7 +219,28 @@ export function NotesManager({
         if (b.topic === TOPIC_FALLBACK) return -1;
         return a.topic.localeCompare(b.topic, 'ru');
       });
-  }, [notes]);
+  }, [notesByMeta]);
+
+  useEffect(() => {
+    if (
+      selectedGrade !== ALL_GRADES &&
+      selectedGrade !== NO_GRADE &&
+      !gradeStats.grades.some((item) => String(item.grade) === selectedGrade)
+    ) {
+      setSelectedGrade(ALL_GRADES);
+    } else if (selectedGrade === NO_GRADE && gradeStats.withoutGrade === 0) {
+      setSelectedGrade(ALL_GRADES);
+    }
+  }, [selectedGrade, gradeStats]);
+
+  useEffect(() => {
+    if (
+      selectedSubject !== ALL_SUBJECTS &&
+      !subjectStats.some((item) => item.subject === selectedSubject)
+    ) {
+      setSelectedSubject(ALL_SUBJECTS);
+    }
+  }, [selectedSubject, subjectStats]);
 
   useEffect(() => {
     if (
@@ -176,13 +251,38 @@ export function NotesManager({
     }
   }, [selectedTopic, topicStats]);
 
+  const hasActiveFilters =
+    selectedGrade !== ALL_GRADES ||
+    selectedSubject !== ALL_SUBJECTS ||
+    selectedTopic !== ALL_TOPICS ||
+    searchQuery.trim() !== '';
+
   const visibleNotes = useMemo(() => {
-    const filtered =
-      selectedTopic === ALL_TOPICS
-        ? notes
-        : notes.filter((note) => noteTopic(note) === selectedTopic);
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = notesByMeta.filter((note) => {
+      if (selectedTopic !== ALL_TOPICS && noteTopic(note) !== selectedTopic) {
+        return false;
+      }
+      if (!q) return true;
+      const gradeText = typeof note.grade === 'number' ? `${note.grade} класс` : '';
+      return (
+        note.title.toLowerCase().includes(q) ||
+        note.topic.toLowerCase().includes(q) ||
+        (note.subject ?? '').toLowerCase().includes(q) ||
+        gradeText.includes(q) ||
+        note.summary.toLowerCase().includes(q) ||
+        note.id.toLowerCase().includes(q)
+      );
+    });
     return sortAdminNotes(filtered);
-  }, [notes, selectedTopic]);
+  }, [notesByMeta, selectedTopic, searchQuery]);
+
+  const handleResetFilters = () => {
+    setSelectedGrade(ALL_GRADES);
+    setSelectedSubject(ALL_SUBJECTS);
+    setSelectedTopic(ALL_TOPICS);
+    setSearchQuery('');
+  };
 
   const importMarkdownFiles = async (files: File[]) => {
     if (importing || files.length === 0) return;
@@ -216,6 +316,8 @@ export function NotesManager({
           summary: parsed.summary,
           content: parsed.content,
           ...(parsed.order !== null ? { order: parsed.order } : {}),
+          ...(parsed.grade !== undefined ? { grade: parsed.grade } : {}),
+          ...(parsed.subject !== undefined ? { subject: parsed.subject } : {}),
           ...(parsed.textbooks ? { textbooks: parsed.textbooks } : {}),
         };
 
@@ -770,7 +872,7 @@ export function NotesManager({
         <p className="meta num" role="status" aria-live="polite">
           {notes.length === 0
             ? 'Уроков пока нет'
-            : selectedTopic !== ALL_TOPICS
+            : hasActiveFilters
               ? `Показано: ${noteCountLabel(visibleNotes.length)} из ${notes.length}`
               : noteCountLabel(notes.length)}
         </p>
@@ -812,29 +914,118 @@ export function NotesManager({
         </div>
       ) : null}
 
-      {topicStats.length > 1 ? (
-        <div className="admin-notes__topics" role="group" aria-label="Фильтр по темам">
-          <button
-            type="button"
-            className={`admin-topic-pill${selectedTopic === ALL_TOPICS ? ' admin-topic-pill--active' : ''}`}
-            aria-pressed={selectedTopic === ALL_TOPICS}
-            onClick={() => setSelectedTopic(ALL_TOPICS)}
-          >
-            <span>Все темы</span>
-            <span className="admin-topic-pill__count num">{notes.length}</span>
-          </button>
-          {topicStats.map(({ topic, count }) => (
-            <button
-              key={topic}
-              type="button"
-              className={`admin-topic-pill${selectedTopic === topic ? ' admin-topic-pill--active' : ''}`}
-              aria-pressed={selectedTopic === topic}
-              onClick={() => setSelectedTopic(topic)}
-            >
-              <span>{topic}</span>
-              <span className="admin-topic-pill__count num">{count}</span>
-            </button>
-          ))}
+      {notes.length > 0 ? (
+        <div className="admin-notes__filters">
+          <div className="admin-notes__search-row">
+            <div className="admin-notes__search">
+              <Search className="admin-notes__search-icon" size={16} aria-hidden="true" />
+              <input
+                type="search"
+                className="input admin-notes__search-input"
+                placeholder="Поиск по названию, теме, предмету или id"
+                aria-label="Поиск уроков"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  className="admin-notes__search-clear"
+                  aria-label="Очистить поиск"
+                  onClick={() => setSearchQuery('')}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            {gradeStats.grades.length > 0 ? (
+              <select
+                className="input admin-notes__filter-select"
+                aria-label="Фильтр по классу"
+                value={selectedGrade}
+                onChange={(event) => setSelectedGrade(event.target.value)}
+              >
+                <option value={ALL_GRADES}>Все классы ({notes.length})</option>
+                {gradeStats.grades.map(({ grade, count }) => (
+                  <option key={grade} value={String(grade)}>
+                    {grade} класс ({count})
+                  </option>
+                ))}
+                {gradeStats.withoutGrade > 0 ? (
+                  <option value={NO_GRADE}>Без класса ({gradeStats.withoutGrade})</option>
+                ) : null}
+              </select>
+            ) : null}
+
+            {subjectStats.length > 0 ? (
+              <select
+                className="input admin-notes__filter-select"
+                aria-label="Фильтр по предмету"
+                value={selectedSubject}
+                onChange={(event) => setSelectedSubject(event.target.value)}
+              >
+                <option value={ALL_SUBJECTS}>Все предметы</option>
+                {subjectStats.map(({ subject, count }) => (
+                  <option key={subject} value={subject}>
+                    {subject} ({count})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
+            {topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
+              <select
+                className="input admin-notes__filter-select"
+                aria-label="Фильтр по теме"
+                value={selectedTopic}
+                onChange={(event) => setSelectedTopic(event.target.value)}
+              >
+                <option value={ALL_TOPICS}>Все темы ({topicStats.length})</option>
+                {topicStats.map(({ topic, count }) => (
+                  <option key={topic} value={topic}>
+                    {topic} ({count})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                className="btn btn--quiet admin-notes__filter-reset"
+                onClick={handleResetFilters}
+              >
+                Сбросить
+              </button>
+            ) : null}
+          </div>
+
+          {topicStats.length > 1 && topicStats.length <= ADMIN_TOPIC_PILL_LIMIT ? (
+            <div className="admin-notes__topics" role="group" aria-label="Фильтр по темам">
+              <button
+                type="button"
+                className={`admin-topic-pill${selectedTopic === ALL_TOPICS ? ' admin-topic-pill--active' : ''}`}
+                aria-pressed={selectedTopic === ALL_TOPICS}
+                onClick={() => setSelectedTopic(ALL_TOPICS)}
+              >
+                <span>Все темы</span>
+                <span className="admin-topic-pill__count num">{notesByMeta.length}</span>
+              </button>
+              {topicStats.map(({ topic, count }) => (
+                <button
+                  key={topic}
+                  type="button"
+                  className={`admin-topic-pill${selectedTopic === topic ? ' admin-topic-pill--active' : ''}`}
+                  aria-pressed={selectedTopic === topic}
+                  onClick={() => setSelectedTopic(topic)}
+                >
+                  <span>{topic}</span>
+                  <span className="admin-topic-pill__count num">{count}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -852,11 +1043,25 @@ export function NotesManager({
             Создать урок
           </button>
         </div>
+      ) : visibleNotes.length === 0 ? (
+        <div className="sheet admin-notes__empty">
+          <p className="admin-notes__empty-title">Ничего не нашлось</p>
+          <p className="meta">Попробуйте изменить фильтры или очистить строку поиска.</p>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            onClick={handleResetFilters}
+          >
+            Сбросить фильтры
+          </button>
+        </div>
       ) : (
         <div className="sheet admin-notes__sheet">
           <ul className="admin-notes__list">
             {visibleNotes.map((note) => {
               const topic = note.topic.trim();
+              const subject = (note.subject ?? '').trim();
+              const grade = typeof note.grade === 'number' ? note.grade : null;
               const date = formatDate(note.updatedAt || note.createdAt);
               const sections = sectionCountById.get(note.id) ?? 0;
               const textbookCount = note.textbooks?.length ?? 0;
@@ -878,6 +1083,10 @@ export function NotesManager({
                   </span>
                   <div className="admin-note__main">
                     <div className="admin-note__head">
+                      {grade !== null ? (
+                        <span className="admin-note__source num">{grade} класс</span>
+                      ) : null}
+                      {subject ? <span className="admin-note__source">{subject}</span> : null}
                       {topic ? <span className="topic-tag">{topic}</span> : null}
                       {note.source === 'repo' ? (
                         <span className="admin-note__source">Из файла</span>

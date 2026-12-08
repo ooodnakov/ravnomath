@@ -1,6 +1,5 @@
 import { TOPIC_FALLBACK } from '../format';
-import { formatNoteMarkdown, slugifyFilename } from '../math/frontmatter';
-import { extractHeadings, parseMarkdown } from '../math/markdown';
+import { countMarkdownSections, formatNoteMarkdown, slugifyFilename } from '../math/frontmatter';
 import type { Note, NoteInput } from '../types';
 
 export interface SnippetAction {
@@ -88,13 +87,11 @@ export function noteTopic(note: Note): string {
 }
 
 export function countNoteSections(content: string): number {
-  const headings = extractHeadings(parseMarkdown(content));
-  const major = headings.filter((heading) => heading.level <= 2).length;
-  return major > 0 ? major : headings.length;
+  return countMarkdownSections(content);
 }
 
 export function emptyDraft(): NoteInput {
-  return { title: '', topic: '', summary: '', content: '', textbooks: [] };
+  return { title: '', topic: '', summary: '', grade: null, subject: '', content: '', textbooks: [] };
 }
 
 export function isMarkdownFile(file: File): boolean {
@@ -120,6 +117,8 @@ export function downloadNoteMarkdown(note: {
   topic?: string;
   summary?: string;
   order?: number | null;
+  grade?: number | null;
+  subject?: string;
   content: string;
   textbooks?: ReadonlyArray<{ textbookId: string; section?: string; pages?: string }>;
 }): void {
@@ -159,6 +158,20 @@ export function validateDraft(draft: NoteInput, orderInput?: string): Record<str
 
   if (topic.length > 60) errors.topic = 'Не больше 60 символов';
   if (summary.length > 300) errors.summary = 'Не больше 300 символов';
+
+  if (
+    draft.grade !== undefined &&
+    draft.grade !== null &&
+    (typeof draft.grade !== 'number' ||
+      !Number.isInteger(draft.grade) ||
+      draft.grade < 5 ||
+      draft.grade > 11)
+  ) {
+    errors.grade = 'Выберите класс от 5 до 11';
+  }
+  if (typeof draft.subject === 'string' && draft.subject.trim().length > 80) {
+    errors.subject = 'Не больше 80 символов';
+  }
 
   if (orderInput !== undefined) {
     const parsedOrder = parseOrderInput(orderInput);

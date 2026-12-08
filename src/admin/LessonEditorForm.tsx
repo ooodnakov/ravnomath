@@ -23,6 +23,16 @@ import {
 import type { SnippetAction } from './lessonImportExport';
 
 const COMPACT_MEDIA_QUERY = '(max-width: 860px)';
+const GRADE_OPTIONS = [5, 6, 7, 8, 9, 10, 11] as const;
+const SUBJECT_SUGGESTIONS = [
+  'Математика',
+  'Алгебра',
+  'Геометрия',
+  'Вероятность и статистика',
+  'Алгебра и начала анализа',
+  'Алгебра и начала математического анализа',
+  'Подготовка к ЕГЭ',
+] as const;
 
 type EditorViewMode = 'write' | 'split' | 'preview';
 
@@ -64,6 +74,7 @@ export function LessonEditorForm({
   const toast = Toast.useToastManager();
   const uid = useId();
   const topicListId = `${uid}-topics`;
+  const subjectListId = `${uid}-subjects`;
   const contentId = `${uid}-content`;
   const isCompactViewport = useCompactViewport();
 
@@ -82,6 +93,8 @@ export function LessonEditorForm({
             title: initialNote.title,
             topic: initialNote.topic,
             summary: initialNote.summary,
+            grade: initialNote.grade ?? null,
+            subject: initialNote.subject ?? '',
             content: initialNote.content,
             textbooks: (initialNote.textbooks ?? []).map((tb) => ({
               textbookId: tb.textbookId,
@@ -129,6 +142,8 @@ export function LessonEditorForm({
     draft.title !== initialDraft.title ||
     draft.topic !== initialDraft.topic ||
     draft.summary !== initialDraft.summary ||
+    (draft.grade ?? null) !== (initialDraft.grade ?? null) ||
+    (draft.subject ?? '') !== (initialDraft.subject ?? '') ||
     draft.content !== initialDraft.content ||
     orderInput.trim() !== initialOrderInput.trim() ||
     JSON.stringify(draft.textbooks ?? []) !== JSON.stringify(initialDraft.textbooks ?? []);
@@ -255,6 +270,8 @@ export function LessonEditorForm({
         title: parsed.title || prev.title,
         topic: parsed.topic || prev.topic,
         summary: parsed.summary,
+        grade: parsed.grade !== undefined ? parsed.grade : prev.grade ?? null,
+        subject: parsed.subject !== undefined ? parsed.subject : prev.subject ?? '',
         content: parsed.content,
         textbooks: parsed.textbooks ? [...parsed.textbooks] : [],
       }));
@@ -286,6 +303,8 @@ export function LessonEditorForm({
       topic: draft.topic.trim(),
       summary: draft.summary.trim(),
       order: parsedOrder.error ? null : parsedOrder.value,
+      grade: draft.grade ?? null,
+      subject: (draft.subject ?? '').trim(),
       content: draft.content,
       textbooks: (draft.textbooks ?? []).filter((ref) => ref.textbookId.trim()),
     });
@@ -332,6 +351,8 @@ export function LessonEditorForm({
       title: draft.title,
       topic: draft.topic,
       summary: draft.summary,
+      grade: draft.grade ?? null,
+      subject: (draft.subject ?? '').trim(),
       content: draft.content,
       textbooks: cleanTextbooks,
       ...(parsedOrder.value !== null ? { order: parsedOrder.value } : {}),
@@ -480,6 +501,59 @@ export function LessonEditorForm({
           {errors.order ? (
             <p className="field__error" role="alert">
               {errors.order}
+            </p>
+          ) : null}
+        </Field.Root>
+      </div>
+
+      <div className="note-editor__curriculum">
+        <Field.Root className="field">
+          <Field.Label className="field__label">Класс</Field.Label>
+          <select
+            name="note-grade"
+            className="input"
+            value={typeof draft.grade === 'number' ? String(draft.grade) : ''}
+            aria-invalid={errors.grade ? true : undefined}
+            onChange={(event) => {
+              const raw = event.target.value;
+              updateField('grade', raw ? Number(raw) : null);
+            }}
+          >
+            <option value="">Не указан</option>
+            {GRADE_OPTIONS.map((g) => (
+              <option key={g} value={String(g)}>
+                {g} класс
+              </option>
+            ))}
+          </select>
+          {errors.grade ? (
+            <p className="field__error" role="alert">
+              {errors.grade}
+            </p>
+          ) : null}
+        </Field.Root>
+
+        <Field.Root className="field">
+          <Field.Label className="field__label">Предмет</Field.Label>
+          <Field.Control
+            name="note-subject"
+            autoComplete="off"
+            className="input"
+            list={subjectListId}
+            value={draft.subject ?? ''}
+            maxLength={80}
+            placeholder="Например: Алгебра"
+            aria-invalid={errors.subject ? true : undefined}
+            onChange={(event) => updateField('subject', event.target.value)}
+          />
+          <datalist id={subjectListId}>
+            {SUBJECT_SUGGESTIONS.map((item) => (
+              <option key={item} value={item} />
+            ))}
+          </datalist>
+          {errors.subject ? (
+            <p className="field__error" role="alert">
+              {errors.subject}
             </p>
           ) : null}
         </Field.Root>
