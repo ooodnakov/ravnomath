@@ -1035,4 +1035,22 @@ test('Brilliant-style interactive blocks (check, steps, explore, order, match) v
   );
   assert.equal(badTable.ok, false);
   assert.ok(badTable.errors.some((e) => e.code === 'malformed_table'));
+
+  // 8. Function calls ending with `)` inside explore goal.condition are preserved
+  const exploreWithFuncGoal = validateInteractiveBlock(
+    'explore',
+    JSON.stringify({
+      title: 'Проверка функции в условии цели',
+      sliders: [
+        { name: 'a', min: -5, max: 5, step: 0.5, default: 1 },
+        { name: 'c', min: -5, max: 5, step: 0.5, default: 1 },
+      ],
+      readouts: [{ label: 'Середина', expr: '(a + c) / 2' }],
+      goal: {
+        prompt: 'Подбери параметры.',
+        condition: '(abs((a + c) / 2) <= 0.1) && 2*a*sqrt(abs(c)) >= 0',
+      },
+    }),
+  );
+  assert.equal(exploreWithFuncGoal.ok, true, exploreWithFuncGoal.errors.join('; '));
 });

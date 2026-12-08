@@ -204,6 +204,29 @@ function validateRangeTuple(value: unknown, field: string, errors: string[]): [n
   return [min, max];
 }
 
+function stripBalancedOuterParens(input: string): string {
+  let s = input.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === '(') depth += 1;
+      else if (s[i] === ')') depth -= 1;
+      if (depth === 0 && i < s.length - 1) {
+        wrapsWhole = false;
+        break;
+      }
+      if (depth < 0) {
+        wrapsWhole = false;
+        break;
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function validateExploreGoalCondition(
   condition: string,
   sliderNames: ReadonlySet<string>,
@@ -223,14 +246,14 @@ function validateExploreGoalCondition(
   const cmpTokenRe = /(==|!=|<=|>=|<|>|=)/g;
 
   for (const clause of clauses) {
-    const stripped = clause.replace(/^\(+|\)+$/g, '').trim();
+    const stripped = stripBalancedOuterParens(clause);
     const parts = stripped.split(cmpTokenRe).map((p) => p.trim()).filter(Boolean);
     if (parts.length < 3 || parts.length % 2 === 0) {
       errors.push(`Некорректное условие в «goal.condition»: «${clause}».`);
       continue;
     }
     for (let i = 0; i < parts.length; i += 2) {
-      const exprText = parts[i].replace(/^\(+|\)+$/g, '').trim();
+      const exprText = stripBalancedOuterParens(parts[i]);
       const parsed = parseExpression(exprText);
       if (!parsed.ok) {
         errors.push(`Ошибка выражения «${exprText}» в «goal.condition»: ${parsed.error}`);
