@@ -1,0 +1,594 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  resolveTargetFilePath,
+  type CurriculumLesson,
+} from './curriculum.ts';
+import type { ChatMessage, LlmProvider } from './providers.ts';
+import {
+  formatRetrievedContext,
+  type LessonRagStore,
+  type RagMode,
+  type RetrievedChunk,
+} from './rag.ts';
+import {
+  formatValidationFeedback,
+  sanitizeGeneratedMarkdown,
+  validateLessonMarkdown,
+  type LessonValidationResult,
+} from './validate.ts';
+
+export interface GenerateLessonOptions {
+  lesson: CurriculumLesson;
+  provider: LlmProvider;
+  retrievedChunks: readonly RetrievedChunk[];
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  maxRepairPasses?: number;
+  minWords?: number;
+  requireExpectedVisual?: boolean;
+}
+
+export interface GenerateLessonResult {
+  ok: boolean;
+  lessonId: string;
+  markdown: string;
+  validation: LessonValidationResult;
+  attempts: number;
+  model: string;
+  provider: 'openrouter' | 'local';
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number;
+  cost: number;
+  latencyMs: number;
+  retrievedChunksCount: number;
+  error?: string;
+}
+
+export interface BatchStateEntry {
+  lessonId: string;
+  status: 'generated' | 'failed';
+  targetPath: string;
+  model: string;
+  provider: string;
+  attempts: number;
+  wordCount: number;
+  mathCount: number;
+  diagramCount: number;
+  cost: number;
+  updatedAt: string;
+  error?: string;
+}
+
+export interface BatchStateFile {
+  version: 1;
+  updatedAt: string;
+  lessons: Record<string, BatchStateEntry>;
+}
+
+export interface RunBatchOptions {
+  lessons: readonly CurriculumLesson[];
+  provider: LlmProvider;
+  ragStore?: LessonRagStore | null;
+  ragMode?: RagMode;
+  voyageApiKey?: string;
+  voyageBaseUrl?: string;
+  voyageEmbedModel?: string;
+  voyageRerankModel?: string;
+  topK?: number;
+  outDir: string;
+  outFile?: string;
+  stateFile?: string | null;
+  force?: boolean;
+  dryRun?: boolean;
+  concurrency?: number;
+  model?: string;
+  temperature?: number;
+  maxTokens?: number;
+  maxRepairPasses?: number;
+  minWords?: number;
+  onProgress?: (event: BatchProgressEvent) => void;
+}
+
+export interface BatchProgressEvent {
+  index: number;
+  total: number;
+  lesson: CurriculumLesson;
+  status: 'starting' | 'generated' | 'skipped' | 'failed' | 'dry_run';
+  targetPath: string;
+  result?: GenerateLessonResult;
+  error?: string;
+}
+
+export interface BatchSummary {
+  total: number;
+  generated: number;
+  skipped: number;
+  failed: number;
+  dryRun: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalReasoningTokens: number;
+  totalCost: number;
+  elapsedMs: number;
+  results: Array<{
+    lessonId: string;
+    status: 'generated' | 'skipped' | 'failed' | 'dry_run';
+    targetPath: string;
+    attempts?: number;
+    model?: string;
+    wordCount?: number;
+    error?: string;
+  }>;
+}
+
+export function buildLessonSystemPrompt(suggestedVisual: CurriculumLesson['suggestedVisual']): string {
+  const diagramRules =
+    suggestedVisual === 'plot'
+      ? `
+Наглядная схема (рекомендовано для этой темы — добавь 1 аккуратный блок \`\`\`plot):
+\`\`\`plot
+title: Парабола y = x² - 2x - 3
+x: -3..5
+y: -5..6
+fn: x^2 - 2*x - 3 "y = x² - 2x - 3"
+point: (1, -4) "Вершина (1; -4)"
+\`\`\`
+Правила блока \`plot\`:
+- В \`fn:\` допускается ТОЛЬКО переменная \`x\`, операторы \`+ - * / ^\`, скобки, \`|...|\`, константа \`pi\` и функции \`sqrt\`, \`abs\`, \`sin\`, \`cos\`, \`tan\`, \`ln\`, \`log\` (десятичный логарифм).
+- НЕ используй в \`fn:\` \`e\`, \`tg\`, \`ctg\`, \`exp\`, \`lg\`, \`arcsin\` — пиши \`tan(x)\`, \`2.71828^x\` или \`2^x\`.
+- Подбери диапазоны \`x:\` и \`y:\` так, чтобы кривая целиком хорошо попадала в кадр.
+- В \`title:\` и подписях внутри кавычек пиши обычный текст (без \`$...$\` и без \`!\`).`
+      : suggestedVisual === 'geometry'
+        ? `
+Наглядный чертёж (рекомендовано для этой темы — добавь 1 аккуратный блок \`\`\`geometry):
+\`\`\`geometry
+title: Прямоугольный треугольник ABC
+point: A 40 60
+point: C 40 180
+point: B 200 180
+polygon: A B C
+segment: A C "a"
+segment: C B "b"
+segment: A B "c"
+right-angle: A C B
+angle: C B A "α"
+\`\`\`
+Правила блока \`geometry\`:
+- Экранные координаты SVG: ось x идёт вправо, ось y идёт ВНИЗ. Используй масштаб координат примерно 40..240.
+- Каждая точка, упомянутая в \`polygon\`, \`segment\`, \`dashed\`, \`right-angle\`, \`angle\`, \`circle\`, ОБЯЗАТЕЛЬНО должна быть объявлена строкой \`point: Имя x y\`.
+- Для окружности пиши \`circle: O 60 "r"\` (где \`O\` объявлена через \`point:\`).
+- В \`title:\` и подписях пиши обычный текст без \`$...$\` и без \`!\`.`
+        : `
+Для этой темы диаграммы \`plot\`/\`geometry\` не обязательны — сделай упор на ясные формулы, пошаговые примеры и компактную таблицу, если она уместна.`;
+
+  return [
+    'Ты — автор и методист учебников по школьной математике для российской образовательной платформы AnyMath («Математика»).',
+    'Напиши полный, выверенный, понятный ученику конспект урока в формате Markdown + KaTeX.',
+    '',
+    'Жёсткие правила оформления и стиля:',
+    '1. Начинай файл строго с YAML frontmatter (`--- ... ---`). Не добавляй никакого вступления до `---` и НЕ оборачивай ответ в блок ```markdown ... ```.',
+    '2. Спокойный, точный, доброжелательный учебный русский язык. КАТЕГОРИЧЕСКИ запрещены восклицательные знаки (`!`) в тексте, заголовках, подписях и frontmatter (вместо `!` ставь точку). Факториал допустим только внутри формулы, например $n!$.',
+    '3. КАТЕГОРИЧЕСКИ запрещены эмодзи, пиктограммы, галочки, звёздочки-эмодзи и сырые HTML-теги (`<br>`, `<div>`, `<sup>` и т. п.). Запрещены Markdown-изображения `![...](...)`.',
+    '4. В теле урока используй только заголовки `##` и `###` (НЕ используй `#` первого уровня — заголовок берётся из `title` во frontmatter). Сделай 3–5 логичных разделов `##`.',
+    '5. Обязательно включи оформленные выноски:',
+    '   - `> **Правило.** ...` (или `> **Определение.**`, `> **Теорема.**`) — ключевые формулировки и формулы;',
+    '   - `> **Пример.** ...` — минимум 2 подробно разобранных пошаговых примера;',
+    '   - `> **Важно.** ...` — частые ошибки, ограничения ОДЗ или полезный приём проверки.',
+    '6. Все математические формулы пиши строго в KaTeX через `$...$` (строчные) и `$$...$$` (выключные). НИКОГДА не используй `\\(...\\)` или `\\[...\\]`.',
+    '   - Десятичную запятую в формулах оформляй как `{,}` (например, `$3{,}14$`, `$0{,}5$`).',
+    '   - Для тангенса и котангенса используй `\\operatorname{tg}` и `\\operatorname{ctg}`, для умножения `\\cdot`, для единиц измерения `\\text{ см}`.',
+    '   - Проверяй баланс всех `$` и фигурных скобок `{}` в каждой формуле.',
+    '7. Никогда не переноси артефакты OCR из исходных фрагментов учебника (особенно латинские буквы внутри русских слов). Всегда проверяй арифметику в примерах.',
+    '8. Объём содержательного текста: примерно 450–850 слов, без воды, с понятной структурой и, при необходимости, сводной таблицей.',
+    diagramRules,
+  ].join('\n');
+}
+
+export function buildLessonUserPrompt(
+  lesson: CurriculumLesson,
+  retrievedChunks: readonly RetrievedChunk[],
+): string {
+  const textbooksYaml =
+    lesson.sourceTextbooks.length > 0
+      ? [
+          'textbooks:',
+          ...lesson.sourceTextbooks.map((tb) => `  - id: ${tb}`),
+        ].join('\n')
+      : '';
+
+  const frontmatterTemplate = [
+    '---',
+    `id: ${lesson.id}`,
+    `title: ${lesson.title}`,
+    `topic: ${lesson.topic}`,
+    `grade: ${lesson.grade}`,
+    `subject: ${lesson.subject}`,
+    `order: ${lesson.order}`,
+    `summary: ${lesson.summary}`,
+    ...(textbooksYaml ? [textbooksYaml] : []),
+    '---',
+  ].join('\n');
+
+  const contextBlock = formatRetrievedContext(retrievedChunks);
+
+  return [
+    `Подготовь конспект урока для ${lesson.grade} класса по предмету «${lesson.subject}».`,
+    '',
+    'Точный шаблон YAML frontmatter (используй эти значения полей `id`, `title`, `topic`, `grade`, `subject`, `order`, `summary`; в `textbooks` можешь уточнить `section` и `pages`, только если они явно подтверждены фрагментами учебников ниже):',
+    frontmatterTemplate,
+    '',
+    `Ключевые понятия темы: ${lesson.keywords.join(', ')}.`,
+    '',
+    'Опорные фрагменты из локальной библиотеки учебников (используй для точности определений, последовательности изложения и типовых примеров, очищая возможные опечатки OCR):',
+    '',
+    contextBlock,
+    '',
+    'Напиши готовый Markdown-файл урока, начинающийся строго с `---`.',
+  ].join('\n');
+}
+
+export function buildRepairPrompt(
+  lesson: CurriculumLesson,
+  previousDraft: string,
+  validation: LessonValidationResult,
+): string {
+  const feedback = formatValidationFeedback(validation);
+  return [
+    `В сгенерированном уроке «${lesson.title}» (${lesson.id}) автоматическая проверка нашла следующие ошибки:`,
+    '',
+    feedback,
+    '',
+    'Исправь ВСЕ перечисленные ошибки и верни ПОЛНЫЙ исправленный Markdown-файл урока от `---` до конца.',
+    'Напоминание: ноль восклицательных знаков (`!`) вне факториала в формуле, ноль эмодзи, только `$...$` / `$$...$$` для KaTeX, корректный YAML frontmatter, валидный блок `plot`/`geometry` (если есть). Не добавляй комментариев от себя и не оборачивай ответ в ```markdown.',
+    '',
+    'Текущий черновик:',
+    previousDraft,
+  ].join('\n');
+}
+
+export async function generateLesson(options: GenerateLessonOptions): Promise<GenerateLessonResult> {
+  const { lesson, provider, retrievedChunks } = options;
+  const maxRepairPasses = options.maxRepairPasses ?? 2;
+  const minWords = options.minWords ?? 160;
+  const temperature = options.temperature ?? 0.3;
+
+  const systemPrompt = buildLessonSystemPrompt(lesson.suggestedVisual);
+  const initialUserPrompt = buildLessonUserPrompt(lesson, retrievedChunks);
+
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+  let totalReasoningTokens = 0;
+  let totalCost = 0;
+  let totalLatencyMs = 0;
+  let lastModel = options.model || '';
+  let lastMarkdown = '';
+  let lastValidation: LessonValidationResult | null = null;
+  let attempts = 0;
+
+  let messages: ChatMessage[] = [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: initialUserPrompt },
+  ];
+
+  for (let pass = 0; pass <= maxRepairPasses; pass += 1) {
+    attempts = pass + 1;
+    const completion = await provider.complete({
+      messages,
+      model: options.model,
+      temperature: pass === 0 ? temperature : Math.max(0.15, temperature - 0.1),
+      maxTokens: options.maxTokens,
+    });
+
+    totalPromptTokens += completion.promptTokens;
+    totalCompletionTokens += completion.completionTokens;
+    totalReasoningTokens += completion.reasoningTokens;
+    totalCost += completion.cost;
+    totalLatencyMs += completion.latencyMs;
+    lastModel = completion.model;
+
+    lastMarkdown = sanitizeGeneratedMarkdown(completion.content);
+    lastValidation = validateLessonMarkdown(lastMarkdown, {
+      minWords,
+      minHeadings: 2,
+      requireCallout: true,
+      requireFrontmatter: true,
+      expectedVisual: lesson.suggestedVisual,
+      requireExpectedVisual: options.requireExpectedVisual,
+    });
+
+    if (lastValidation.ok) {
+      return {
+        ok: true,
+        lessonId: lesson.id,
+        markdown: lastMarkdown,
+        validation: lastValidation,
+        attempts,
+        model: lastModel,
+        provider: completion.provider,
+        promptTokens: totalPromptTokens,
+        completionTokens: totalCompletionTokens,
+        reasoningTokens: totalReasoningTokens,
+        cost: totalCost,
+        latencyMs: totalLatencyMs,
+        retrievedChunksCount: retrievedChunks.length,
+      };
+    }
+
+    if (pass < maxRepairPasses) {
+      messages = [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: buildRepairPrompt(lesson, lastMarkdown, lastValidation) },
+      ];
+    }
+  }
+
+  return {
+    ok: false,
+    lessonId: lesson.id,
+    markdown: lastMarkdown,
+    validation: lastValidation!,
+    attempts,
+    model: lastModel,
+    provider: provider.name,
+    promptTokens: totalPromptTokens,
+    completionTokens: totalCompletionTokens,
+    reasoningTokens: totalReasoningTokens,
+    cost: totalCost,
+    latencyMs: totalLatencyMs,
+    retrievedChunksCount: retrievedChunks.length,
+    error: formatValidationFeedback(lastValidation!),
+  };
+}
+
+export function loadBatchState(stateFile: string): BatchStateFile {
+  const resolved = path.resolve(stateFile);
+  if (!existsSync(resolved)) {
+    return { version: 1, updatedAt: new Date().toISOString(), lessons: {} };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(resolved, 'utf8')) as BatchStateFile;
+    if (parsed && typeof parsed === 'object' && parsed.lessons && typeof parsed.lessons === 'object') {
+      return parsed;
+    }
+  } catch {
+    // Corrupted state file: start fresh
+  }
+  return { version: 1, updatedAt: new Date().toISOString(), lessons: {} };
+}
+
+export function saveBatchState(stateFile: string, state: BatchStateFile): void {
+  const resolved = path.resolve(stateFile);
+  mkdirSync(path.dirname(resolved), { recursive: true });
+  state.updatedAt = new Date().toISOString();
+  writeFileSync(resolved, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+}
+
+export async function runGenerationBatch(options: RunBatchOptions): Promise<BatchSummary> {
+  const started = Date.now();
+  const concurrency = Math.max(1, Math.min(8, Math.trunc(options.concurrency ?? 1)));
+  const state = options.stateFile ? loadBatchState(options.stateFile) : null;
+
+  const summary: BatchSummary = {
+    total: options.lessons.length,
+    generated: 0,
+    skipped: 0,
+    failed: 0,
+    dryRun: 0,
+    totalPromptTokens: 0,
+    totalCompletionTokens: 0,
+    totalReasoningTokens: 0,
+    totalCost: 0,
+    elapsedMs: 0,
+    results: [],
+  };
+
+  if (options.outFile && options.lessons.length > 1) {
+    throw new Error('Флаг --out-file можно использовать только для генерации одного урока (используйте --id или --limit 1).');
+  }
+
+  let cursor = 0;
+
+  const processOne = async (idx: number): Promise<void> => {
+    const lesson = options.lessons[idx];
+    const targetPath = options.outFile
+      ? path.resolve(options.outFile)
+      : resolveTargetFilePath(lesson, options.outDir);
+
+    if (!options.force && !options.outFile && existsSync(targetPath)) {
+      summary.skipped += 1;
+      summary.results.push({ lessonId: lesson.id, status: 'skipped', targetPath });
+      options.onProgress?.({
+        index: idx + 1,
+        total: options.lessons.length,
+        lesson,
+        status: 'skipped',
+        targetPath,
+      });
+      return;
+    }
+
+    if (options.dryRun) {
+      summary.dryRun += 1;
+      summary.results.push({ lessonId: lesson.id, status: 'dry_run', targetPath });
+      options.onProgress?.({
+        index: idx + 1,
+        total: options.lessons.length,
+        lesson,
+        status: 'dry_run',
+        targetPath,
+      });
+      return;
+    }
+
+    options.onProgress?.({
+      index: idx + 1,
+      total: options.lessons.length,
+      lesson,
+      status: 'starting',
+      targetPath,
+    });
+
+    try {
+      const retrievedChunks = options.ragStore
+        ? await options.ragStore.retrieve({
+            queryText: `${lesson.title}. ${lesson.summary}`,
+            keywords: lesson.keywords,
+            sourceTextbooks: lesson.sourceTextbooks,
+            sourceDirs: lesson.sourceDirs,
+            topK: options.topK ?? 8,
+            mode: options.ragMode ?? 'auto',
+            voyageApiKey: options.voyageApiKey,
+            voyageBaseUrl: options.voyageBaseUrl,
+            embedModel: options.voyageEmbedModel,
+            rerankModel: options.voyageRerankModel,
+          })
+        : [];
+
+      const res = await generateLesson({
+        lesson,
+        provider: options.provider,
+        retrievedChunks,
+        model: options.model,
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
+        maxRepairPasses: options.maxRepairPasses,
+        minWords: options.minWords,
+      });
+
+      summary.totalPromptTokens += res.promptTokens;
+      summary.totalCompletionTokens += res.completionTokens;
+      summary.totalReasoningTokens += res.reasoningTokens;
+      summary.totalCost += res.cost;
+
+      if (res.ok) {
+        mkdirSync(path.dirname(targetPath), { recursive: true });
+        writeFileSync(targetPath, res.markdown, 'utf8');
+        summary.generated += 1;
+        summary.results.push({
+          lessonId: lesson.id,
+          status: 'generated',
+          targetPath,
+          attempts: res.attempts,
+          model: res.model,
+          wordCount: res.validation.stats.wordCount,
+        });
+        if (state && options.stateFile) {
+          state.lessons[lesson.id] = {
+            lessonId: lesson.id,
+            status: 'generated',
+            targetPath,
+            model: res.model,
+            provider: res.provider,
+            attempts: res.attempts,
+            wordCount: res.validation.stats.wordCount,
+            mathCount: res.validation.stats.mathCount,
+            diagramCount: res.validation.stats.diagramCount,
+            cost: res.cost,
+            updatedAt: new Date().toISOString(),
+          };
+          saveBatchState(options.stateFile, state);
+        }
+        options.onProgress?.({
+          index: idx + 1,
+          total: options.lessons.length,
+          lesson,
+          status: 'generated',
+          targetPath,
+          result: res,
+        });
+      } else {
+        summary.failed += 1;
+        summary.results.push({
+          lessonId: lesson.id,
+          status: 'failed',
+          targetPath,
+          attempts: res.attempts,
+          model: res.model,
+          wordCount: res.validation.stats.wordCount,
+          error: res.error,
+        });
+        if (state && options.stateFile) {
+          state.lessons[lesson.id] = {
+            lessonId: lesson.id,
+            status: 'failed',
+            targetPath,
+            model: res.model,
+            provider: res.provider,
+            attempts: res.attempts,
+            wordCount: res.validation.stats.wordCount,
+            mathCount: res.validation.stats.mathCount,
+            diagramCount: res.validation.stats.diagramCount,
+            cost: res.cost,
+            updatedAt: new Date().toISOString(),
+            error: res.error,
+          };
+          saveBatchState(options.stateFile, state);
+        }
+        options.onProgress?.({
+          index: idx + 1,
+          total: options.lessons.length,
+          lesson,
+          status: 'failed',
+          targetPath,
+          result: res,
+          error: res.error,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      summary.failed += 1;
+      summary.results.push({
+        lessonId: lesson.id,
+        status: 'failed',
+        targetPath,
+        error: msg,
+      });
+      if (state && options.stateFile) {
+        state.lessons[lesson.id] = {
+          lessonId: lesson.id,
+          status: 'failed',
+          targetPath,
+          model: options.model || '',
+          provider: options.provider.name,
+          attempts: 0,
+          wordCount: 0,
+          mathCount: 0,
+          diagramCount: 0,
+          cost: 0,
+          updatedAt: new Date().toISOString(),
+          error: msg,
+        };
+        saveBatchState(options.stateFile, state);
+      }
+      options.onProgress?.({
+        index: idx + 1,
+        total: options.lessons.length,
+        lesson,
+        status: 'failed',
+        targetPath,
+        error: msg,
+      });
+    }
+  };
+
+  const workers: Array<Promise<void>> = [];
+  for (let w = 0; w < Math.min(concurrency, options.lessons.length); w += 1) {
+    workers.push(
+      (async () => {
+        while (true) {
+          const next = cursor;
+          cursor += 1;
+          if (next >= options.lessons.length) break;
+          await processOne(next);
+        }
+      })(),
+    );
+  }
+  await Promise.all(workers);
+
+  summary.elapsedMs = Date.now() - started;
+  return summary;
+}
