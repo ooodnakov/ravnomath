@@ -19,6 +19,19 @@ import {
   formatNoteMarkdown,
   parseNoteMarkdown,
 } from '../src/math/frontmatter.ts';
+import type { Note } from '../shared/contracts/notes.ts';
+import {
+  buildSidebarLessonFolders,
+  cleanChapterTitle,
+  collectSubjectStats,
+  compareSubjects,
+  findNextCurriculumNote,
+  formatSubjectLabel,
+  groupNotesByGradeCurriculum,
+  groupNotesBySubjectAndChapter,
+  isChapterRedundantWithSubject,
+  resolveDefaultGrade,
+} from '../src/notes/curriculumOrder.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef0123456789';
@@ -718,4 +731,308 @@ test('notes API, GET /api/notes/:id access control, ?slim=1, and MCP scale clean
     rmSync(uploadDir, { recursive: true, force: true });
     await db.close();
   }
+});
+
+function makeCurriculumNote(overrides: Partial<Note> & { id: string; title: string }): Note {
+  return {
+    topic: '',
+    summary: '',
+    content: '',
+    order: 100,
+    grade: null,
+    subject: '',
+    source: 'repo',
+    moduleId: null,
+    createdBy: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+test('curriculumOrder enforces canonical Russian school subject order, compact labels, and prefix stripping', () => {
+  const shuffledSubjects = [
+    'Подготовка к ЕГЭ',
+    'Олимпиадные задачи',
+    'Вероятность и статистика',
+    'Геометрия',
+    'Астрономия',
+    'Подготовка к ОГЭ',
+    'Алгебра и начала математического анализа',
+    'Алгебра',
+    'Математика',
+    '',
+  ];
+  const sorted = [...shuffledSubjects].sort(compareSubjects);
+  assert.deepEqual(sorted, [
+    'Математика',
+    'Алгебра',
+    'Алгебра и начала математического анализа',
+    'Геометрия',
+    'Вероятность и статистика',
+    'Подготовка к ОГЭ',
+    'Подготовка к ЕГЭ',
+    'Астрономия',
+    'Олимпиадные задачи',
+    '',
+  ]);
+
+  assert.equal(
+    formatSubjectLabel('Алгебра и начала математического анализа', true),
+    'Алгебра и начала анализа',
+  );
+  assert.equal(
+    formatSubjectLabel('Алгебра и начала математического анализа', false),
+    'Алгебра и начала математического анализа',
+  );
+
+  // Prefix stripping for legacy topics & redundancy detection
+  assert.equal(cleanChapterTitle('7 класс · Алгебра', 'Алгебра'), 'Алгебра');
+  assert.equal(isChapterRedundantWithSubject('Алгебра', 'Алгебра'), true);
+  assert.equal(
+    cleanChapterTitle('10 класс · Алгебра и начала анализа', 'Алгебра и начала математического анализа'),
+    'Алгебра и начала анализа',
+  );
+  assert.equal(
+    isChapterRedundantWithSubject(
+      'Алгебра и начала анализа',
+      'Алгебра и начала математического анализа',
+    ),
+    true,
+  );
+  assert.equal(cleanChapterTitle('10 класс · Стереометрия', 'Геометрия'), 'Стереометрия');
+  assert.equal(isChapterRedundantWithSubject('Стереометрия', 'Геометрия'), false);
+  assert.equal(cleanChapterTitle('7 класс · Алгебра · Многочлены', 'Алгебра'), 'Многочлены');
+
+  // Default grade selection: preferred (open lesson) -> student grade -> first grade (not all)
+  assert.equal(resolveDefaultGrade([5, 6, 7, 8, 9], '8 класс', 9), '9');
+  assert.equal(resolveDefaultGrade([5, 6, 7, 8, 9], '8 класс', null), '8');
+  assert.equal(resolveDefaultGrade([5, 6, 7, 8, 9], null, null), '5');
+  assert.equal(resolveDefaultGrade([7, 8, 9], '5 класс', null), '7');
+  assert.equal(resolveDefaultGrade([], '8 класс', null), 'all');
+});
+
+test('curriculumOrder groups grades, subjects, chapters, sidebar folders, and findNextCurriculumNote in school sequence', () => {
+  const sampleNotes: Note[] = [
+    // Deliberately unsorted across grades, subjects, chapters, and order
+    makeCurriculumNote({
+      id: 'g8-alg-1',
+      title: 'Квадратные корни',
+      grade: 8,
+      subject: 'Алгебра',
+      topic: 'Арифметический квадратный корень',
+      order: 8010,
+    }),
+    makeCurriculumNote({
+      id: 'g7-stat-1',
+      title: 'Таблицы и диаграммы',
+      grade: 7,
+      subject: 'Вероятность и статистика',
+      topic: 'Представление данных',
+      order: 7510,
+    }),
+    makeCurriculumNote({
+      id: 'g7-geom-2',
+      title: 'Признаки равенства треугольников',
+      grade: 7,
+      subject: 'Геометрия',
+      topic: 'Треугольники',
+      order: 7320,
+    }),
+    makeCurriculumNote({
+      id: 'g7-geom-1',
+      title: 'Точка, прямая, отрезок',
+      grade: 7,
+      subject: 'Геометрия',
+      topic: 'Начальные геометрические сведения',
+      order: 7310,
+    }),
+    makeCurriculumNote({
+      id: 'g7-alg-3',
+      title: 'Одночлены и многочлены',
+      grade: 7,
+      subject: 'Алгебра',
+      topic: 'Алгебраические выражения',
+      order: 7030,
+    }),
+    makeCurriculumNote({
+      id: 'g7-alg-2',
+      title: 'Линейные уравнения с одной переменной',
+      grade: 7,
+      subject: 'Алгебра',
+      topic: 'Уравнения',
+      order: 7020,
+    }),
+    makeCurriculumNote({
+      id: 'g7-alg-1',
+      title: 'Числовые и буквенные выражения',
+      grade: 7,
+      subject: 'Алгебра',
+      topic: 'Уравнения',
+      order: 7010,
+    }),
+    makeCurriculumNote({
+      id: 'g5-math-2',
+      title: 'Десятичные дроби',
+      grade: 5,
+      subject: 'Математика',
+      topic: 'Десятичные дроби',
+      order: 5090,
+    }),
+    makeCurriculumNote({
+      id: 'g5-math-1',
+      title: 'Натуральные числа и шкалы',
+      grade: 5,
+      subject: 'Математика',
+      topic: 'Натуральные числа',
+      order: 5010,
+    }),
+    makeCurriculumNote({
+      id: 'g9-oge-1',
+      title: 'Задания 1–5 ОГЭ',
+      grade: 9,
+      subject: 'Подготовка к ОГЭ',
+      topic: 'Практико-ориентированные задачи',
+      order: 9910,
+    }),
+    makeCurriculumNote({
+      id: 'g9-alg-1',
+      title: 'Квадратичная функция',
+      grade: 9,
+      subject: 'Алгебра',
+      topic: 'Функции',
+      order: 9010,
+    }),
+    makeCurriculumNote({
+      id: 'g11-ege-1',
+      title: 'Параметры ЕГЭ',
+      grade: 11,
+      subject: 'Подготовка к ЕГЭ',
+      topic: 'Задачи с параметром',
+      order: 11910,
+    }),
+    makeCurriculumNote({
+      id: 'g11-alg-1',
+      title: 'Первообразная и интеграл',
+      grade: 11,
+      subject: 'Алгебра и начала математического анализа',
+      topic: 'Интеграл',
+      order: 11010,
+    }),
+  ];
+
+  // Grade 7 subject tabs must follow Алгебра -> Геометрия -> Вероятность и статистика (NOT alphabetical!)
+  const g7Notes = sampleNotes.filter((n) => n.grade === 7);
+  assert.deepEqual(
+    collectSubjectStats(g7Notes).map((s) => s.subject),
+    ['Алгебра', 'Геометрия', 'Вероятность и статистика'],
+  );
+
+  // Within grade 7 Алгебра, chapters must sort chronologically by minOrder (Уравнения 7010 before Алгебраические выражения 7030, even though 'А' < 'У'!)
+  const g7Sections = groupNotesBySubjectAndChapter(g7Notes);
+  assert.deepEqual(
+    g7Sections.map((s) => s.subject),
+    ['Алгебра', 'Геометрия', 'Вероятность и статистика'],
+  );
+  assert.deepEqual(
+    g7Sections[0].chapters.map((c) => c.title),
+    ['Уравнения', 'Алгебраические выражения'],
+  );
+  assert.deepEqual(
+    g7Sections[0].chapters[0].notes.map((n) => n.id),
+    ['g7-alg-1', 'g7-alg-2'],
+  );
+
+  // Grade 5 Математика chapters sort chronologically (Натуральные числа 5010 before Десятичные дроби 5090, even though 'Д' < 'Н')
+  const gradeTree = groupNotesByGradeCurriculum(sampleNotes);
+  assert.deepEqual(
+    gradeTree.map((g) => g.grade),
+    [5, 7, 8, 9, 11],
+  );
+  assert.deepEqual(
+    gradeTree[0].subjects[0].chapters.map((c) => c.title),
+    ['Натуральные числа', 'Десятичные дроби'],
+  );
+
+  // Sidebar folders:
+  // - Grade 7 (multi-subject): grouped by canonical school subject with 1..N lesson indices
+  const sidebarG7 = buildSidebarLessonFolders(sampleNotes, '7');
+  assert.deepEqual(
+    sidebarG7.map((f) => ({ kind: f.kind, label: f.label, ids: f.items.map((i) => i.note.id) })),
+    [
+      { kind: 'subject', label: 'Алгебра', ids: ['g7-alg-1', 'g7-alg-2', 'g7-alg-3'] },
+      { kind: 'subject', label: 'Геометрия', ids: ['g7-geom-1', 'g7-geom-2'] },
+      { kind: 'subject', label: 'Вероятность и статистика', ids: ['g7-stat-1'] },
+    ],
+  );
+  assert.deepEqual(
+    sidebarG7[0].items.map((i) => i.lessonNumber),
+    [1, 2, 3],
+  );
+
+  // - Grade 5 (single subject Математика with chapters): grouped by chronological chapter with continuous numbering
+  const sidebarG5 = buildSidebarLessonFolders(sampleNotes, '5');
+  assert.deepEqual(
+    sidebarG5.map((f) => ({ kind: f.kind, label: f.label, nums: f.items.map((i) => i.lessonNumber) })),
+    [
+      { kind: 'chapter', label: 'Натуральные числа', nums: [1] },
+      { kind: 'chapter', label: 'Десятичные дроби', nums: [2] },
+    ],
+  );
+
+  // - Grade 11: compact label 'Алгебра и начала анализа' before 'Подготовка к ЕГЭ'
+  const sidebarG11 = buildSidebarLessonFolders(sampleNotes, '11');
+  assert.deepEqual(
+    sidebarG11.map((f) => f.label),
+    ['Алгебра и начала анализа', 'Подготовка к ЕГЭ'],
+  );
+
+  // - All grades: grouped by grade ascending
+  const sidebarAll = buildSidebarLessonFolders(sampleNotes, 'all');
+  assert.deepEqual(
+    sidebarAll.map((f) => f.label),
+    ['5 класс', '7 класс', '8 класс', '9 класс', '11 класс'],
+  );
+
+  // findNextCurriculumNote progression:
+  const byId = (id: string) => sampleNotes.find((n) => n.id === id)!;
+
+  // 1. Same chapter next lesson
+  const next1 = findNextCurriculumNote(sampleNotes, byId('g7-alg-1'));
+  assert.equal(next1?.note.id, 'g7-alg-2');
+  assert.equal(next1?.sameTopic, true);
+  assert.equal(next1?.sameSubject, true);
+  assert.equal(next1?.sameGrade, true);
+
+  // 2. Next chapter within same subject
+  const next2 = findNextCurriculumNote(sampleNotes, byId('g7-alg-2'));
+  assert.equal(next2?.note.id, 'g7-alg-3');
+  assert.equal(next2?.sameTopic, false);
+  assert.equal(next2?.sameSubject, true);
+  assert.equal(next2?.sameGrade, true);
+
+  // 3. Last lesson of 7 класс Алгебра -> first lesson of 7 класс Геометрия (canonical school order!)
+  const next3 = findNextCurriculumNote(sampleNotes, byId('g7-alg-3'));
+  assert.equal(next3?.note.id, 'g7-geom-1');
+  assert.equal(next3?.sameSubject, false);
+  assert.equal(next3?.sameGrade, true);
+
+  // 4. Last lesson of 7 класс Геометрия -> 7 класс Вероятность и статистика
+  const next4 = findNextCurriculumNote(sampleNotes, byId('g7-geom-2'));
+  assert.equal(next4?.note.id, 'g7-stat-1');
+  assert.equal(next4?.sameSubject, false);
+  assert.equal(next4?.sameGrade, true);
+
+  // 5. Last lesson of 7 класс -> first lesson of 8 класс
+  const next5 = findNextCurriculumNote(sampleNotes, byId('g7-stat-1'));
+  assert.equal(next5?.note.id, 'g8-alg-1');
+  assert.equal(next5?.sameGrade, false);
+
+  // 6. Last lesson of 9 класс Алгебра -> 9 класс Подготовка к ОГЭ
+  const next6 = findNextCurriculumNote(sampleNotes, byId('g9-alg-1'));
+  assert.equal(next6?.note.id, 'g9-oge-1');
+  assert.equal(next6?.sameGrade, true);
+
+  // 7. Last lesson of entire curriculum -> null (no wrap-around to 5 класс)
+  assert.equal(findNextCurriculumNote(sampleNotes, byId('g11-ege-1')), null);
 });
