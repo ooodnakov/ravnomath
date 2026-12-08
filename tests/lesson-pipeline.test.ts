@@ -1,12 +1,15 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { validateNote } from '../lib.ts';
+import { parseNoteMarkdown } from '../src/math/frontmatter.ts';
+import { runCli } from '../scripts/lessons/cli.ts';
 import {
   DEFAULT_CURRICULUM_PATH,
   filterCurriculumLessons,
+  getSubjectOrderRange,
   loadCurriculum,
   parseGradeSpec,
   summarizeCurriculum,
@@ -14,10 +17,15 @@ import {
 } from '../scripts/lessons/curriculum.ts';
 import {
   buildLessonSystemPrompt,
+  buildLessonUserPrompt,
   generateLesson,
   loadBatchState,
   runGenerationBatch,
 } from '../scripts/lessons/generate.ts';
+import {
+  patchNoteCurriculumFrontmatter,
+  syncCurriculumMetadata,
+} from '../scripts/lessons/sync-meta.ts';
 import {
   INTERACTIVE_KINDS,
   validateInteractiveBlock,
@@ -117,12 +125,147 @@ function makeValidLessonMarkdown(overrides: {
   ].join('\n');
 }
 
-test('curriculum-5-11.json passes full integrity, lib.ts schema, grade coverage, and filtering checks', () => {
+const V1_PRESERVED_LESSON_IDS = [
+  'g5-naturalnye-chisla-i-shkala',
+  'g5-slozhenie-i-vychitanie-naturalnyh',
+  'g5-umnozhenie-i-delenie-naturalnyh',
+  'g5-stepen-chisla-i-vyrazheniya',
+  'g5-delimost-i-prostye-chisla',
+  'g5-naglyadnaya-geometriya-otrezki-ugly',
+  'g5-ploshchad-pryamougolnika-i-kvadrata',
+  'g5-parallelepiped-i-obem',
+  'g5-obyknovennye-drobi-osnovy',
+  'g5-desyatichnye-drobi-i-deistviya',
+  'g5-srednee-arifmeticheskoe-i-procenty',
+  'g5-tekstovye-zadachi-dvizhenie-i-stoimost',
+  'g5-tablicy-diagrammy-i-kombinatorika',
+  'g6-nod-i-nok',
+  'g6-osnovnoe-svoistvo-drobi-i-sravnenie',
+  'g6-slozhenie-i-vychitanie-drobei',
+  'g6-umnozhenie-i-delenie-drobei',
+  'g6-zadachi-na-drobi-i-procenty',
+  'g6-otnosheniya-masshtab-i-proporcionalnost',
+  'g6-proporcii-i-lineinye-uravneniya',
+  'g6-okruzhnost-krug-i-simmetriya',
+  'g6-polozhitelnye-i-otricatelnye-chisla',
+  'g6-slozhenie-i-vychitanie-racionalnyh',
+  'g6-umnozhenie-i-delenie-racionalnyh',
+  'g6-raskrytie-skobok-i-podobnye',
+  'g6-koordinatnaya-ploskost-i-pryamye',
+  'g7-alg-vyrazheniya-i-tozhdestva',
+  'g7-alg-lineinye-uravneniya',
+  'g7-alg-tekstovye-zadachi-uravneniya',
+  'g7-alg-funkciya-i-lineinaya-funkciya',
+  'g7-alg-stepen-i-odnochleny',
+  'g7-alg-mnogochleny-i-deistviya',
+  'g7-alg-formuly-sokrashchennogo-umnozheniya',
+  'g7-alg-sistemy-lineinyh-uravnenii',
+  'g7-geom-nachalnye-svedeniya-ugly',
+  'g7-geom-priznaki-ravenstva-treugolnikov',
+  'g7-geom-ravnobedrennyi-treugolnik',
+  'g7-geom-parallelnye-pryamye',
+  'g7-geom-summa-uglov-i-neravenstvo-treugolnika',
+  'g7-geom-pryamougolnyi-treugolnik',
+  'g7-geom-okruzhnost-i-postroeniya',
+  'g7-vis-tablicy-diagrammy-grafiki',
+  'g7-vis-opisatelnaya-statistika',
+  'g7-vis-sluchainyi-opyt-i-chastota',
+  'g7-vis-grafy-osnovy',
+  'g8-alg-racionalnye-drobi-slozhenie',
+  'g8-alg-racionalnye-drobi-umnozhenie',
+  'g8-alg-obratnaya-proporcionalnost-i-funkcii',
+  'g8-alg-kvadratnye-korni',
+  'g8-alg-kvadratnye-uravneniya-i-vieta',
+  'g8-alg-drobno-racionalnye-uravneniya',
+  'g8-alg-lineinye-neravenstva-i-sistemy',
+  'g8-alg-stepen-s-celym-pokazatelem',
+  'g8-alg-uravneniya-i-neravenstva-s-modulem',
+  'g8-geom-mnogougolniki-i-parallelogramm',
+  'g8-geom-pryamougolnik-romb-kvadrat',
+  'g8-geom-trapeciya-fales-srednyaya-liniya',
+  'g8-geom-ploshchadi-mnogougolnikov',
+  'g8-geom-teorema-pifagora-i-trigonometriya',
+  'g8-geom-podobie-treugolnikov',
+  'g8-geom-centralnye-i-vpisannye-ugly',
+  'g8-geom-vpisannye-i-opisannye-chetyrehugolniki',
+  'g8-vis-mnozhestva-i-diagrammy-eilera',
+  'g8-vis-dispersiya-i-standartnoe-otklonenie',
+  'g8-vis-klassicheskaya-veroyatnost-i-derevo',
+  'g8-vis-slozhenie-i-umnozhenie-veroyatnostei',
+  'g9-alg-svoistva-funkcii',
+  'g9-alg-kvadratichnaya-funkciya',
+  'g9-alg-kvadratnye-neravenstva-i-intervaly',
+  'g9-alg-uravneniya-vysshih-stepenei',
+  'g9-alg-nelineinye-sistemy-uravnenii',
+  'g9-alg-stepennaya-funkciya-i-koren-n',
+  'g9-alg-posledovatelnosti-i-arifmeticheskaya-progressiya',
+  'g9-alg-geometricheskaya-progressiya',
+  'g9-alg-deistvitelnye-chisla-i-priblizheniya',
+  'g9-geom-vektory-na-ploskosti',
+  'g9-geom-metod-koordinat-pryamaya-okruzhnost',
+  'g9-geom-trigonometriya-0-180',
+  'g9-geom-teoremy-sinusov-i-kosinusov',
+  'g9-geom-skalyarnoe-proizvedenie-vektorov',
+  'g9-geom-pravilnye-mnogougolniki-i-krug',
+  'g9-geom-metrika-okruzhnosti-i-dvizheniya',
+  'g9-vis-kombinatorika-perestanovki-sochetaniya',
+  'g9-vis-geometricheskaya-veroyatnost',
+  'g9-vis-ispytaniya-bernulli',
+  'g9-vis-sluchainaya-velichina-i-zbch',
+  'g10-alg-korni-i-stepen-s-racionalnym-pokazatelem',
+  'g10-alg-stepennaya-i-obratnaya-funkcii',
+  'g10-alg-irracionalnye-uravneniya-i-neravenstva',
+  'g10-alg-pokazatelnaya-funkciya-i-uravneniya',
+  'g10-alg-pokazatelnye-neravenstva-i-sistemy',
+  'g10-alg-logarifm-i-svoistva',
+  'g10-alg-logarifmicheskaya-funkciya-i-uravneniya',
+  'g10-alg-logarifmicheskie-neravenstva',
+  'g10-alg-trigonometricheskaya-okruzhnost',
+  'g10-alg-formuly-trigonometrii',
+  'g10-alg-trigonometricheskie-funkcii-i-arkfunkcii',
+  'g10-alg-trigonometricheskie-uravneniya-i-neravenstva',
+  'g10-geom-aksiomy-stereometrii',
+  'g10-geom-parallelnost-v-prostranstve',
+  'g10-geom-tetraedr-parallelepiped-secheniya',
+  'g10-geom-perpendikulyarnost-v-prostranstve',
+  'g10-geom-dvugrannyi-ugol-i-rasstoyaniya',
+  'g10-geom-prizma-piramida-mnogogranniki',
+  'g10-vis-kombinatorika-i-binom-nyutona',
+  'g10-vis-uslovnaya-veroyatnost-i-baies',
+  'g11-alg-predel-i-nepreryvnost',
+  'g11-alg-proizvodnaya-i-pravila-differencirovaniya',
+  'g11-alg-geometricheskii-i-fizicheskii-smysl',
+  'g11-alg-issledovanie-funkcii-i-ekstremumy',
+  'g11-alg-naibolshee-i-naimenshee-znacheniya',
+  'g11-alg-pervoobraznaya-i-neopredelennyi-integral',
+  'g11-alg-opredelennyi-integral-i-ploshchadi',
+  'g11-alg-mnogochleny-bezu-i-kompleksnye-chisla',
+  'g11-geom-vektory-v-prostranstve',
+  'g11-geom-metod-koordinat-v-prostranstve',
+  'g11-geom-cilindr-i-konus',
+  'g11-geom-sfera-i-shar',
+  'g11-geom-obemy-tel',
+  'g11-vis-raspredeleniya-veroyatnostei',
+  'g11-vis-vyborochnye-issledovaniya-i-regressiya',
+  'g11-ege-tekstovye-i-prikladnye-zadachi',
+  'g11-ege-ekonomicheskie-zadachi',
+  'g11-ege-neravenstva-i-racionalizaciya',
+  'g11-ege-planimetriya-chast-2',
+  'g11-ege-zadachi-s-parametrom',
+  'g11-ege-teoriya-chisel-zadacha-19',
+] as const;
+
+test('curriculum-5-11.json passes full v2 integrity, preservation, chapter ordering, lib.ts schema, and filtering checks', () => {
   const manifest = loadCurriculum(DEFAULT_CURRICULUM_PATH);
+  assert.ok(manifest.schemaVersion >= 2, 'Expected v2 curriculum manifest');
+
   const errors = validateCurriculumIntegrity(manifest);
   assert.deepEqual(errors, [], `Curriculum integrity errors: ${errors.join('; ')}`);
 
-  assert.ok(manifest.lessons.length >= 90 && manifest.lessons.length <= 150);
+  assert.ok(
+    manifest.lessons.length >= 240 && manifest.lessons.length <= 270,
+    `Expected ~240–260 v2 lessons, got ${manifest.lessons.length}`,
+  );
 
   // Every grade 5..11 must be covered
   const grades = new Set(manifest.lessons.map((l) => l.grade));
@@ -130,18 +273,107 @@ test('curriculum-5-11.json passes full integrity, lib.ts schema, grade coverage,
     assert.ok(grades.has(g), `Grade ${g} missing from curriculum`);
   }
 
-  // Every lesson metadata must satisfy lib.ts validateNote
+  // Dedicated exam prep tracks: ОГЭ in 9th grade, expanded ЕГЭ in 11th grade
+  const ogeLessons = manifest.lessons.filter((l) => l.grade === 9 && l.subject === 'Подготовка к ОГЭ');
+  const egeLessons = manifest.lessons.filter((l) => l.grade === 11 && l.subject === 'Подготовка к ЕГЭ');
+  assert.ok(ogeLessons.length >= 6, `Expected >=6 OGE lessons in grade 9, got ${ogeLessons.length}`);
+  assert.ok(egeLessons.length >= 10, `Expected >=10 EGE lessons in grade 11, got ${egeLessons.length}`);
+
+  // All 127 v1 lesson IDs must be preserved
+  const lessonIds = new Set(manifest.lessons.map((l) => l.id));
+  assert.equal(V1_PRESERVED_LESSON_IDS.length, 127);
+  for (const id of V1_PRESERVED_LESSON_IDS) {
+    assert.ok(lessonIds.has(id), `Preserved v1 lesson ID missing: ${id}`);
+  }
+
+  // Strict uniqueness of id, targetPath, order; clean chapter topic without grade prefix; valid subject order range
+  const seenIds = new Set<string>();
+  const seenPaths = new Set<string>();
+  const seenOrders = new Set<number>();
+  const manifestTextbooks = new Set(manifest.textbooks.map((t) => t.id));
+  const localTextbooksPath = path.resolve('content', 'textbooks.json');
+  const diskTextbooks = existsSync(localTextbooksPath)
+    ? new Set((JSON.parse(readFileSync(localTextbooksPath, 'utf8')) as Array<{ id: string }>).map((t) => t.id))
+    : null;
+
   for (const lesson of manifest.lessons) {
+    assert.ok(!seenIds.has(lesson.id), `Duplicate id: ${lesson.id}`);
+    seenIds.add(lesson.id);
+    assert.ok(!seenPaths.has(lesson.targetPath), `Duplicate targetPath: ${lesson.targetPath}`);
+    seenPaths.add(lesson.targetPath);
+    assert.ok(!seenOrders.has(lesson.order), `Duplicate order: ${lesson.order}`);
+    seenOrders.add(lesson.order);
+
+    assert.ok(!/^\d+\s+класс\s*·/i.test(lesson.topic), `Legacy topic prefix in ${lesson.id}: ${lesson.topic}`);
+    assert.ok(lesson.topic.length > 0 && lesson.topic.length <= 60, `Invalid topic length in ${lesson.id}`);
+
+    const range = getSubjectOrderRange(lesson.grade, lesson.subject);
+    assert.ok(range !== null, `Unrecognized grade/subject range for ${lesson.id}: ${lesson.subject}`);
+    assert.ok(
+      lesson.order >= range[0] && lesson.order <= range[1],
+      `${lesson.id}: order ${lesson.order} outside [${range[0]}, ${range[1]}]`,
+    );
+
+    for (const tb of lesson.sourceTextbooks) {
+      assert.ok(manifestTextbooks.has(tb), `${lesson.id}: unknown textbook ${tb}`);
+      if (diskTextbooks) {
+        assert.ok(diskTextbooks.has(tb), `${lesson.id}: textbook ${tb} missing from content/textbooks.json`);
+      }
+    }
+
+    // Every lesson metadata must satisfy lib.ts validateNote
     const err = validateNote({
       title: lesson.title,
       topic: lesson.topic,
       summary: lesson.summary,
       order: lesson.order,
+      grade: lesson.grade,
+      subject: lesson.subject,
       content: 'Тестовое содержимое урока.',
       textbooks: lesson.sourceTextbooks.map((textbookId) => ({ textbookId })),
     });
     assert.equal(err, null, `validateNote failed for ${lesson.id}: ${err}`);
   }
+
+  // Zero interleaved chapters within any (grade, subject)
+  const byGradeSubject = new Map<string, typeof manifest.lessons>();
+  for (const lesson of manifest.lessons) {
+    const key = `${lesson.grade}::${lesson.subject}`;
+    const list = byGradeSubject.get(key) ?? [];
+    list.push(lesson);
+    byGradeSubject.set(key, list);
+  }
+  for (const [key, list] of byGradeSubject.entries()) {
+    const sorted = [...list].sort((a, b) => a.order - b.order);
+    const closed = new Set<string>();
+    let active = '';
+    for (const lesson of sorted) {
+      if (lesson.topic !== active) {
+        assert.ok(!closed.has(lesson.topic), `Interleaved chapter "${lesson.topic}" in ${key}`);
+        if (active) closed.add(active);
+        active = lesson.topic;
+      }
+    }
+  }
+
+  // validateCurriculumIntegrity rejects interleaved chapters and out-of-range orders
+  const brokenManifest = structuredClone(manifest);
+  const g7AlgPair = brokenManifest.lessons.filter((l) => l.grade === 7 && l.subject === 'Алгебра');
+  const firstTopic = g7AlgPair[0].topic;
+  const lastInG7Alg = g7AlgPair[g7AlgPair.length - 1];
+  assert.notEqual(lastInG7Alg.topic, firstTopic);
+  lastInG7Alg.topic = firstTopic;
+  const brokenErrors = validateCurriculumIntegrity(brokenManifest);
+  assert.ok(
+    brokenErrors.some((e) => e.includes('перемежается')),
+    `Expected interleaved-chapter error, got: ${brokenErrors.join('; ')}`,
+  );
+
+  // Generation prompt uses clean chapter topic (no "7 класс · " prefix)
+  const samplePromptLesson = ogeLessons[0];
+  const userPrompt = buildLessonUserPrompt(samplePromptLesson, []);
+  assert.ok(userPrompt.includes(`topic: ${samplePromptLesson.topic}`));
+  assert.ok(!userPrompt.includes(`topic: ${samplePromptLesson.grade} класс ·`));
 
   // Grade spec parsing
   assert.deepEqual(parseGradeSpec('7'), [7]);
@@ -154,7 +386,7 @@ test('curriculum-5-11.json passes full integrity, lib.ts schema, grade coverage,
     grades: [7],
     subject: 'алгебра',
   });
-  assert.ok(grade7Alg.length >= 5);
+  assert.ok(grade7Alg.length >= 14);
   assert.ok(grade7Alg.every((l) => l.grade === 7 && l.subject.toLowerCase().includes('алгебра')));
 
   const missingOnly = filterCurriculumLessons(manifest.lessons, { missingOnly: true });
@@ -1053,4 +1285,182 @@ test('Brilliant-style interactive blocks (check, steps, explore, order, match) v
     }),
   );
   assert.equal(exploreWithFuncGoal.ok, true, exploreWithFuncGoal.errors.join('; '));
+});
+
+test('sync-meta updates only topic, grade, subject, and order while preserving id, title, summary, textbooks, and interactive body', async () => {
+  const manifest = loadCurriculum(DEFAULT_CURRICULUM_PATH);
+  const existingLesson = manifest.lessons.find((l) => l.id === 'g6-osnovnoe-svoistvo-drobi-i-sravnenie')!;
+  const targetLesson = manifest.lessons.find((l) => l.id === 'g8-alg-racionalnye-drobi-slozhenie')!;
+  const malformedLesson = manifest.lessons.find((l) => l.id === 'g5-naturalnye-chisla-i-shkala')!;
+
+  const tmpNotes = mkdtempSync(path.join(tmpdir(), 'anymath-sync-meta-'));
+  try {
+    // 1. Seed note matched via existingNotePath (custom id/title/summary/textbooks, legacy topic & old order)
+    const existingAbs = path.join(tmpNotes, ...existingLesson.existingNotePath!.split('/'));
+    mkdirSync(path.dirname(existingAbs), { recursive: true });
+    const existingOrig = [
+      '---',
+      'id: initial-note-01',
+      'title: Дроби и проценты',
+      'topic: 6 класс · Математика',
+      'grade: 6',
+      'subject: Математика',
+      'order: 10',
+      'summary: Авторское краткое описание для старого урока.',
+      'textbooks:',
+      '  - id: vilenkin-6',
+      '    section: § 7 «Основное свойство дроби»',
+      '    pages: 34–38',
+      '---',
+      '',
+      '## Основное свойство дроби',
+      '',
+      'Числитель и знаменатель дроби можно умножить на ненулевое число $k$: $\\frac{a}{b} = \\frac{ak}{bk}$.',
+      '',
+      '> **Правило.** Сокращение дроби выполняется делением на $\\text{НОД}(a, b)$.',
+      '',
+      '```check',
+      JSON.stringify(
+        {
+          title: 'Проверь себя',
+          prompt: 'Сократи дробь $\\frac{12}{18}$.',
+          type: 'fraction',
+          answer: '2/3',
+          explain: 'Делим числитель и знаменатель на $6$.',
+        },
+        null,
+        2,
+      ),
+      '```',
+      '',
+    ].join('\n');
+    writeFileSync(existingAbs, existingOrig, 'utf8');
+
+    // 2. Generated note matched via targetPath (missing grade/subject, legacy topic, plot + steps interactive block)
+    const targetAbs = path.join(tmpNotes, ...targetLesson.targetPath.split('/'));
+    mkdirSync(path.dirname(targetAbs), { recursive: true });
+    const targetInteractive = [
+      '```steps',
+      JSON.stringify(
+        {
+          title: 'Пошаговый разбор',
+          prompt: 'Сложим дроби $\\frac{1}{x} + \\frac{2}{x}$.',
+          steps: [
+            { title: 'Шаг 1', body: 'Знаменатели одинаковы: $x \\neq 0$.' },
+            {
+              title: 'Шаг 2',
+              body: 'Складываем числители: $\\frac{1 + 2}{x} = \\frac{3}{x}$.',
+              check: {
+                prompt: 'Чему равен числитель суммы?',
+                type: 'number',
+                answer: 3,
+              },
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      '```',
+    ].join('\n');
+    const targetOrig = makeValidLessonMarkdown({
+      id: targetLesson.id,
+      title: 'Пользовательское название урока о рациональных дробях',
+      summary: 'Индивидуальное описание, которое sync-meta обязан сохранить без изменений.',
+      bodyExtra: targetInteractive,
+    })
+      .replace(/^grade: .*\n/m, '')
+      .replace(/^subject: .*\n/m, '');
+    writeFileSync(targetAbs, targetOrig, 'utf8');
+
+    // Dry-run reports both updates without touching files on disk
+    const drySummary = syncCurriculumMetadata({
+      lessons: [existingLesson, targetLesson],
+      notesDir: tmpNotes,
+      dryRun: true,
+    });
+    assert.equal(drySummary.matched, 2);
+    assert.equal(drySummary.dryRun, 2);
+    assert.equal(drySummary.updated, 0);
+    assert.equal(drySummary.failed, 0);
+    assert.equal(readFileSync(existingAbs, 'utf8'), existingOrig);
+    assert.equal(readFileSync(targetAbs, 'utf8'), targetOrig);
+
+    // Real run via CLI updates both files atomically
+    const exitCode = await runCli([
+      'sync-meta',
+      tmpNotes,
+      '--id',
+      `${existingLesson.id},${targetLesson.id}`,
+    ]);
+    assert.equal(exitCode, 0);
+
+    const existingAfter = readFileSync(existingAbs, 'utf8');
+    const existingParsedOrig = parseNoteMarkdown(existingOrig);
+    const existingParsedAfter = parseNoteMarkdown(existingAfter);
+    assert.equal(existingParsedAfter.topic, existingLesson.topic);
+    assert.equal(existingParsedAfter.grade, existingLesson.grade);
+    assert.equal(existingParsedAfter.subject, existingLesson.subject);
+    assert.equal(existingParsedAfter.order, existingLesson.order);
+    assert.equal(existingParsedAfter.id, 'initial-note-01');
+    assert.equal(existingParsedAfter.title, existingParsedOrig.title);
+    assert.equal(existingParsedAfter.summary, existingParsedOrig.summary);
+    assert.deepEqual(existingParsedAfter.textbooks, existingParsedOrig.textbooks);
+    assert.equal(existingParsedAfter.content, existingParsedOrig.content);
+    assert.equal(validateNote(existingParsedAfter), null);
+
+    const targetAfter = readFileSync(targetAbs, 'utf8');
+    const targetParsedOrig = parseNoteMarkdown(targetOrig);
+    const targetParsedAfter = parseNoteMarkdown(targetAfter);
+    assert.equal(targetParsedAfter.topic, targetLesson.topic);
+    assert.equal(targetParsedAfter.grade, targetLesson.grade);
+    assert.equal(targetParsedAfter.subject, targetLesson.subject);
+    assert.equal(targetParsedAfter.order, targetLesson.order);
+    assert.equal(targetParsedAfter.id, targetParsedOrig.id);
+    assert.equal(targetParsedAfter.title, targetParsedOrig.title);
+    assert.equal(targetParsedAfter.summary, targetParsedOrig.summary);
+    assert.deepEqual(targetParsedAfter.textbooks, targetParsedOrig.textbooks);
+    assert.equal(targetParsedAfter.content, targetParsedOrig.content);
+    const fullCheck = validateLessonMarkdown(targetAfter, { minWords: 100, minInteractive: 1 });
+    assert.equal(fullCheck.ok, true, fullCheck.errors.map((e) => e.message).join('; '));
+
+    // Re-running sync-meta is idempotent and leaves zero temp files
+    const secondRun = syncCurriculumMetadata({
+      lessons: [existingLesson, targetLesson],
+      notesDir: tmpNotes,
+      dryRun: false,
+    });
+    assert.equal(secondRun.updated, 0);
+    assert.equal(secondRun.unchanged, 2);
+    assert.equal(secondRun.failed, 0);
+    for (const dir of [path.dirname(existingAbs), path.dirname(targetAbs)]) {
+      const leftoverTmp = readdirSync(dir).filter((name) => name.includes('.sync-meta.'));
+      assert.deepEqual(leftoverTmp, []);
+    }
+
+    // Malformed note without frontmatter is reported as failure and never overwritten
+    const badAbs = path.join(tmpNotes, ...malformedLesson.targetPath.split('/'));
+    mkdirSync(path.dirname(badAbs), { recursive: true });
+    const badContent = '# Заголовок без YAML frontmatter\n\nТекст урока.\n';
+    writeFileSync(badAbs, badContent, 'utf8');
+    const badRun = syncCurriculumMetadata({
+      lessons: [malformedLesson],
+      notesDir: tmpNotes,
+      dryRun: false,
+    });
+    assert.equal(badRun.failed, 1);
+    assert.equal(readFileSync(badAbs, 'utf8'), badContent);
+
+    // Direct patcher rejects invalid validateNote metadata (e.g. topic > 60 chars)
+    const invalidPatch = patchNoteCurriculumFrontmatter(existingOrig, {
+      topic: 'Очень длинное название главы превышающее ограничение в шестьдесят символов',
+      grade: 6,
+      subject: 'Математика',
+      order: 6020,
+    });
+    assert.ok(invalidPatch.error?.includes('validateNote'));
+    assert.equal(invalidPatch.changed, false);
+  } finally {
+    rmSync(tmpNotes, { recursive: true, force: true });
+  }
 });

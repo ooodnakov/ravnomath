@@ -322,6 +322,15 @@ angle: C B A "α"
   ].join('\n');
 }
 
+function formatPromptYamlScalar(value: string): string {
+  const clean = String(value).replace(/\r?\n/g, ' ').trim();
+  if (!clean) return '""';
+  if (/[:#[\]{}&*!|>'"%@`]|^\s|\s$/.test(clean)) {
+    return JSON.stringify(clean);
+  }
+  return clean;
+}
+
 export function buildLessonUserPrompt(
   lesson: CurriculumLesson,
   retrievedChunks: readonly RetrievedChunk[],
@@ -337,12 +346,12 @@ export function buildLessonUserPrompt(
   const frontmatterTemplate = [
     '---',
     `id: ${lesson.id}`,
-    `title: ${lesson.title}`,
-    `topic: ${lesson.topic}`,
+    `title: ${formatPromptYamlScalar(lesson.title)}`,
+    `topic: ${formatPromptYamlScalar(lesson.topic)}`,
     `grade: ${lesson.grade}`,
-    `subject: ${lesson.subject}`,
+    `subject: ${formatPromptYamlScalar(lesson.subject)}`,
     `order: ${lesson.order}`,
-    `summary: ${lesson.summary}`,
+    `summary: ${formatPromptYamlScalar(lesson.summary)}`,
     ...(textbooksYaml ? [textbooksYaml] : []),
     '---',
   ].join('\n');
@@ -350,9 +359,9 @@ export function buildLessonUserPrompt(
   const contextBlock = formatRetrievedContext(retrievedChunks);
 
   return [
-    `Подготовь конспект урока для ${lesson.grade} класса по предмету «${lesson.subject}».`,
+    `Подготовь конспект урока для ${lesson.grade} класса по предмету «${lesson.subject}» (глава «${lesson.topic}»).`,
     '',
-    'Точный шаблон YAML frontmatter (используй эти значения полей `id`, `title`, `topic`, `grade`, `subject`, `order`, `summary`; в `textbooks` можешь уточнить `section` и `pages`, только если они явно подтверждены фрагментами учебников ниже):',
+    'Точный шаблон YAML frontmatter (используй эти значения полей `id`, `title`, `topic`, `grade`, `subject`, `order`, `summary`; поле `topic` — это чистое название школьной главы без префикса вроде «7 класс · Алгебра», переноси его дословно; в `textbooks` можешь уточнить `section` и `pages`, только если они явно подтверждены фрагментами учебников ниже):',
     frontmatterTemplate,
     '',
     `Ключевые понятия темы: ${lesson.keywords.join(', ')}.`,

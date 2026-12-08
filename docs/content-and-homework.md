@@ -61,7 +61,7 @@
 Уроки в формате `.md` можно хранить во внешнем каталоге `content/notes/` (или задать `CONTENT_DIR` / `NOTES_DIR`): при старте сервера и на лету в `bun run dev` файлы синхронизируются в таблицу `notes` по `content_hash`. Ручные правки уроков в БД (`source = 'db'`) сохраняются. Каталог `content/` добавлен в `.gitignore`, чтобы учебные материалы можно было вести в отдельном приватном репозитории.
 
 Поддерживаемые элементы:
-- YAML frontmatter (`title`, `topic`, `summary`, `order`).
+- YAML frontmatter (`id`, `title`, `topic` — название школьной главы без префикса класса, `grade`, `subject`, `order`, `summary`, `textbooks`).
 - Заголовки `##` / `###` (при 2+ заголовках строится оглавление), списки, Markdown-таблицы (сохраняют `$|x|$`).
 - Блоки-выноски: `> **Правило.**`, `> **Пример.**`, `> **Важно.**`.
 - Встроенные векторные SVG-диаграммы через fenced-блоки ```` ```plot ```` (графики функций) и ```` ```geometry ```` (геометрические чертежи).
@@ -85,18 +85,21 @@ bun scripts/s3-smoke.ts                # проверка S3 или локаль
 
 ## Локальный конвейер генерации уроков (5–11 классы)
 
-В `scripts/lessons/` расположен модульный конвейер для подготовки и проверки уроков по программе 5–11 классов (`curriculum-5-11.json`, 127 тем) на базе локальной библиотеки учебников `library/`.
+В `scripts/lessons/` расположен модульный конвейер для подготовки и проверки уроков по программе 5–11 классов (`curriculum-5-11.json`, 248 атомарных тем с разбивкой по школьным главам, включая блоки подготовки к ОГЭ в 9 классе и ЕГЭ в 11 классе) на базе локальной библиотеки учебников `library/`.
 
 - **RAG-индекс (`scripts/lessons/rag.ts`):** индексирует учебники `library/01-uchebniki/` и тематические папки в локальный SQLite-кэш `.dev/lesson-rag.sqlite`. Без `VOYAGE_API_KEY` работает автономный SQLite FTS5 BM25; при наличии `VOYAGE_API_KEY` доступен режим `hybrid` / `voyage` с постоянным кэшированием эмбеддингов (`voyage-4`), реранкингом (`rerank-2.5`) и учётом расхода бесплатной квоты 200M токенов.
 - **Провайдеры LLM и защита нулевой стоимости (`scripts/lessons/providers.ts`):** при заданном `OPENROUTER_API_KEY` перед каждым запуском проверяется каталог `/api/v1/models` — допускаются только модели с суффиксом `:free` и нулевыми `pricing.prompt` / `pricing.completion` (по умолчанию `nvidia/nemotron-3-ultra-550b-a55b:free` с цепочкой бесплатных резервных моделей); платные модели блокируются без явного `--allow-paid`. Для полностью офлайн-генерации поддерживается `--provider local` (OpenAI-совместимый сервер `llama-server` / Ollama).
 - **Валидация и автоисправление (`scripts/lessons/validate.ts`, `scripts/lessons/interactive-schema.ts`):** каждый урок проверяется через `validateNote`, компиляцию KaTeX (`throwOnError: true`), парсер схем `plot`/`geometry`, строгую JSON-схему интерактивных блоков (`check`, `steps`, `explore`, `order`, `match`, по умолчанию 2–3 блока на урок; отключается через `--no-interactive`) и редакционные правила (без эмодзи, без восклицательных знаков в тексте, без смешения латиницы и кириллицы). При ошибке выполняется до 2 автоматических проходов исправления.
+- **Синхронизация метаданных (`scripts/lessons/sync-meta.ts`):** команда `lessons:sync-meta` обновляет в существующих `.md`-файлах `content/notes/` (сопоставляемых по `existingNotePath` или `targetPath`) только поля `topic`, `grade`, `subject` и `order` из `curriculum-5-11.json`, полностью сохраняя `id`, `title`, `summary`, `textbooks` и тело урока; перед атомарной записью каждый файл проверяется через `validateNote` (доступен режим `--dry-run`).
 
 ```sh
-bun run lessons:plan -- --missing-only                # сводка учебного плана 5–11 классов
+bun run lessons:plan -- --missing-only                # сводка учебного плана 5–11 классов (248 уроков)
 bun run lessons:index                                 # построить или обновить SQLite FTS5 индекс из library/
 bun run lessons:index -- --embed                      # дополнительно закэшировать эмбеддинги Voyage AI
 bun run lessons:generate -- --grade 7 --limit 3       # сгенерировать до 3 уроков за 7 класс
 bun run lessons:generate -- --id g7-alg-stepen-i-odnochleny --dry-run
 bun run lessons:validate -- content/notes             # проверить все .md-уроки в каталоге
+bun run lessons:sync-meta -- --dry-run                # предпросмотр обновления topic/grade/subject/order
+bun run lessons:sync-meta                             # атомарно обновить метаданные в content/notes/
 bun run lessons:status                                # статус RAG-индекса, квоты Voyage и OpenRouter
 ```

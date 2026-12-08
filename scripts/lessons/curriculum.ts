@@ -68,6 +68,28 @@ export interface CurriculumSummary {
 export const DEFAULT_CURRICULUM_PATH = path.join(import.meta.dir, 'curriculum-5-11.json');
 
 const EMOJI_RE = /[\p{Extended_Pictographic}\u2600-\u27BF\uFE0F\u200D]/u;
+const LEGACY_TOPIC_PREFIX_RE = /^\d+\s+класс\s*·/i;
+
+export function getSubjectOrderRange(grade: number, subject: string): [number, number] | null {
+  const base = grade * 1000;
+  if (
+    subject === 'Математика' ||
+    subject === 'Алгебра' ||
+    subject === 'Алгебра и начала математического анализа'
+  ) {
+    return [base + 1, base + 399];
+  }
+  if (subject === 'Геометрия') {
+    return [base + 401, base + 699];
+  }
+  if (subject === 'Вероятность и статистика') {
+    return [base + 701, base + 849];
+  }
+  if (subject === 'Подготовка к ОГЭ' || subject === 'Подготовка к ЕГЭ') {
+    return [base + 851, base + 990];
+  }
+  return null;
+}
 
 export function loadCurriculum(manifestPath: string = DEFAULT_CURRICULUM_PATH): CurriculumManifest {
   const resolved = path.resolve(manifestPath);
@@ -219,11 +241,26 @@ export function validateCurriculumIntegrity(manifest: CurriculumManifest): strin
   const ids = new Set<string>();
   const orders = new Set<number>();
   const targetPaths = new Set<string>();
+  const existingNotePaths = new Set<string>();
   const textbookIds = new Set((manifest.textbooks || []).map((t) => t.id));
+  const sourceDirsCatalog = new Set(manifest.sourceDirsCatalog || []);
 
-  if (manifest.lessons.length < 80) {
-    errors.push(`Слишком мало уроков в учебном плане: ${manifest.lessons.length}`);
+  const minLessons = manifest.schemaVersion >= 2 ? 240 : 80;
+  if (manifest.lessons.length < minLessons) {
+    errors.push(`Слишком мало уроков в учебном плане: ${manifest.lessons.length} (минимум ${minLessons})`);
   }
+
+  for (const lesson of manifest.lessons) {
+    if (lesson.existingNotePath) {
+      if (existingNotePaths.has(lesson.existingNotePath)) {
+        errors.push(`${lesson.id}: дублируется existingNotePath ${lesson.existingNotePath}`);
+      } else {
+        existingNotePaths.add(lesson.existingNotePath);
+      }
+    }
+  }
+
+  const byGradeSubject = new Map<string, CurriculumLesson[]>();
 
   for (const lesson of manifest.lessons) {
     if (!lesson.id || !/^[a-z0-9][a-z0-9_-]{2,79}$/.test(lesson.id)) {
@@ -243,6 +280,8 @@ export function validateCurriculumIntegrity(manifest: CurriculumManifest): strin
     }
     if (!lesson.topic.trim() || lesson.topic.length > 60) {
       errors.push(`${lesson.id}: некорректная длина topic (${lesson.topic.length})`);
+    } else if (manifest.schemaVersion >= 2 && LEGACY_TOPIC_PREFIX_RE.test(lesson.topic)) {
+      errors.push(`${lesson.id}: устаревший префикс класса в topic (${lesson.topic})`);
     }
     if (!lesson.summary.trim() || lesson.summary.length > 300) {
       errors.push(`${lesson.id}: некорректная длина summary (${lesson.summary.length})`);
@@ -254,12 +293,22 @@ export function validateCurriculumIntegrity(manifest: CurriculumManifest): strin
       errors.push(`${lesson.id}: дублируется order ${lesson.order}`);
     } else {
       orders.add(lesson.order);
+      if (manifest.schemaVersion >= 2) {
+        const range = getSubjectOrderRange(lesson.grade, lesson.subject);
+        if (range && (lesson.order < range[0] || lesson.order > range[1])) {
+          errors.push(
+            `${lesson.id}: order ${lesson.order} вне диапазона [${range[0]}, ${range[1]}] для ${lesson.grade} кл. (${lesson.subject})`,
+          );
+        }
+      }
     }
 
     if (!lesson.targetPath || !lesson.targetPath.endsWith('.md') || lesson.targetPath.includes('..')) {
       errors.push(`${lesson.id}: некорректный targetPath ${lesson.targetPath}`);
     } else if (targetPaths.has(lesson.targetPath)) {
       errors.push(`${lesson.id}: дублируется targetPath ${lesson.targetPath}`);
+    } else if (existingNotePaths.has(lesson.targetPath)) {
+      errors.push(`${lesson.id}: targetPath пересекается с existingNotePath (${lesson.targetPath})`);
     } else {
       targetPaths.add(lesson.targetPath);
     }
@@ -290,12 +339,41 @@ export function validateCurriculumIntegrity(manifest: CurriculumManifest): strin
       }
     }
 
-    const joinedText = `${lesson.title} ${lesson.topic} ${lesson.summary} ${lesson.subject}`;
+    if (sourceDirsCatalog.size > 0) {
+      for (const dir of lesson.sourceDirs || []) {
+        if (!sourceDirsCatalog.has(dir)) {
+          errors.push(`${lesson.id}: неизвестный sourceDir ${dir}`);
+        }
+      }
+    }
+
+    const joinedText = `${lesson.title} ${lesson.topic} ${lesson.summary} ${lesson.subject} ${(lesson.keywords || []).join(' ')}`;
     if (joinedText.includes('!')) {
       errors.push(`${lesson.id}: восклицательный знак (!) в метаданных`);
     }
     if (EMOJI_RE.test(joinedText)) {
       errors.push(`${lesson.id}: эмодзи в метаданных`);
+    }
+
+    const groupKey = `${lesson.grade}::${lesson.subject}`;
+    const groupList = byGradeSubject.get(groupKey) ?? [];
+    groupList.push(lesson);
+    byGradeSubject.set(groupKey, groupList);
+  }
+
+  // Ensure chapters (topic) never interleave when ordered chronologically within each grade+subject
+  for (const [groupKey, list] of byGradeSubject.entries()) {
+    const sorted = [...list].sort((a, b) => a.order - b.order);
+    const finishedTopics = new Set<string>();
+    let activeTopic = '';
+    for (const lesson of sorted) {
+      if (lesson.topic !== activeTopic) {
+        if (finishedTopics.has(lesson.topic)) {
+          errors.push(`Глава «${lesson.topic}» перемежается с другими главами в ${groupKey} (урок ${lesson.id})`);
+        }
+        if (activeTopic) finishedTopics.add(activeTopic);
+        activeTopic = lesson.topic;
+      }
     }
   }
 

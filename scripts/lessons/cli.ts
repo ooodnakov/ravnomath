@@ -28,6 +28,7 @@ import {
   LessonRagStore,
   type RagMode,
 } from './rag.ts';
+import { syncCurriculumMetadata, type SyncMetaItemResult } from './sync-meta.ts';
 import { validateLessonMarkdown } from './validate.ts';
 
 const DEFAULT_STATE_PATH = path.join('.dev', 'lesson-pipeline-state.json');
@@ -58,6 +59,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     'rerank-model',
     'top-k',
     'library-dir',
+    'notes-dir',
     'out-dir',
     'out-file',
     'db',
@@ -149,11 +151,12 @@ function printHelp(): void {
   index       Проиндексировать локальную библиотеку library/ в SQLite FTS5 (+ опционально --embed для Voyage)
   generate    Сгенерировать и провалидировать уроки в Markdown + KaTeX
   validate    Проверить готовые .md-файлы (KaTeX, plot/geometry, frontmatter, редактура)
+  sync-meta   Обновить только topic, grade, subject и order в frontmatter существующих .md-уроков
   status      Показать статистику RAG-индекса, кэша Voyage, батч-статуса и дневной квоты OpenRouter
 
-Общие опции фильтрации (plan, generate):
+Общие опции фильтрации (plan, generate, sync-meta):
   --grade <5|7-9|5,6>       Фильтр по классу или диапазону классов (5–11)
-  --subject <строка>        Фильтр по предмету (Математика, Алгебра, Геометрия, Вероятность, ЕГЭ)
+  --subject <строка>        Фильтр по предмету (Математика, Алгебра, Геометрия, Вероятность, ОГЭ, ЕГЭ)
   --topic <строка>          Фильтр по теме или ключевому слову
   --id <id1,id2>            Выбор конкретных уроков по ID
   --missing-only            Только уроки, ещё не покрытые в content/notes/ и --out-dir
@@ -167,6 +170,7 @@ function printHelp(): void {
   --embed                   (для index) Предварительно рассчитать эмбеддинги Voyage AI в SQLite-кэш
   --embed-model <model>     Модель эмбеддингов Voyage (по умолчанию ${DEFAULT_VOYAGE_EMBED_MODEL})
   --rerank-model <model>    Модель реранкера Voyage (по умолчанию ${DEFAULT_VOYAGE_RERANK_MODEL})
+  --notes-dir <dir>         Каталог существующих уроков для sync-meta (по умолчанию NOTES_DIR или content/notes)
   --out-dir <dir>           Каталог вывода уроков (по умолчанию NOTES_DIR или content/notes)
   --out-file <file>         Записать один урок в указанный путь (только для 1 урока)
   --env-file <file>         Дополнительный .env-файл (по умолчанию .env.local / .env)
@@ -271,6 +275,70 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
 
   if (command === 'validate') {
     return runValidateCommand(positional, flags, outDir);
+  }
+
+  if (command === 'sync-meta') {
+    const manifest = loadCurriculum(curriculumPath);
+    const integrityErrors = validateCurriculumIntegrity(manifest);
+    if (integrityErrors.length > 0) {
+      console.error(`Найдены ошибки в curriculum-5-11.json (${integrityErrors.length}):`);
+      for (const e of integrityErrors.slice(0, 10)) console.error(`  - ${e}`);
+      return 1;
+    }
+
+    const notesDir =
+      positional[0] || getStringFlag(flags, 'notes-dir') || getStringFlag(flags, 'out-dir') || defaultNotesDir;
+    if (!existsSync(path.resolve(notesDir))) {
+      console.error(`Каталог уроков не найден: ${path.resolve(notesDir)}`);
+      return 1;
+    }
+
+    const filter = buildFilterFromFlags(flags);
+    let selected = filterCurriculumLessons(manifest.lessons, filter, { outDir: notesDir, notesDir });
+    const limit = getIntFlag(flags, 'limit');
+    if (limit !== undefined && limit > 0) {
+      selected = selected.slice(0, limit);
+    }
+
+    const dryRun = Boolean(flags['dry-run']);
+    const formatMetaDiff = (item: SyncMetaItemResult): string => {
+      const diffs: string[] = [];
+      if (item.previous) {
+        if (item.previous.topic !== item.next.topic) {
+          diffs.push(`topic: «${item.previous.topic}» -> «${item.next.topic}»`);
+        }
+        if (item.previous.grade !== item.next.grade) {
+          diffs.push(`grade: ${item.previous.grade ?? '—'} -> ${item.next.grade}`);
+        }
+        if (item.previous.subject !== item.next.subject) {
+          diffs.push(`subject: «${item.previous.subject}» -> «${item.next.subject}»`);
+        }
+        if (item.previous.order !== item.next.order) {
+          diffs.push(`order: ${item.previous.order ?? '—'} -> ${item.next.order}`);
+        }
+      }
+      return diffs.length > 0 ? diffs.join(', ') : 'форматирование YAML';
+    };
+
+    const summary = syncCurriculumMetadata({
+      lessons: selected,
+      notesDir,
+      dryRun,
+      onItem(item) {
+        if (item.status === 'updated') {
+          console.log(`UPD  ${item.relPath} (${formatMetaDiff(item)})`);
+        } else if (item.status === 'dry_run') {
+          console.log(`DRY  ${item.relPath} (${formatMetaDiff(item)})`);
+        } else if (item.status === 'failed') {
+          console.error(`FAIL ${item.relPath ?? item.lessonId}: ${item.error}`);
+        }
+      },
+    });
+
+    console.log(
+      `\nСинхронизация метаданных (${dryRun ? 'dry-run, без записи' : 'запись выполнена'}): найдено файлов ${summary.matched} из ${summary.total}, ${dryRun ? `к обновлению ${summary.dryRun}` : `обновлено ${summary.updated}`}, без изменений ${summary.unchanged}, ещё не сгенерировано ${summary.missing}, ошибок ${summary.failed}.`,
+    );
+    return summary.failed > 0 ? 1 : 0;
   }
 
   if (command === 'plan') {

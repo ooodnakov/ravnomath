@@ -18,6 +18,7 @@
     "lessons:index": "bun scripts/lessons/cli.ts index",
     "lessons:generate": "bun scripts/lessons/cli.ts generate",
     "lessons:validate": "bun scripts/lessons/cli.ts validate",
+    "lessons:sync-meta": "bun scripts/lessons/cli.ts sync-meta",
     "lessons:status": "bun scripts/lessons/cli.ts status"
   },
   "dependencies": {
