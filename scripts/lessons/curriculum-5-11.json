@@ -47,7 +47,15 @@
         "expressionConstraints": {
           "variables": "ONLY x",
           "operators": "+, -, *, /, ^, unary -, implicit multiplication, parentheses, |...| for abs",
-          "functions": ["sqrt", "abs", "sin", "cos", "tan", "ln", "log"],
+          "functions": [
+            "sqrt",
+            "abs",
+            "sin",
+            "cos",
+            "tan",
+            "ln",
+            "log"
+          ],
           "notes": "log is base-10 (Math.log10), ln is natural log (Math.log); only built-in constant is pi (NO e constant — use 2.71828^x or 2^x; NO ctg/cot/asin/acos/atan); at least 1 fn or point required"
         }
       },
@@ -73,21 +81,149 @@
     }
   },
   "textbooks": [
-    { "id": "vilenkin-5", "file": "vilenkin-5-gpu-ocr.md", "grades": [5], "subject": "Математика", "note": "Часть 1 (натуральные числа, действия, площади и объёмы)" },
-    { "id": "merzlyak-5", "file": "merzlyak-5.md", "grades": [5], "subject": "Математика", "note": "Полный учебник 5 класса (натуральные числа, дроби, десятичные дроби, проценты, углы)" },
-    { "id": "vilenkin-6", "file": "vilenkin-6.md", "grades": [6], "subject": "Математика", "note": "Часть 1 (делимость, НОД/НОК, обыкновенные дроби, отношения, пропорции, масштаб, окружность, симметрия)" },
-    { "id": "makarychev-7", "file": "makarychev-7-gpu-ocr.md", "grades": [7], "subject": "Алгебра", "note": "Базовый уровень, 2023" },
-    { "id": "nikolsky-7", "file": "nikolsky-7-gpu-ocr.md", "grades": [7], "subject": "Алгебра", "note": "Алгебра 7 класс, 2013" },
-    { "id": "makarychev-8", "file": "makarychev-8-gpu-ocr.md", "grades": [8], "subject": "Алгебра", "note": "Базовый уровень, 2023" },
-    { "id": "merzlyak-8", "file": "merzlyak-8-gpu-ocr.md", "grades": [8], "subject": "Алгебра", "note": "Углублённый уровень, 2022" },
-    { "id": "makarychev-9", "file": "makarychev-9-gpu-ocr.md", "grades": [9], "subject": "Алгебра", "note": "Алгебра 9 класс, 2013" },
-    { "id": "nikolsky-9", "file": "nikolsky-9-gpu-ocr.md", "grades": [9], "subject": "Алгебра", "note": "Алгебра 9 класс, 2014" },
-    { "id": "alimov-10-11", "file": "alimov-10-11.md", "grades": [10, 11], "subject": "Алгебра и начала математического анализа", "note": "Базовый и углублённый уровни, 2023 (включает комбинаторику, вероятность, статистику)" },
-    { "id": "nikolsky-10-11", "file": "nikolsky-10-11-gpu-ocr.md", "grades": [10, 11], "subject": "Алгебра и начала математического анализа", "note": "Базовый и профильный уровни, 2009" },
-    { "id": "atanasyan-7-9", "file": "atanasyan-7-9.md", "grades": [7, 8, 9], "subject": "Геометрия", "note": "Базовый уровень, 2024" },
-    { "id": "pogorelov-7-9", "file": "pogorelov-7-9.md", "grades": [7, 8, 9], "subject": "Геометрия", "note": "Геометрия 7-9 классы, 2022" },
-    { "id": "atanasyan-10-11", "file": "atanasyan-10-11-gpu-ocr.md", "grades": [10, 11], "subject": "Геометрия", "note": "Стереометрия 10-11 классы, 2013" },
-    { "id": "smirnov-10-11", "file": "smirnov-10-11-gpu-ocr.md", "grades": [10, 11], "subject": "Геометрия", "note": "Стереометрия 10-11 классы, 2008" }
+    {
+      "id": "vilenkin-5",
+      "file": "vilenkin-5-gpu-ocr.md",
+      "grades": [
+        5
+      ],
+      "subject": "Математика",
+      "note": "Часть 1 (натуральные числа, действия, площади и объёмы)"
+    },
+    {
+      "id": "merzlyak-5",
+      "file": "merzlyak-5.md",
+      "grades": [
+        5
+      ],
+      "subject": "Математика",
+      "note": "Полный учебник 5 класса (натуральные числа, дроби, десятичные дроби, проценты, углы)"
+    },
+    {
+      "id": "vilenkin-6",
+      "file": "vilenkin-6.md",
+      "grades": [
+        6
+      ],
+      "subject": "Математика",
+      "note": "Часть 1 (делимость, НОД/НОК, обыкновенные дроби, отношения, пропорции, масштаб, окружность, симметрия)"
+    },
+    {
+      "id": "makarychev-7",
+      "file": "makarychev-7-gpu-ocr.md",
+      "grades": [
+        7
+      ],
+      "subject": "Алгебра",
+      "note": "Базовый уровень, 2023"
+    },
+    {
+      "id": "nikolsky-7",
+      "file": "nikolsky-7-gpu-ocr.md",
+      "grades": [
+        7
+      ],
+      "subject": "Алгебра",
+      "note": "Алгебра 7 класс, 2013"
+    },
+    {
+      "id": "makarychev-8",
+      "file": "makarychev-8-gpu-ocr.md",
+      "grades": [
+        8
+      ],
+      "subject": "Алгебра",
+      "note": "Базовый уровень, 2023"
+    },
+    {
+      "id": "merzlyak-8",
+      "file": "merzlyak-8-gpu-ocr.md",
+      "grades": [
+        8
+      ],
+      "subject": "Алгебра",
+      "note": "Углублённый уровень, 2022"
+    },
+    {
+      "id": "makarychev-9",
+      "file": "makarychev-9-gpu-ocr.md",
+      "grades": [
+        9
+      ],
+      "subject": "Алгебра",
+      "note": "Алгебра 9 класс, 2013"
+    },
+    {
+      "id": "nikolsky-9",
+      "file": "nikolsky-9-gpu-ocr.md",
+      "grades": [
+        9
+      ],
+      "subject": "Алгебра",
+      "note": "Алгебра 9 класс, 2014"
+    },
+    {
+      "id": "alimov-10-11",
+      "file": "alimov-10-11.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Алгебра и начала математического анализа",
+      "note": "Базовый и углублённый уровни, 2023 (включает комбинаторику, вероятность, статистику)"
+    },
+    {
+      "id": "nikolsky-10-11",
+      "file": "nikolsky-10-11-gpu-ocr.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Алгебра и начала математического анализа",
+      "note": "Базовый и профильный уровни, 2009"
+    },
+    {
+      "id": "atanasyan-7-9",
+      "file": "atanasyan-7-9.md",
+      "grades": [
+        7,
+        8,
+        9
+      ],
+      "subject": "Геометрия",
+      "note": "Базовый уровень, 2024"
+    },
+    {
+      "id": "pogorelov-7-9",
+      "file": "pogorelov-7-9.md",
+      "grades": [
+        7,
+        8,
+        9
+      ],
+      "subject": "Геометрия",
+      "note": "Геометрия 7-9 классы, 2022"
+    },
+    {
+      "id": "atanasyan-10-11",
+      "file": "atanasyan-10-11-gpu-ocr.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Геометрия",
+      "note": "Стереометрия 10-11 классы, 2013"
+    },
+    {
+      "id": "smirnov-10-11",
+      "file": "smirnov-10-11-gpu-ocr.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Геометрия",
+      "note": "Стереометрия 10-11 классы, 2008"
+    }
   ],
   "sourceDirsCatalog": [
     "00-programma-i-karta-tem",
@@ -106,24 +242,132 @@
     "09-podgotovka-k-ege/fipi-2026"
   ],
   "existingNotes": [
-    { "path": "01-drobi/01-drobi-i-procenty.md", "id": "initial-note-01", "topic": "Дроби", "order": 10, "mappedLessonId": "g6-osnovnoe-svoistvo-drobi-i-sravnenie" },
-    { "path": "01-drobi/02-slozhenie-drobei.md", "id": "initial-note-03", "topic": "Дроби", "order": 20, "mappedLessonId": "g6-slozhenie-i-vychitanie-drobei" },
-    { "path": "01-drobi/02b-umnozhenie-i-delenie-drobei.md", "id": "lesson-umnozhenie-i-delenie-drobei", "topic": "Дроби", "order": 21, "mappedLessonId": "g6-umnozhenie-i-delenie-drobei" },
-    { "path": "01-drobi/03-desyatichnye-drobi.md", "id": "lesson-desyatichnye-drobi", "topic": "Дроби", "order": 22, "mappedLessonId": "g5-desyatichnye-drobi-i-deistviya" },
-    { "path": "01-drobi/04-otnosheniya-i-masshtab.md", "id": "lesson-otnosheniya-i-masshtab", "topic": "Дроби", "order": 26, "mappedLessonId": "g6-otnosheniya-masshtab-i-proporcionalnost" },
-    { "path": "02-uravneniya/01-proporcii-i-uravneniya.md", "id": "initial-note-02", "topic": "Уравнения", "order": 30, "mappedLessonId": "g6-proporcii-i-lineinye-uravneniya" },
-    { "path": "02-uravneniya/01b-uravneniya-s-drobyami-i-procentami.md", "id": "lesson-uravneniya-s-drobyami-i-procentami", "topic": "Уравнения", "order": 31, "mappedLessonId": "g7-alg-lineinye-uravneniya" },
-    { "path": "02-uravneniya/01c-tekstovye-zadachi-chasti-i-procenty.md", "id": "lesson-tekstovye-zadachi-chasti-i-procenty", "topic": "Уравнения", "order": 32, "mappedLessonId": "g6-zadachi-na-drobi-i-procenty" },
-    { "path": "02-uravneniya/02-lineinye-neravenstva.md", "id": "lesson-lineinye-neravenstva", "topic": "Уравнения", "order": 34, "mappedLessonId": "g8-alg-lineinye-neravenstva-i-sistemy" },
-    { "path": "02-uravneniya/03-sistemy-uravnenii.md", "id": "lesson-sistemy-uravnenii", "topic": "Уравнения", "order": 38, "mappedLessonId": "g7-alg-sistemy-lineinyh-uravnenii" },
-    { "path": "03-algebra/00-uproshchenie-vyrazhenii.md", "id": "lesson-uproshchenie-vyrazhenii", "topic": "Алгебра", "order": 39, "mappedLessonId": "g7-alg-vyrazheniya-i-tozhdestva" },
-    { "path": "03-algebra/01-stepeni-i-fsu.md", "id": "initial-note-04", "topic": "Алгебра", "order": 40, "mappedLessonId": "g7-alg-formuly-sokrashchennogo-umnozheniya" },
-    { "path": "03-algebra/02-kvadratnye-korni.md", "id": "lesson-kvadratnye-korni", "topic": "Алгебра", "order": 45, "mappedLessonId": "g8-alg-kvadratnye-korni" },
-    { "path": "03-algebra/03-kvadratnye-uravneniya.md", "id": "lesson-kvadratnye-uravneniya", "topic": "Алгебра", "order": 50, "mappedLessonId": "g8-alg-kvadratnye-uravneniya-i-vieta" },
-    { "path": "03-algebra/04-kvadratnye-neravenstva.md", "id": "lesson-kvadratnye-neravenstva", "topic": "Алгебра", "order": 55, "mappedLessonId": "g9-alg-kvadratnye-neravenstva-i-intervaly" },
-    { "path": "04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md", "id": "lesson-funkcii-i-grafiki", "topic": "Функции", "order": 60, "mappedLessonId": "g9-alg-kvadratichnaya-funkciya" },
-    { "path": "05-geometriya/01-treugolniki-i-pifagor.md", "id": "lesson-treugolniki-i-pifagor", "topic": "Геометрия", "order": 70, "mappedLessonId": "g8-geom-teorema-pifagora-i-trigonometriya" },
-    { "path": "05-geometriya/02-okruzhnost-i-ploshchadi.md", "id": "lesson-okruzhnost-i-ploshchadi", "topic": "Геометрия", "order": 80, "mappedLessonId": "g8-geom-ploshchadi-mnogougolnikov" }
+    {
+      "path": "01-drobi/01-drobi-i-procenty.md",
+      "id": "initial-note-01",
+      "topic": "Дроби",
+      "order": 10,
+      "mappedLessonId": "g6-osnovnoe-svoistvo-drobi-i-sravnenie"
+    },
+    {
+      "path": "01-drobi/02-slozhenie-drobei.md",
+      "id": "initial-note-03",
+      "topic": "Дроби",
+      "order": 20,
+      "mappedLessonId": "g6-slozhenie-i-vychitanie-drobei"
+    },
+    {
+      "path": "01-drobi/02b-umnozhenie-i-delenie-drobei.md",
+      "id": "lesson-umnozhenie-i-delenie-drobei",
+      "topic": "Дроби",
+      "order": 21,
+      "mappedLessonId": "g6-umnozhenie-i-delenie-drobei"
+    },
+    {
+      "path": "01-drobi/03-desyatichnye-drobi.md",
+      "id": "lesson-desyatichnye-drobi",
+      "topic": "Дроби",
+      "order": 22,
+      "mappedLessonId": "g5-desyatichnye-drobi-i-deistviya"
+    },
+    {
+      "path": "01-drobi/04-otnosheniya-i-masshtab.md",
+      "id": "lesson-otnosheniya-i-masshtab",
+      "topic": "Дроби",
+      "order": 26,
+      "mappedLessonId": "g6-otnosheniya-masshtab-i-proporcionalnost"
+    },
+    {
+      "path": "02-uravneniya/01-proporcii-i-uravneniya.md",
+      "id": "initial-note-02",
+      "topic": "Уравнения",
+      "order": 30,
+      "mappedLessonId": "g6-proporcii-i-lineinye-uravneniya"
+    },
+    {
+      "path": "02-uravneniya/01b-uravneniya-s-drobyami-i-procentami.md",
+      "id": "lesson-uravneniya-s-drobyami-i-procentami",
+      "topic": "Уравнения",
+      "order": 31,
+      "mappedLessonId": "g7-alg-lineinye-uravneniya"
+    },
+    {
+      "path": "02-uravneniya/01c-tekstovye-zadachi-chasti-i-procenty.md",
+      "id": "lesson-tekstovye-zadachi-chasti-i-procenty",
+      "topic": "Уравнения",
+      "order": 32,
+      "mappedLessonId": "g6-zadachi-na-drobi-i-procenty"
+    },
+    {
+      "path": "02-uravneniya/02-lineinye-neravenstva.md",
+      "id": "lesson-lineinye-neravenstva",
+      "topic": "Уравнения",
+      "order": 34,
+      "mappedLessonId": "g8-alg-lineinye-neravenstva-i-sistemy"
+    },
+    {
+      "path": "02-uravneniya/03-sistemy-uravnenii.md",
+      "id": "lesson-sistemy-uravnenii",
+      "topic": "Уравнения",
+      "order": 38,
+      "mappedLessonId": "g7-alg-sistemy-lineinyh-uravnenii"
+    },
+    {
+      "path": "03-algebra/00-uproshchenie-vyrazhenii.md",
+      "id": "lesson-uproshchenie-vyrazhenii",
+      "topic": "Алгебра",
+      "order": 39,
+      "mappedLessonId": "g7-alg-vyrazheniya-i-tozhdestva"
+    },
+    {
+      "path": "03-algebra/01-stepeni-i-fsu.md",
+      "id": "initial-note-04",
+      "topic": "Алгебра",
+      "order": 40,
+      "mappedLessonId": "g7-alg-formuly-sokrashchennogo-umnozheniya"
+    },
+    {
+      "path": "03-algebra/02-kvadratnye-korni.md",
+      "id": "lesson-kvadratnye-korni",
+      "topic": "Алгебра",
+      "order": 45,
+      "mappedLessonId": "g8-alg-kvadratnye-korni"
+    },
+    {
+      "path": "03-algebra/03-kvadratnye-uravneniya.md",
+      "id": "lesson-kvadratnye-uravneniya",
+      "topic": "Алгебра",
+      "order": 50,
+      "mappedLessonId": "g8-alg-kvadratnye-uravneniya-i-vieta"
+    },
+    {
+      "path": "03-algebra/04-kvadratnye-neravenstva.md",
+      "id": "lesson-kvadratnye-neravenstva",
+      "topic": "Алгебра",
+      "order": 55,
+      "mappedLessonId": "g9-alg-kvadratnye-neravenstva-i-intervaly"
+    },
+    {
+      "path": "04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md",
+      "id": "lesson-funkcii-i-grafiki",
+      "topic": "Функции",
+      "order": 60,
+      "mappedLessonId": "g9-alg-kvadratichnaya-funkciya"
+    },
+    {
+      "path": "05-geometriya/01-treugolniki-i-pifagor.md",
+      "id": "lesson-treugolniki-i-pifagor",
+      "topic": "Геометрия",
+      "order": 70,
+      "mappedLessonId": "g8-geom-teorema-pifagora-i-trigonometriya"
+    },
+    {
+      "path": "05-geometriya/02-okruzhnost-i-ploshchadi.md",
+      "id": "lesson-okruzhnost-i-ploshchadi",
+      "topic": "Геометрия",
+      "order": 80,
+      "mappedLessonId": "g8-geom-ploshchadi-mnogougolnikov"
+    }
   ],
   "lessons": [
     {
@@ -137,10 +381,30 @@
       "order": 5010,
       "targetPath": "05-matematika/01-naturalnye-chisla-i-shkala.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["09-podgotovka-k-ege", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["натуральные числа", "разряды и классы", "десятичная система", "римская нумерация", "координатный луч", "шкала", "сравнение чисел", "округление"]
+      "keywords": [
+        "натуральные числа",
+        "разряды и классы",
+        "десятичная система",
+        "римская нумерация",
+        "координатный луч",
+        "шкала",
+        "сравнение чисел",
+        "округление"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-slozhenie-i-vychitanie-naturalnyh",
@@ -153,10 +417,29 @@
       "order": 5020,
       "targetPath": "05-matematika/02-slozhenie-i-vychitanie-naturalnyh.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["сложение натуральных чисел", "вычитание", "переместительное свойство", "сочетательное свойство", "слагаемое", "уменьшаемое", "вычитаемое", "проверка вычислений"]
+      "keywords": [
+        "сложение натуральных чисел",
+        "вычитание",
+        "переместительное свойство",
+        "сочетательное свойство",
+        "слагаемое",
+        "уменьшаемое",
+        "вычитаемое",
+        "проверка вычислений"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-umnozhenie-i-delenie-naturalnyh",
@@ -169,10 +452,29 @@
       "order": 5030,
       "targetPath": "05-matematika/03-umnozhenie-i-delenie-naturalnyh.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["09-podgotovka-k-ege", "06-tekstovye-zadachi"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "06-tekstovye-zadachi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["умножение натуральных чисел", "распределительное свойство", "деление", "деление с остатком", "неполное частное", "порядок действий", "скобки"]
+      "keywords": [
+        "умножение натуральных чисел",
+        "распределительное свойство",
+        "деление",
+        "деление с остатком",
+        "неполное частное",
+        "порядок действий",
+        "скобки"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-stepen-chisla-i-vyrazheniya",
@@ -185,10 +487,30 @@
       "order": 5040,
       "targetPath": "05-matematika/04-stepen-chisla-i-vyrazheniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["степень числа", "квадрат числа", "куб числа", "буквенные выражения", "формулы", "уравнение", "корень уравнения", "неизвестный компонент"]
+      "keywords": [
+        "степень числа",
+        "квадрат числа",
+        "куб числа",
+        "буквенные выражения",
+        "формулы",
+        "уравнение",
+        "корень уравнения",
+        "неизвестный компонент"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-delimost-i-prostye-chisla",
@@ -201,10 +523,29 @@
       "order": 5050,
       "targetPath": "05-matematika/05-delimost-i-prostye-chisla.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["merzlyak-5", "vilenkin-6"],
-      "sourceDirs": ["09-podgotovka-k-ege", "00-programma-i-karta-tem/problems-ru"],
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["делители и кратные", "признаки делимости", "делимость на 2 5 10", "делимость на 3 и 9", "простые числа", "составные числа", "разложение на множители"]
+      "keywords": [
+        "делители и кратные",
+        "признаки делимости",
+        "делимость на 2 5 10",
+        "делимость на 3 и 9",
+        "простые числа",
+        "составные числа",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-naglyadnaya-geometriya-otrezki-ugly",
@@ -217,10 +558,30 @@
       "order": 5060,
       "targetPath": "05-matematika/06-naglyadnaya-geometriya-otrezki-ugly.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["07-geometriya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["отрезок", "прямая и луч", "виды углов", "транспортир", "ломаная", "периметр многоугольника", "единицы длины", "треугольник"]
+      "keywords": [
+        "отрезок",
+        "прямая и луч",
+        "виды углов",
+        "транспортир",
+        "ломаная",
+        "периметр многоугольника",
+        "единицы длины",
+        "треугольник"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g5-ploshchad-pryamougolnika-i-kvadrata",
@@ -233,10 +594,29 @@
       "order": 5070,
       "targetPath": "05-matematika/07-ploshchad-pryamougolnika-i-kvadrata.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["07-geometriya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["площадь прямоугольника", "площадь квадрата", "единицы площади", "гектар и ар", "равные фигуры", "составные фигуры", "клетчатая бумага"]
+      "keywords": [
+        "площадь прямоугольника",
+        "площадь квадрата",
+        "единицы площади",
+        "гектар и ар",
+        "равные фигуры",
+        "составные фигуры",
+        "клетчатая бумага"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g5-parallelepiped-i-obem",
@@ -249,10 +629,29 @@
       "order": 5080,
       "targetPath": "05-matematika/08-parallelepiped-i-obem.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["07-geometriya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["прямоугольный параллелепипед", "куб", "развёртка", "площадь поверхности", "объём параллелепипеда", "единицы объёма", "литр"]
+      "keywords": [
+        "прямоугольный параллелепипед",
+        "куб",
+        "развёртка",
+        "площадь поверхности",
+        "объём параллелепипеда",
+        "единицы объёма",
+        "литр"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g5-obyknovennye-drobi-osnovy",
@@ -265,10 +664,29 @@
       "order": 5090,
       "targetPath": "05-matematika/09-obyknovennye-drobi-osnovy.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["merzlyak-5", "vilenkin-5"],
-      "sourceDirs": ["02-drobi", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-5"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["обыкновенные дроби", "числитель и знаменатель", "правильные дроби", "неправильные дроби", "смешанные числа", "выделение целой части", "одинаковые знаменатели"]
+      "keywords": [
+        "обыкновенные дроби",
+        "числитель и знаменатель",
+        "правильные дроби",
+        "неправильные дроби",
+        "смешанные числа",
+        "выделение целой части",
+        "одинаковые знаменатели"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-desyatichnye-drobi-i-deistviya",
@@ -281,10 +699,29 @@
       "order": 5100,
       "targetPath": "05-matematika/10-desyatichnye-drobi-i-deistviya.md",
       "existingNotePath": "01-drobi/03-desyatichnye-drobi.md",
-      "sourceTextbooks": ["merzlyak-5", "vilenkin-6"],
-      "sourceDirs": ["02-drobi", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["десятичные дроби", "сравнение десятичных дробей", "округление", "сложение десятичных дробей", "умножение десятичных дробей", "деление десятичных дробей", "перевод дроби"]
+      "keywords": [
+        "десятичные дроби",
+        "сравнение десятичных дробей",
+        "округление",
+        "сложение десятичных дробей",
+        "умножение десятичных дробей",
+        "деление десятичных дробей",
+        "перевод дроби"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g5-srednee-arifmeticheskoe-i-procenty",
@@ -297,10 +734,28 @@
       "order": 5110,
       "targetPath": "05-matematika/11-srednee-arifmeticheskoe-i-procenty.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["merzlyak-5", "vilenkin-6"],
-      "sourceDirs": ["03-procenty", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "03-procenty",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["среднее арифметическое", "средняя скорость", "проценты", "один процент", "перевод в проценты", "задачи на проценты"]
+      "keywords": [
+        "среднее арифметическое",
+        "средняя скорость",
+        "проценты",
+        "один процент",
+        "перевод в проценты",
+        "задачи на проценты"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g5-tekstovye-zadachi-dvizhenie-i-stoimost",
@@ -313,10 +768,29 @@
       "order": 5120,
       "targetPath": "05-matematika/12-tekstovye-zadachi-dvizhenie-i-stoimost.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-5", "merzlyak-5"],
-      "sourceDirs": ["06-tekstovye-zadachi", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "06-tekstovye-zadachi",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["задачи на движение", "скорость время расстояние", "движение по течению", "цена количество стоимость", "округление с избытком", "округление с недостатком", "арифметический способ"]
+      "keywords": [
+        "задачи на движение",
+        "скорость время расстояние",
+        "движение по течению",
+        "цена количество стоимость",
+        "округление с избытком",
+        "округление с недостатком",
+        "арифметический способ"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g5-tablicy-diagrammy-i-kombinatorika",
@@ -329,10 +803,30 @@
       "order": 5130,
       "targetPath": "05-matematika/13-tablicy-diagrammy-i-kombinatorika.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["merzlyak-5", "vilenkin-5"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege", "00-programma-i-karta-tem/problems-ru"],
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-5"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["таблицы", "столбчатые диаграммы", "круговые диаграммы", "комбинаторные задачи", "перебор вариантов", "дерево вариантов", "логические задачи"]
+      "keywords": [
+        "таблицы",
+        "столбчатые диаграммы",
+        "круговые диаграммы",
+        "комбинаторные задачи",
+        "перебор вариантов",
+        "дерево вариантов",
+        "логические задачи"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-nod-i-nok",
@@ -345,10 +839,29 @@
       "order": 6010,
       "targetPath": "06-matematika/01-nod-i-nok.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["09-podgotovka-k-ege", "00-programma-i-karta-tem/problems-ru"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["простые множители", "НОД", "наибольший общий делитель", "НОК", "наименьшее общее кратное", "взаимно простые числа", "алгоритм Евклида", "делимость суммы и произведения"]
+      "keywords": [
+        "простые множители",
+        "НОД",
+        "наибольший общий делитель",
+        "НОК",
+        "наименьшее общее кратное",
+        "взаимно простые числа",
+        "алгоритм Евклида",
+        "делимость суммы и произведения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-osnovnoe-svoistvo-drobi-i-sravnenie",
@@ -361,10 +874,27 @@
       "order": 6020,
       "targetPath": "06-matematika/02-osnovnoe-svoistvo-drobi-i-sravnenie.md",
       "existingNotePath": "01-drobi/01-drobi-i-procenty.md",
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["02-drobi", "03-procenty"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "03-procenty"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["основное свойство дроби", "сокращение дробей", "общий знаменатель", "сравнение дробей", "дополнительный множитель", "несократимая дробь"]
+      "keywords": [
+        "основное свойство дроби",
+        "сокращение дробей",
+        "общий знаменатель",
+        "сравнение дробей",
+        "дополнительный множитель",
+        "несократимая дробь"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g6-slozhenie-i-vychitanie-drobei",
@@ -377,10 +907,26 @@
       "order": 6030,
       "targetPath": "06-matematika/03-slozhenie-i-vychitanie-drobei.md",
       "existingNotePath": "01-drobi/02-slozhenie-drobei.md",
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["02-drobi"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["сложение дробей", "вычитание дробей", "разные знаменатели", "смешанные числа", "наименьший общий знаменатель", "выделение целой части"]
+      "keywords": [
+        "сложение дробей",
+        "вычитание дробей",
+        "разные знаменатели",
+        "смешанные числа",
+        "наименьший общий знаменатель",
+        "выделение целой части"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-umnozhenie-i-delenie-drobei",
@@ -393,10 +939,26 @@
       "order": 6040,
       "targetPath": "06-matematika/04-umnozhenie-i-delenie-drobei.md",
       "existingNotePath": "01-drobi/02b-umnozhenie-i-delenie-drobei.md",
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["02-drobi"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["умножение дробей", "деление дробей", "взаимно обратные числа", "смешанные числа", "сокращение крест-накрест", "дробные выражения"]
+      "keywords": [
+        "умножение дробей",
+        "деление дробей",
+        "взаимно обратные числа",
+        "смешанные числа",
+        "сокращение крест-накрест",
+        "дробные выражения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-zadachi-na-drobi-i-procenty",
@@ -409,10 +971,28 @@
       "order": 6050,
       "targetPath": "06-matematika/05-zadachi-na-drobi-i-procenty.md",
       "existingNotePath": "02-uravneniya/01c-tekstovye-zadachi-chasti-i-procenty.md",
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["02-drobi", "03-procenty", "06-tekstovye-zadachi"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "03-procenty",
+        "06-tekstovye-zadachi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["нахождение дроби от числа", "нахождение числа по дроби", "процентное отношение", "часть от остатка", "увеличение на проценты", "текстовые задачи"]
+      "keywords": [
+        "нахождение дроби от числа",
+        "нахождение числа по дроби",
+        "процентное отношение",
+        "часть от остатка",
+        "увеличение на проценты",
+        "текстовые задачи"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g6-otnosheniya-masshtab-i-proporcionalnost",
@@ -425,10 +1005,27 @@
       "order": 6060,
       "targetPath": "06-matematika/06-otnosheniya-masshtab-i-proporcionalnost.md",
       "existingNotePath": "01-drobi/04-otnosheniya-i-masshtab.md",
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["04-proporcii", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "04-proporcii",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["отношение чисел", "деление в данном отношении", "масштаб", "прямая пропорциональность", "обратная пропорциональность", "карта и план"]
+      "keywords": [
+        "отношение чисел",
+        "деление в данном отношении",
+        "масштаб",
+        "прямая пропорциональность",
+        "обратная пропорциональность",
+        "карта и план"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-proporcii-i-lineinye-uravneniya",
@@ -441,10 +1038,27 @@
       "order": 6070,
       "targetPath": "06-matematika/07-proporcii-i-lineinye-uravneniya.md",
       "existingNotePath": "02-uravneniya/01-proporcii-i-uravneniya.md",
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["04-proporcii", "05-uravneniya"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "04-proporcii",
+        "05-uravneniya"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["пропорция", "основное свойство пропорции", "крайние и средние члены", "решение пропорций", "линейное уравнение", "перенос слагаемых"]
+      "keywords": [
+        "пропорция",
+        "основное свойство пропорции",
+        "крайние и средние члены",
+        "решение пропорций",
+        "линейное уравнение",
+        "перенос слагаемых"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-okruzhnost-krug-i-simmetriya",
@@ -457,10 +1071,29 @@
       "order": 6080,
       "targetPath": "06-matematika/08-okruzhnost-krug-i-simmetriya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-6"],
-      "sourceDirs": ["07-geometriya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["длина окружности", "площадь круга", "число пи", "шар и сфера", "осевая симметрия", "центральная симметрия", "цилиндр и конус", "призма и пирамида"]
+      "keywords": [
+        "длина окружности",
+        "площадь круга",
+        "число пи",
+        "шар и сфера",
+        "осевая симметрия",
+        "центральная симметрия",
+        "цилиндр и конус",
+        "призма и пирамида"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g6-polozhitelnye-i-otricatelnye-chisla",
@@ -473,10 +1106,28 @@
       "order": 6090,
       "targetPath": "06-matematika/09-polozhitelnye-i-otricatelnye-chisla.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["vilenkin-6", "makarychev-7"],
-      "sourceDirs": ["09-podgotovka-k-ege", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "vilenkin-6",
+        "makarychev-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["отрицательные числа", "координатная прямая", "противоположные числа", "целые числа", "модуль числа", "сравнение отрицательных чисел"]
+      "keywords": [
+        "отрицательные числа",
+        "координатная прямая",
+        "противоположные числа",
+        "целые числа",
+        "модуль числа",
+        "сравнение отрицательных чисел"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g6-slozhenie-i-vychitanie-racionalnyh",
@@ -489,10 +1140,26 @@
       "order": 6100,
       "targetPath": "06-matematika/10-slozhenie-i-vychitanie-racionalnyh.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["сложение отрицательных чисел", "сложение чисел с разными знаками", "вычитание отрицательных чисел", "алгебраическая сумма", "расстояние на координатной прямой"]
+      "keywords": [
+        "сложение отрицательных чисел",
+        "сложение чисел с разными знаками",
+        "вычитание отрицательных чисел",
+        "алгебраическая сумма",
+        "расстояние на координатной прямой"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g6-umnozhenie-i-delenie-racionalnyh",
@@ -505,10 +1172,28 @@
       "order": 6110,
       "targetPath": "06-matematika/11-umnozhenie-i-delenie-racionalnyh.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["02-drobi", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["умножение отрицательных чисел", "деление отрицательных чисел", "правило знаков", "рациональные числа", "периодическая дробь", "свойства действий"]
+      "keywords": [
+        "умножение отрицательных чисел",
+        "деление отрицательных чисел",
+        "правило знаков",
+        "рациональные числа",
+        "периодическая дробь",
+        "свойства действий"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-raskrytie-skobok-i-podobnye",
@@ -521,10 +1206,28 @@
       "order": 6120,
       "targetPath": "06-matematika/12-raskrytie-skobok-i-podobnye.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["раскрытие скобок", "коэффициент", "подобные слагаемые", "приведение подобных", "знак минус перед скобкой", "буквенные выражения"]
+      "keywords": [
+        "раскрытие скобок",
+        "коэффициент",
+        "подобные слагаемые",
+        "приведение подобных",
+        "знак минус перед скобкой",
+        "буквенные выражения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g6-koordinatnaya-ploskost-i-pryamye",
@@ -537,10 +1240,28 @@
       "order": 6130,
       "targetPath": "06-matematika/13-koordinatnaya-ploskost-i-pryamye.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "atanasyan-7-9"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "atanasyan-7-9"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["координатная плоскость", "абсцисса и ордината", "координатные четверти", "параллельные прямые", "перпендикулярные прямые", "графики зависимостей"]
+      "keywords": [
+        "координатная плоскость",
+        "абсцисса и ордината",
+        "координатные четверти",
+        "параллельные прямые",
+        "перпендикулярные прямые",
+        "графики зависимостей"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g7-alg-vyrazheniya-i-tozhdestva",
@@ -553,10 +1274,27 @@
       "order": 7010,
       "targetPath": "07-algebra/01-vyrazheniya-i-tozhdestva.md",
       "existingNotePath": "03-algebra/00-uproshchenie-vyrazhenii.md",
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["выражения с переменными", "тождества", "тождественные преобразования", "допустимые значения", "упрощение выражений", "подобные слагаемые"]
+      "keywords": [
+        "выражения с переменными",
+        "тождества",
+        "тождественные преобразования",
+        "допустимые значения",
+        "упрощение выражений",
+        "подобные слагаемые"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-alg-lineinye-uravneniya",
@@ -569,10 +1307,29 @@
       "order": 7020,
       "targetPath": "07-algebra/02-lineinye-uravneniya.md",
       "existingNotePath": "02-uravneniya/01b-uravneniya-s-drobyami-i-procentami.md",
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["05-uravneniya", "02-drobi", "03-procenty"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "02-drobi",
+        "03-procenty"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["линейное уравнение", "корень уравнения", "равносильность", "число корней", "уравнения с дробями", "избавление от знаменателей"]
+      "keywords": [
+        "линейное уравнение",
+        "корень уравнения",
+        "равносильность",
+        "число корней",
+        "уравнения с дробями",
+        "избавление от знаменателей"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-alg-tekstovye-zadachi-uravneniya",
@@ -585,10 +1342,29 @@
       "order": 7030,
       "targetPath": "07-algebra/03-tekstovye-zadachi-uravneniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["06-tekstovye-zadachi", "03-procenty", "05-uravneniya"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "06-tekstovye-zadachi",
+        "03-procenty",
+        "05-uravneniya"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["текстовые задачи", "составление уравнения", "математическая модель", "задачи на движение", "совместная работа", "сплавы и смеси"]
+      "keywords": [
+        "текстовые задачи",
+        "составление уравнения",
+        "математическая модель",
+        "задачи на движение",
+        "совместная работа",
+        "сплавы и смеси"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-alg-funkciya-i-lineinaya-funkciya",
@@ -601,10 +1377,29 @@
       "order": 7040,
       "targetPath": "07-algebra/04-funkciya-i-lineinaya-funkciya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["понятие функции", "аргумент", "область определения", "линейная функция", "прямая пропорциональность", "угловой коэффициент", "график модуля"]
+      "keywords": [
+        "понятие функции",
+        "аргумент",
+        "область определения",
+        "линейная функция",
+        "прямая пропорциональность",
+        "угловой коэффициент",
+        "график модуля"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g7-alg-stepen-i-odnochleny",
@@ -617,10 +1412,28 @@
       "order": 7050,
       "targetPath": "07-algebra/05-stepen-i-odnochleny.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["09-podgotovka-k-ege", "02-drobi"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "02-drobi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["степень с натуральным показателем", "свойства степеней", "одночлен", "стандартный вид одночлена", "степень одночлена", "умножение одночленов"]
+      "keywords": [
+        "степень с натуральным показателем",
+        "свойства степеней",
+        "одночлен",
+        "стандартный вид одночлена",
+        "степень одночлена",
+        "умножение одночленов"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-alg-mnogochleny-i-deistviya",
@@ -633,10 +1446,28 @@
       "order": 7060,
       "targetPath": "07-algebra/06-mnogochleny-i-deistviya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["многочлен", "стандартный вид многочлена", "степень многочлена", "умножение многочленов", "вынесение общего множителя", "способ группировки", "разложение на множители"]
+      "keywords": [
+        "многочлен",
+        "стандартный вид многочлена",
+        "степень многочлена",
+        "умножение многочленов",
+        "вынесение общего множителя",
+        "способ группировки",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-alg-formuly-sokrashchennogo-umnozheniya",
@@ -649,10 +1480,29 @@
       "order": 7070,
       "targetPath": "07-algebra/07-formuly-sokrashchennogo-umnozheniya.md",
       "existingNotePath": "03-algebra/01-stepeni-i-fsu.md",
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["09-podgotovka-k-ege", "07-geometriya"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "07-geometriya"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["формулы сокращённого умножения", "квадрат суммы", "квадрат разности", "разность квадратов", "сумма кубов", "разность кубов", "разложение на множители"]
+      "keywords": [
+        "формулы сокращённого умножения",
+        "квадрат суммы",
+        "квадрат разности",
+        "разность квадратов",
+        "сумма кубов",
+        "разность кубов",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-alg-sistemy-lineinyh-uravnenii",
@@ -665,10 +1515,28 @@
       "order": 7080,
       "targetPath": "07-algebra/08-sistemy-lineinyh-uravnenii.md",
       "existingNotePath": "02-uravneniya/03-sistemy-uravnenii.md",
-      "sourceTextbooks": ["makarychev-7", "nikolsky-7"],
-      "sourceDirs": ["05-uravneniya", "06-tekstovye-zadachi"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "06-tekstovye-zadachi"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["системы линейных уравнений", "метод подстановки", "метод сложения", "графический способ", "уравнение с двумя переменными", "число решений системы"]
+      "keywords": [
+        "системы линейных уравнений",
+        "метод подстановки",
+        "метод сложения",
+        "графический способ",
+        "уравнение с двумя переменными",
+        "число решений системы"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g7-geom-nachalnye-svedeniya-ugly",
@@ -681,10 +1549,28 @@
       "order": 7510,
       "targetPath": "07-geometriya/01-nachalnye-svedeniya-ugly.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["аксиома и теорема", "смежные углы", "вертикальные углы", "биссектриса угла", "перпендикулярные прямые", "отрезок и луч"]
+      "keywords": [
+        "аксиома и теорема",
+        "смежные углы",
+        "вертикальные углы",
+        "биссектриса угла",
+        "перпендикулярные прямые",
+        "отрезок и луч"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-geom-priznaki-ravenstva-treugolnikov",
@@ -697,10 +1583,28 @@
       "order": 7520,
       "targetPath": "07-geometriya/02-priznaki-ravenstva-treugolnikov.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["равенство треугольников", "признаки равенства", "медиана", "биссектриса", "высота треугольника", "периметр треугольника"]
+      "keywords": [
+        "равенство треугольников",
+        "признаки равенства",
+        "медиана",
+        "биссектриса",
+        "высота треугольника",
+        "периметр треугольника"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-geom-ravnobedrennyi-treugolnik",
@@ -713,10 +1617,28 @@
       "order": 7530,
       "targetPath": "07-geometriya/03-ravnobedrennyi-treugolnik.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["равнобедренный треугольник", "равносторонний треугольник", "углы при основании", "медиана высота биссектриса", "осевая симметрия", "признаки равнобедренного треугольника"]
+      "keywords": [
+        "равнобедренный треугольник",
+        "равносторонний треугольник",
+        "углы при основании",
+        "медиана высота биссектриса",
+        "осевая симметрия",
+        "признаки равнобедренного треугольника"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-geom-parallelnye-pryamye",
@@ -729,10 +1651,28 @@
       "order": 7540,
       "targetPath": "07-geometriya/04-parallelnye-pryamye.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["параллельные прямые", "секущая", "накрест лежащие углы", "соответственные углы", "односторонние углы", "аксиома параллельности"]
+      "keywords": [
+        "параллельные прямые",
+        "секущая",
+        "накрест лежащие углы",
+        "соответственные углы",
+        "односторонние углы",
+        "аксиома параллельности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-geom-summa-uglov-i-neravenstvo-treugolnika",
@@ -745,10 +1685,27 @@
       "order": 7550,
       "targetPath": "07-geometriya/05-summa-uglov-i-neravenstvo-treugolnika.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["сумма углов треугольника", "внешний угол треугольника", "неравенство треугольника", "большая сторона и больший угол", "остроугольный тупоугольный"]
+      "keywords": [
+        "сумма углов треугольника",
+        "внешний угол треугольника",
+        "неравенство треугольника",
+        "большая сторона и больший угол",
+        "остроугольный тупоугольный"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-geom-pryamougolnyi-treugolnik",
@@ -761,10 +1718,28 @@
       "order": 7560,
       "targetPath": "07-geometriya/06-pryamougolnyi-treugolnik.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["прямоугольный треугольник", "катет и гипотенуза", "угол 30 градусов", "медиана к гипотенузе", "признаки равенства прямоугольных треугольников", "расстояние от точки до прямой"]
+      "keywords": [
+        "прямоугольный треугольник",
+        "катет и гипотенуза",
+        "угол 30 градусов",
+        "медиана к гипотенузе",
+        "признаки равенства прямоугольных треугольников",
+        "расстояние от точки до прямой"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-geom-okruzhnost-i-postroeniya",
@@ -777,10 +1752,29 @@
       "order": 7570,
       "targetPath": "07-geometriya/07-okruzhnost-i-postroeniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["окружность", "хорда и диаметр", "касательная к окружности", "геометрическое место точек", "серединный перпендикуляр", "построения циркулем и линейкой", "вписанная и описанная окружность"]
+      "keywords": [
+        "окружность",
+        "хорда и диаметр",
+        "касательная к окружности",
+        "геометрическое место точек",
+        "серединный перпендикуляр",
+        "построения циркулем и линейкой",
+        "вписанная и описанная окружность"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g7-vis-tablicy-diagrammy-grafiki",
@@ -793,10 +1787,27 @@
       "order": 7810,
       "targetPath": "07-veroyatnost/01-tablicy-diagrammy-grafiki.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "makarychev-7"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["таблицы данных", "столбчатые диаграммы", "круговые диаграммы", "графики реальных процессов", "интерпретация данных", "статистика"]
+      "keywords": [
+        "таблицы данных",
+        "столбчатые диаграммы",
+        "круговые диаграммы",
+        "графики реальных процессов",
+        "интерпретация данных",
+        "статистика"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g7-vis-opisatelnaya-statistika",
@@ -809,10 +1820,29 @@
       "order": 7820,
       "targetPath": "07-veroyatnost/02-opisatelnaya-statistika.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7", "alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "makarychev-7",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["описательная статистика", "среднее арифметическое", "медиана числового ряда", "размах", "мода", "выбросы", "случайная изменчивость"]
+      "keywords": [
+        "описательная статистика",
+        "среднее арифметическое",
+        "медиана числового ряда",
+        "размах",
+        "мода",
+        "выбросы",
+        "случайная изменчивость"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g7-vis-sluchainyi-opyt-i-chastota",
@@ -825,10 +1855,28 @@
       "order": 7830,
       "targetPath": "07-veroyatnost/03-sluchainyi-opyt-i-chastota.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["случайный опыт", "случайное событие", "частота события", "вероятность", "монета и игральная кость", "достоверное событие", "невозможное событие"]
+      "keywords": [
+        "случайный опыт",
+        "случайное событие",
+        "частота события",
+        "вероятность",
+        "монета и игральная кость",
+        "достоверное событие",
+        "невозможное событие"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g7-vis-grafy-osnovy",
@@ -841,10 +1889,29 @@
       "order": 7840,
       "targetPath": "07-veroyatnost/04-grafy-osnovy.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-7"],
-      "sourceDirs": ["00-programma-i-karta-tem", "00-programma-i-karta-tem/problems-ru"],
+      "sourceTextbooks": [
+        "makarychev-7"
+      ],
+      "sourceDirs": [
+        "00-programma-i-karta-tem",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["граф", "вершины и рёбра", "степень вершины", "лемма о рукопожатиях", "связный граф", "цепи и циклы", "эйлеров путь", "ориентированный граф"]
+      "keywords": [
+        "граф",
+        "вершины и рёбра",
+        "степень вершины",
+        "лемма о рукопожатиях",
+        "связный граф",
+        "цепи и циклы",
+        "эйлеров путь",
+        "ориентированный граф"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g8-alg-racionalnye-drobi-slozhenie",
@@ -857,10 +1924,27 @@
       "order": 8010,
       "targetPath": "08-algebra/01-racionalnye-drobi-slozhenie.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["02-drobi"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "02-drobi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["алгебраическая дробь", "рациональные выражения", "ОДЗ", "основное свойство дроби", "сокращение алгебраических дробей", "сложение и вычитание дробей"]
+      "keywords": [
+        "алгебраическая дробь",
+        "рациональные выражения",
+        "ОДЗ",
+        "основное свойство дроби",
+        "сокращение алгебраических дробей",
+        "сложение и вычитание дробей"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g8-alg-racionalnye-drobi-umnozhenie",
@@ -873,10 +1957,27 @@
       "order": 8020,
       "targetPath": "08-algebra/02-racionalnye-drobi-umnozhenie.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["02-drobi", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["умножение алгебраических дробей", "деление алгебраических дробей", "возведение дроби в степень", "преобразование рациональных выражений", "тождественные преобразования"]
+      "keywords": [
+        "умножение алгебраических дробей",
+        "деление алгебраических дробей",
+        "возведение дроби в степень",
+        "преобразование рациональных выражений",
+        "тождественные преобразования"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-alg-obratnaya-proporcionalnost-i-funkcii",
@@ -889,10 +1990,28 @@
       "order": 8030,
       "targetPath": "08-algebra/03-obratnaya-proporcionalnost-i-funkcii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["обратная пропорциональность", "гипербола", "парабола", "кубическая парабола", "график квадратного корня", "графическое решение уравнений"]
+      "keywords": [
+        "обратная пропорциональность",
+        "гипербола",
+        "парабола",
+        "кубическая парабола",
+        "график квадратного корня",
+        "графическое решение уравнений"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g8-alg-kvadratnye-korni",
@@ -905,10 +2024,28 @@
       "order": 8040,
       "targetPath": "08-algebra/04-kvadratnye-korni.md",
       "existingNotePath": "03-algebra/02-kvadratnye-korni.md",
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["09-podgotovka-k-ege", "02-drobi"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "02-drobi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["арифметический квадратный корень", "иррациональные числа", "свойства корней", "вынесение множителя из-под корня", "избавление от иррациональности", "действительные числа"]
+      "keywords": [
+        "арифметический квадратный корень",
+        "иррациональные числа",
+        "свойства корней",
+        "вынесение множителя из-под корня",
+        "избавление от иррациональности",
+        "действительные числа"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-alg-kvadratnye-uravneniya-i-vieta",
@@ -921,10 +2058,28 @@
       "order": 8050,
       "targetPath": "08-algebra/05-kvadratnye-uravneniya-i-vieta.md",
       "existingNotePath": "03-algebra/03-kvadratnye-uravneniya.md",
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["квадратные уравнения", "неполные квадратные уравнения", "дискриминант", "теорема Виета", "квадратный трёхчлен", "разложение на множители"]
+      "keywords": [
+        "квадратные уравнения",
+        "неполные квадратные уравнения",
+        "дискриминант",
+        "теорема Виета",
+        "квадратный трёхчлен",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-alg-drobno-racionalnye-uravneniya",
@@ -937,10 +2092,28 @@
       "order": 8060,
       "targetPath": "08-algebra/06-drobno-racionalnye-uravneniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["05-uravneniya", "06-tekstovye-zadachi"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "06-tekstovye-zadachi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["дробно-рациональные уравнения", "посторонние корни", "ОДЗ", "общий знаменатель", "задачи на движение по воде", "задачи на совместную работу"]
+      "keywords": [
+        "дробно-рациональные уравнения",
+        "посторонние корни",
+        "ОДЗ",
+        "общий знаменатель",
+        "задачи на движение по воде",
+        "задачи на совместную работу"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-alg-lineinye-neravenstva-i-sistemy",
@@ -953,10 +2126,27 @@
       "order": 8070,
       "targetPath": "08-algebra/07-lineinye-neravenstva-i-sistemy.md",
       "existingNotePath": "02-uravneniya/02-lineinye-neravenstva.md",
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["числовые неравенства", "линейные неравенства", "числовые промежутки", "системы неравенств", "смена знака неравенства", "двойные неравенства"]
+      "keywords": [
+        "числовые неравенства",
+        "линейные неравенства",
+        "числовые промежутки",
+        "системы неравенств",
+        "смена знака неравенства",
+        "двойные неравенства"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-alg-stepen-s-celym-pokazatelem",
@@ -969,10 +2159,27 @@
       "order": 8080,
       "targetPath": "08-algebra/08-stepen-s-celym-pokazatelem.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "merzlyak-8"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["степень с целым показателем", "отрицательный показатель", "свойства степеней", "стандартный вид числа", "порядок числа", "мантисса"]
+      "keywords": [
+        "степень с целым показателем",
+        "отрицательный показатель",
+        "свойства степеней",
+        "стандартный вид числа",
+        "порядок числа",
+        "мантисса"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-alg-uravneniya-i-neravenstva-s-modulem",
@@ -985,10 +2192,28 @@
       "order": 8090,
       "targetPath": "08-algebra/09-uravneniya-i-neravenstva-s-modulem.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["merzlyak-8", "makarychev-8"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege", "00-programma-i-karta-tem/mathus-ru"],
+      "sourceTextbooks": [
+        "merzlyak-8",
+        "makarychev-8"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/mathus-ru"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["уравнения с модулем", "неравенства с модулем", "раскрытие модуля", "геометрический смысл модуля", "равносильные переходы"]
+      "keywords": [
+        "уравнения с модулем",
+        "неравенства с модулем",
+        "раскрытие модуля",
+        "геометрический смысл модуля",
+        "равносильные переходы"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g8-geom-mnogougolniki-i-parallelogramm",
@@ -1001,10 +2226,28 @@
       "order": 8510,
       "targetPath": "08-geometriya/01-mnogougolniki-i-parallelogramm.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["многоугольник", "сумма углов многоугольника", "параллелограмм", "свойства параллелограмма", "признаки параллелограмма", "центральная симметрия"]
+      "keywords": [
+        "многоугольник",
+        "сумма углов многоугольника",
+        "параллелограмм",
+        "свойства параллелограмма",
+        "признаки параллелограмма",
+        "центральная симметрия"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-geom-pryamougolnik-romb-kvadrat",
@@ -1017,10 +2260,29 @@
       "order": 8520,
       "targetPath": "08-geometriya/02-pryamougolnik-romb-kvadrat.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["прямоугольник", "ромб", "квадрат", "свойства диагоналей", "признаки прямоугольника", "признаки ромба", "симметрия четырёхугольников"]
+      "keywords": [
+        "прямоугольник",
+        "ромб",
+        "квадрат",
+        "свойства диагоналей",
+        "признаки прямоугольника",
+        "признаки ромба",
+        "симметрия четырёхугольников"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-geom-trapeciya-fales-srednyaya-liniya",
@@ -1033,10 +2295,29 @@
       "order": 8530,
       "targetPath": "08-geometriya/03-trapeciya-fales-srednyaya-liniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["трапеция", "равнобедренная трапеция", "теорема Фалеса", "средняя линия треугольника", "средняя линия трапеции", "пропорциональные отрезки", "удвоение медианы"]
+      "keywords": [
+        "трапеция",
+        "равнобедренная трапеция",
+        "теорема Фалеса",
+        "средняя линия треугольника",
+        "средняя линия трапеции",
+        "пропорциональные отрезки",
+        "удвоение медианы"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-geom-ploshchadi-mnogougolnikov",
@@ -1049,10 +2330,30 @@
       "order": 8540,
       "targetPath": "08-geometriya/04-ploshchadi-mnogougolnikov.md",
       "existingNotePath": "05-geometriya/02-okruzhnost-i-ploshchadi.md",
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["площадь треугольника", "площадь параллелограмма", "площадь ромба", "площадь трапеции", "формула Герона", "метод площадей", "клетчатая бумага"]
+      "keywords": [
+        "площадь треугольника",
+        "площадь параллелограмма",
+        "площадь ромба",
+        "площадь трапеции",
+        "формула Герона",
+        "метод площадей",
+        "клетчатая бумага"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g8-geom-teorema-pifagora-i-trigonometriya",
@@ -1065,10 +2366,28 @@
       "order": 8550,
       "targetPath": "08-geometriya/05-teorema-pifagora-i-trigonometriya.md",
       "existingNotePath": "05-geometriya/01-treugolniki-i-pifagor.md",
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["теорема Пифагора", "обратная теорема Пифагора", "пифагоровы тройки", "синус косинус тангенс", "основное тригонометрическое тождество", "углы 30 45 60"]
+      "keywords": [
+        "теорема Пифагора",
+        "обратная теорема Пифагора",
+        "пифагоровы тройки",
+        "синус косинус тангенс",
+        "основное тригонометрическое тождество",
+        "углы 30 45 60"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-geom-podobie-treugolnikov",
@@ -1081,10 +2400,28 @@
       "order": 8560,
       "targetPath": "08-geometriya/06-podobie-treugolnikov.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["подобие треугольников", "признаки подобия", "коэффициент подобия", "отношение площадей подобных фигур", "высота к гипотенузе", "свойство биссектрисы"]
+      "keywords": [
+        "подобие треугольников",
+        "признаки подобия",
+        "коэффициент подобия",
+        "отношение площадей подобных фигур",
+        "высота к гипотенузе",
+        "свойство биссектрисы"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-geom-centralnye-i-vpisannye-ugly",
@@ -1097,10 +2434,28 @@
       "order": 8570,
       "targetPath": "08-geometriya/07-centralnye-i-vpisannye-ugly.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["центральный угол", "вписанный угол", "угол между касательной и хордой", "углы между хордами и секущими", "касание окружностей", "общие касательные"]
+      "keywords": [
+        "центральный угол",
+        "вписанный угол",
+        "угол между касательной и хордой",
+        "углы между хордами и секущими",
+        "касание окружностей",
+        "общие касательные"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-geom-vpisannye-i-opisannye-chetyrehugolniki",
@@ -1113,10 +2468,28 @@
       "order": 8580,
       "targetPath": "08-geometriya/08-vpisannye-i-opisannye-chetyrehugolniki.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["замечательные точки треугольника", "ортоцентр", "инцентр", "вписанный четырёхугольник", "описанный четырёхугольник", "радиус вписанной окружности"]
+      "keywords": [
+        "замечательные точки треугольника",
+        "ортоцентр",
+        "инцентр",
+        "вписанный четырёхугольник",
+        "описанный четырёхугольник",
+        "радиус вписанной окружности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g8-vis-mnozhestva-i-diagrammy-eilera",
@@ -1129,10 +2502,29 @@
       "order": 8810,
       "targetPath": "08-veroyatnost/01-mnozhestva-i-diagrammy-eilera.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["merzlyak-8", "alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "merzlyak-8",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["множество", "подмножество", "объединение множеств", "пересечение множеств", "дополнение", "диаграммы Эйлера", "формула включений и исключений"]
+      "keywords": [
+        "множество",
+        "подмножество",
+        "объединение множеств",
+        "пересечение множеств",
+        "дополнение",
+        "диаграммы Эйлера",
+        "формула включений и исключений"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g8-vis-dispersiya-i-standartnoe-otklonenie",
@@ -1145,10 +2537,28 @@
       "order": 8820,
       "targetPath": "08-veroyatnost/02-dispersiya-i-standartnoe-otklonenie.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["дисперсия", "стандартное отклонение", "меры рассеивания", "отклонение от среднего", "диаграмма рассеивания", "статистика"]
+      "keywords": [
+        "дисперсия",
+        "стандартное отклонение",
+        "меры рассеивания",
+        "отклонение от среднего",
+        "диаграмма рассеивания",
+        "статистика"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g8-vis-klassicheskaya-veroyatnost-i-derevo",
@@ -1161,10 +2571,28 @@
       "order": 8830,
       "targetPath": "08-veroyatnost/03-klassicheskaya-veroyatnost-i-derevo.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-8", "alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-8",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["классическое определение вероятности", "равновозможные исходы", "элементарные события", "дерево вероятностей", "правило умножения", "дерево в графах"]
+      "keywords": [
+        "классическое определение вероятности",
+        "равновозможные исходы",
+        "элементарные события",
+        "дерево вероятностей",
+        "правило умножения",
+        "дерево в графах"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g8-vis-slozhenie-i-umnozhenie-veroyatnostei",
@@ -1177,10 +2605,27 @@
       "order": 8840,
       "targetPath": "08-veroyatnost/04-slozhenie-i-umnozhenie-veroyatnostei.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["противоположное событие", "несовместные события", "сложение вероятностей", "независимые события", "умножение вероятностей", "условная вероятность"]
+      "keywords": [
+        "противоположное событие",
+        "несовместные события",
+        "сложение вероятностей",
+        "независимые события",
+        "умножение вероятностей",
+        "условная вероятность"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g9-alg-svoistva-funkcii",
@@ -1193,10 +2638,28 @@
       "order": 9010,
       "targetPath": "09-algebra/01-svoistva-funkcii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["09-podgotovka-k-ege", "08-veroyatnost-i-statistika"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["свойства функций", "область определения", "нули функции", "возрастание и убывание", "чётные и нечётные функции", "преобразование графиков"]
+      "keywords": [
+        "свойства функций",
+        "область определения",
+        "нули функции",
+        "возрастание и убывание",
+        "чётные и нечётные функции",
+        "преобразование графиков"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-alg-kvadratichnaya-funkciya",
@@ -1209,10 +2672,28 @@
       "order": 9020,
       "targetPath": "09-algebra/02-kvadratichnaya-funkciya.md",
       "existingNotePath": "04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md",
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["09-podgotovka-k-ege", "08-veroyatnost-i-statistika"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["квадратичная функция", "парабола", "вершина параболы", "ось симметрии", "направление ветвей", "график квадратичной функции"]
+      "keywords": [
+        "квадратичная функция",
+        "парабола",
+        "вершина параболы",
+        "ось симметрии",
+        "направление ветвей",
+        "график квадратичной функции"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-alg-kvadratnye-neravenstva-i-intervaly",
@@ -1225,10 +2706,27 @@
       "order": 9030,
       "targetPath": "09-algebra/03-kvadratnye-neravenstva-i-intervaly.md",
       "existingNotePath": "03-algebra/04-kvadratnye-neravenstva.md",
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["квадратные неравенства", "метод интервалов", "дробно-рациональные неравенства", "кратные корни", "знак параболы", "выколотые точки"]
+      "keywords": [
+        "квадратные неравенства",
+        "метод интервалов",
+        "дробно-рациональные неравенства",
+        "кратные корни",
+        "знак параболы",
+        "выколотые точки"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-alg-uravneniya-vysshih-stepenei",
@@ -1241,10 +2739,28 @@
       "order": 9040,
       "targetPath": "09-algebra/04-uravneniya-vysshih-stepenei.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["целые уравнения", "биквадратные уравнения", "замена переменной", "уравнения высших степеней", "разложение на множители", "кубические уравнения"]
+      "keywords": [
+        "целые уравнения",
+        "биквадратные уравнения",
+        "замена переменной",
+        "уравнения высших степеней",
+        "разложение на множители",
+        "кубические уравнения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-alg-nelineinye-sistemy-uravnenii",
@@ -1257,10 +2773,28 @@
       "order": 9050,
       "targetPath": "09-algebra/05-nelineinye-sistemy-uravnenii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["05-uravneniya", "06-tekstovye-zadachi", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "06-tekstovye-zadachi",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["системы уравнений второй степени", "нелинейные системы", "графическое решение систем", "неравенства с двумя переменными", "симметрические системы"]
+      "keywords": [
+        "системы уравнений второй степени",
+        "нелинейные системы",
+        "графическое решение систем",
+        "неравенства с двумя переменными",
+        "симметрические системы"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-alg-stepennaya-funkciya-i-koren-n",
@@ -1273,10 +2807,28 @@
       "order": 9060,
       "targetPath": "09-algebra/06-stepennaya-funkciya-i-koren-n.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["09-podgotovka-k-ege", "05-uravneniya"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "05-uravneniya"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["степенная функция", "корень n-й степени", "чётный показатель", "нечётный показатель", "свойства корня", "график степенной функции"]
+      "keywords": [
+        "степенная функция",
+        "корень n-й степени",
+        "чётный показатель",
+        "нечётный показатель",
+        "свойства корня",
+        "график степенной функции"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-alg-posledovatelnosti-i-arifmeticheskaya-progressiya",
@@ -1289,10 +2841,28 @@
       "order": 9070,
       "targetPath": "09-algebra/07-posledovatelnosti-i-arifmeticheskaya-progressiya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["09-podgotovka-k-ege", "06-tekstovye-zadachi"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "06-tekstovye-zadachi"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["числовая последовательность", "рекуррентная формула", "арифметическая прогрессия", "разность прогрессии", "сумма арифметической прогрессии", "формула n-го члена"]
+      "keywords": [
+        "числовая последовательность",
+        "рекуррентная формула",
+        "арифметическая прогрессия",
+        "разность прогрессии",
+        "сумма арифметической прогрессии",
+        "формула n-го члена"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-alg-geometricheskaya-progressiya",
@@ -1305,10 +2875,29 @@
       "order": 9080,
       "targetPath": "09-algebra/08-geometricheskaya-progressiya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9"],
-      "sourceDirs": ["07-geometriya", "06-tekstovye-zadachi", "03-procenty"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "06-tekstovye-zadachi",
+        "03-procenty"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["геометрическая прогрессия", "знаменатель прогрессии", "сумма геометрической прогрессии", "бесконечно убывающая прогрессия", "среднее геометрическое", "сложные проценты"]
+      "keywords": [
+        "геометрическая прогрессия",
+        "знаменатель прогрессии",
+        "сумма геометрической прогрессии",
+        "бесконечно убывающая прогрессия",
+        "среднее геометрическое",
+        "сложные проценты"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-alg-deistvitelnye-chisla-i-priblizheniya",
@@ -1321,10 +2910,29 @@
       "order": 9090,
       "targetPath": "09-algebra/09-deistvitelnye-chisla-i-priblizheniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9", "alimov-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["действительные числа", "рациональные и иррациональные числа", "приближённые вычисления", "точность приближения", "погрешность", "прикидка и оценка"]
+      "keywords": [
+        "действительные числа",
+        "рациональные и иррациональные числа",
+        "приближённые вычисления",
+        "точность приближения",
+        "погрешность",
+        "прикидка и оценка"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-geom-vektory-na-ploskosti",
@@ -1337,10 +2945,29 @@
       "order": 9510,
       "targetPath": "09-geometriya/01-vektory-na-ploskosti.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["вектор", "длина вектора", "коллинеарные векторы", "сложение векторов", "правило треугольника", "правило параллелограмма", "разложение вектора"]
+      "keywords": [
+        "вектор",
+        "длина вектора",
+        "коллинеарные векторы",
+        "сложение векторов",
+        "правило треугольника",
+        "правило параллелограмма",
+        "разложение вектора"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-geom-metod-koordinat-pryamaya-okruzhnost",
@@ -1353,10 +2980,28 @@
       "order": 9520,
       "targetPath": "09-geometriya/02-metod-koordinat-pryamaya-okruzhnost.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["метод координат", "координаты вектора", "середина отрезка", "расстояние между точками", "уравнение окружности", "уравнение прямой"]
+      "keywords": [
+        "метод координат",
+        "координаты вектора",
+        "середина отрезка",
+        "расстояние между точками",
+        "уравнение окружности",
+        "уравнение прямой"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-geom-trigonometriya-0-180",
@@ -1369,10 +3014,28 @@
       "order": 9530,
       "targetPath": "09-geometriya/03-trigonometriya-0-180.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["тригонометрия от 0 до 180", "единичная полуокружность", "тупой угол", "формулы приведения", "площадь треугольника через синус", "координаты точки на окружности"]
+      "keywords": [
+        "тригонометрия от 0 до 180",
+        "единичная полуокружность",
+        "тупой угол",
+        "формулы приведения",
+        "площадь треугольника через синус",
+        "координаты точки на окружности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-geom-teoremy-sinusov-i-kosinusov",
@@ -1385,10 +3048,27 @@
       "order": 9540,
       "targetPath": "09-geometriya/04-teoremy-sinusov-i-kosinusov.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["теорема синусов", "теорема косинусов", "решение треугольников", "радиус описанной окружности", "произвольный треугольник"]
+      "keywords": [
+        "теорема синусов",
+        "теорема косинусов",
+        "решение треугольников",
+        "радиус описанной окружности",
+        "произвольный треугольник"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-geom-skalyarnoe-proizvedenie-vektorov",
@@ -1401,10 +3081,27 @@
       "order": 9550,
       "targetPath": "09-geometriya/05-skalyarnoe-proizvedenie-vektorov.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["скалярное произведение", "угол между векторами", "перпендикулярность векторов", "координаты вектора", "свойства скалярного произведения"]
+      "keywords": [
+        "скалярное произведение",
+        "угол между векторами",
+        "перпендикулярность векторов",
+        "координаты вектора",
+        "свойства скалярного произведения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-geom-pravilnye-mnogougolniki-i-krug",
@@ -1417,10 +3114,29 @@
       "order": 9560,
       "targetPath": "09-geometriya/06-pravilnye-mnogougolniki-i-krug.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["правильные многоугольники", "правильный шестиугольник", "длина окружности", "длина дуги", "площадь сектора", "площадь сегмента", "радиан"]
+      "keywords": [
+        "правильные многоугольники",
+        "правильный шестиугольник",
+        "длина окружности",
+        "длина дуги",
+        "площадь сектора",
+        "площадь сегмента",
+        "радиан"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-geom-metrika-okruzhnosti-i-dvizheniya",
@@ -1433,10 +3149,29 @@
       "order": 9570,
       "targetPath": "09-geometriya/07-metrika-okruzhnosti-i-dvizheniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["произведение отрезков хорд", "теорема о секущих", "квадрат касательной", "движения плоскости", "параллельный перенос", "поворот", "гомотетия"]
+      "keywords": [
+        "произведение отрезков хорд",
+        "теорема о секущих",
+        "квадрат касательной",
+        "движения плоскости",
+        "параллельный перенос",
+        "поворот",
+        "гомотетия"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g9-vis-kombinatorika-perestanovki-sochetaniya",
@@ -1449,10 +3184,31 @@
       "order": 9810,
       "targetPath": "09-veroyatnost/01-kombinatorika-perestanovki-sochetaniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "nikolsky-9", "alimov-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["комбинаторика", "факториал", "перестановки", "размещения", "сочетания", "треугольник Паскаля", "правило произведения"]
+      "keywords": [
+        "комбинаторика",
+        "факториал",
+        "перестановки",
+        "размещения",
+        "сочетания",
+        "треугольник Паскаля",
+        "правило произведения"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g9-vis-geometricheskaya-veroyatnost",
@@ -1465,10 +3221,27 @@
       "order": 9820,
       "targetPath": "09-veroyatnost/02-geometricheskaya-veroyatnost.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["makarychev-9", "alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["геометрическая вероятность", "выбор точки на отрезке", "выбор точки в фигуре", "отношение площадей", "задача о встрече"]
+      "keywords": [
+        "геометрическая вероятность",
+        "выбор точки на отрезке",
+        "выбор точки в фигуре",
+        "отношение площадей",
+        "задача о встрече"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g9-vis-ispytaniya-bernulli",
@@ -1481,10 +3254,27 @@
       "order": 9830,
       "targetPath": "09-veroyatnost/03-ispytaniya-bernulli.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["испытания Бернулли", "формула Бернулли", "успех и неудача", "серия независимых испытаний", "испытания до первого успеха"]
+      "keywords": [
+        "испытания Бернулли",
+        "формула Бернулли",
+        "успех и неудача",
+        "серия независимых испытаний",
+        "испытания до первого успеха"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g9-vis-sluchainaya-velichina-i-zbch",
@@ -1497,10 +3287,26 @@
       "order": 9840,
       "targetPath": "09-veroyatnost/04-sluchainaya-velichina-i-zbch.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "00-programma-i-karta-tem"],
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["случайная величина", "распределение вероятностей", "математическое ожидание", "дисперсия случайной величины", "закон больших чисел"]
+      "keywords": [
+        "случайная величина",
+        "распределение вероятностей",
+        "математическое ожидание",
+        "дисперсия случайной величины",
+        "закон больших чисел"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-korni-i-stepen-s-racionalnym-pokazatelem",
@@ -1513,10 +3319,26 @@
       "order": 10010,
       "targetPath": "10-algebra/01-korni-i-stepen-s-racionalnym-pokazatelem.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["корень натуральной степени", "степень с рациональным показателем", "степень с действительным показателем", "свойства степеней", "преобразование иррациональных выражений"]
+      "keywords": [
+        "корень натуральной степени",
+        "степень с рациональным показателем",
+        "степень с действительным показателем",
+        "свойства степеней",
+        "преобразование иррациональных выражений"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-stepennaya-i-obratnaya-funkcii",
@@ -1529,10 +3351,28 @@
       "order": 10020,
       "targetPath": "10-algebra/02-stepennaya-i-obratnaya-funkcii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["степенная функция", "обратная функция", "равносильные уравнения", "уравнение-следствие", "посторонние корни", "потеря корней"]
+      "keywords": [
+        "степенная функция",
+        "обратная функция",
+        "равносильные уравнения",
+        "уравнение-следствие",
+        "посторонние корни",
+        "потеря корней"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g10-alg-irracionalnye-uravneniya-i-neravenstva",
@@ -1545,10 +3385,28 @@
       "order": 10030,
       "targetPath": "10-algebra/03-irracionalnye-uravneniya-i-neravenstva.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["иррациональные уравнения", "иррациональные неравенства", "равносильный переход", "возведение в квадрат", "ОДЗ", "замена переменной"]
+      "keywords": [
+        "иррациональные уравнения",
+        "иррациональные неравенства",
+        "равносильный переход",
+        "возведение в квадрат",
+        "ОДЗ",
+        "замена переменной"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-pokazatelnaya-funkciya-i-uravneniya",
@@ -1561,10 +3419,27 @@
       "order": 10040,
       "targetPath": "10-algebra/04-pokazatelnaya-funkciya-i-uravneniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["показательная функция", "график показательной функции", "показательные уравнения", "приведение к одному основанию", "однородные показательные уравнения"]
+      "keywords": [
+        "показательная функция",
+        "график показательной функции",
+        "показательные уравнения",
+        "приведение к одному основанию",
+        "однородные показательные уравнения"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g10-alg-pokazatelnye-neravenstva-i-sistemy",
@@ -1577,10 +3452,27 @@
       "order": 10050,
       "targetPath": "10-algebra/05-pokazatelnye-neravenstva-i-sistemy.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["показательные неравенства", "монотонность показательной функции", "системы показательных уравнений", "метод рационализации", "замена переменной"]
+      "keywords": [
+        "показательные неравенства",
+        "монотонность показательной функции",
+        "системы показательных уравнений",
+        "метод рационализации",
+        "замена переменной"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-logarifm-i-svoistva",
@@ -1593,10 +3485,27 @@
       "order": 10060,
       "targetPath": "10-algebra/06-logarifm-i-svoistva.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["логарифм", "основное логарифмическое тождество", "свойства логарифмов", "переход к новому основанию", "десятичный логарифм", "натуральный логарифм"]
+      "keywords": [
+        "логарифм",
+        "основное логарифмическое тождество",
+        "свойства логарифмов",
+        "переход к новому основанию",
+        "десятичный логарифм",
+        "натуральный логарифм"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-logarifmicheskaya-funkciya-i-uravneniya",
@@ -1609,10 +3518,28 @@
       "order": 10070,
       "targetPath": "10-algebra/07-logarifmicheskaya-funkciya-i-uravneniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["логарифмическая функция", "график логарифма", "логарифмические уравнения", "потенцирование", "логарифмирование", "ОДЗ логарифма"]
+      "keywords": [
+        "логарифмическая функция",
+        "график логарифма",
+        "логарифмические уравнения",
+        "потенцирование",
+        "логарифмирование",
+        "ОДЗ логарифма"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g10-alg-logarifmicheskie-neravenstva",
@@ -1625,10 +3552,28 @@
       "order": 10080,
       "targetPath": "10-algebra/08-logarifmicheskie-neravenstva.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["логарифмические неравенства", "переменное основание", "метод рационализации", "замена множителей", "ОДЗ логарифма", "равносильные неравенства"]
+      "keywords": [
+        "логарифмические неравенства",
+        "переменное основание",
+        "метод рационализации",
+        "замена множителей",
+        "ОДЗ логарифма",
+        "равносильные неравенства"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-trigonometricheskaya-okruzhnost",
@@ -1641,10 +3586,27 @@
       "order": 10090,
       "targetPath": "10-algebra/09-trigonometricheskaya-okruzhnost.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["радианная мера", "единичная окружность", "тригонометрическая окружность", "знаки по четвертям", "синус косинус тангенс котангенс", "тригонометрические тождества"]
+      "keywords": [
+        "радианная мера",
+        "единичная окружность",
+        "тригонометрическая окружность",
+        "знаки по четвертям",
+        "синус косинус тангенс котангенс",
+        "тригонометрические тождества"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g10-alg-formuly-trigonometrii",
@@ -1657,10 +3619,28 @@
       "order": 10100,
       "targetPath": "10-algebra/10-formuly-trigonometrii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["формулы приведения", "формулы сложения", "двойной угол", "половинный угол", "понижение степени", "сумма синусов и косинусов", "тригонометрические преобразования"]
+      "keywords": [
+        "формулы приведения",
+        "формулы сложения",
+        "двойной угол",
+        "половинный угол",
+        "понижение степени",
+        "сумма синусов и косинусов",
+        "тригонометрические преобразования"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-alg-trigonometricheskie-funkcii-i-arkfunkcii",
@@ -1673,10 +3653,29 @@
       "order": 10110,
       "targetPath": "10-algebra/11-trigonometricheskie-funkcii-i-arkfunkcii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["синусоида", "косинусоида", "тангенсоида", "периодичность функций", "арксинус", "арккосинус", "арктангенс", "обратные тригонометрические функции"]
+      "keywords": [
+        "синусоида",
+        "косинусоида",
+        "тангенсоида",
+        "периодичность функций",
+        "арксинус",
+        "арккосинус",
+        "арктангенс",
+        "обратные тригонометрические функции"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g10-alg-trigonometricheskie-uravneniya-i-neravenstva",
@@ -1689,10 +3688,28 @@
       "order": 10120,
       "targetPath": "10-algebra/12-trigonometricheskie-uravneniya-i-neravenstva.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["тригонометрические уравнения", "отбор корней на отрезке", "однородные уравнения", "метод вспомогательного угла", "тригонометрические неравенства", "частные случаи"]
+      "keywords": [
+        "тригонометрические уравнения",
+        "отбор корней на отрезке",
+        "однородные уравнения",
+        "метод вспомогательного угла",
+        "тригонометрические неравенства",
+        "частные случаи"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-geom-aksiomy-stereometrii",
@@ -1705,10 +3722,27 @@
       "order": 10510,
       "targetPath": "10-geometriya/01-aksiomy-stereometrii.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["стереометрия", "аксиомы стереометрии", "следствия из аксиом", "задание плоскости", "пересечение плоскостей"]
+      "keywords": [
+        "стереометрия",
+        "аксиомы стереометрии",
+        "следствия из аксиом",
+        "задание плоскости",
+        "пересечение плоскостей"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-geom-parallelnost-v-prostranstve",
@@ -1721,10 +3755,27 @@
       "order": 10520,
       "targetPath": "10-geometriya/02-parallelnost-v-prostranstve.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["параллельность в пространстве", "скрещивающиеся прямые", "угол между скрещивающимися прямыми", "параллельность прямой и плоскости", "параллельные плоскости"]
+      "keywords": [
+        "параллельность в пространстве",
+        "скрещивающиеся прямые",
+        "угол между скрещивающимися прямыми",
+        "параллельность прямой и плоскости",
+        "параллельные плоскости"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-geom-tetraedr-parallelepiped-secheniya",
@@ -1737,10 +3788,28 @@
       "order": 10530,
       "targetPath": "10-geometriya/03-tetraedr-parallelepiped-secheniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["тетраэдр", "параллелепипед", "сечение многогранника", "метод следов", "построение сечений", "площадь сечения"]
+      "keywords": [
+        "тетраэдр",
+        "параллелепипед",
+        "сечение многогранника",
+        "метод следов",
+        "построение сечений",
+        "площадь сечения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-geom-perpendikulyarnost-v-prostranstve",
@@ -1753,10 +3822,27 @@
       "order": 10540,
       "targetPath": "10-geometriya/04-perpendikulyarnost-v-prostranstve.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["перпендикулярность прямой и плоскости", "теорема о трёх перпендикулярах", "проекция наклонной", "угол между прямой и плоскостью", "ортогональное проектирование"]
+      "keywords": [
+        "перпендикулярность прямой и плоскости",
+        "теорема о трёх перпендикулярах",
+        "проекция наклонной",
+        "угол между прямой и плоскостью",
+        "ортогональное проектирование"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-geom-dvugrannyi-ugol-i-rasstoyaniya",
@@ -1769,10 +3855,28 @@
       "order": 10550,
       "targetPath": "10-geometriya/05-dvugrannyi-ugol-i-rasstoyaniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["двугранный угол", "линейный угол", "перпендикулярность плоскостей", "расстояние от точки до плоскости", "расстояние между скрещивающимися прямыми", "площадь проекции"]
+      "keywords": [
+        "двугранный угол",
+        "линейный угол",
+        "перпендикулярность плоскостей",
+        "расстояние от точки до плоскости",
+        "расстояние между скрещивающимися прямыми",
+        "площадь проекции"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g10-geom-prizma-piramida-mnogogranniki",
@@ -1785,10 +3889,29 @@
       "order": 10560,
       "targetPath": "10-geometriya/06-prizma-piramida-mnogogranniki.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["призма", "пирамида", "усечённая пирамида", "апофема", "площадь боковой поверхности", "правильные многогранники", "платоновы тела"]
+      "keywords": [
+        "призма",
+        "пирамида",
+        "усечённая пирамида",
+        "апофема",
+        "площадь боковой поверхности",
+        "правильные многогранники",
+        "платоновы тела"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g10-vis-kombinatorika-i-binom-nyutona",
@@ -1801,10 +3924,28 @@
       "order": 10810,
       "targetPath": "10-veroyatnost/01-kombinatorika-i-binom-nyutona.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "08-veroyatnost-i-statistika"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["бином Ньютона", "биномиальные коэффициенты", "перестановки с повторениями", "сочетания с повторениями", "комбинаторика", "треугольник Паскаля"]
+      "keywords": [
+        "бином Ньютона",
+        "биномиальные коэффициенты",
+        "перестановки с повторениями",
+        "сочетания с повторениями",
+        "комбинаторика",
+        "треугольник Паскаля"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g10-vis-uslovnaya-veroyatnost-i-baies",
@@ -1817,10 +3958,28 @@
       "order": 10820,
       "targetPath": "10-veroyatnost/02-uslovnaya-veroyatnost-i-baies.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["условная вероятность", "формула полной вероятности", "формула Байеса", "гипотезы", "дерево вероятностей", "теорема умножения"]
+      "keywords": [
+        "условная вероятность",
+        "формула полной вероятности",
+        "формула Байеса",
+        "гипотезы",
+        "дерево вероятностей",
+        "теорема умножения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-alg-predel-i-nepreryvnost",
@@ -1833,10 +3992,28 @@
       "order": 11010,
       "targetPath": "11-algebra/01-predel-i-nepreryvnost.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["предел последовательности", "предел функции", "непрерывность функции", "точки разрыва", "асимптоты", "дробно-линейная функция"]
+      "keywords": [
+        "предел последовательности",
+        "предел функции",
+        "непрерывность функции",
+        "точки разрыва",
+        "асимптоты",
+        "дробно-линейная функция"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-alg-proizvodnaya-i-pravila-differencirovaniya",
@@ -1849,10 +4026,28 @@
       "order": 11020,
       "targetPath": "11-algebra/02-proizvodnaya-i-pravila-differencirovaniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["производная", "правила дифференцирования", "таблица производных", "производная произведения", "производная частного", "производная сложной функции"]
+      "keywords": [
+        "производная",
+        "правила дифференцирования",
+        "таблица производных",
+        "производная произведения",
+        "производная частного",
+        "производная сложной функции"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-alg-geometricheskii-i-fizicheskii-smysl",
@@ -1865,10 +4060,28 @@
       "order": 11030,
       "targetPath": "11-algebra/03-geometricheskii-i-fizicheskii-smysl.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["геометрический смысл производной", "уравнение касательной", "физический смысл производной", "мгновенная скорость", "ускорение", "угловой коэффициент"]
+      "keywords": [
+        "геометрический смысл производной",
+        "уравнение касательной",
+        "физический смысл производной",
+        "мгновенная скорость",
+        "ускорение",
+        "угловой коэффициент"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-alg-issledovanie-funkcii-i-ekstremumy",
@@ -1881,10 +4094,28 @@
       "order": 11040,
       "targetPath": "11-algebra/04-issledovanie-funkcii-i-ekstremumy.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["исследование функции", "монотонность", "критические точки", "экстремумы функции", "максимум и минимум", "вторая производная", "выпуклость и перегиб"]
+      "keywords": [
+        "исследование функции",
+        "монотонность",
+        "критические точки",
+        "экстремумы функции",
+        "максимум и минимум",
+        "вторая производная",
+        "выпуклость и перегиб"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-alg-naibolshee-i-naimenshee-znacheniya",
@@ -1897,10 +4128,27 @@
       "order": 11050,
       "targetPath": "11-algebra/05-naibolshee-i-naimenshee-znacheniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["наибольшее значение функции", "наименьшее значение функции", "экстремум на отрезке", "задачи на оптимизацию", "прикладные задачи производной"]
+      "keywords": [
+        "наибольшее значение функции",
+        "наименьшее значение функции",
+        "экстремум на отрезке",
+        "задачи на оптимизацию",
+        "прикладные задачи производной"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-alg-pervoobraznaya-i-neopredelennyi-integral",
@@ -1913,10 +4161,26 @@
       "order": 11060,
       "targetPath": "11-algebra/06-pervoobraznaya-i-neopredelennyi-integral.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["первообразная", "таблица первообразных", "правила нахождения первообразных", "неопределённый интеграл", "семейство первообразных"]
+      "keywords": [
+        "первообразная",
+        "таблица первообразных",
+        "правила нахождения первообразных",
+        "неопределённый интеграл",
+        "семейство первообразных"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-alg-opredelennyi-integral-i-ploshchadi",
@@ -1929,10 +4193,27 @@
       "order": 11070,
       "targetPath": "11-algebra/07-opredelennyi-integral-i-ploshchadi.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["определённый интеграл", "криволинейная трапеция", "формула Ньютона-Лейбница", "площадь с помощью интеграла", "объём тела вращения"]
+      "keywords": [
+        "определённый интеграл",
+        "криволинейная трапеция",
+        "формула Ньютона-Лейбница",
+        "площадь с помощью интеграла",
+        "объём тела вращения"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-alg-mnogochleny-bezu-i-kompleksnye-chisla",
@@ -1945,10 +4226,29 @@
       "order": 11080,
       "targetPath": "11-algebra/08-mnogochleny-bezu-i-kompleksnye-chisla.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["nikolsky-10-11", "alimov-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege/fipi-2026", "00-programma-i-karta-tem/mathus-ru"],
+      "sourceTextbooks": [
+        "nikolsky-10-11",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege/fipi-2026",
+        "00-programma-i-karta-tem/mathus-ru"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["теорема Безу", "схема Горнера", "деление многочленов", "комплексные числа", "мнимая единица", "сопряжённые комплексные числа", "модуль и аргумент"]
+      "keywords": [
+        "теорема Безу",
+        "схема Горнера",
+        "деление многочленов",
+        "комплексные числа",
+        "мнимая единица",
+        "сопряжённые комплексные числа",
+        "модуль и аргумент"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-geom-vektory-v-prostranstve",
@@ -1961,10 +4261,27 @@
       "order": 11510,
       "targetPath": "11-geometriya/01-vektory-v-prostranstve.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["векторы в пространстве", "компланарные векторы", "правило параллелепипеда", "разложение по базису", "коллинеарность"]
+      "keywords": [
+        "векторы в пространстве",
+        "компланарные векторы",
+        "правило параллелепипеда",
+        "разложение по базису",
+        "коллинеарность"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-geom-metod-koordinat-v-prostranstve",
@@ -1977,10 +4294,28 @@
       "order": 11520,
       "targetPath": "11-geometriya/02-metod-koordinat-v-prostranstve.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["метод координат в пространстве", "уравнение плоскости", "вектор нормали", "скалярное произведение", "угол между плоскостями", "расстояние от точки до плоскости"]
+      "keywords": [
+        "метод координат в пространстве",
+        "уравнение плоскости",
+        "вектор нормали",
+        "скалярное произведение",
+        "угол между плоскостями",
+        "расстояние от точки до плоскости"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-geom-cilindr-i-konus",
@@ -1993,10 +4328,29 @@
       "order": 11530,
       "targetPath": "11-geometriya/03-cilindr-i-konus.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["цилиндр", "конус", "усечённый конус", "образующая", "осевое сечение", "площадь боковой поверхности", "тела вращения"]
+      "keywords": [
+        "цилиндр",
+        "конус",
+        "усечённый конус",
+        "образующая",
+        "осевое сечение",
+        "площадь боковой поверхности",
+        "тела вращения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-geom-sfera-i-shar",
@@ -2009,10 +4363,28 @@
       "order": 11540,
       "targetPath": "11-geometriya/04-sfera-i-shar.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["сфера и шар", "уравнение сферы", "касательная плоскость к сфере", "сечение шара", "площадь сферы", "вписанная и описанная сфера"]
+      "keywords": [
+        "сфера и шар",
+        "уравнение сферы",
+        "касательная плоскость к сфере",
+        "сечение шара",
+        "площадь сферы",
+        "вписанная и описанная сфера"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-geom-obemy-tel",
@@ -2025,10 +4397,29 @@
       "order": 11550,
       "targetPath": "11-geometriya/05-obemy-tel.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-10-11", "smirnov-10-11"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov"],
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["объём призмы", "объём пирамиды", "объём цилиндра", "объём конуса", "объём шара", "подобные тела", "составной многогранник"]
+      "keywords": [
+        "объём призмы",
+        "объём пирамиды",
+        "объём цилиндра",
+        "объём конуса",
+        "объём шара",
+        "подобные тела",
+        "составной многогранник"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-vis-raspredeleniya-veroyatnostei",
@@ -2041,10 +4432,27 @@
       "order": 11810,
       "targetPath": "11-veroyatnost/01-raspredeleniya-veroyatnostei.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["биномиальное распределение", "нормальное распределение", "равномерное распределение", "показательное распределение", "плотность вероятности", "правило трёх сигм"]
+      "keywords": [
+        "биномиальное распределение",
+        "нормальное распределение",
+        "равномерное распределение",
+        "показательное распределение",
+        "плотность вероятности",
+        "правило трёх сигм"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-vis-vyborochnye-issledovaniya-i-regressiya",
@@ -2057,10 +4465,27 @@
       "order": 11820,
       "targetPath": "11-veroyatnost/02-vyborochnye-issledovaniya-i-regressiya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11"],
-      "sourceDirs": ["08-veroyatnost-i-statistika", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["выборочное исследование", "генеральная совокупность", "закон больших чисел", "диаграмма рассеивания", "линейная регрессия", "корреляция"]
+      "keywords": [
+        "выборочное исследование",
+        "генеральная совокупность",
+        "закон больших чисел",
+        "диаграмма рассеивания",
+        "линейная регрессия",
+        "корреляция"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
     },
     {
       "id": "g11-ege-tekstovye-i-prikladnye-zadachi",
@@ -2073,10 +4498,30 @@
       "order": 11910,
       "targetPath": "11-ege/01-tekstovye-i-prikladnye-zadachi.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "makarychev-9"],
-      "sourceDirs": ["06-tekstovye-zadachi", "03-procenty", "09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "makarychev-9"
+      ],
+      "sourceDirs": [
+        "06-tekstovye-zadachi",
+        "03-procenty",
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["текстовые задачи ЕГЭ", "движение по окружности", "движение по воде", "сплавы и смеси", "совместная работа", "прикладные формулы"]
+      "keywords": [
+        "текстовые задачи ЕГЭ",
+        "движение по окружности",
+        "движение по воде",
+        "сплавы и смеси",
+        "совместная работа",
+        "прикладные формулы"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-ege-ekonomicheskie-zadachi",
@@ -2089,10 +4534,29 @@
       "order": 11920,
       "targetPath": "11-ege/02-ekonomicheskie-zadachi.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["03-procenty", "06-tekstovye-zadachi", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "03-procenty",
+        "06-tekstovye-zadachi",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["экономическая задача ЕГЭ", "аннуитетный платёж", "дифференцированный платёж", "кредиты и вклады", "сложные проценты", "оптимизация"]
+      "keywords": [
+        "экономическая задача ЕГЭ",
+        "аннуитетный платёж",
+        "дифференцированный платёж",
+        "кредиты и вклады",
+        "сложные проценты",
+        "оптимизация"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-ege-neravenstva-i-racionalizaciya",
@@ -2105,10 +4569,29 @@
       "order": 11930,
       "targetPath": "11-ege/03-neravenstva-i-racionalizaciya.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["05-uravneniya", "09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["метод рационализации", "комбинированные неравенства", "замена множителей", "ОДЗ", "смешанные уравнения", "ЕГЭ вторая часть"]
+      "keywords": [
+        "метод рационализации",
+        "комбинированные неравенства",
+        "замена множителей",
+        "ОДЗ",
+        "смешанные уравнения",
+        "ЕГЭ вторая часть"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-ege-planimetriya-chast-2",
@@ -2121,10 +4604,30 @@
       "order": 11940,
       "targetPath": "11-ege/04-planimetriya-chast-2.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["atanasyan-7-9", "pogorelov-7-9"],
-      "sourceDirs": ["07-geometriya", "07-geometriya/100urokov", "00-programma-i-karta-tem/mathus-ru", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov",
+        "00-programma-i-karta-tem/mathus-ru",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "geometry",
-      "keywords": ["планиметрия ЕГЭ", "вспомогательная окружность", "четыре точки на окружности", "теорема Менелая", "теорема Чевы", "касающиеся окружности"]
+      "keywords": [
+        "планиметрия ЕГЭ",
+        "вспомогательная окружность",
+        "четыре точки на окружности",
+        "теорема Менелая",
+        "теорема Чевы",
+        "касающиеся окружности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     },
     {
       "id": "g11-ege-zadachi-s-parametrom",
@@ -2137,10 +4640,28 @@
       "order": 11950,
       "targetPath": "11-ege/05-zadachi-s-parametrom.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["alimov-10-11", "nikolsky-10-11"],
-      "sourceDirs": ["00-programma-i-karta-tem/mathus-ru", "09-podgotovka-k-ege/fipi-2026"],
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "00-programma-i-karta-tem/mathus-ru",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
       "suggestedVisual": "plot",
-      "keywords": ["задачи с параметром", "метод областей", "плоскость xOa", "расположение корней квадратного трёхчлена", "инвариантность и симметрия", "монотонность"]
+      "keywords": [
+        "задачи с параметром",
+        "метод областей",
+        "плоскость xOa",
+        "расположение корней квадратного трёхчлена",
+        "инвариантность и симметрия",
+        "монотонность"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
     },
     {
       "id": "g11-ege-teoriya-chisel-zadacha-19",
@@ -2153,10 +4674,31 @@
       "order": 11960,
       "targetPath": "11-ege/06-teoriya-chisel-zadacha-19.md",
       "existingNotePath": null,
-      "sourceTextbooks": ["nikolsky-10-11", "alimov-10-11"],
-      "sourceDirs": ["09-podgotovka-k-ege", "09-podgotovka-k-ege/fipi-2026", "00-programma-i-karta-tem/mathus-ru", "00-programma-i-karta-tem/problems-ru"],
+      "sourceTextbooks": [
+        "nikolsky-10-11",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026",
+        "00-programma-i-karta-tem/mathus-ru",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
       "suggestedVisual": "none",
-      "keywords": ["теория чисел", "десятичная запись числа", "остатки от деления", "оценка плюс пример", "уравнения в целых числах", "инвариант", "принцип Дирихле"]
+      "keywords": [
+        "теория чисел",
+        "десятичная запись числа",
+        "остатки от деления",
+        "оценка плюс пример",
+        "уравнения в целых числах",
+        "инвариант",
+        "принцип Дирихле"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
     }
   ]
 }

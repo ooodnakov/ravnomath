@@ -2,7 +2,12 @@ import katex from 'katex';
 import { normalizeNote, validateNote, type NormalizedNote } from '../../lib.ts';
 import { parseDiagram } from '../../src/math/diagram.ts';
 import { parseNoteMarkdown, type ParsedNoteMarkdown } from '../../src/math/frontmatter.ts';
-import { parseMarkdown, type BlockNode, type InlineNode } from '../../src/math/markdown.ts';
+import { parseMarkdown, parseInline, type BlockNode, type InlineNode } from '../../src/math/markdown.ts';
+import {
+  isInteractiveKind,
+  validateInteractiveBlock,
+  type InteractiveKind,
+} from './interactive-schema.ts';
 
 export interface ValidationIssue {
   severity: 'error' | 'warning';
@@ -18,6 +23,7 @@ export interface ValidateLessonOptions {
   requireFrontmatter?: boolean;
   expectedVisual?: 'none' | 'plot' | 'geometry';
   requireExpectedVisual?: boolean;
+  minInteractive?: number;
 }
 
 export interface LessonValidationStats {
@@ -29,6 +35,8 @@ export interface LessonValidationStats {
   plotCount: number;
   geometryCount: number;
   calloutCount: number;
+  interactiveCount: number;
+  interactiveByKind: Record<InteractiveKind, number>;
 }
 
 export interface LessonValidationResult {
@@ -304,6 +312,7 @@ export function validateLessonMarkdown(
   const minHeadings = options.minHeadings ?? 2;
   const requireCallout = options.requireCallout ?? true;
   const requireFrontmatter = options.requireFrontmatter ?? true;
+  const minInteractive = options.minInteractive ?? 0;
 
   const errors: ValidationIssue[] = [];
   const warnings: ValidationIssue[] = [];
@@ -316,6 +325,14 @@ export function validateLessonMarkdown(
     plotCount: 0,
     geometryCount: 0,
     calloutCount: 0,
+    interactiveCount: 0,
+    interactiveByKind: {
+      check: 0,
+      steps: 0,
+      explore: 0,
+      order: 0,
+      match: 0,
+    },
   };
 
   const text = String(raw || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -580,9 +597,22 @@ export function validateLessonMarkdown(
           }
           walkInline(block.children);
           break;
-        case 'paragraph':
+        case 'paragraph': {
+          // Catch pipe tables accidentally emitted without the required `| --- |` separator row
+          const rawPara = block.children
+            .map((n) => (n.type === 'text' ? n.value : n.type === 'math' ? `$${n.value}$` : ''))
+            .join('');
+          if (/^\s*\|[^|\n]+(?:\|[^|\n]+)+\|\s+\|[^|\n]+\|/.test(rawPara)) {
+            errors.push({
+              severity: 'error',
+              code: 'malformed_table',
+              message: 'Обнаружена Markdown-таблица без строки-разделителя (`| :--- | :---: |`). Добавьте строку-разделитель и пустые строки вокруг таблицы.',
+              detail: rawPara.slice(0, 120),
+            });
+          }
           walkInline(block.children);
           break;
+        }
         case 'math_block':
           validateMathFormula(block.value, true);
           break;
@@ -604,7 +634,33 @@ export function validateLessonMarkdown(
             for (const cell of row) walkInline(cell);
           }
           break;
-        case 'code_block':
+        case 'code_block': {
+          const lowerLang = block.lang.trim().toLowerCase();
+          if (isInteractiveKind(lowerLang)) {
+            stats.interactiveCount += 1;
+            stats.interactiveByKind[lowerLang] += 1;
+            const res = validateInteractiveBlock(lowerLang, block.value);
+            for (const msg of res.errors) {
+              errors.push({
+                severity: 'error',
+                code: `invalid_${lowerLang}_block`,
+                message: `Ошибка в интерактивном блоке \`${lowerLang}\`: ${msg}`,
+                detail: block.value.trim().slice(0, 140),
+              });
+            }
+            for (const proseStr of res.proseStrings) {
+              if (UNSUPPORTED_LATEX_DELIM_RE.test(proseStr)) {
+                errors.push({
+                  severity: 'error',
+                  code: 'unsupported_latex_delimiter',
+                  message: `В блоке \`${lowerLang}\` используйте $...$ вместо \\(...\\) и \\[...\\].`,
+                  detail: proseStr.slice(0, 120),
+                });
+              }
+              walkInline(parseInline(proseStr));
+            }
+            break;
+          }
           if (block.value.includes('!') && !exclamationReported) {
             exclamationReported = true;
             errors.push({
@@ -614,6 +670,7 @@ export function validateLessonMarkdown(
             });
           }
           break;
+        }
         case 'diagram': {
           stats.diagramCount += 1;
           if (block.kind === 'plot') stats.plotCount += 1;
@@ -659,6 +716,41 @@ export function validateLessonMarkdown(
         }
         case 'hr':
           break;
+        default: {
+          // Forward-compatible support when `src/math/markdown.ts` emits dedicated `interactive` AST nodes
+          const maybeInteractive = block as unknown as { type?: string; kind?: string; source?: string };
+          if (
+            maybeInteractive.type === 'interactive' &&
+            typeof maybeInteractive.kind === 'string' &&
+            isInteractiveKind(maybeInteractive.kind)
+          ) {
+            const kind = maybeInteractive.kind;
+            const source = typeof maybeInteractive.source === 'string' ? maybeInteractive.source : '';
+            stats.interactiveCount += 1;
+            stats.interactiveByKind[kind] += 1;
+            const res = validateInteractiveBlock(kind, source);
+            for (const msg of res.errors) {
+              errors.push({
+                severity: 'error',
+                code: `invalid_${kind}_block`,
+                message: `Ошибка в интерактивном блоке \`${kind}\`: ${msg}`,
+                detail: source.trim().slice(0, 140),
+              });
+            }
+            for (const proseStr of res.proseStrings) {
+              if (UNSUPPORTED_LATEX_DELIM_RE.test(proseStr)) {
+                errors.push({
+                  severity: 'error',
+                  code: 'unsupported_latex_delimiter',
+                  message: `В блоке \`${kind}\` используйте $...$ вместо \\(...\\) и \\[...\\].`,
+                  detail: proseStr.slice(0, 120),
+                });
+              }
+              walkInline(parseInline(proseStr));
+            }
+          }
+          break;
+        }
       }
     }
   };
@@ -695,6 +787,14 @@ export function validateLessonMarkdown(
       severity: 'error',
       code: 'missing_callouts',
       message: 'Добавьте хотя бы одну выноску (> **Правило.**, > **Пример.** или > **Важно.**).',
+    });
+  }
+
+  if (minInteractive > 0 && stats.interactiveCount < minInteractive) {
+    errors.push({
+      severity: 'error',
+      code: 'too_few_interactive',
+      message: `Недостаточно интерактивных блоков (check/steps/explore/order/match): найдено ${stats.interactiveCount}, требуется минимум ${minInteractive}.`,
     });
   }
 

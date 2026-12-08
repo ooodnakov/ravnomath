@@ -8,6 +8,7 @@ import {
   filterCurriculumLessons,
   loadCurriculum,
   parseGradeSpec,
+  resolveSuggestedInteractive,
   summarizeCurriculum,
   validateCurriculumIntegrity,
   type CurriculumFilter,
@@ -65,6 +66,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
     'env-file',
     'max-repairs',
     'min-words',
+    'min-interactive',
     'max-tokens',
     'temperature',
   ]);
@@ -177,6 +179,8 @@ function printHelp(): void {
   --local-url <url>         URL локального OpenAI-сервера (по умолчанию ${DEFAULT_LOCAL_BASE_URL})
   --concurrency <N>         Параллелизм батча (по умолчанию 1)
   --max-repairs <N>         Максимум автоисправлений при ошибках валидации (по умолчанию 2)
+  --min-interactive <N>     Минимум интерактивных блоков (check/steps/explore/order/match)
+  --no-interactive          Генерировать статичный конспект без интерактивных блоков
   --dry-run                 Показать план генерации без запросов к LLM и записи файлов
   --force                   Перезаписать уже существующие файлы в --out-dir
   --validate-only           (алиас команды validate) Проверить существующие .md-файлы без генерации`);
@@ -215,6 +219,7 @@ async function runValidateCommand(
 ): Promise<number> {
   const target = positional[0] || getStringFlag(flags, 'out-file') || getStringFlag(flags, 'out-dir') || defaultNotesDir;
   const minWords = getIntFlag(flags, 'min-words') ?? 70;
+  const minInteractive = getIntFlag(flags, 'min-interactive') ?? 0;
   const files = collectMarkdownFilesForValidation(target);
 
   if (files.length === 0) {
@@ -227,12 +232,12 @@ async function runValidateCommand(
 
   for (const file of files) {
     const raw = readFileSync(file, 'utf8');
-    const res = validateLessonMarkdown(raw, { minWords });
+    const res = validateLessonMarkdown(raw, { minWords, minInteractive });
     const displayPath = path.relative(process.cwd(), file) || file;
     if (res.ok) {
       passed += 1;
       console.log(
-        `OK   ${displayPath} (${res.stats.wordCount} сл., формул: ${res.stats.mathCount}, схем: ${res.stats.diagramCount})`,
+        `OK   ${displayPath} (${res.stats.wordCount} сл., формул: ${res.stats.mathCount}, схем: ${res.stats.diagramCount}, интерактивов: ${res.stats.interactiveCount})`,
       );
     } else {
       failed += 1;
@@ -308,7 +313,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
       for (const lesson of filtered) {
         const mark = lesson.existingNotePath ? '[есть]' : '[новый]';
         const vis = lesson.suggestedVisual === 'none' ? '' : ` [${lesson.suggestedVisual}]`;
-        console.log(`${mark} ${lesson.grade} кл | ${lesson.id} | ${lesson.title}${vis} -> ${lesson.targetPath}`);
+        const inter = resolveSuggestedInteractive(lesson).join('+');
+        console.log(`${mark} ${lesson.grade} кл | ${lesson.id} | ${lesson.title}${vis} {${inter}} -> ${lesson.targetPath}`);
       }
     } else {
       console.log('\nДобавьте --list или фильтры (--grade, --subject, --missing-only) для подробного списка.');
@@ -466,6 +472,8 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
         maxTokens: getIntFlag(flags, 'max-tokens'),
         maxRepairPasses: getIntFlag(flags, 'max-repairs') ?? 2,
         minWords: getIntFlag(flags, 'min-words') ?? 160,
+        interactive: !Boolean(flags['no-interactive']),
+        minInteractive: getIntFlag(flags, 'min-interactive'),
         onProgress(ev) {
           const prefix = `[${ev.index}/${ev.total}]`;
           if (ev.status === 'starting') {
@@ -476,7 +484,7 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<nu
             console.log(`${prefix} Пропущен (уже есть): ${ev.lesson.id}`);
           } else if (ev.status === 'generated' && ev.result) {
             console.log(
-              `${prefix} Готово: ${ev.lesson.id} (${ev.result.model}, попыток: ${ev.result.attempts}, слов: ${ev.result.validation.stats.wordCount}, формул: ${ev.result.validation.stats.mathCount}, схем: ${ev.result.validation.stats.diagramCount}, стоимость: $${ev.result.cost.toFixed(6)}) -> ${ev.targetPath}`,
+              `${prefix} Готово: ${ev.lesson.id} (${ev.result.model}, попыток: ${ev.result.attempts}, слов: ${ev.result.validation.stats.wordCount}, формул: ${ev.result.validation.stats.mathCount}, схем: ${ev.result.validation.stats.diagramCount}, интерактивов: ${ev.result.validation.stats.interactiveCount}, стоимость: $${ev.result.cost.toFixed(6)}) -> ${ev.targetPath}`,
             );
           } else if (ev.status === 'failed') {
             console.error(`${prefix} Ошибка ${ev.lesson.id}: ${ev.error}`);

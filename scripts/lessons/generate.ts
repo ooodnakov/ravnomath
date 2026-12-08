@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  resolveSuggestedInteractive,
   resolveTargetFilePath,
   type CurriculumLesson,
 } from './curriculum.ts';
+import type { InteractiveKind } from './interactive-schema.ts';
 import type { ChatMessage, LlmProvider } from './providers.ts';
 import {
   formatRetrievedContext,
@@ -28,6 +30,8 @@ export interface GenerateLessonOptions {
   maxRepairPasses?: number;
   minWords?: number;
   requireExpectedVisual?: boolean;
+  interactive?: boolean;
+  minInteractive?: number;
 }
 
 export interface GenerateLessonResult {
@@ -57,6 +61,7 @@ export interface BatchStateEntry {
   wordCount: number;
   mathCount: number;
   diagramCount: number;
+  interactiveCount?: number;
   cost: number;
   updatedAt: string;
   error?: string;
@@ -89,6 +94,8 @@ export interface RunBatchOptions {
   maxTokens?: number;
   maxRepairPasses?: number;
   minWords?: number;
+  interactive?: boolean;
+  minInteractive?: number;
   onProgress?: (event: BatchProgressEvent) => void;
 }
 
@@ -124,7 +131,132 @@ export interface BatchSummary {
   }>;
 }
 
-export function buildLessonSystemPrompt(suggestedVisual: CurriculumLesson['suggestedVisual']): string {
+function buildInteractiveExample(kind: InteractiveKind): string {
+  if (kind === 'check') {
+    const example = {
+      title: 'Проверь себя',
+      prompt: 'Найди корень уравнения $2x - 5 = 7$.',
+      type: 'number',
+      answer: 6,
+      hint: 'Перенеси $-5$ в правую часть с противоположным знаком.',
+      explain: 'Получаем $2x = 12$, откуда $x = 6$.',
+    };
+    return [
+      'Блок ```check (мини-проверка понимания; type: "choice" | "number" | "fraction" | "expression"; для "choice" обязательно options из 2–8 вариантов и answer, точно совпадающий с одним из options):',
+      '```check',
+      JSON.stringify(example, null, 2),
+      '```',
+    ].join('\n');
+  }
+  if (kind === 'steps') {
+    const example = {
+      title: 'Пошаговый разбор',
+      prompt: 'Решим уравнение $3(x - 2) = 12$.',
+      steps: [
+        {
+          title: 'Шаг 1. Раскрываем скобки',
+          body: 'Умножим $3$ на каждое слагаемое в скобках: $3x - 6 = 12$.',
+        },
+        {
+          title: 'Шаг 2. Находим неизвестное',
+          body: 'Перенесём $-6$ вправо: $3x = 18$.',
+          check: {
+            prompt: 'Чему равно $x$?',
+            type: 'number',
+            answer: 6,
+            hint: 'Раздели обе части уравнения на $3$.',
+          },
+        },
+      ],
+    };
+    return [
+      'Блок ```steps (пошаговый разбор с постепенным раскрытием, 2–12 шагов, опциональный micro-check на шаге):',
+      '```steps',
+      JSON.stringify(example, null, 2),
+      '```',
+    ].join('\n');
+  }
+  if (kind === 'explore') {
+    const example = {
+      title: 'Исследуй модель',
+      prompt: 'Поменяй параметры $k$ и $b$ и проследи за положением прямой $y = kx + b$.',
+      x: [-6, 6],
+      y: [-6, 6],
+      sliders: [
+        { name: 'k', label: 'Угловой коэффициент k', min: -4, max: 4, step: 0.5, default: 1 },
+        { name: 'b', label: 'Свободный член b', min: -4, max: 4, step: 0.5, default: 0 },
+      ],
+      fns: [{ fn: 'k*x + b', label: 'y = kx + b' }],
+      points: [{ x: 0, y: 'b', label: '(0; b)' }],
+      readouts: [{ label: 'Значение при x = 2', expr: '2*k + b', precision: 1 }],
+      goal: {
+        prompt: 'Подбери $k$ и $b$ так, чтобы прямая проходила через $(0; 2)$ с наклоном $k = -1$.',
+        condition: 'k == -1 && b == 2',
+        explain: 'При $k = -1$ и $b = 2$ прямая $y = -x + 2$ убывает и пересекает ось $Oy$ в точке $(0; 2)$.',
+      },
+    };
+    return [
+      'Блок ```explore (интерактивные ползунки + живой график/значения; name ползунка — ОДНА латинская буква [a-zA-Z], НЕ "x" при наличии fns и НЕ "e"; в fn/points/readouts/goal.condition допустимы только x, имена ползунков, + - * / ^, sqrt, abs, sin, cos, tan, ln, log, pi; цель goal.condition должна быть достижима в пределах min..max):',
+      '```explore',
+      JSON.stringify(example, null, 2),
+      '```',
+    ].join('\n');
+  }
+  if (kind === 'order') {
+    const example = {
+      title: 'Собери алгоритм по порядку',
+      prompt: 'Расположи шаги решения уравнения $ax + b = c$ ($a \\neq 0$) в правильной последовательности.',
+      items: [
+        'Перенести свободный член $b$ в правую часть с противоположным знаком',
+        'Привести подобные слагаемые в правой части',
+        'Разделить обе части уравнения на коэффициент $a$',
+        'Проверить найденный корень подстановкой в исходное уравнение',
+      ],
+      explain: 'Сначала отделяем слагаемое с $x$, затем делим на ненулевой коэффициент и выполняем проверку.',
+    };
+    return [
+      'Блок ```order (сортировка шагов доказательства или алгоритма; items: 3–8 уникальных строк в ПРАВИЛЬНОМ порядке — интерфейс перемешает их сам):',
+      '```order',
+      JSON.stringify(example, null, 2),
+      '```',
+    ].join('\n');
+  }
+  const example = {
+    title: 'Сопоставь пары',
+    prompt: 'Соедини формулу функции со свойством её графика.',
+    pairs: [
+      { left: '$y = 2x + 1$', right: 'Возрастает и пересекает $Oy$ в $(0; 1)$' },
+      { left: '$y = -3x$', right: 'Убывает и проходит через $(0; 0)$' },
+      { left: '$y = 4$', right: 'Горизонтальная прямая, параллельная оси $Ox$' },
+    ],
+    explain: 'Знак $k$ задаёт направление прямой, а $b$ показывает точку пересечения с осью $Oy$.',
+  };
+  return [
+    'Блок ```match (сопоставление 3–6 пар; все left уникальны и все right уникальны):',
+    '```match',
+    JSON.stringify(example, null, 2),
+    '```',
+  ].join('\n');
+}
+
+export function buildLessonSystemPrompt(
+  suggestedVisual: CurriculumLesson['suggestedVisual'],
+  suggestedInteractive: readonly InteractiveKind[] = [],
+): string {
+  const interactiveRules =
+    suggestedInteractive.length > 0
+      ? [
+          '',
+          `Интерактивные элементы в духе Brilliant.org (ОБЯЗАТЕЛЬНО включи 2–3 блока, рекомендованы: ${suggestedInteractive.join(', ')}):`,
+          '- Встраивай каждый интерактивный блок органично сразу после соответствующего раздела теории (не складывай все блоки в самый конец урока).',
+          '- Формат содержимого каждого интерактивного блока — строго валидный JSON-объект { ... }.',
+          '- КРИТИЧЕСКОЕ ПРАВИЛО JSON + LaTeX: внутри JSON-строк ВСЕ обратные слэши LaTeX ОБЯЗАТЕЛЬНО удваивай (`"\\\\frac{1}{2}"`, `"\\\\sqrt{x}"`, `"\\\\cdot"`, `"\\\\le"`, `"\\\\ge"`, `"\\\\neq"`, `"\\\\text{ см}"`). Одинарный слэш вроде `"\\frac"` превращается в управляющий символ и ломает JSON.',
+          '- Внутри всех русских текстов интерактивных блоков также запрещены `!` и эмодзи.',
+          '',
+          ...suggestedInteractive.map((kind) => buildInteractiveExample(kind)),
+        ].join('\n')
+      : '';
+
   const diagramRules =
     suggestedVisual === 'plot'
       ? `
@@ -182,8 +314,10 @@ angle: C B A "α"
     '   - Для тангенса и котангенса используй `\\operatorname{tg}` и `\\operatorname{ctg}`, для умножения `\\cdot`, для единиц измерения `\\text{ см}`.',
     '   - Проверяй баланс всех `$` и фигурных скобок `{}` в каждой формуле.',
     '7. Никогда не переноси артефакты OCR из исходных фрагментов учебника (особенно латинские буквы внутри русских слов). Всегда проверяй арифметику в примерах.',
-    '8. Объём содержательного текста: примерно 450–850 слов, без воды, с понятной структурой и, при необходимости, сводной таблицей.',
+    '8. Объём содержательного текста: примерно 450–850 слов, без воды, с понятной структурой. Если используешь Markdown-таблицу, обязательно пиши строку-разделитель (`| :--- | :---: |`) после шапки и отделяй таблицу пустыми строками.',
+    '9. НИКОГДА не копируй примеры формул, графиков или заданий из этой инструкции (они даны только для демонстрации синтаксиса) — все блоки `plot`, `geometry`, `check`, `steps`, `explore`, `order`, `match` должны строго соответствовать теме текущего урока.',
     diagramRules,
+    interactiveRules,
   ].join('\n');
 }
 
@@ -242,7 +376,7 @@ export function buildRepairPrompt(
     feedback,
     '',
     'Исправь ВСЕ перечисленные ошибки и верни ПОЛНЫЙ исправленный Markdown-файл урока от `---` до конца.',
-    'Напоминание: ноль восклицательных знаков (`!`) вне факториала в формуле, ноль эмодзи, только `$...$` / `$$...$$` для KaTeX, корректный YAML frontmatter, валидный блок `plot`/`geometry` (если есть). Не добавляй комментариев от себя и не оборачивай ответ в ```markdown.',
+    'Напоминание: ноль восклицательных знаков (`!`) вне факториала в формуле (и `!=` в условии `goal.condition`), ноль эмодзи, только `$...$` / `$$...$$` для KaTeX, корректный YAML frontmatter, валидный блок `plot`/`geometry` (если есть) и валидный JSON с двойным экранированием LaTeX (`\\\\frac`, `\\\\cdot`, `\\\\sqrt`, `\\\\neq`) в интерактивных блоках `check`/`steps`/`explore`/`order`/`match`. Не добавляй комментариев от себя и не оборачивай ответ в ```markdown.',
     '',
     'Текущий черновик:',
     previousDraft,
@@ -254,8 +388,11 @@ export async function generateLesson(options: GenerateLessonOptions): Promise<Ge
   const maxRepairPasses = options.maxRepairPasses ?? 2;
   const minWords = options.minWords ?? 160;
   const temperature = options.temperature ?? 0.3;
+  const interactiveEnabled = options.interactive !== false;
+  const suggestedInteractive = interactiveEnabled ? resolveSuggestedInteractive(lesson) : [];
+  const minInteractive = options.minInteractive ?? (interactiveEnabled ? 2 : 0);
 
-  const systemPrompt = buildLessonSystemPrompt(lesson.suggestedVisual);
+  const systemPrompt = buildLessonSystemPrompt(lesson.suggestedVisual, suggestedInteractive);
   const initialUserPrompt = buildLessonUserPrompt(lesson, retrievedChunks);
 
   let totalPromptTokens = 0;
@@ -297,6 +434,7 @@ export async function generateLesson(options: GenerateLessonOptions): Promise<Ge
       requireFrontmatter: true,
       expectedVisual: lesson.suggestedVisual,
       requireExpectedVisual: options.requireExpectedVisual,
+      minInteractive,
     });
 
     if (lastValidation.ok) {
@@ -456,6 +594,8 @@ export async function runGenerationBatch(options: RunBatchOptions): Promise<Batc
         maxTokens: options.maxTokens,
         maxRepairPasses: options.maxRepairPasses,
         minWords: options.minWords,
+        interactive: options.interactive,
+        minInteractive: options.minInteractive,
       });
 
       summary.totalPromptTokens += res.promptTokens;
@@ -486,6 +626,7 @@ export async function runGenerationBatch(options: RunBatchOptions): Promise<Batc
             wordCount: res.validation.stats.wordCount,
             mathCount: res.validation.stats.mathCount,
             diagramCount: res.validation.stats.diagramCount,
+            interactiveCount: res.validation.stats.interactiveCount,
             cost: res.cost,
             updatedAt: new Date().toISOString(),
           };
@@ -521,6 +662,7 @@ export async function runGenerationBatch(options: RunBatchOptions): Promise<Batc
             wordCount: res.validation.stats.wordCount,
             mathCount: res.validation.stats.mathCount,
             diagramCount: res.validation.stats.diagramCount,
+            interactiveCount: res.validation.stats.interactiveCount,
             cost: res.cost,
             updatedAt: new Date().toISOString(),
             error: res.error,

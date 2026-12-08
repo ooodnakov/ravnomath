@@ -13,10 +13,15 @@ import {
   validateCurriculumIntegrity,
 } from '../scripts/lessons/curriculum.ts';
 import {
+  buildLessonSystemPrompt,
   generateLesson,
   loadBatchState,
   runGenerationBatch,
 } from '../scripts/lessons/generate.ts';
+import {
+  INTERACTIVE_KINDS,
+  validateInteractiveBlock,
+} from '../scripts/lessons/interactive-schema.ts';
 import {
   DEFAULT_FREE_MODELS,
   LocalOpenAiProvider,
@@ -353,10 +358,12 @@ test('OpenRouter zero-cost guard blocks paid, dynamic, audio, and unknown models
     /openrouter\.ai\/settings\/privacy/,
   );
 
-  // Local OpenAI-compatible provider works cleanly offline
+  // Local OpenAI-compatible provider works cleanly offline and does NOT retry non-retryable 4xx errors
   const localProvider = new LocalOpenAiProvider({
     baseUrl: 'http://127.0.0.1:8080/v1',
     model: 'qwen4-local',
+    maxRetries: 2,
+    baseDelayMs: 5,
     fetchImpl: async () =>
       new Response(
         JSON.stringify({
@@ -371,6 +378,45 @@ test('OpenRouter zero-cost guard blocks paid, dynamic, audio, and unknown models
   assert.equal(localRes.provider, 'local');
   assert.equal(localRes.cost, 0);
   assert.equal(localRes.content, 'Офлайн-ответ');
+
+  let local400Calls = 0;
+  const local400Provider = new LocalOpenAiProvider({
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    model: 'qwen4-local',
+    maxRetries: 3,
+    baseDelayMs: 5,
+    fetchImpl: async () => {
+      local400Calls += 1;
+      return new Response('bad request', { status: 400 });
+    },
+  });
+  await assert.rejects(
+    () => local400Provider.complete({ messages: [{ role: 'user', content: 'Тест' }] }),
+    /HTTP 400/,
+  );
+  assert.equal(local400Calls, 1, 'LocalOpenAiProvider must not retry non-retryable 4xx errors');
+
+  let local503Calls = 0;
+  const local503Provider = new LocalOpenAiProvider({
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    model: 'qwen4-local',
+    maxRetries: 2,
+    baseDelayMs: 5,
+    fetchImpl: async () => {
+      local503Calls += 1;
+      if (local503Calls === 1) return new Response('overloaded', { status: 503 });
+      return new Response(
+        JSON.stringify({
+          model: 'qwen4-local',
+          choices: [{ finish_reason: 'stop', message: { content: 'Успех после 503' } }],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  const retryRes = await local503Provider.complete({ messages: [{ role: 'user', content: 'Тест' }] });
+  assert.equal(local503Calls, 2);
+  assert.equal(retryRes.content, 'Успех после 503');
 });
 
 test('SQLite FTS5 BM25 RAG indexes library incrementally, boosts textbook/dir matches, and degrades cleanly without VOYAGE_API_KEY', async () => {
@@ -733,6 +779,7 @@ test('validateLessonMarkdown enforces KaTeX, plot/geometry, editorial rules, and
     retrievedChunks: [],
     maxRepairPasses: 2,
     minWords: 120,
+    interactive: false,
   });
   assert.equal(genRes.ok, true);
   assert.equal(genRes.attempts, 2);
@@ -771,6 +818,7 @@ test('validateLessonMarkdown enforces KaTeX, plot/geometry, editorial rules, and
       stateFile,
       dryRun: true,
       minWords: 120,
+      interactive: false,
     });
     assert.equal(dry.dryRun, 1);
     assert.equal(calls, 0);
@@ -781,6 +829,7 @@ test('validateLessonMarkdown enforces KaTeX, plot/geometry, editorial rules, and
       outDir,
       stateFile,
       minWords: 120,
+      interactive: false,
     });
     assert.equal(firstRun.generated, 1);
     assert.equal(calls, 1);
@@ -797,6 +846,7 @@ test('validateLessonMarkdown enforces KaTeX, plot/geometry, editorial rules, and
       outDir,
       stateFile,
       minWords: 120,
+      interactive: false,
     });
     assert.equal(secondRun.skipped, 1);
     assert.equal(secondRun.generated, 0);
@@ -804,4 +854,185 @@ test('validateLessonMarkdown enforces KaTeX, plot/geometry, editorial rules, and
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Brilliant-style interactive blocks (check, steps, explore, order, match) validate schemas, JSON LaTeX escaping, editorial rules, and prompt examples', () => {
+  // 1. All 5 prompt examples emitted by buildLessonSystemPrompt must themselves validate cleanly
+  const promptWithAll = buildLessonSystemPrompt('plot', [...INTERACTIVE_KINDS]);
+  for (const kind of INTERACTIVE_KINDS) {
+    const match = new RegExp('```' + kind + '\\n([\\s\\S]*?)\\n```').exec(promptWithAll);
+    assert.ok(match, `Prompt missing example for ${kind}`);
+    const check = validateInteractiveBlock(kind, match[1]);
+    assert.equal(check.ok, true, `Prompt example for ${kind} failed: ${check.errors.join('; ')}`);
+  }
+
+  // 2. Full lesson embedding all 5 valid interactive blocks (including != in explore goal.condition)
+  const allBlocks = [
+    '```check',
+    JSON.stringify({
+      title: 'Проверь себя',
+      prompt: 'Вычисли $\\frac{3}{4} + \\frac{1}{4}$.',
+      type: 'fraction',
+      answer: '1',
+      hint: 'Сложи числители при общем знаменателе.',
+      explain: 'Сумма равна $\\frac{4}{4} = 1$.',
+    }),
+    '```',
+    '',
+    '```steps',
+    JSON.stringify({
+      title: 'Пошаговый разбор',
+      prompt: 'Решим уравнение $2x + 4 = 10$.',
+      steps: [
+        { title: 'Шаг 1', body: 'Переносим $4$ вправо: $2x = 6$.' },
+        {
+          title: 'Шаг 2',
+          body: 'Делим на $2$.',
+          check: {
+            prompt: 'Выбери корень уравнения.',
+            type: 'choice',
+            options: ['$x = 2$', '$x = 3$', '$x = 4$'],
+            answer: '$x = 3$',
+          },
+        },
+      ],
+    }),
+    '```',
+    '',
+    '```explore',
+    JSON.stringify({
+      title: 'Исследуй параболу',
+      prompt: 'Изменяй параметры $a$ и $b$.',
+      x: [-5, 5],
+      y: [-5, 5],
+      sliders: [
+        { name: 'a', label: 'a', min: -3, max: 3, step: 0.5, default: 1 },
+        { name: 'b', label: 'b', min: -4, max: 4, step: 1, default: 0 },
+      ],
+      fns: [{ fn: 'a*x^2 + b', label: 'y = ax² + b' }],
+      points: [{ x: 0, y: 'b', label: 'Вершина' }],
+      readouts: [{ label: 'y(1)', expr: 'a + b', precision: 1 }],
+      goal: {
+        prompt: 'Сделай ветви вверх и вершину в $(0; -2)$.',
+        condition: 'a != 0 && a > 0 && b == -2',
+        explain: 'При $a > 0$ и $b = -2$ вершина находится в точке $(0; -2)$.',
+      },
+    }),
+    '```',
+    '',
+    '```order',
+    JSON.stringify({
+      title: 'Алгоритм',
+      prompt: 'Собери шаги по порядку.',
+      items: ['Найти ОДЗ', 'Решить уравнение', 'Проверить корни'],
+    }),
+    '```',
+    '',
+    '```match',
+    JSON.stringify({
+      title: 'Сопоставь формулы',
+      prompt: 'Соедини выражение и результат.',
+      pairs: [
+        { left: '$2^3$', right: '$8$' },
+        { left: '$3^2$', right: '$9$' },
+        { left: '$5^0$', right: '$1$' },
+      ],
+    }),
+    '```',
+  ].join('\n');
+
+  const validInteractive = validateLessonMarkdown(makeValidLessonMarkdown({ bodyExtra: allBlocks }), {
+    minWords: 100,
+    minInteractive: 2,
+  });
+  assert.equal(
+    validInteractive.ok,
+    true,
+    `Valid interactive lesson failed: ${validInteractive.errors.map((e) => e.message).join('; ')}`,
+  );
+  assert.equal(validInteractive.stats.interactiveCount, 5);
+  assert.equal(validInteractive.stats.interactiveByKind.explore, 1);
+
+  // 3. minInteractive enforcement catches missing interactive blocks
+  const missingInteractive = validateLessonMarkdown(makeValidLessonMarkdown(), {
+    minWords: 100,
+    minInteractive: 2,
+  });
+  assert.equal(missingInteractive.ok, false);
+  assert.ok(missingInteractive.errors.some((e) => e.code === 'too_few_interactive'));
+
+  // 4. Unescaped `\frac` in raw JSON produces control character `\f` and is strictly rejected
+  const unescapedJson = '{"prompt": "Найди $\\frac{1}{2}$", "type": "number", "answer": 0.5}'.replace('\\\\frac', '\\frac');
+  const unescapedRes = validateInteractiveBlock('check', unescapedJson);
+  assert.equal(unescapedRes.ok, false);
+  assert.ok(unescapedRes.errors.some((e) => e.includes('управляющий символ')));
+
+  // 5. Invalid choice answer (not in options), invalid explore slider names, duplicate order/match
+  const badChoice = validateInteractiveBlock(
+    'check',
+    JSON.stringify({ prompt: 'Тест', type: 'choice', options: ['A', 'B'], answer: 'C' }),
+  );
+  assert.equal(badChoice.ok, false);
+
+  const badExplore = validateInteractiveBlock(
+    'explore',
+    JSON.stringify({
+      sliders: [
+        { name: 'coef', min: -1, max: 1, default: 0 },
+        { name: 'x', min: -2, max: 2, default: 0 },
+      ],
+      fns: [{ fn: 'x + z' }],
+      goal: { prompt: 'Цель', condition: 'unknown == 1' },
+    }),
+  );
+  assert.equal(badExplore.ok, false);
+  assert.ok(badExplore.errors.length >= 3);
+
+  const badOrder = validateInteractiveBlock(
+    'order',
+    JSON.stringify({ prompt: 'Порядок', items: ['Шаг 1', 'Шаг 1', 'Шаг 2'] }),
+  );
+  assert.equal(badOrder.ok, false);
+
+  const badMatch = validateInteractiveBlock(
+    'match',
+    JSON.stringify({
+      prompt: 'Пары',
+      pairs: [
+        { left: 'A', right: '1' },
+        { left: 'B', right: '1' },
+        { left: 'C', right: '2' },
+      ],
+    }),
+  );
+  assert.equal(badMatch.ok, false);
+
+  // 6. Exclamation mark and broken KaTeX inside interactive block prose are caught by validateLessonMarkdown
+  const badProseInInteractive = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: [
+        '```check',
+        JSON.stringify({
+          prompt: 'Реши задачу! $\\frac{1}{$',
+          type: 'number',
+          answer: 2,
+        }),
+        '```',
+      ].join('\n'),
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badProseInInteractive.ok, false);
+  assert.ok(badProseInInteractive.errors.some((e) => e.code === 'exclamation_forbidden'));
+  assert.ok(badProseInInteractive.errors.some((e) => e.code === 'katex_error'));
+
+  // 7. Malformed Markdown table missing `| --- |` separator row is caught
+  const badTable = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: '| $x$ | $0$ | $1$ |\n| $y$ | $2$ | $4$ |',
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badTable.ok, false);
+  assert.ok(badTable.errors.some((e) => e.code === 'malformed_table'));
 });

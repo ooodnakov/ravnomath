@@ -614,14 +614,11 @@ export class LocalOpenAiProvider implements LlmProvider {
 
         if (!res.ok) {
           const text = await res.text().catch(() => '');
-          const retryable = res.status === 429 || res.status >= 500;
-          const err = new Error(`Local LLM HTTP ${res.status} (${this.baseUrl}): ${text.slice(0, 240)}`);
-          if (retryable && attempt < this.maxRetries) {
-            await sleep(this.baseDelayMs * Math.pow(2, attempt));
-            lastError = err;
-            continue;
-          }
-          throw err;
+          const retryable = res.status === 429 || res.status >= 500 || res.status === 408;
+          throw Object.assign(
+            new Error(`Local LLM HTTP ${res.status} (${this.baseUrl}): ${text.slice(0, 240)}`),
+            { retryable },
+          );
         }
 
         const json = (await res.json()) as {
@@ -656,7 +653,8 @@ export class LocalOpenAiProvider implements LlmProvider {
         };
       } catch (err) {
         lastError = err;
-        if (attempt < this.maxRetries) {
+        const retryable = (err as { retryable?: boolean })?.retryable !== false;
+        if (retryable && attempt < this.maxRetries) {
           await sleep(this.baseDelayMs * Math.pow(2, attempt));
           continue;
         }

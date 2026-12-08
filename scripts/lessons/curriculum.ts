@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { isInteractiveKind, type InteractiveKind } from './interactive-schema.ts';
 
 export type SuggestedVisual = 'none' | 'plot' | 'geometry';
 
@@ -33,6 +34,7 @@ export interface CurriculumLesson {
   sourceTextbooks: string[];
   sourceDirs: string[];
   suggestedVisual: SuggestedVisual;
+  suggestedInteractive?: InteractiveKind[];
   keywords: string[];
 }
 
@@ -105,6 +107,28 @@ export function parseGradeSpec(spec: string): number[] {
     grades.add(num);
   }
   return [...grades].sort((a, b) => a - b);
+}
+
+export function resolveSuggestedInteractive(lesson: CurriculumLesson): InteractiveKind[] {
+  if (Array.isArray(lesson.suggestedInteractive) && lesson.suggestedInteractive.length > 0) {
+    const valid = lesson.suggestedInteractive.filter((k): k is InteractiveKind => isInteractiveKind(k));
+    if (valid.length > 0) return valid;
+  }
+
+  const hay = `${lesson.subject} ${lesson.title} ${lesson.summary} ${lesson.keywords.join(' ')}`.toLowerCase();
+  if (lesson.suggestedVisual === 'plot') {
+    return ['explore', 'check', 'match'];
+  }
+  if (lesson.suggestedVisual === 'geometry') {
+    if (/признак|теорем|доказат|построен|алгоритм|подоб|равенств|сечен/.test(hay)) {
+      return ['steps', 'check', 'order'];
+    }
+    return ['steps', 'check', 'match'];
+  }
+  if (/уравнен|неравенств|систем|разложен|решен|алгоритм|делен|действ|вычислен|преобразован|интеграл|производн/.test(hay)) {
+    return ['steps', 'check', 'order'];
+  }
+  return ['check', 'match', 'steps'];
 }
 
 export function resolveTargetFilePath(lesson: CurriculumLesson, outDir: string): string {
@@ -242,6 +266,18 @@ export function validateCurriculumIntegrity(manifest: CurriculumManifest): strin
 
     if (!['none', 'plot', 'geometry'].includes(lesson.suggestedVisual)) {
       errors.push(`${lesson.id}: некорректный suggestedVisual ${lesson.suggestedVisual}`);
+    }
+
+    if (lesson.suggestedInteractive !== undefined) {
+      if (!Array.isArray(lesson.suggestedInteractive) || lesson.suggestedInteractive.length === 0) {
+        errors.push(`${lesson.id}: suggestedInteractive должен быть непустым массивом`);
+      } else {
+        for (const kind of lesson.suggestedInteractive) {
+          if (!isInteractiveKind(kind)) {
+            errors.push(`${lesson.id}: неизвестный интерактивный блок ${String(kind)}`);
+          }
+        }
+      }
     }
 
     if (!Array.isArray(lesson.keywords) || lesson.keywords.length === 0) {
