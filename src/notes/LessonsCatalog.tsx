@@ -396,7 +396,7 @@ export function NotesCatalog({
                       title={isStudentGrade ? 'Ваш класс' : `${grade} класс`}
                       onClick={() => handleSelectGrade(String(grade))}
                     >
-                      <span className="num">{grade}</span>
+                      <span className="num">{grade} кл</span>
                       {isStudentGrade ? (
                         <span className="notes-grade-pill__dot" aria-hidden="true" />
                       ) : null}

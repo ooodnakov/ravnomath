@@ -26,7 +26,12 @@ import {
   slugifyFilename,
   stripNumericPrefix,
 } from '../src/math/frontmatter.ts';
-import { parseMarkdown, parseInline, extractHeadings } from '../src/math/markdown.ts';
+import {
+  parseMarkdown,
+  parseInline,
+  extractHeadings,
+  stripDuplicateTextbooksSection,
+} from '../src/math/markdown.ts';
 
 const h: HomeworkData = {
   title: 'Проверка',
@@ -649,4 +654,29 @@ test('validateHomework rejects malformed groups, nested groups, duplicate IDs, a
       ],
     }),
   );
+});
+
+test('stripDuplicateTextbooksSection removes redundant textbook section while preserving other headings', () => {
+  const md = [
+    '## Правило',
+    '',
+    'Текст правила.',
+    '',
+    '## По учебникам',
+    '',
+    '- Виленкин 6 класс: п. 2.',
+    '- Макарычев 7 класс: п. 7.',
+    '',
+    '### Детали',
+    '',
+    'Подпункт внутри учебников.',
+    '',
+    '## Итоги',
+    '',
+    'Краткое резюме.',
+  ].join('\n');
+  const stripped = stripDuplicateTextbooksSection(parseMarkdown(md));
+  const headingTexts = extractHeadings(stripped).map((h) => h.text);
+  assert.deepEqual(headingTexts, ['Правило', 'Итоги']);
+  assert.equal(stripped.some((b) => b.type === 'list'), false);
 });

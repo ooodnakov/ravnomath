@@ -27,7 +27,7 @@
         "Zero emoji",
         "Zero exclamation marks (!)",
         "No raw HTML; Markdown tables preserve $|x|$ inside math delimiters",
-        "Optional closing section ## По учебникам citing matched textbooks/paragraphs"
+        "Store textbook links in YAML frontmatter `textbooks:` only (do not duplicate `## По учебникам` in body)"
       ]
     },
     "diagrams": {

@@ -6,7 +6,7 @@ import { AppHeader } from '../components/AppHeader';
 import { TOPIC_FALLBACK } from '../format';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
-import { extractHeadings, parseMarkdown } from '../math/markdown';
+import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
 import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
 import type { Note } from '../types';
@@ -109,7 +109,13 @@ export function NoteReader({
 }: NoteReaderProps) {
   const uid = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const blocks = useMemo(() => (note ? parseMarkdown(note.content) : []), [note]);
+  const blocks = useMemo(() => {
+    if (!note) return [];
+    const parsed = parseMarkdown(note.content);
+    return note.textbooks && note.textbooks.length > 0
+      ? stripDuplicateTextbooksSection(parsed)
+      : parsed;
+  }, [note]);
   const headings = useMemo(() => extractHeadings(blocks), [blocks]);
   const [completed, setCompleted] = useState(Boolean(lessonCompleted));
   const [progressSaving, setProgressSaving] = useState(false);
@@ -407,6 +413,7 @@ export function NoteReader({
                 content={note.content}
                 blocks={blocks}
                 headingIdPrefix={headingIdPrefix}
+                noteKey={note.id}
               />
             </LessonSelectionNotes>
           </div>

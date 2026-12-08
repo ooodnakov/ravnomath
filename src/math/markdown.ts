@@ -673,6 +673,31 @@ export function parseMarkdown(input: string): BlockNode[] {
   return parseBlocks(lines, { headingCount: 0 });
 }
 
+const TEXTBOOKS_HEADING_RE = /^(?:по\s+учебникам|учебники\s+и\s+источники)\s*\.?$/i;
+
+/**
+ * Removes a redundant trailing/embedded `## По учебникам` (or `## Учебники и источники`)
+ * Markdown section when the lesson already renders structured `textbooks` metadata.
+ */
+export function stripDuplicateTextbooksSection(blocks: BlockNode[]): BlockNode[] {
+  const result: BlockNode[] = [];
+  let skipUntilLevel: number | null = null;
+  for (const block of blocks) {
+    if (block.type === 'heading') {
+      if (skipUntilLevel !== null && block.level <= skipUntilLevel) {
+        skipUntilLevel = null;
+      }
+      if (skipUntilLevel === null && TEXTBOOKS_HEADING_RE.test(block.text.trim())) {
+        skipUntilLevel = block.level;
+        continue;
+      }
+    }
+    if (skipUntilLevel !== null) continue;
+    result.push(block);
+  }
+  return result;
+}
+
 export function extractHeadings(blocks: BlockNode[]): HeadingSummary[] {
   const headings: HeadingSummary[] = [];
   for (const block of blocks) {
