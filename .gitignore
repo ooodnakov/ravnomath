@@ -23,6 +23,7 @@ scripts/ocr-worker/worker.log
 scripts/ocr-worker/llama-server.log
 scripts/ocr-worker/status.json
 scripts/ocr-worker/status.tmp
+scripts/ocr-worker/AnyMathOcrTray.exe
 
 # VitePress docs build cache/output
 site/.vitepress/cache/

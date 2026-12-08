@@ -54,9 +54,9 @@ OCR_WORKER_SECRET=local-dev-ocr-worker-secret-0123456789ab
 powershell -ExecutionPolicy Bypass -File .\scripts\ocr-worker\install-shortcut.ps1
 ```
 
-После этого открывай `AnyMath OCR` из меню «Пуск» (или двойным кликом по `scripts/ocr-worker/launch-tray.vbs`).
+После этого открывай `AnyMath OCR` из меню «Пуск». Скрипт установки собирает лёгкий нативный `AnyMathOcrTray.exe` из `AnyMathOcrTray.cs` (встроенным `csc.exe`, чтобы Windows 11 выделяла отдельную запись в трее без конфликта с другими `powershell.exe` утилитами; при отсутствии `csc.exe` используется `launch-tray.vbs` + `tray-worker.ps1`).
 
-Управление иконкой в трее (`tray-worker.ps1`):
+Управление иконкой в трее (`AnyMathOcrTray.exe` / `tray-worker.ps1`):
 - **Левый клик** — включить или выключить локальный OCR-воркер (при выключении `llama-server` сразу завершается и освобождает VRAM).
 - **Цвет иконки**: серая `Σ` — выключен; синяя с зелёной точкой — онлайн и ждёт задачи; зелёная с жёлтой точкой — идёт распознавание; синяя с оранжевой точкой — GPU занята другой задачей; красная — ошибка подключения.
 - **Правый клик** — текущий статус, переключение OCR, быстрый переход в `/teacher`, просмотр `worker.log`, галочка «Запускать при входе в Windows», выход.
