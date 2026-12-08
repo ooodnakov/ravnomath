@@ -241,6 +241,15 @@ export function NotesCatalog({
 
   const normalizedQuery = query.trim().toLowerCase();
 
+  const gradeQueryMatchCount = useMemo(() => {
+    if (!normalizedQuery || selectedGrade === ALL_GRADES) return 0;
+    let count = 0;
+    for (const note of notesByGrade) {
+      if (matchesSearchQuery(note, normalizedQuery)) count += 1;
+    }
+    return count;
+  }, [notesByGrade, normalizedQuery, selectedGrade]);
+
   const globalQueryMatchCount = useMemo(() => {
     if (!normalizedQuery) return 0;
     let count = 0;
@@ -351,6 +360,12 @@ export function NotesCatalog({
     setPanelOverrides({});
   };
 
+  const handleSearchInGradeAllSubjects = () => {
+    setSelectedSubject(ALL_SUBJECTS);
+    setActiveTopicFilter('');
+    setPanelOverrides({});
+  };
+
   const handleSearchInAllGrades = () => {
     userTouchedGradeRef.current = true;
     setSelectedGrade(ALL_GRADES);
@@ -411,10 +426,17 @@ export function NotesCatalog({
     [notes, completedLessonIds],
   );
 
+  const activeSubjectLabel =
+    selectedGradeNum !== null && selectedSubject !== ALL_SUBJECTS
+      ? formatSubjectLabel(selectedSubject, true)
+      : '';
+
   const searchPlaceholder =
-    selectedGradeNum !== null
-      ? `Поиск в ${selectedGradeNum} классе`
-      : 'Поиск по всем урокам';
+    selectedGradeNum !== null && activeSubjectLabel
+      ? `Поиск: ${selectedGradeNum} класс · ${activeSubjectLabel}`
+      : selectedGradeNum !== null
+        ? `Поиск в ${selectedGradeNum} классе`
+        : 'Поиск по всем урокам';
 
   const renderSubjectChapters = (
     section: CurriculumSubjectSection,
@@ -460,36 +482,42 @@ export function NotesCatalog({
           const isChapterAllDone =
             showProgress && chapter.notes.length > 0 && chapterDone === chapter.notes.length;
 
+          const chapterButton = (
+            <button
+              type="button"
+              className="note-group__head note-group__toggle"
+              aria-expanded={expanded}
+              aria-controls={panelId}
+              onClick={() => togglePanel(chapterKey, expanded)}
+            >
+              <ChevronRight
+                size={16}
+                className="note-group__chevron"
+                data-expanded={expanded || undefined}
+                aria-hidden="true"
+              />
+              <span
+                className={`note-group__title${opts.headingLevel === 3 ? ' note-group__title--chapter' : ''}`}
+              >
+                {chapterTitle}
+              </span>
+              <span className="note-group__rule" aria-hidden="true" />
+              <span
+                className={`note-group__count meta num${isChapterAllDone ? ' note-group__count--done' : ''}`}
+              >
+                {formatSectionProgressLabel(chapter.notes.length, chapterDone, showProgress)}
+              </span>
+            </button>
+          );
+
           return (
             <section key={chapterKey} className="note-group">
               {opts.collapsible ? (
-                <button
-                  type="button"
-                  className="note-group__head note-group__toggle"
-                  aria-expanded={expanded}
-                  aria-controls={panelId}
-                  onClick={() => togglePanel(chapterKey, expanded)}
-                >
-                  <ChevronRight
-                    size={16}
-                    className="note-group__chevron"
-                    data-expanded={expanded || undefined}
-                    aria-hidden="true"
-                  />
-                  {opts.headingLevel === 2 ? (
-                    <h2 className="note-group__title">{chapterTitle}</h2>
-                  ) : (
-                    <h3 className="note-group__title note-group__title--chapter">
-                      {chapterTitle}
-                    </h3>
-                  )}
-                  <span className="note-group__rule" aria-hidden="true" />
-                  <span
-                    className={`note-group__count meta num${isChapterAllDone ? ' note-group__count--done' : ''}`}
-                  >
-                    {formatSectionProgressLabel(chapter.notes.length, chapterDone, showProgress)}
-                  </span>
-                </button>
+                opts.headingLevel === 2 ? (
+                  <h2 className="note-group__heading">{chapterButton}</h2>
+                ) : (
+                  <h3 className="note-group__heading">{chapterButton}</h3>
+                )
               ) : (
                 <div className="note-group__head">
                   {opts.headingLevel === 2 ? (
@@ -705,7 +733,15 @@ export function NotesCatalog({
           {filteredNotes.length === 0 ? (
             <div className="sheet notes-empty" role="status" aria-live="polite">
               <p className="notes-empty__title">Ничего не нашлось</p>
-              {normalizedQuery && selectedGradeNum !== null ? (
+              {normalizedQuery && selectedGradeNum !== null && activeSubjectLabel ? (
+                <p className="meta">
+                  {gradeQueryMatchCount > 0
+                    ? `В предмете «${activeSubjectLabel}» (${selectedGradeNum} класс) совпадений нет. В других предметах ${selectedGradeNum} класса найдено: ${noteCountLabel(gradeQueryMatchCount)}.`
+                    : globalQueryMatchCount > 0
+                      ? `В предмете «${activeSubjectLabel}» (${selectedGradeNum} класс) совпадений нет. Во всех классах найдено: ${noteCountLabel(globalQueryMatchCount)}.`
+                      : `В предмете «${activeSubjectLabel}» (${selectedGradeNum} класс) совпадений нет. Попробуйте поискать во всех предметах или во всех классах.`}
+                </p>
+              ) : normalizedQuery && selectedGradeNum !== null ? (
                 <p className="meta">
                   {globalQueryMatchCount > 0
                     ? `В ${selectedGradeNum} классе совпадений нет. Во всех классах найдено: ${noteCountLabel(globalQueryMatchCount)}.`
@@ -715,10 +751,26 @@ export function NotesCatalog({
                 <p className="meta">Попробуйте изменить запрос или выбрать другой класс.</p>
               )}
               <div className="notes-empty__actions">
-                {normalizedQuery && selectedGrade !== ALL_GRADES ? (
+                {normalizedQuery &&
+                selectedGradeNum !== null &&
+                activeSubjectLabel &&
+                gradeQueryMatchCount > 0 ? (
                   <button
                     type="button"
                     className="btn btn--secondary"
+                    onClick={handleSearchInGradeAllSubjects}
+                  >
+                    Все предметы {selectedGradeNum} класса ({gradeQueryMatchCount})
+                  </button>
+                ) : null}
+                {normalizedQuery && selectedGrade !== ALL_GRADES ? (
+                  <button
+                    type="button"
+                    className={
+                      activeSubjectLabel && gradeQueryMatchCount > 0
+                        ? 'btn btn--quiet'
+                        : 'btn btn--secondary'
+                    }
                     onClick={handleSearchInAllGrades}
                   >
                     {globalQueryMatchCount > 0
@@ -746,8 +798,23 @@ export function NotesCatalog({
                 </p>
                 <div className="notes-status-bar__actions">
                   {normalizedQuery &&
+                  selectedGradeNum !== null &&
+                  activeSubjectLabel &&
+                  gradeQueryMatchCount > filteredNotes.length ? (
+                    <button
+                      type="button"
+                      className="btn btn--quiet notes-reset"
+                      onClick={handleSearchInGradeAllSubjects}
+                    >
+                      Все предметы {selectedGradeNum} класса ({gradeQueryMatchCount})
+                    </button>
+                  ) : null}
+                  {normalizedQuery &&
                   selectedGrade !== ALL_GRADES &&
-                  globalQueryMatchCount > filteredNotes.length ? (
+                  globalQueryMatchCount >
+                    (activeSubjectLabel
+                      ? Math.max(filteredNotes.length, gradeQueryMatchCount)
+                      : filteredNotes.length) ? (
                     <button
                       type="button"
                       className="btn btn--quiet notes-reset"
@@ -863,44 +930,46 @@ export function NotesCatalog({
                   return (
                     <section key={gradeKey} className="notes-grade-card">
                       <div className="notes-grade-card__head">
-                        <button
-                          type="button"
-                          className="notes-grade-card__toggle"
-                          aria-expanded={expanded}
-                          aria-controls={panelId}
-                          onClick={() => togglePanel(gradeKey, expanded)}
-                        >
-                          <ChevronRight
-                            size={18}
-                            className="note-group__chevron"
-                            data-expanded={expanded || undefined}
-                            aria-hidden="true"
-                          />
-                          <span className="notes-grade-card__heading">
-                            <span className="notes-grade-card__title-row">
-                              <h2 className="notes-grade-card__title num">
-                                {gradeSection.label}
-                              </h2>
-                              {isStudent ? (
-                                <span className="notes-student-badge">Ваш класс</span>
+                        <h2 className="notes-grade-card__heading-wrap">
+                          <button
+                            type="button"
+                            className="notes-grade-card__toggle"
+                            aria-expanded={expanded}
+                            aria-controls={panelId}
+                            onClick={() => togglePanel(gradeKey, expanded)}
+                          >
+                            <ChevronRight
+                              size={18}
+                              className="note-group__chevron"
+                              data-expanded={expanded || undefined}
+                              aria-hidden="true"
+                            />
+                            <span className="notes-grade-card__heading">
+                              <span className="notes-grade-card__title-row">
+                                <span className="notes-grade-card__title num">
+                                  {gradeSection.label}
+                                </span>
+                                {isStudent ? (
+                                  <span className="notes-student-badge">Ваш класс</span>
+                                ) : null}
+                              </span>
+                              {subjectSummary ? (
+                                <span className="notes-grade-card__subjects meta">
+                                  {subjectSummary}
+                                </span>
                               ) : null}
                             </span>
-                            {subjectSummary ? (
-                              <span className="notes-grade-card__subjects meta">
-                                {subjectSummary}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span
-                            className={`notes-grade-card__count meta num${isGradeAllDone ? ' note-group__count--done' : ''}`}
-                          >
-                            {formatSectionProgressLabel(
-                              gradeSection.notes.length,
-                              gradeDone,
-                              showProgress,
-                            )}
-                          </span>
-                        </button>
+                            <span
+                              className={`notes-grade-card__count meta num${isGradeAllDone ? ' note-group__count--done' : ''}`}
+                            >
+                              {formatSectionProgressLabel(
+                                gradeSection.notes.length,
+                                gradeDone,
+                                showProgress,
+                              )}
+                            </span>
+                          </button>
+                        </h2>
                         {gradeSection.grade !== null ? (
                           <button
                             type="button"

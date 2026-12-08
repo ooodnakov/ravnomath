@@ -305,6 +305,10 @@
   font-weight: 500;
 }
 
+.notes-status-bar__actions .notes-reset:not(:last-child) {
+  margin-right: 0;
+}
+
 .notes-curriculum-bar {
   display: flex;
   flex-wrap: wrap;
@@ -404,11 +408,18 @@
   background: var(--surface);
 }
 
+.notes-grade-card__heading-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+}
+
 .notes-grade-card__toggle {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   min-height: 44px;
   padding: 8px 10px;
@@ -491,6 +502,11 @@
   gap: 10px;
 }
 
+.note-group__heading {
+  margin: 0;
+  font: inherit;
+}
+
 .note-group__head {
   display: flex;
   align-items: center;
@@ -501,8 +517,7 @@
 .note-group__toggle {
   width: 100%;
   min-height: 44px;
-  padding: 6px 6px;
-  margin-inline: -6px;
+  padding: 6px 8px;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
