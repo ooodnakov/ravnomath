@@ -1,5 +1,6 @@
 import { useId, useMemo } from 'react';
 import {
+  computeGeometryMetrics,
   formatTickNumber,
   parseDiagram,
 } from './diagram';
@@ -9,6 +10,7 @@ import type {
   ParsedGeometryDiagram,
   ParsedPlotDiagram,
 } from './diagram';
+import { MathText } from './MathText';
 
 const PLOT_WIDTH = 480;
 const PLOT_HEIGHT = 320;
@@ -290,7 +292,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
 
       {data.title || data.functions.length > 0 ? (
         <figcaption className="md-diagram__caption">
-          {data.title ? <span className="md-diagram__title">{data.title}</span> : null}
+          {data.title ? <MathText className="md-diagram__title" text={data.title} /> : null}
           {data.functions.length > 0 ? (
             <span className="md-diagram__legend">
               {data.functions.map((fn, idx) => (
@@ -300,7 +302,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                     style={{ backgroundColor: fn.color }}
                     aria-hidden="true"
                   />
-                  <span>{fn.label}</span>
+                  <MathText text={fn.label} />
                 </span>
               ))}
             </span>
@@ -328,13 +330,15 @@ function computeCentroid(points: GeometryPoint[]): [number, number] {
   return [sx / points.length, sy / points.length];
 }
 
+function fmtSvg(n: number): string {
+  return Math.abs(n) < 1e-12 ? '0' : String(Number(n.toPrecision(6)));
+}
+
 function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
   const [vx, vy, vw, vh] = data.viewBox;
   const [cx, cy] = computeCentroid(data.points);
-  const scale = Math.max(vw, vh) / 240;
-  const strokeW = Math.max(1.2, Math.min(2.4, 1.65 * scale));
-  const labelSize = Math.max(11, Math.min(16, 12.5 * scale));
-  const pointRadius = Math.max(2.6, Math.min(4.2, 3.1 * scale));
+  const m = computeGeometryMetrics(data.viewBox);
+  const labelStyle = { strokeWidth: m.labelHaloWidth };
 
   const ariaLabel = data.title || 'Геометрический чертёж';
 
@@ -362,7 +366,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 points={pts}
                 fill="rgba(31, 79, 216, 0.06)"
                 stroke="#151b20"
-                strokeWidth={strokeW}
+                strokeWidth={m.strokeWidth}
                 strokeLinejoin="round"
               />
             );
@@ -377,15 +381,16 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 r={circle.r}
                 fill="rgba(31, 79, 216, 0.04)"
                 stroke="#151b20"
-                strokeWidth={strokeW}
+                strokeWidth={m.strokeWidth}
               />
               {circle.label ? (
                 <text
-                  x={circle.cx + circle.r * 0.72 + 6 * scale}
+                  x={circle.cx + circle.r * 0.72 + m.circleLabelOffset}
                   y={circle.cy - circle.r * 0.72}
-                  fontSize={labelSize}
+                  fontSize={m.labelSize}
                   fill="#46535c"
                   className="md-diagram__label"
+                  style={labelStyle}
                 >
                   {circle.label}
                 </text>
@@ -404,7 +409,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
             if (!u1 || !u2) return null;
             const len1 = Math.hypot(pA.x - pB.x, pA.y - pB.y);
             const len2 = Math.hypot(pC.x - pB.x, pC.y - pB.y);
-            const size = Math.min(13 * scale, len1 * 0.28, len2 * 0.28);
+            const size = Math.min(m.rightAngleSize, len1 * 0.28, len2 * 0.28);
             const q1x = pB.x + u1[0] * size;
             const q1y = pB.y + u1[1] * size;
             const q2x = pB.x + (u1[0] + u2[0]) * size;
@@ -414,10 +419,10 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
             return (
               <polyline
                 key={`ra-${idx}`}
-                points={`${q1x.toFixed(2)},${q1y.toFixed(2)} ${q2x.toFixed(2)},${q2y.toFixed(2)} ${q3x.toFixed(2)},${q3y.toFixed(2)}`}
+                points={`${fmtSvg(q1x)},${fmtSvg(q1y)} ${fmtSvg(q2x)},${fmtSvg(q2y)} ${fmtSvg(q3x)},${fmtSvg(q3y)}`}
                 fill="none"
                 stroke="#1f4fd8"
-                strokeWidth={Math.max(1.2, strokeW * 0.85)}
+                strokeWidth={m.rightAngleStrokeWidth}
                 strokeLinejoin="miter"
               />
             );
@@ -437,34 +442,35 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
 
             const len1 = Math.hypot(pA.x - pB.x, pA.y - pB.y);
             const len2 = Math.hypot(pC.x - pB.x, pC.y - pB.y);
-            const radius = Math.min(24 * scale, len1 * 0.34, len2 * 0.34);
+            const radius = Math.min(m.angleArcRadius, len1 * 0.34, len2 * 0.34);
             const startX = pB.x + Math.cos(a1) * radius;
             const startY = pB.y + Math.sin(a1) * radius;
             const endX = pB.x + Math.cos(a1 + diff) * radius;
             const endY = pB.y + Math.sin(a1 + diff) * radius;
             const sweepFlag = diff >= 0 ? 1 : 0;
             const midAngle = a1 + diff / 2;
-            const labelDist = radius + 13 * scale;
+            const labelDist = radius + m.angleLabelOffset;
             const lx = pB.x + Math.cos(midAngle) * labelDist;
             const ly = pB.y + Math.sin(midAngle) * labelDist;
 
             return (
               <g key={`ang-${idx}`}>
                 <path
-                  d={`M ${startX.toFixed(2)} ${startY.toFixed(2)} A ${radius.toFixed(2)} ${radius.toFixed(2)} 0 0 ${sweepFlag} ${endX.toFixed(2)} ${endY.toFixed(2)}`}
+                  d={`M ${fmtSvg(startX)} ${fmtSvg(startY)} A ${fmtSvg(radius)} ${fmtSvg(radius)} 0 0 ${sweepFlag} ${fmtSvg(endX)} ${fmtSvg(endY)}`}
                   fill="none"
                   stroke="#2d6a4f"
-                  strokeWidth={Math.max(1.2, strokeW * 0.9)}
+                  strokeWidth={m.angleStrokeWidth}
                 />
                 {ang.label ? (
                   <text
                     x={lx}
-                    y={ly + labelSize * 0.34}
+                    y={ly + m.labelSize * 0.34}
                     textAnchor="middle"
-                    fontSize={labelSize * 0.92}
+                    fontSize={m.labelSize * 0.92}
                     fontWeight={500}
                     fill="#2d6a4f"
                     className="md-diagram__label"
+                    style={labelStyle}
                   >
                     {ang.label}
                   </text>
@@ -489,9 +495,8 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               // Push segment label outward away from diagram centroid
               const dot = (mx - cx) * norm[0] + (my - cy) * norm[1];
               const dir = dot >= 0 ? 1 : -1;
-              const offset = 13 * scale;
-              lx = mx + norm[0] * offset * dir;
-              ly = my + norm[1] * offset * dir;
+              lx = mx + norm[0] * m.segmentLabelOffset * dir;
+              ly = my + norm[1] * m.segmentLabelOffset * dir;
             }
             return (
               <g key={`seg-${idx}`}>
@@ -501,19 +506,20 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   x2={p2.x}
                   y2={p2.y}
                   stroke={seg.dashed ? '#46535c' : '#151b20'}
-                  strokeWidth={strokeW}
-                  strokeDasharray={seg.dashed ? `${4 * scale} ${3.5 * scale}` : undefined}
+                  strokeWidth={m.strokeWidth}
+                  strokeDasharray={seg.dashed ? `${fmtSvg(m.dashLength)} ${fmtSvg(m.dashGap)}` : undefined}
                   strokeLinecap="round"
                 />
                 {seg.label ? (
                   <text
                     x={lx}
-                    y={ly + labelSize * 0.34}
+                    y={ly + m.labelSize * 0.34}
                     textAnchor="middle"
-                    fontSize={labelSize * 0.94}
+                    fontSize={m.labelSize * 0.94}
                     fontWeight={500}
                     fill="#1f4fd8"
                     className="md-diagram__label"
+                    style={labelStyle}
                   >
                     {seg.label}
                   </text>
@@ -525,27 +531,27 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
           {/* Vertices & labels */}
           {data.points.map((pt) => {
             const out = unitVec(pt.x - cx, pt.y - cy) ?? [0, -1];
-            const offset = 14 * scale;
-            const lx = pt.x + out[0] * offset;
-            const ly = pt.y + out[1] * offset + labelSize * 0.34;
+            const lx = pt.x + out[0] * m.vertexLabelOffset;
+            const ly = pt.y + out[1] * m.vertexLabelOffset + m.labelSize * 0.34;
             return (
               <g key={`pt-${pt.name}`}>
                 <circle
                   cx={pt.x}
                   cy={pt.y}
-                  r={pointRadius}
+                  r={m.pointRadius}
                   fill="#151b20"
                   stroke="#ffffff"
-                  strokeWidth={1.4}
+                  strokeWidth={m.pointOutlineWidth}
                 />
                 <text
                   x={lx}
                   y={ly}
                   textAnchor="middle"
-                  fontSize={labelSize}
+                  fontSize={m.labelSize}
                   fontWeight={600}
                   fill="#151b20"
                   className="md-diagram__label"
+                  style={labelStyle}
                 >
                   {pt.label || pt.name}
                 </text>
@@ -557,7 +563,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
 
       {data.title ? (
         <figcaption className="md-diagram__caption">
-          <span className="md-diagram__title">{data.title}</span>
+          <MathText className="md-diagram__title" text={data.title} />
         </figcaption>
       ) : null}
     </figure>

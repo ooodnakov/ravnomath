@@ -5,11 +5,45 @@
  */
 
 export type ExpressionBinaryOp = '+' | '-' | '*' | '/' | '^';
-export type ExpressionFunctionName = 'sqrt' | 'abs' | 'sin' | 'cos' | 'tan' | 'ln' | 'log';
+export type ExpressionFunctionName =
+  | 'sqrt'
+  | 'cbrt'
+  | 'abs'
+  | 'sin'
+  | 'cos'
+  | 'tan'
+  | 'tg'
+  | 'cot'
+  | 'ctg'
+  | 'arcsin'
+  | 'asin'
+  | 'arccos'
+  | 'acos'
+  | 'arctan'
+  | 'atan'
+  | 'arctg'
+  | 'arccot'
+  | 'acot'
+  | 'arcctg'
+  | 'ln'
+  | 'log'
+  | 'lg'
+  | 'exp';
+
+export type ExpressionConstName = 'pi' | 'e';
+
+export interface ParseExpressionOptions {
+  /**
+   * Explicit variable names that must be treated as free variables rather than
+   * built-in constants (for example `['e']` to treat `e` as a variable instead
+   * of Euler's number).
+   */
+  variables?: readonly string[];
+}
 
 export type ExpressionAst =
   | { type: 'number'; value: number; raw: string }
-  | { type: 'const'; name: 'pi'; value: number }
+  | { type: 'const'; name: ExpressionConstName; value: number }
   | { type: 'var'; name: string }
   | { type: 'unary'; op: '-'; operand: ExpressionAst }
   | {
@@ -35,7 +69,7 @@ type NormalizeResult =
 
 type Token =
   | { type: 'number'; value: number; raw: string }
-  | { type: 'const'; name: 'pi'; value: number }
+  | { type: 'const'; name: ExpressionConstName; value: number }
   | { type: 'var'; name: string }
   | { type: 'func'; name: ExpressionFunctionName }
   | { type: 'op'; value: ExpressionBinaryOp }
@@ -55,21 +89,53 @@ const MIN_VALID_SAMPLES = 6;
 
 const FUNCTIONS: ReadonlySet<string> = new Set<ExpressionFunctionName>([
   'sqrt',
+  'cbrt',
   'abs',
   'sin',
   'cos',
   'tan',
+  'tg',
+  'cot',
+  'ctg',
+  'arcsin',
+  'asin',
+  'arccos',
+  'acos',
+  'arctan',
+  'atan',
+  'arctg',
+  'arccot',
+  'acot',
+  'arcctg',
   'ln',
   'log',
+  'lg',
+  'exp',
 ]);
 const FUNC_NAMES_DESC: readonly ExpressionFunctionName[] = [
+  'arcsin',
+  'arccos',
+  'arctan',
+  'arccot',
+  'arcctg',
+  'arctg',
   'sqrt',
+  'cbrt',
+  'asin',
+  'acos',
+  'atan',
+  'acot',
   'abs',
   'sin',
   'cos',
   'tan',
+  'cot',
+  'ctg',
   'log',
+  'exp',
+  'tg',
   'ln',
+  'lg',
 ];
 
 function isFunctionName(name: string): name is ExpressionFunctionName {
@@ -126,6 +192,22 @@ const BASE_SAMPLES_12: readonly number[] = [
   1.8320508076,
   2.9182818285,
   4.6180339887,
+];
+
+// Dense irrational samples inside (-1, 1) for bounded-domain functions like arcsin/arccos
+const UNIT_INTERVAL_SAMPLES_12: readonly number[] = [
+  -0.9412783419,
+  -0.7836194207,
+  -0.6291407358,
+  -0.3718294061,
+  -0.2149083726,
+  -0.0684192735,
+  0.0917384625,
+  0.2184930716,
+  0.3917284063,
+  0.5294182736,
+  0.7318492065,
+  0.8937162849,
 ];
 
 // Extended shifted samples for domain-restricted expressions like sqrt(x - 5) or ln(x - 10)
@@ -256,7 +338,11 @@ function expandLatex(input: string, depth = 0): NormalizeResult {
       const expArg = expandLatex(arg.content, depth + 1);
       if (!expArg.ok) return expArg;
       if (rootDegree !== null) {
-        out += `((${expArg.value})^(1/(${rootDegree})))`;
+        if (rootDegree.trim() === '3') {
+          out += `cbrt(${expArg.value})`;
+        } else {
+          out += `((${expArg.value})^(1/(${rootDegree})))`;
+        }
       } else {
         out += `sqrt(${expArg.value})`;
       }
@@ -311,6 +397,18 @@ function expandLatex(input: string, depth = 0): NormalizeResult {
     if (cmd === 'quad' || cmd === 'qquad' || cmd === 'displaystyle') {
       out += ' ';
       i = j;
+      continue;
+    }
+
+    if (cmd === 'operatorname') {
+      const arg = readLatexArg(input, j);
+      if (!arg) return { ok: false, value: '', error: 'Ожидается имя оператора в \\operatorname' };
+      const opName = arg.content.trim().toLowerCase();
+      if (!isFunctionName(opName)) {
+        return { ok: false, value: '', error: `Неизвестный оператор ${arg.content.trim()}` };
+      }
+      out += ` ${opName}`;
+      i = arg.nextIndex;
       continue;
     }
 
@@ -396,18 +494,25 @@ function normalizeInput(raw: unknown): NormalizeResult {
     return `^(${exp})`;
   });
 
-  // Normalize Unicode √: √(x+1), √2, √x, √pi
+  // Normalize Unicode √ and ∛: √(x+1), √2, √x, √pi, ∛(-8)
   s = s.replace(/√\s*(?=\()/g, 'sqrt');
   s = s.replace(/√\s*(pi(?![A-Za-z])|\d+(?:[.,]\d+)?|[.,]\d+|[A-Za-z])/g, 'sqrt($1)');
   if (s.includes('√')) {
+    return { ok: false, value: '', error: 'Укажите выражение под знаком корня' };
+  }
+  s = s.replace(/∛\s*(?=\()/g, 'cbrt');
+  s = s.replace(/∛\s*(pi(?![A-Za-z])|\d+(?:[.,]\d+)?|[.,]\d+|[A-Za-z])/g, 'cbrt($1)');
+  if (s.includes('∛')) {
     return { ok: false, value: '', error: 'Укажите выражение под знаком корня' };
   }
 
   return { ok: true, value: s, error: null };
 }
 
-function tokenize(source: string): TokenizeResult {
+function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeResult {
   const tokens: Token[] = [];
+  const treatEAsVariable = userVariables.has('e');
+  const treatUpperEAsVariable = userVariables.has('E');
   let i = 0;
 
   while (i < source.length) {
@@ -418,7 +523,7 @@ function tokenize(source: string): TokenizeResult {
       continue;
     }
 
-    // Number literal (supports '.' and Russian decimal ',')
+    // Number literal (supports '.', Russian decimal ',', and scientific notation like 1e-3 / 2.5E+4)
     if (/[0-9]/.test(ch) || ((ch === '.' || ch === ',') && /[0-9]/.test(source[i + 1] || ''))) {
       let j = i;
       let hasDot = false;
@@ -433,6 +538,30 @@ function tokenize(source: string): TokenizeResult {
           break;
         }
       }
+
+      // Optional scientific notation suffix `[eE][+-]?[0-9]+`
+      // Skip lowercase `e` when the caller explicitly declared `e` as a variable (e.g. `2e-3`).
+      const expCh = source[j];
+      const allowSciExp =
+        (expCh === 'e' && !treatEAsVariable) || (expCh === 'E' && !treatUpperEAsVariable);
+      if (allowSciExp) {
+        let expIdx = j + 1;
+        if (source[expIdx] === '+' || source[expIdx] === '-') {
+          expIdx += 1;
+        }
+        const digitsStart = expIdx;
+        while (expIdx < source.length && /[0-9]/.test(source[expIdx])) {
+          expIdx += 1;
+        }
+        // Only consume if at least one exponent digit follows and it is not a decimal like `2e-3.5`
+        const nextAfterExp = source[expIdx];
+        const followedByDecimal =
+          (nextAfterExp === '.' || nextAfterExp === ',') && /[0-9]/.test(source[expIdx + 1] || '');
+        if (expIdx > digitsStart && !followedByDecimal) {
+          j = expIdx;
+        }
+      }
+
       const raw = source.slice(i, j);
       const normalized = raw.replace(',', '.');
       const value = Number(normalized);
@@ -444,7 +573,7 @@ function tokenize(source: string): TokenizeResult {
       continue;
     }
 
-    // Alphabetic runs: split into functions, `pi`, and single-letter variables
+    // Alphabetic runs: split into functions, `pi`, `e`, and single-letter variables
     if (/[A-Za-z]/.test(ch)) {
       let j = i;
       while (j < source.length && /[A-Za-z]/.test(source[j])) j += 1;
@@ -455,7 +584,7 @@ function tokenize(source: string): TokenizeResult {
       while (afterWord < source.length && /\s/.test(source[afterWord])) afterWord += 1;
       const followedByParen = source[afterWord] === '(';
 
-      // Exact function name match (e.g. sqrt, sin, cos, tan, abs, ln, log)
+      // Exact function name match (e.g. sqrt, cbrt, sin, cos, tg, ctg, arcsin, exp, ...)
       const lowerWord = word.toLowerCase();
       if (isFunctionName(lowerWord)) {
         tokens.push({ type: 'func', name: lowerWord });
@@ -463,13 +592,13 @@ function tokenize(source: string): TokenizeResult {
         continue;
       }
 
-      // Scan inside alphabetic run to support `2ab`, `xy`, `2pi`, `2pir`, `xsin(x)`
+      // Scan inside alphabetic run to support `2ab`, `xy`, `2pi`, `2pir`, `xsin(x)`, `2ex`, `e^x`
       let k = 0;
       while (k < word.length) {
         const rest = word.slice(k);
         const lowerRest = rest.toLowerCase();
 
-        // Check if remaining suffix is a function name followed by '(' (e.g. `xsin(x)`)
+        // Check if remaining suffix is a function name followed by '(' (e.g. `xsin(x)`, `xarctg(x)`)
         if (followedByParen) {
           let matchedFunc: ExpressionFunctionName | null = null;
           for (const fn of FUNC_NAMES_DESC) {
@@ -489,6 +618,13 @@ function tokenize(source: string): TokenizeResult {
         if (rest.startsWith('pi') || (k === 0 && rest === 'PI')) {
           tokens.push({ type: 'const', name: 'pi', value: Math.PI });
           k += 2;
+          continue;
+        }
+
+        // Euler constant `e` (lowercase only, unless explicitly passed as a variable)
+        if (word[k] === 'e' && !treatEAsVariable) {
+          tokens.push({ type: 'const', name: 'e', value: Math.E });
+          k += 1;
           continue;
         }
 
@@ -534,13 +670,26 @@ function tokenize(source: string): TokenizeResult {
 /**
  * Parses an algebraic expression string into an AST without `eval`/`new Function`.
  */
-export function parseExpression(input: string): ParseExpressionResult {
+export function parseExpression(
+  input: string,
+  options?: ParseExpressionOptions,
+): ParseExpressionResult {
   const norm = normalizeInput(input);
   if (!norm.ok) {
     return { ok: false, ast: null, variables: [], error: norm.error };
   }
 
-  const lex = tokenize(norm.value);
+  const userVariables = new Set<string>();
+  if (options?.variables) {
+    for (const v of options.variables) {
+      const trimmed = typeof v === 'string' ? v.trim() : '';
+      if (trimmed) {
+        userVariables.add(CYRILLIC_LOOKALIKES[trimmed] ?? trimmed);
+      }
+    }
+  }
+
+  const lex = tokenize(norm.value, userVariables);
   if (!lex.ok) {
     return { ok: false, ast: null, variables: [], error: lex.error };
   }
@@ -784,8 +933,13 @@ export function evaluateExpression(
     case 'number':
       return Number.isFinite(ast.value) ? ast.value : Number.NaN;
 
-    case 'const':
+    case 'const': {
+      if (ast.name === 'e' && scope && Object.prototype.hasOwnProperty.call(scope, 'e')) {
+        const override = scope.e;
+        return typeof override === 'number' && Number.isFinite(override) ? override : Number.NaN;
+      }
       return Number.isFinite(ast.value) ? ast.value : Number.NaN;
+    }
 
     case 'var': {
       const val =
@@ -835,6 +989,9 @@ export function evaluateExpression(
           if (arg < 0) return Number.NaN;
           res = Math.sqrt(arg);
           break;
+        case 'cbrt':
+          res = Math.cbrt(arg);
+          break;
         case 'abs':
           res = Math.abs(arg);
           break;
@@ -845,16 +1002,48 @@ export function evaluateExpression(
           res = Math.cos(arg);
           break;
         case 'tan':
+        case 'tg':
           if (Math.abs(Math.cos(arg)) < 1e-12) return Number.NaN;
           res = Math.tan(arg);
+          break;
+        case 'cot':
+        case 'ctg': {
+          const sinVal = Math.sin(arg);
+          if (Math.abs(sinVal) < 1e-12) return Number.NaN;
+          res = Math.cos(arg) / sinVal;
+          break;
+        }
+        case 'arcsin':
+        case 'asin':
+          if (arg < -1 - 1e-12 || arg > 1 + 1e-12) return Number.NaN;
+          res = Math.asin(Math.max(-1, Math.min(1, arg)));
+          break;
+        case 'arccos':
+        case 'acos':
+          if (arg < -1 - 1e-12 || arg > 1 + 1e-12) return Number.NaN;
+          res = Math.acos(Math.max(-1, Math.min(1, arg)));
+          break;
+        case 'arctan':
+        case 'atan':
+        case 'arctg':
+          res = Math.atan(arg);
+          break;
+        case 'arccot':
+        case 'acot':
+        case 'arcctg':
+          res = Math.PI / 2 - Math.atan(arg);
           break;
         case 'ln':
           if (arg <= 0) return Number.NaN;
           res = Math.log(arg);
           break;
         case 'log':
+        case 'lg':
           if (arg <= 0) return Number.NaN;
           res = Math.log10(arg);
+          break;
+        case 'exp':
+          res = Math.exp(arg);
           break;
         default:
           return Number.NaN;
@@ -878,6 +1067,7 @@ function buildSampleScopes(
   baseSamples: readonly number[],
 ): Array<Record<string, number>> {
   const scopes: Array<Record<string, number>> = [];
+  const isUnitInterval = baseSamples.every((s) => Math.abs(s) < 1);
   for (let k = 0; k < baseSamples.length; k += 1) {
     const scope: Record<string, number> = {};
     for (let j = 0; j < variables.length; j += 1) {
@@ -888,9 +1078,11 @@ function buildSampleScopes(
         const frac = ((((k + 1) * step + (j + 1) * 0.3712913) % 1) + 1) % 1;
         // Spread across both negative and positive ranges independently of j=0
         const sign = (k + j * 3) % 2 === 0 ? 1 : -1;
-        const mag = Math.abs(baseSamples[k]) > 5
-          ? 5.5 + frac * 28.0
-          : 0.21 + frac * 4.55;
+        const mag = isUnitInterval
+          ? 0.05 + frac * 0.9
+          : Math.abs(baseSamples[k]) > 5
+            ? 5.5 + frac * 28.0
+            : 0.21 + frac * 4.55;
         scope[variables[j]] = sign * mag;
       }
     }
@@ -904,10 +1096,14 @@ function buildSampleScopes(
  * shared variable union using deterministic irrational point sampling.
  * Never throws; returns `false` on syntax error.
  */
-export function expressionsEquivalent(a: string, b: string): boolean {
-  const pa = parseExpression(a);
+export function expressionsEquivalent(
+  a: string,
+  b: string,
+  options?: ParseExpressionOptions,
+): boolean {
+  const pa = parseExpression(a, options);
   if (!pa.ok) return false;
-  const pb = parseExpression(b);
+  const pb = parseExpression(b, options);
   if (!pb.ok) return false;
 
   const variables = [...new Set([...pa.variables, ...pb.variables])].sort();
@@ -945,6 +1141,10 @@ export function expressionsEquivalent(a: string, b: string): boolean {
   if (!runBatch(BASE_SAMPLES_12)) return false;
 
   if (validCount < MIN_VALID_SAMPLES) {
+    if (!runBatch(UNIT_INTERVAL_SAMPLES_12)) return false;
+  }
+
+  if (validCount < MIN_VALID_SAMPLES) {
     if (!runBatch(EXTENDED_SAMPLES_12)) return false;
   }
 
@@ -975,8 +1175,16 @@ function hasTallLatex(node: ExpressionAst | null | undefined): boolean {
     return hasTallLatex(node.left) || hasTallLatex(node.right);
   }
   if (node.type === 'unary') return hasTallLatex(node.operand);
-  if (node.type === 'call') return node.name === 'sqrt' || hasTallLatex(node.arg);
+  if (node.type === 'call') {
+    return node.name === 'sqrt' || node.name === 'cbrt' || hasTallLatex(node.arg);
+  }
   return false;
+}
+
+const SCI_NUMBER_RE = /^([0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)[eE]([+-]?[0-9]+)$/;
+
+function isSciNumberNode(node: ExpressionAst): boolean {
+  return node.type === 'number' && SCI_NUMBER_RE.test(node.raw);
 }
 
 function wrapParens(latex: string, tall: boolean): string {
@@ -984,6 +1192,7 @@ function wrapParens(latex: string, tall: boolean): string {
 }
 
 function needsMulDot(left: ExpressionAst, right: ExpressionAst): boolean {
+  if (isSciNumberNode(left)) return true;
   if (right.type === 'number') return true;
   if (right.type === 'unary') return true;
   if (right.type === 'binary' && right.op === '^' && right.left.type === 'number') return true;
@@ -994,13 +1203,19 @@ function needsMulDot(left: ExpressionAst, right: ExpressionAst): boolean {
 
 function astToLatex(node: ExpressionAst): string {
   switch (node.type) {
-    case 'number':
-      return String(node.raw ?? node.value).replace(',', '{,}');
-
-    case 'const': {
-      const constName: string = node.name;
-      return constName === 'pi' ? '\\pi' : constName;
+    case 'number': {
+      const raw = String(node.raw ?? node.value);
+      const sciMatch = raw.match(SCI_NUMBER_RE);
+      if (sciMatch) {
+        const mantissa = sciMatch[1].replace(',', '{,}');
+        const exp = sciMatch[2].replace(/^\+/, '');
+        return `${mantissa} \\cdot 10^{${exp}}`;
+      }
+      return raw.replace(',', '{,}');
     }
+
+    case 'const':
+      return node.name === 'pi' ? '\\pi' : node.name;
 
     case 'var':
       return node.name;
@@ -1014,8 +1229,16 @@ function astToLatex(node: ExpressionAst): string {
     case 'call': {
       const arg = astToLatex(node.arg);
       if (node.name === 'sqrt') return `\\sqrt{${arg}}`;
+      if (node.name === 'cbrt') return `\\sqrt[3]{${arg}}`;
       if (node.name === 'abs') return `\\left|${arg}\\right|`;
-      return `\\${node.name}${wrapParens(arg, hasTallLatex(node.arg))}`;
+      const wrapped = wrapParens(arg, hasTallLatex(node.arg));
+      if (node.name === 'asin') return `\\arcsin${wrapped}`;
+      if (node.name === 'acos') return `\\arccos${wrapped}`;
+      if (node.name === 'atan') return `\\arctan${wrapped}`;
+      if (node.name === 'acot' || node.name === 'arccot') {
+        return `\\operatorname{arccot}${wrapped}`;
+      }
+      return `\\${node.name}${wrapped}`;
     }
 
     case 'binary': {
@@ -1028,6 +1251,7 @@ function astToLatex(node: ExpressionAst): string {
         const baseNeedsParens =
           node.left.type === 'unary' ||
           node.left.type === 'binary' ||
+          isSciNumberNode(node.left) ||
           (node.left.type === 'call' && node.left.name !== 'abs');
         const renderedBase = baseNeedsParens
           ? wrapParens(baseLatex, hasTallLatex(node.left))
@@ -1071,12 +1295,12 @@ function astToLatex(node: ExpressionAst): string {
  * Converts a student expression into crisp LaTeX for live KaTeX preview.
  * Falls back gracefully while the student is still typing.
  */
-export function expressionToLatex(raw: string): string {
+export function expressionToLatex(raw: string, options?: ParseExpressionOptions): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
 
-  const parsed = parseExpression(trimmed);
+  const parsed = parseExpression(trimmed, options);
   if (parsed.ok && parsed.ast) {
     return astToLatex(parsed.ast);
   }

@@ -163,8 +163,9 @@ export function computeNiceTicks(min: number, max: number, maxTicks = 10): numbe
 }
 
 /**
- * Safely samples an expression AST across `xRange`, breaking polylines on `NaN`,
- * domain holes, vertical asymptotes, and out-of-frame jumps.
+ * Safely samples an expression AST across `xRange`, adaptively refining around
+ * domain edges, viewport exits/entries, and vertical asymptotes/poles so curves
+ * clip cleanly to `[yMin, yMax]` without spurious cross-asymptote lines.
  */
 export function samplePlotFunction(
   ast: ExpressionAst,
@@ -174,16 +175,30 @@ export function samplePlotFunction(
 ): Array<Array<[number, number]>> {
   const [xMin, xMax] = xRange;
   const [yMin, yMax] = yRange;
+  const xSpan = xMax - xMin;
   const ySpan = yMax - yMin;
-  const clipLow = yMin - ySpan * 0.4;
-  const clipHigh = yMax + ySpan * 0.4;
-  const jumpThreshold = ySpan * 1.45;
+  if (!Number.isFinite(xSpan) || xSpan <= 0 || !Number.isFinite(ySpan) || ySpan <= 0) {
+    return [];
+  }
+
   const count = Math.max(32, Math.min(600, Math.trunc(steps)));
+  const maxDepth = 12;
+  const minStep = xSpan / (count * 2048);
+  let extraEvalBudget = 3200;
+
+  const evalAt = (x: number): number => evaluateExpression(ast, { x });
+  const inView = (y: number): boolean => Number.isFinite(y) && y >= yMin && y <= yMax;
+
+  const xs = new Array<number>(count + 1);
+  const ys = new Array<number>(count + 1);
+  for (let i = 0; i <= count; i += 1) {
+    const x = xMin + (xSpan * i) / count;
+    xs[i] = x;
+    ys[i] = evalAt(x);
+  }
 
   const polylines: Array<Array<[number, number]>> = [];
   let current: Array<[number, number]> = [];
-  let prevX: number | null = null;
-  let prevY: number | null = null;
 
   const flush = () => {
     if (current.length >= 2) {
@@ -192,55 +207,240 @@ export function samplePlotFunction(
     current = [];
   };
 
-  for (let i = 0; i <= count; i += 1) {
-    const x = xMin + ((xMax - xMin) * i) / count;
-    const y = evaluateExpression(ast, { x });
-
-    if (!Number.isFinite(y)) {
-      flush();
-      prevX = null;
-      prevY = null;
-      continue;
+  const pushPoint = (x: number, y: number) => {
+    const last = current[current.length - 1];
+    if (last && Math.abs(last[0] - x) <= 1e-12 && Math.abs(last[1] - y) <= 1e-12) {
+      return;
     }
+    current.push([x, y]);
+  };
 
-    const inExtendedFrame = y >= clipLow && y <= clipHigh;
-    const prevInFrame = prevY !== null && prevY >= clipLow && prevY <= clipHigh;
+  const clampBound = (yOutside: number): number => (yOutside < yMin ? yMin : yMax);
 
-    if (prevY !== null && prevX !== null && Math.abs(y - prevY) > jumpThreshold) {
-      // Discontinuity / vertical asymptote (e.g., 1/x or tan(x))
-      flush();
-    }
-
-    if (inExtendedFrame) {
-      if (current.length === 0 && prevX !== null && prevY !== null && !prevInFrame) {
-        // Re-entering frame smoothly from outside without a huge asymptote jump
-        if (Math.abs(y - prevY) <= jumpThreshold) {
-          const boundY = prevY < clipLow ? clipLow : clipHigh;
-          const denom = y - prevY;
-          if (Math.abs(denom) > 1e-12) {
-            const t = Math.max(0, Math.min(1, (boundY - prevY) / denom));
-            current.push([prevX + (x - prevX) * t, boundY]);
-          }
+  const emitCrossing = (
+    xIn: number,
+    yIn: number,
+    xOut: number,
+    yOut: number,
+    exiting: boolean,
+  ) => {
+    const boundY = clampBound(yOut);
+    // Only interpolate to the viewport edge if the in-view endpoint is near that edge.
+    // Otherwise an ultra-thin pole sits inside [xIn, xOut]; break cleanly instead of spanning.
+    const nearEdge = Math.abs(boundY - yIn) <= ySpan * 0.35;
+    if (exiting) {
+      pushPoint(xIn, yIn);
+      if (nearEdge) {
+        const denom = yOut - yIn;
+        if (Math.abs(denom) > 1e-12) {
+          const t = Math.max(0, Math.min(1, (boundY - yIn) / denom));
+          pushPoint(xIn + (xOut - xIn) * t, boundY);
         }
       }
-      current.push([x, y]);
+      flush();
     } else {
-      if (current.length > 0 && prevX !== null && prevY !== null && prevInFrame) {
-        // Leaving frame smoothly
-        if (Math.abs(y - prevY) <= jumpThreshold) {
-          const boundY = y < clipLow ? clipLow : clipHigh;
-          const denom = y - prevY;
-          if (Math.abs(denom) > 1e-12) {
-            const t = Math.max(0, Math.min(1, (boundY - prevY) / denom));
-            current.push([prevX + (x - prevX) * t, boundY]);
-          }
+      flush();
+      if (nearEdge) {
+        const denom = yIn - yOut;
+        if (Math.abs(denom) > 1e-12) {
+          const t = Math.max(0, Math.min(1, (boundY - yOut) / denom));
+          pushPoint(xOut + (xIn - xOut) * t, boundY);
         }
       }
+      pushPoint(xIn, yIn);
+    }
+  };
+
+  const processInterval = (
+    a: number,
+    ya: number,
+    b: number,
+    yb: number,
+    depth: number,
+    suspicious: boolean,
+  ): void => {
+    const aFin = Number.isFinite(ya);
+    const bFin = Number.isFinite(yb);
+    const aIn = inView(ya);
+    const bIn = inView(yb);
+
+    // 1. Both NaN -> outside domain; close any open branch
+    if (!aFin && !bFin) {
       flush();
+      return;
     }
 
-    prevX = x;
-    prevY = y;
+    // 2. Both finite and outside on the same side of the viewport
+    if (aFin && bFin && !aIn && !bIn && ((ya < yMin && yb < yMin) || (ya > yMax && yb > yMax))) {
+      flush();
+      return;
+    }
+
+    const canSubdivide = depth < maxDepth && b - a > minStep && extraEvalBudget > 0;
+
+    // 3. Both finite and outside on opposite sides (steep line vs vertical asymptote)
+    if (aFin && bFin && !aIn && !bIn) {
+      flush();
+      if (!canSubdivide || depth >= 7) return;
+      extraEvalBudget -= 1;
+      const m = (a + b) / 2;
+      const ym = evalAt(m);
+      if (!Number.isFinite(ym)) return;
+      if (!inView(ym) && Math.abs(ym) > Math.max(Math.abs(ya), Math.abs(yb)) * 1.05) {
+        return;
+      }
+      processInterval(a, ya, m, ym, depth + 1, true);
+      processInterval(m, ym, b, yb, depth + 1, true);
+      return;
+    }
+
+    // 4. One finite-outside and one NaN (e.g. ln(x) when yMax < 0)
+    if ((aFin && !aIn && !bFin) || (!aFin && bFin && !bIn)) {
+      flush();
+      if (!canSubdivide || depth >= 6) return;
+      extraEvalBudget -= 1;
+      const m = (a + b) / 2;
+      const ym = evalAt(m);
+      if (inView(ym)) {
+        processInterval(a, ya, m, ym, depth + 1, true);
+        processInterval(m, ym, b, yb, depth + 1, true);
+      } else if (Number.isFinite(ym)) {
+        const finY = aFin ? ya : yb;
+        const distOld = finY < yMin ? yMin - finY : finY - yMax;
+        const distMid = ym < yMin ? yMin - ym : ym - yMax;
+        if (distMid < distOld) {
+          processInterval(a, ya, m, ym, depth + 1, true);
+          processInterval(m, ym, b, yb, depth + 1, true);
+        }
+      } else if (aFin) {
+        processInterval(a, ya, m, ym, depth + 1, true);
+      } else {
+        processInterval(m, ym, b, yb, depth + 1, true);
+      }
+      return;
+    }
+
+    // 5. One endpoint is NaN and the other is inside the viewport (domain boundary or asymptote)
+    if (aFin !== bFin) {
+      if (canSubdivide) {
+        extraEvalBudget -= 1;
+        const m = (a + b) / 2;
+        const ym = evalAt(m);
+        processInterval(a, ya, m, ym, depth + 1, true);
+        processInterval(m, ym, b, yb, depth + 1, true);
+        return;
+      }
+      if (aIn) {
+        pushPoint(a, ya);
+        flush();
+      } else if (bIn) {
+        flush();
+        pushPoint(b, yb);
+      }
+      return;
+    }
+
+    // 6. Both finite, one in-view and one out-of-view (viewport crossing or asymptote)
+    if (aIn !== bIn) {
+      if (canSubdivide) {
+        extraEvalBudget -= 1;
+        const m = (a + b) / 2;
+        const ym = evalAt(m);
+        processInterval(a, ya, m, ym, depth + 1, true);
+        processInterval(m, ym, b, yb, depth + 1, true);
+        return;
+      }
+      if (aIn) {
+        emitCrossing(a, ya, b, yb, true);
+      } else {
+        emitCrossing(b, yb, a, ya, false);
+      }
+      return;
+    }
+
+    // 7. Both endpoints are inside [yMin, yMax]
+    const dy = Math.abs(yb - ya);
+    if (dy > ySpan * 0.25 && canSubdivide) {
+      extraEvalBudget -= 1;
+      const m = (a + b) / 2;
+      const ym = evalAt(m);
+      processInterval(a, ya, m, ym, depth + 1, true);
+      processInterval(m, ym, b, yb, depth + 1, true);
+      return;
+    }
+
+    // Inside an already-flagged suspicious interval, probe midpoint once to catch thin poles
+    if (suspicious && canSubdivide && depth < 8) {
+      extraEvalBudget -= 1;
+      const m = (a + b) / 2;
+      const ym = evalAt(m);
+      const midDeviation = Number.isFinite(ym)
+        ? Math.abs(ym - (ya + yb) / 2)
+        : Number.POSITIVE_INFINITY;
+      const nonMonotone = Number.isFinite(ym) && (ym < Math.min(ya, yb) || ym > Math.max(ya, yb));
+      if (
+        !inView(ym) ||
+        midDeviation > ySpan * 0.08 ||
+        (nonMonotone && midDeviation > ySpan * 0.005)
+      ) {
+        processInterval(a, ya, m, ym, depth + 1, true);
+        processInterval(m, ym, b, yb, depth + 1, true);
+        return;
+      }
+      pushPoint(a, ya);
+      pushPoint(m, ym);
+      pushPoint(b, yb);
+      return;
+    }
+
+    // Leaf discontinuity check: a large jump across a microscopic interval is a discontinuity
+    if (dy > ySpan * 0.3) {
+      pushPoint(a, ya);
+      flush();
+      pushPoint(b, yb);
+      return;
+    }
+
+    pushPoint(a, ya);
+    pushPoint(b, yb);
+  };
+
+  for (let i = 0; i < count; i += 1) {
+    const a = xs[i];
+    const ya = ys[i];
+    const b = xs[i + 1];
+    const yb = ys[i + 1];
+
+    let suspicious = false;
+    if (inView(ya) && inView(yb)) {
+      const dyCurr = yb - ya;
+      const prevY = i > 0 ? ys[i - 1] : Number.NaN;
+      const nextY = i + 2 <= count ? ys[i + 2] : Number.NaN;
+      const dyPrev = Number.isFinite(prevY) ? ya - prevY : Number.NaN;
+      const dyNext = Number.isFinite(nextY) ? nextY - yb : Number.NaN;
+
+      if (Number.isFinite(dyPrev) && Number.isFinite(dyNext)) {
+        // Odd pole signature: neighbors move in the same direction, current step jumps opposite
+        if (dyPrev * dyNext > 0 && dyCurr * dyPrev < 0 && Math.abs(dyCurr) > ySpan * 1e-4) {
+          suspicious = true;
+        }
+        // Even pole / sharp peak signature: turning point with non-trivial slope
+        const maxSide = Math.max(Math.abs(dyPrev), Math.abs(dyNext));
+        if (dyPrev * dyNext < 0 && maxSide > ySpan * 1e-3) {
+          suspicious = true;
+        }
+      } else if (Number.isFinite(dyPrev)) {
+        if (dyCurr * dyPrev < 0 && Math.abs(dyCurr) > Math.abs(dyPrev) * 2 && Math.abs(dyCurr) > ySpan * 0.05) {
+          suspicious = true;
+        }
+      } else if (Number.isFinite(dyNext)) {
+        if (dyCurr * dyNext < 0 && Math.abs(dyCurr) > Math.abs(dyNext) * 2 && Math.abs(dyCurr) > ySpan * 0.05) {
+          suspicious = true;
+        }
+      }
+    }
+
+    processInterval(a, ya, b, yb, 0, suspicious);
   }
 
   flush();
@@ -505,14 +705,27 @@ function autoFitGeometryViewBox(
     return [0, 0, 260, 180];
   }
 
-  const rawW = Math.max(40, maxX - minX);
-  const rawH = Math.max(40, maxY - minY);
-  const pad = Math.max(28, Math.round(Math.max(rawW, rawH) * 0.16));
+  const rawW = maxX - minX;
+  const rawH = maxY - minY;
+  const maxSpan = Math.max(rawW, rawH);
+
+  // Degenerate single point (or coincident points with no circles)
+  if (maxSpan < 1e-6) {
+    return [minX - 1, minY - 1, 2, 2];
+  }
+
+  const pad = maxSpan * 0.18;
+  const step = Math.pow(10, Math.floor(Math.log10(maxSpan)) - 4);
+  const clean = (n: number): number => {
+    const rounded = Math.round(n / step) * step;
+    return Math.abs(rounded) < step * 0.5 ? 0 : Number(rounded.toPrecision(12));
+  };
+
   return [
-    Math.floor(minX - pad),
-    Math.floor(minY - pad),
-    Math.ceil(rawW + pad * 2),
-    Math.ceil(rawH + pad * 2),
+    clean(minX - pad),
+    clean(minY - pad),
+    clean(rawW + pad * 2),
+    clean(rawH + pad * 2),
   ];
 }
 
@@ -813,6 +1026,56 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
     circles,
     rightAngles: validRightAngles,
     angles: validAngles,
+  };
+}
+
+export interface GeometryScaleMetrics {
+  scale: number;
+  strokeWidth: number;
+  rightAngleStrokeWidth: number;
+  angleStrokeWidth: number;
+  pointRadius: number;
+  pointOutlineWidth: number;
+  labelSize: number;
+  labelHaloWidth: number;
+  vertexLabelOffset: number;
+  segmentLabelOffset: number;
+  circleLabelOffset: number;
+  rightAngleSize: number;
+  angleArcRadius: number;
+  angleLabelOffset: number;
+  dashLength: number;
+  dashGap: number;
+}
+
+/**
+ * Computes proportional SVG geometry styling metrics from the diagram `viewBox`
+ * span so natural-unit figures (e.g. `[0..5]`) and large figures (e.g. `[0..400]`)
+ * render with visually identical stroke weights, dots, markers, and label sizes.
+ */
+export function computeGeometryMetrics(
+  viewBox: [number, number, number, number],
+): GeometryScaleMetrics {
+  const span = Math.max(viewBox[2], viewBox[3], 1e-6);
+  const scale = span / 360;
+  const strokeWidth = 1.8 * scale;
+  return {
+    scale,
+    strokeWidth,
+    rightAngleStrokeWidth: strokeWidth * 0.85,
+    angleStrokeWidth: strokeWidth * 0.9,
+    pointRadius: 3.4 * scale,
+    pointOutlineWidth: 1.5 * scale,
+    labelSize: 12.5 * scale,
+    labelHaloWidth: 3.2 * scale,
+    vertexLabelOffset: 16 * scale,
+    segmentLabelOffset: 15 * scale,
+    circleLabelOffset: 8 * scale,
+    rightAngleSize: 16 * scale,
+    angleArcRadius: 28 * scale,
+    angleLabelOffset: 15 * scale,
+    dashLength: 5 * scale,
+    dashGap: 4 * scale,
   };
 }
 

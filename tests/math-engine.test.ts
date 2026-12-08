@@ -1,5 +1,8 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import katex from 'katex';
 import {
   evaluateExpression,
   expressionToLatex,
@@ -14,12 +17,35 @@ import {
   type HomeworkData,
 } from '../lib.ts';
 import { parseMarkdown } from '../src/math/markdown.ts';
+import { hasMath, splitMath } from '../src/math/parse.ts';
 import {
+  computeGeometryMetrics,
   parseDiagram,
   parseGeometryDiagram,
   parsePlotDiagram,
   samplePlotFunction,
+  type DiagramKind,
 } from '../src/math/diagram.ts';
+
+async function loadMathDiagramComponent(): Promise<
+  React.ComponentType<{ kind: DiagramKind; source: string }>
+> {
+  const modPath = '../src/math/MathDiagram.tsx';
+  const mod = (await import(modPath)) as {
+    MathDiagram: React.ComponentType<{ kind: DiagramKind; source: string }>;
+  };
+  return mod.MathDiagram;
+}
+
+async function loadMathTextComponent(): Promise<
+  React.ComponentType<{ text: string; className?: string }>
+> {
+  const modPath = '../src/math/MathText.tsx';
+  const mod = (await import(modPath)) as {
+    MathText: React.ComponentType<{ text: string; className?: string }>;
+  };
+  return mod.MathText;
+}
 
 // ---------------------------------------------------------------------------
 // 1. Algebraic Expression Engine (src/math/expression.ts)
@@ -389,4 +415,353 @@ test('diagram: parses geometry specs with auto-fit, circles, right angles, and a
   assert.equal(parseGeometryDiagram('view: 0 0 -10 100\npoint: A 10 10').ok, false);
   assert.equal(parseGeometryDiagram('circle: MISSING 30').ok, false);
   assert.equal(parseGeometryDiagram('not a valid line').ok, false);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Grades 9-11 Math Functions, Constant `e`, Asymptotes, Scaling & `\$`
+// ---------------------------------------------------------------------------
+
+test('expression: supports Russian and senior-grade functions, domains, and LaTeX formatting', () => {
+  const evalNum = (expr: string, scope: Record<string, number> = {}): number => {
+    const parsed = parseExpression(expr);
+    assert.ok(parsed.ok, `Expected valid parse for ${expr}: ${parsed.error}`);
+    return evaluateExpression(parsed.ast, scope);
+  };
+
+  assert.ok(Math.abs(evalNum('tg(pi/4)') - 1) < 1e-12);
+  assert.ok(Math.abs(evalNum('ctg(pi/4)') - 1) < 1e-12);
+  assert.ok(Math.abs(evalNum('cot(pi/4)') - 1) < 1e-12);
+  assert.ok(Math.abs(evalNum('ctg(pi/2)') - 0) < 1e-12);
+  assert.ok(Math.abs(evalNum('lg(1000)') - 3) < 1e-12);
+  assert.ok(Math.abs(evalNum('arcsin(0.5)') - Math.PI / 6) < 1e-12);
+  assert.ok(Math.abs(evalNum('asin(-1)') + Math.PI / 2) < 1e-12);
+  assert.ok(Math.abs(evalNum('arccos(0.5)') - Math.PI / 3) < 1e-12);
+  assert.ok(Math.abs(evalNum('acos(-1)') - Math.PI) < 1e-12);
+  assert.ok(Math.abs(evalNum('arctg(1)') - Math.PI / 4) < 1e-12);
+  assert.ok(Math.abs(evalNum('atan(-1)') + Math.PI / 4) < 1e-12);
+  assert.ok(Math.abs(evalNum('arcctg(1)') - Math.PI / 4) < 1e-12);
+  assert.ok(Math.abs(evalNum('acot(0)') - Math.PI / 2) < 1e-12);
+  assert.ok(Math.abs(evalNum('arcctg(-1)') - (3 * Math.PI) / 4) < 1e-12);
+  assert.ok(Math.abs(evalNum('exp(2)') - Math.exp(2)) < 1e-12);
+  assert.equal(evalNum('cbrt(-8)'), -2);
+  assert.equal(evalNum('cbrt(0)'), 0);
+  assert.equal(evalNum('cbrt(27)'), 3);
+  assert.equal(evalNum('∛(-27)'), -3);
+  assert.equal(evalNum('\\sqrt[3]{-8}'), -2);
+
+  // Domain boundaries and vertical poles yield NaN safely
+  assert.equal(Number.isNaN(evalNum('tg(pi/2)')), true);
+  assert.equal(Number.isNaN(evalNum('ctg(0)')), true);
+  assert.equal(Number.isNaN(evalNum('cot(pi)')), true);
+  assert.equal(Number.isNaN(evalNum('lg(0)')), true);
+  assert.equal(Number.isNaN(evalNum('lg(-5)')), true);
+  assert.equal(Number.isNaN(evalNum('arcsin(1.1)')), true);
+  assert.equal(Number.isNaN(evalNum('asin(-1.2)')), true);
+  assert.equal(Number.isNaN(evalNum('arccos(1.1)')), true);
+  assert.equal(Number.isNaN(evalNum('acos(-1.2)')), true);
+
+  // Equivalence checks including inverse trig, derivatives, Russian aliases, and LaTeX commands
+  assert.equal(expressionsEquivalent('tg(x)', 'tan(x)'), true);
+  assert.equal(expressionsEquivalent('tg(x)', 'sin(x)/cos(x)'), true);
+  assert.equal(expressionsEquivalent('ctg(x)', 'cot(x)'), true);
+  assert.equal(expressionsEquivalent('ctg(x)', 'cos(x)/sin(x)'), true);
+  assert.equal(expressionsEquivalent('ctg(x)', '1/tg(x)'), true);
+  assert.equal(expressionsEquivalent('lg(x)', 'log(x)'), true);
+  assert.equal(expressionsEquivalent('lg(x)', 'ln(x)/ln(10)'), true);
+  assert.equal(expressionsEquivalent('arcsin(x)', 'asin(x)'), true);
+  assert.equal(expressionsEquivalent('arccos(x)', 'acos(x)'), true);
+  assert.equal(expressionsEquivalent('arcsin(x)', 'pi/2 - arccos(x)'), true);
+  assert.equal(expressionsEquivalent('arcsin(2x)', 'pi/2 - arccos(2x)'), true);
+  assert.equal(expressionsEquivalent('cos(arcsin(x))', 'sqrt(1 - x^2)'), true);
+  assert.equal(expressionsEquivalent('sin(arccos(x))', 'sqrt(1 - x^2)'), true);
+  assert.equal(expressionsEquivalent('arctg(x)', 'atan(x)'), true);
+  assert.equal(expressionsEquivalent('arctg(x)', 'arctan(x)'), true);
+  assert.equal(expressionsEquivalent('arcctg(x)', 'acot(x)'), true);
+  assert.equal(expressionsEquivalent('arcctg(x)', 'pi/2 - arctg(x)'), true);
+  assert.equal(expressionsEquivalent('arctg(x) + arcctg(x)', 'pi/2'), true);
+  assert.equal(expressionsEquivalent('1/cos(x)^2', '1 + tg(x)^2'), true);
+  assert.equal(expressionsEquivalent('-1/sin(x)^2', '-(1 + ctg(x)^2)'), true);
+  assert.equal(expressionsEquivalent('cbrt(x)', '\\sqrt[3]{x}'), true);
+  assert.equal(expressionsEquivalent('1/(3*cbrt(x)^2)', '1/(3*cbrt(x^2))'), true);
+  assert.equal(expressionsEquivalent('xtg(x)', 'x * tan(x)'), true);
+  assert.equal(expressionsEquivalent('xarctg(x)', 'x * atan(x)'), true);
+  assert.equal(expressionsEquivalent('\\tg(x) + \\ctg(x)', 'tan(x) + cot(x)'), true);
+  assert.equal(expressionsEquivalent('\\operatorname{arcctg}(x)', 'arcctg(x)'), true);
+
+  // Domain mismatches are still rejected accurately
+  assert.equal(expressionsEquivalent('arcsin(x) + arccos(x)', 'pi/2'), false);
+  assert.equal(expressionsEquivalent('cbrt(x)', 'x^(1/3)'), false);
+  assert.equal(expressionsEquivalent('arcsin(x)', 'arccos(x)'), false);
+
+  // Every new function formats to valid KaTeX without parse errors
+  for (const expr of [
+    'tg(x)',
+    'ctg(x)',
+    'cot(x)',
+    'lg(x)',
+    'arcsin(x)',
+    'asin(x)',
+    'arccos(x)',
+    'acos(x)',
+    'arctg(x)',
+    'atan(x)',
+    'arcctg(x)',
+    'acot(x)',
+    'exp(x)',
+    'cbrt(x + 1)',
+    '2e^x + 1e-3',
+    '(1e-3)^2',
+  ]) {
+    const latex = expressionToLatex(expr);
+    assert.doesNotThrow(() => katex.renderToString(latex, { throwOnError: true }), `KaTeX failed for ${expr} -> ${latex}`);
+  }
+  assert.equal(expressionToLatex('cbrt(x)'), '\\sqrt[3]{x}');
+});
+
+test('expression: handles Euler constant e, scientific notation, and explicit variable e binding', () => {
+  const expX = parseExpression('e^x');
+  assert.ok(expX.ok);
+  assert.deepEqual(expX.variables, ['x']);
+  assert.ok(Math.abs(evaluateExpression(expX.ast, { x: 2 }) - Math.exp(2)) < 1e-12);
+  // Explicit scope binding for `e` overrides Euler's constant when supplied
+  assert.equal(evaluateExpression(expX.ast, { x: 2, e: 3 }), 9);
+
+  assert.equal(expressionsEquivalent('e^x', 'exp(x)'), true);
+  assert.equal(expressionsEquivalent('2e^x', '2 * exp(x)'), true);
+  assert.equal(expressionsEquivalent('2ex', '2 * e * x'), true);
+  assert.equal(expressionsEquivalent('ln(e)', '1'), true);
+  assert.equal(expressionsEquivalent('ln(e^x)', 'x'), true);
+  assert.equal(expressionsEquivalent('e-3', 'exp(1) - 3'), true);
+  assert.equal(expressionsEquivalent('2e - 3', '2*exp(1) - 3'), true);
+  assert.equal(expressionsEquivalent('е^х', 'exp(x)'), true);
+
+  // Scientific notation parses cleanly without introducing variable `e`
+  const sci = parseExpression('1e-3');
+  assert.ok(sci.ok);
+  assert.deepEqual(sci.variables, []);
+  assert.ok(Math.abs(evaluateExpression(sci.ast) - 0.001) < 1e-15);
+  assert.equal(expressionsEquivalent('1e-3', '0.001'), true);
+  assert.equal(expressionsEquivalent('2.5e+4', '25000'), true);
+  assert.equal(expressionsEquivalent('1,5e-2', '0.015'), true);
+  assert.equal(expressionsEquivalent('1E-3', '0.001'), true);
+  assert.equal(expressionsEquivalent('1e-3x', '0.001 * x'), true);
+
+  // Explicit `variables: ['e']` treats `e` as a free variable instead of Math.E
+  const varE = parseExpression('2e + 1', { variables: ['e'] });
+  assert.ok(varE.ok);
+  assert.deepEqual(varE.variables, ['e']);
+  assert.equal(evaluateExpression(varE.ast, { e: 5 }), 11);
+  assert.equal(Number.isNaN(evaluateExpression(varE.ast, {})), true);
+
+  const varESub = parseExpression('2e-3', { variables: ['e'] });
+  assert.ok(varESub.ok);
+  assert.deepEqual(varESub.variables, ['e']);
+  assert.equal(evaluateExpression(varESub.ast, { e: 4 }), 5);
+
+  assert.equal(expressionsEquivalent('e + e', '2e', { variables: ['e'] }), true);
+  assert.equal(expressionsEquivalent('2e-3', '2*e - 3', { variables: ['e'] }), true);
+  assert.equal(expressionsEquivalent('e^x', 'exp(x)', { variables: ['e'] }), false);
+
+  // Uppercase `E` stays a regular variable by default
+  const upperE = parseExpression('E*t');
+  assert.ok(upperE.ok);
+  assert.deepEqual(upperE.variables, ['E', 't']);
+});
+
+test('diagram: clips vertical asymptotes and poles cleanly to viewport boundaries', () => {
+  // Plots accept Euler `e` and all new senior-grade functions without unknown-variable errors
+  const expPlot = parsePlotDiagram('x: -3..3\ny: -1..10\nfn: e^x\nfn: tg(x)\nfn: cbrt(x)');
+  assert.ok(expPlot.ok);
+  assert.equal(expPlot.functions.length, 3);
+
+  // 1/x on wide/tall range traces all the way to y = ±50 instead of stopping early at the last grid point before x = 0
+  const invAst = parseExpression('1/x');
+  assert.ok(invAst.ok);
+  const tallBranches = samplePlotFunction(invAst.ast, [-20, 20], [-50, 50], 240);
+  assert.equal(tallBranches.length, 2);
+  assert.ok(tallBranches[0].every(([x, y]) => x < 0 && y >= -50 && y <= 50));
+  assert.ok(tallBranches[1].every(([x, y]) => x > 0 && y >= -50 && y <= 50));
+  assert.ok(Math.abs(tallBranches[0][tallBranches[0].length - 1][1] - -50) < 1e-6);
+  assert.ok(Math.abs(tallBranches[1][0][1] - 50) < 1e-6);
+
+  // tg(x) and thin 0.05*tg(x) across [-4, 4] split cleanly into 3 branches clipped to [-5, 5]
+  for (const expr of ['tg(x)', '0.05*tg(x)']) {
+    const ast = parseExpression(expr);
+    assert.ok(ast.ok);
+    const branches = samplePlotFunction(ast.ast, [-4, 4], [-5, 5], 240);
+    assert.equal(branches.length, 3, `Expected 3 branches for ${expr}`);
+    for (const b of branches) {
+      assert.ok(b.every(([, y]) => y >= -5 && y <= 5));
+    }
+    assert.ok(Math.abs(branches[0][branches[0].length - 1][1] - 5) < 1e-6);
+    assert.ok(Math.abs(branches[1][0][1] - -5) < 1e-6);
+    assert.ok(Math.abs(branches[1][branches[1].length - 1][1] - 5) < 1e-6);
+    assert.ok(Math.abs(branches[2][0][1] - -5) < 1e-6);
+  }
+
+  // ctg(x) across [-4, 4] splits at -pi, 0, +pi into 4 branches
+  const ctgAst = parseExpression('ctg(x)');
+  assert.ok(ctgAst.ok);
+  const ctgBranches = samplePlotFunction(ctgAst.ast, [-4, 4], [-5, 5], 240);
+  assert.equal(ctgBranches.length, 4);
+
+  // Even poles 1/(x-2)^2 and thin 0.001/(x-2.01)^2 never bridge across the pole
+  const pole2 = parseExpression('1/(x - 2)^2');
+  assert.ok(pole2.ok);
+  const pole2Branches = samplePlotFunction(pole2.ast, [-2, 6], [-1, 10], 240);
+  assert.equal(pole2Branches.length, 2);
+  assert.ok(pole2Branches[0].every(([x]) => x < 2));
+  assert.ok(pole2Branches[1].every(([x]) => x > 2));
+  assert.ok(Math.abs(pole2Branches[0][pole2Branches[0].length - 1][1] - 10) < 1e-6);
+  assert.ok(Math.abs(pole2Branches[1][0][1] - 10) < 1e-6);
+
+  const thinEvenPole = parseExpression('0.001/(x - 2.01)^2');
+  assert.ok(thinEvenPole.ok);
+  const thinEvenBranches = samplePlotFunction(thinEvenPole.ast, [-2, 6], [-1, 10], 240);
+  assert.equal(thinEvenBranches.length, 2);
+  assert.ok(thinEvenBranches[0].every(([x]) => x < 2.01));
+  assert.ok(thinEvenBranches[1].every(([x]) => x > 2.01));
+
+  // Thin odd pole 0.0005/(x - 2.003) splits cleanly without a diagonal bridge
+  const thinOddPole = parseExpression('0.0005/(x - 2.003)');
+  assert.ok(thinOddPole.ok);
+  const thinOddBranches = samplePlotFunction(thinOddPole.ast, [-2, 6], [-5, 5], 240);
+  assert.equal(thinOddBranches.length, 2);
+  assert.ok(thinOddBranches[0].every(([x]) => x < 2.003));
+  assert.ok(thinOddBranches[1].every(([x]) => x > 2.003));
+
+  // ln(x) reaches the bottom viewport edge y = -5 cleanly instead of floating above it
+  const lnAst = parseExpression('ln(x)');
+  assert.ok(lnAst.ok);
+  const lnBranches = samplePlotFunction(lnAst.ast, [-2, 5], [-5, 5], 240);
+  assert.equal(lnBranches.length, 1);
+  assert.ok(Math.abs(lnBranches[0][0][1] - -5) < 1e-6);
+
+  // cbrt(x) plots continuously across negative and positive x
+  const cbrtAst = parseExpression('cbrt(x)');
+  assert.ok(cbrtAst.ok);
+  const cbrtBranches = samplePlotFunction(cbrtAst.ast, [-8, 8], [-3, 3], 240);
+  assert.equal(cbrtBranches.length, 1);
+  assert.ok(cbrtBranches[0][0][0] === -8 && Math.abs(cbrtBranches[0][0][1] - -2) < 1e-9);
+});
+
+test('diagram: scales small-unit geometry viewBox, metrics, and KaTeX captions proportionally', async () => {
+  // Natural-unit 3-4-5 right triangle must not be shrunk into a 40+ viewBox with pad >= 28
+  const tri = parseGeometryDiagram(
+    [
+      'title: Треугольник $3$-$4$-$5$',
+      'point: A 0 0',
+      'point: B 4 0',
+      'point: C 0 3',
+      'polygon: A B C',
+      'right-angle: B A C',
+    ].join('\n'),
+  );
+  assert.ok(tri.ok);
+  assert.ok(tri.viewBox[2] > 4 && tri.viewBox[2] < 7, `Expected tight width, got ${tri.viewBox[2]}`);
+  assert.ok(tri.viewBox[3] > 3 && tri.viewBox[3] < 6, `Expected tight height, got ${tri.viewBox[3]}`);
+  assert.ok(4 / tri.viewBox[2] > 0.65);
+
+  // Unit circle radius 1 stays tightly framed and centered
+  const unitCircle = parseGeometryDiagram('point: O 0 0\ncircle: O 1');
+  assert.ok(unitCircle.ok);
+  assert.ok(unitCircle.viewBox[2] > 2 && unitCircle.viewBox[2] < 3.5);
+  assert.equal(unitCircle.viewBox[2], unitCircle.viewBox[3]);
+  assert.ok(Math.abs(unitCircle.viewBox[0] + unitCircle.viewBox[2] / 2) < 1e-6);
+
+  // Degenerate single point still gets a valid non-zero viewBox
+  const singlePt = parseGeometryDiagram('point: P 5 5');
+  assert.ok(singlePt.ok);
+  assert.deepEqual(singlePt.viewBox, [4, 4, 2, 2]);
+
+  // Metrics scale linearly with viewBox span across [0..5] and [0..400]
+  const smallM = computeGeometryMetrics([0, 0, 5, 4]);
+  const largeM = computeGeometryMetrics([0, 0, 400, 320]);
+  const ratio = 400 / 5;
+  assert.ok(Math.abs(largeM.strokeWidth / smallM.strokeWidth - ratio) < 1e-9);
+  assert.ok(Math.abs(largeM.pointRadius / smallM.pointRadius - ratio) < 1e-9);
+  assert.ok(Math.abs(largeM.rightAngleSize / smallM.rightAngleSize - ratio) < 1e-9);
+  assert.ok(Math.abs(largeM.labelSize / smallM.labelSize - ratio) < 1e-9);
+  assert.ok(Math.abs(largeM.labelHaloWidth / smallM.labelHaloWidth - ratio) < 1e-9);
+  assert.ok(smallM.strokeWidth < 0.1 && smallM.pointRadius < 0.1 && smallM.labelSize < 0.3);
+
+  // MathDiagram renders KaTeX via MathText in plot titles, plot legends, and geometry titles
+  const MathDiagram = await loadMathDiagramComponent();
+  const plotMarkup = renderToStaticMarkup(
+    React.createElement(MathDiagram, {
+      kind: 'plot',
+      source: [
+        'title: График $y = \\tg(x)$',
+        'x: -3..3',
+        'y: -4..4',
+        'fn: tg(x) "$y = \\tg x$"',
+        'fn: e^x "$y = e^x$"',
+      ].join('\n'),
+    }),
+  );
+  const plotCaption = plotMarkup.match(/<figcaption[\s\S]*<\/figcaption>/)?.[0] ?? '';
+  assert.ok(plotCaption.includes('class="katex"'));
+  assert.equal(plotCaption.includes('$y ='), false);
+
+  const geoMarkup = renderToStaticMarkup(
+    React.createElement(MathDiagram, {
+      kind: 'geometry',
+      source: [
+        'title: Треугольник $3$-$4$-$5$',
+        'point: A 0 0',
+        'point: B 4 0',
+        'point: C 0 3',
+        'polygon: A B C',
+        'right-angle: B A C',
+      ].join('\n'),
+    }),
+  );
+  const geoCaption = geoMarkup.match(/<figcaption[\s\S]*<\/figcaption>/)?.[0] ?? '';
+  assert.ok(geoCaption.includes('class="katex"'));
+  assert.equal(geoCaption.includes('$3$'), false);
+  // Small-unit SVG attributes are scaled well below 1 user unit (not clamped to 1.2 / 2.6 / 11)
+  const strokeMatch = geoMarkup.match(/stroke-width="([0-9.]+)"/);
+  assert.ok(strokeMatch && Number(strokeMatch[1]) < 0.2);
+});
+
+test('parse: handles escaped \\$ inside and around inline and display math safely', async () => {
+  // Escaped \$ inside inline math does not terminate the math block prematurely
+  assert.deepEqual(splitMath('$\\text{цена } \\$5$'), [
+    { type: 'math', value: '\\text{цена } \\$5', display: false },
+  ]);
+
+  // Escaped \$ inside display math (including right before closing $$)
+  assert.deepEqual(splitMath('$$\\text{цена } \\$10$$'), [
+    { type: 'math', value: '\\text{цена } \\$10', display: true },
+  ]);
+  assert.deepEqual(splitMath('$$\\$$$'), [
+    { type: 'math', value: '\\$', display: true },
+  ]);
+
+  // Even number of backslashes (LaTeX line break `\\`) does NOT escape closing `$`
+  assert.deepEqual(splitMath('$a \\\\$'), [
+    { type: 'math', value: 'a \\\\', display: false },
+  ]);
+
+  // Escaped \$ around inline math and immediately preceding inline math
+  assert.deepEqual(splitMath('\\$5 + $x^2$ = \\$10'), [
+    { type: 'text', value: '$5 + ', display: false },
+    { type: 'math', value: 'x^2', display: false },
+    { type: 'text', value: ' = $10', display: false },
+  ]);
+  assert.deepEqual(splitMath('\\$$x$'), [
+    { type: 'text', value: '$', display: false },
+    { type: 'math', value: 'x', display: false },
+  ]);
+
+  // Unclosed `$` followed by escaped `\$` stays literal text instead of breaking into math
+  assert.deepEqual(splitMath('цена $5 и \\$10'), [
+    { type: 'text', value: 'цена $5 и $10', display: false },
+  ]);
+  assert.equal(hasMath('цена $5 и \\$10'), false);
+
+  // MathText renders unescaped `$` even when there are no math segments
+  const MathText = await loadMathTextComponent();
+  const plainEscaped = renderToStaticMarkup(React.createElement(MathText, { text: 'Цена \\$5' }));
+  assert.equal(plainEscaped, '<span>Цена $5</span>');
 });

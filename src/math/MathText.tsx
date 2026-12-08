@@ -58,7 +58,7 @@ export function MathText({ text, className }: MathTextProps) {
     parts.every((part) => part.type === 'math' || part.value.trim() === '');
 
   if (parts.length === 1 && parts[0].type === 'text') {
-    return <span className={className}>{text}</span>;
+    return <span className={className}>{parts[0].value}</span>;
   }
 
   return (
