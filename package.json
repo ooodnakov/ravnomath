@@ -13,7 +13,12 @@
     "test": "bun test",
     "check": "bun run typecheck && bun run test && bun run build",
     "mcp:smoke": "bun scripts/mcp-smoke.ts",
-    "s3:smoke": "bun scripts/s3-smoke.ts"
+    "s3:smoke": "bun scripts/s3-smoke.ts",
+    "lessons:plan": "bun scripts/lessons/cli.ts plan",
+    "lessons:index": "bun scripts/lessons/cli.ts index",
+    "lessons:generate": "bun scripts/lessons/cli.ts generate",
+    "lessons:validate": "bun scripts/lessons/cli.ts validate",
+    "lessons:status": "bun scripts/lessons/cli.ts status"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

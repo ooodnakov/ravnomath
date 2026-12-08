@@ -1,0 +1,4704 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-08",
+  "conventions": {
+    "frontmatter": {
+      "fields": {
+        "id": "optional string; if omitted, server/notes-sync.ts generates repo:<rel-without-.md>",
+        "title": "required non-empty string, max 160 chars",
+        "topic": "optional string, max 60 chars (used by LessonsCatalog.tsx to group lessons)",
+        "order": "optional finite integer in [-100000, 100000] (sorts topics by min order and lessons within topic)",
+        "summary": "optional string, max 300 chars",
+        "textbooks": "optional array (max 20) of { id: /^[a-z0-9][a-z0-9_-]{0,79}$/, section?: max 200 chars, pages?: max 80 chars }"
+      },
+      "maxContentLength": 40000,
+      "folderFallbackOrder": "folderOrder * 100 + (fileOrder ?? 50) when order is omitted; dotfiles, _-prefixed entries, and README.md are ignored"
+    },
+    "markdown": {
+      "headings": "Use ## and ### inside body (no # H1); 2+ headings auto-generate table of contents",
+      "math": "Inline $...$ and display $$...$$ rendered via KaTeX (trust: false); use {,} for Russian decimal comma inside formulas (e.g. $3{,}14$), \\operatorname{tg} / \\operatorname{ctg} for tangent/cotangent, \\text{ см} for units",
+      "callouts": {
+        "rule": "> **Правило.** (also auto-detected prefixes: Определение, Теорема, Формула, Свойство, or explicit [!rule])",
+        "example": "> **Пример.** (also: Разбор, Решение, or [!example])",
+        "important": "> **Важно.** (also: Внимание, Запомни, Осторожно, or [!important])"
+      },
+      "copyRules": [
+        "Russian language prose",
+        "Zero emoji",
+        "Zero exclamation marks (!)",
+        "No raw HTML; Markdown tables preserve $|x|$ inside math delimiters",
+        "Optional closing section ## По учебникам citing matched textbooks/paragraphs"
+      ]
+    },
+    "diagrams": {
+      "plot": {
+        "fence": "```plot",
+        "formats": [
+          "Line-based DSL (key: value per line, # or // comments)",
+          "JSON object ({ title, x, y, fns|functions|fn, points })"
+        ],
+        "dslKeys": {
+          "title|caption": "optional string (quotes stripped)",
+          "x|xrange|x-range": "min..max | min...max | min to max | min, max | min max (default [-5, 5], min < max, |v| <= 1e6)",
+          "y|yrange|y-range": "same as x (default [-5, 5])",
+          "fn|func|f": "expression in single variable x (optional leading y = / f(x) = / g(x) = / h(x) =) + optional trailing \"Label\" (max 6 functions)",
+          "point|pt": "(x, y) | A(x, y) | x, y | x y + optional trailing \"Label\" (max 32 points)"
+        },
+        "expressionConstraints": {
+          "variables": "ONLY x",
+          "operators": "+, -, *, /, ^, unary -, implicit multiplication, parentheses, |...| for abs",
+          "functions": [
+            "sqrt",
+            "abs",
+            "sin",
+            "cos",
+            "tan",
+            "ln",
+            "log"
+          ],
+          "notes": "log is base-10 (Math.log10), ln is natural log (Math.log); only built-in constant is pi (NO e constant — use 2.71828^x or 2^x; NO ctg/cot/asin/acos/atan); at least 1 fn or point required"
+        }
+      },
+      "geometry": {
+        "fence": "```geometry",
+        "formats": [
+          "Line-based DSL (key: value per line, # or // comments)",
+          "JSON object ({ title, view, points, segments, polygons, circles, rightAngles, angles })"
+        ],
+        "coordinateSystem": "SVG screen coordinates: x grows right, y grows DOWNWARD; viewBox auto-fits with padding if view is omitted",
+        "dslKeys": {
+          "title|caption": "optional string",
+          "view|viewbox": "minX minY width height (width > 0, height > 0)",
+          "point|pt": "Name x y [\"Label\"] or Name (x, y) [\"Label\"] (max 32 points)",
+          "segment|seg|dashed": "From To [dashed] [\"Label\"] (both endpoints must be defined points; max 48)",
+          "polygon|poly": "V1 V2 V3 ... (>= 3 defined point names; max 48)",
+          "circle": "CenterName r [\"Label\"] or cx cy r [\"Label\"] (r > 0; named center must exist as a point; max 48)",
+          "right-angle|right_angle|rightangle": "A B C (right angle marker at vertex B; max 48)",
+          "angle": "A B C [\"Label\"] (angle arc at vertex B; max 48)"
+        },
+        "validation": "At least 1 point or circle required; validate via parseDiagram(kind, source) from src/math/diagram.ts"
+      }
+    }
+  },
+  "textbooks": [
+    {
+      "id": "vilenkin-5",
+      "file": "vilenkin-5-gpu-ocr.md",
+      "grades": [
+        5
+      ],
+      "subject": "Математика",
+      "note": "Часть 1 (натуральные числа, действия, площади и объёмы)"
+    },
+    {
+      "id": "merzlyak-5",
+      "file": "merzlyak-5.md",
+      "grades": [
+        5
+      ],
+      "subject": "Математика",
+      "note": "Полный учебник 5 класса (натуральные числа, дроби, десятичные дроби, проценты, углы)"
+    },
+    {
+      "id": "vilenkin-6",
+      "file": "vilenkin-6.md",
+      "grades": [
+        6
+      ],
+      "subject": "Математика",
+      "note": "Часть 1 (делимость, НОД/НОК, обыкновенные дроби, отношения, пропорции, масштаб, окружность, симметрия)"
+    },
+    {
+      "id": "makarychev-7",
+      "file": "makarychev-7-gpu-ocr.md",
+      "grades": [
+        7
+      ],
+      "subject": "Алгебра",
+      "note": "Базовый уровень, 2023"
+    },
+    {
+      "id": "nikolsky-7",
+      "file": "nikolsky-7-gpu-ocr.md",
+      "grades": [
+        7
+      ],
+      "subject": "Алгебра",
+      "note": "Алгебра 7 класс, 2013"
+    },
+    {
+      "id": "makarychev-8",
+      "file": "makarychev-8-gpu-ocr.md",
+      "grades": [
+        8
+      ],
+      "subject": "Алгебра",
+      "note": "Базовый уровень, 2023"
+    },
+    {
+      "id": "merzlyak-8",
+      "file": "merzlyak-8-gpu-ocr.md",
+      "grades": [
+        8
+      ],
+      "subject": "Алгебра",
+      "note": "Углублённый уровень, 2022"
+    },
+    {
+      "id": "makarychev-9",
+      "file": "makarychev-9-gpu-ocr.md",
+      "grades": [
+        9
+      ],
+      "subject": "Алгебра",
+      "note": "Алгебра 9 класс, 2013"
+    },
+    {
+      "id": "nikolsky-9",
+      "file": "nikolsky-9-gpu-ocr.md",
+      "grades": [
+        9
+      ],
+      "subject": "Алгебра",
+      "note": "Алгебра 9 класс, 2014"
+    },
+    {
+      "id": "alimov-10-11",
+      "file": "alimov-10-11.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Алгебра и начала математического анализа",
+      "note": "Базовый и углублённый уровни, 2023 (включает комбинаторику, вероятность, статистику)"
+    },
+    {
+      "id": "nikolsky-10-11",
+      "file": "nikolsky-10-11-gpu-ocr.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Алгебра и начала математического анализа",
+      "note": "Базовый и профильный уровни, 2009"
+    },
+    {
+      "id": "atanasyan-7-9",
+      "file": "atanasyan-7-9.md",
+      "grades": [
+        7,
+        8,
+        9
+      ],
+      "subject": "Геометрия",
+      "note": "Базовый уровень, 2024"
+    },
+    {
+      "id": "pogorelov-7-9",
+      "file": "pogorelov-7-9.md",
+      "grades": [
+        7,
+        8,
+        9
+      ],
+      "subject": "Геометрия",
+      "note": "Геометрия 7-9 классы, 2022"
+    },
+    {
+      "id": "atanasyan-10-11",
+      "file": "atanasyan-10-11-gpu-ocr.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Геометрия",
+      "note": "Стереометрия 10-11 классы, 2013"
+    },
+    {
+      "id": "smirnov-10-11",
+      "file": "smirnov-10-11-gpu-ocr.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Геометрия",
+      "note": "Стереометрия 10-11 классы, 2008"
+    }
+  ],
+  "sourceDirsCatalog": [
+    "00-programma-i-karta-tem",
+    "00-programma-i-karta-tem/mathus-ru",
+    "00-programma-i-karta-tem/problems-ru",
+    "01-uchebniki",
+    "02-drobi",
+    "03-procenty",
+    "04-proporcii",
+    "05-uravneniya",
+    "06-tekstovye-zadachi",
+    "07-geometriya",
+    "07-geometriya/100urokov",
+    "08-veroyatnost-i-statistika",
+    "09-podgotovka-k-ege",
+    "09-podgotovka-k-ege/fipi-2026"
+  ],
+  "existingNotes": [
+    {
+      "path": "01-drobi/01-drobi-i-procenty.md",
+      "id": "initial-note-01",
+      "topic": "Дроби",
+      "order": 10,
+      "mappedLessonId": "g6-osnovnoe-svoistvo-drobi-i-sravnenie"
+    },
+    {
+      "path": "01-drobi/02-slozhenie-drobei.md",
+      "id": "initial-note-03",
+      "topic": "Дроби",
+      "order": 20,
+      "mappedLessonId": "g6-slozhenie-i-vychitanie-drobei"
+    },
+    {
+      "path": "01-drobi/02b-umnozhenie-i-delenie-drobei.md",
+      "id": "lesson-umnozhenie-i-delenie-drobei",
+      "topic": "Дроби",
+      "order": 21,
+      "mappedLessonId": "g6-umnozhenie-i-delenie-drobei"
+    },
+    {
+      "path": "01-drobi/03-desyatichnye-drobi.md",
+      "id": "lesson-desyatichnye-drobi",
+      "topic": "Дроби",
+      "order": 22,
+      "mappedLessonId": "g5-desyatichnye-drobi-i-deistviya"
+    },
+    {
+      "path": "01-drobi/04-otnosheniya-i-masshtab.md",
+      "id": "lesson-otnosheniya-i-masshtab",
+      "topic": "Дроби",
+      "order": 26,
+      "mappedLessonId": "g6-otnosheniya-masshtab-i-proporcionalnost"
+    },
+    {
+      "path": "02-uravneniya/01-proporcii-i-uravneniya.md",
+      "id": "initial-note-02",
+      "topic": "Уравнения",
+      "order": 30,
+      "mappedLessonId": "g6-proporcii-i-lineinye-uravneniya"
+    },
+    {
+      "path": "02-uravneniya/01b-uravneniya-s-drobyami-i-procentami.md",
+      "id": "lesson-uravneniya-s-drobyami-i-procentami",
+      "topic": "Уравнения",
+      "order": 31,
+      "mappedLessonId": "g7-alg-lineinye-uravneniya"
+    },
+    {
+      "path": "02-uravneniya/01c-tekstovye-zadachi-chasti-i-procenty.md",
+      "id": "lesson-tekstovye-zadachi-chasti-i-procenty",
+      "topic": "Уравнения",
+      "order": 32,
+      "mappedLessonId": "g6-zadachi-na-drobi-i-procenty"
+    },
+    {
+      "path": "02-uravneniya/02-lineinye-neravenstva.md",
+      "id": "lesson-lineinye-neravenstva",
+      "topic": "Уравнения",
+      "order": 34,
+      "mappedLessonId": "g8-alg-lineinye-neravenstva-i-sistemy"
+    },
+    {
+      "path": "02-uravneniya/03-sistemy-uravnenii.md",
+      "id": "lesson-sistemy-uravnenii",
+      "topic": "Уравнения",
+      "order": 38,
+      "mappedLessonId": "g7-alg-sistemy-lineinyh-uravnenii"
+    },
+    {
+      "path": "03-algebra/00-uproshchenie-vyrazhenii.md",
+      "id": "lesson-uproshchenie-vyrazhenii",
+      "topic": "Алгебра",
+      "order": 39,
+      "mappedLessonId": "g7-alg-vyrazheniya-i-tozhdestva"
+    },
+    {
+      "path": "03-algebra/01-stepeni-i-fsu.md",
+      "id": "initial-note-04",
+      "topic": "Алгебра",
+      "order": 40,
+      "mappedLessonId": "g7-alg-formuly-sokrashchennogo-umnozheniya"
+    },
+    {
+      "path": "03-algebra/02-kvadratnye-korni.md",
+      "id": "lesson-kvadratnye-korni",
+      "topic": "Алгебра",
+      "order": 45,
+      "mappedLessonId": "g8-alg-kvadratnye-korni"
+    },
+    {
+      "path": "03-algebra/03-kvadratnye-uravneniya.md",
+      "id": "lesson-kvadratnye-uravneniya",
+      "topic": "Алгебра",
+      "order": 50,
+      "mappedLessonId": "g8-alg-kvadratnye-uravneniya-i-vieta"
+    },
+    {
+      "path": "03-algebra/04-kvadratnye-neravenstva.md",
+      "id": "lesson-kvadratnye-neravenstva",
+      "topic": "Алгебра",
+      "order": 55,
+      "mappedLessonId": "g9-alg-kvadratnye-neravenstva-i-intervaly"
+    },
+    {
+      "path": "04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md",
+      "id": "lesson-funkcii-i-grafiki",
+      "topic": "Функции",
+      "order": 60,
+      "mappedLessonId": "g9-alg-kvadratichnaya-funkciya"
+    },
+    {
+      "path": "05-geometriya/01-treugolniki-i-pifagor.md",
+      "id": "lesson-treugolniki-i-pifagor",
+      "topic": "Геометрия",
+      "order": 70,
+      "mappedLessonId": "g8-geom-teorema-pifagora-i-trigonometriya"
+    },
+    {
+      "path": "05-geometriya/02-okruzhnost-i-ploshchadi.md",
+      "id": "lesson-okruzhnost-i-ploshchadi",
+      "topic": "Геометрия",
+      "order": 80,
+      "mappedLessonId": "g8-geom-ploshchadi-mnogougolnikov"
+    }
+  ],
+  "lessons": [
+    {
+      "id": "g5-naturalnye-chisla-i-shkala",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Натуральные числа, разряды и координатный луч",
+      "summary": "Десятичная позиционная система счисления, классы и разряды, римская нумерация, шкалы, координатный луч, сравнение и округление натуральных чисел.",
+      "order": 5010,
+      "targetPath": "05-matematika/01-naturalnye-chisla-i-shkala.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "натуральные числа",
+        "разряды и классы",
+        "десятичная система",
+        "римская нумерация",
+        "координатный луч",
+        "шкала",
+        "сравнение чисел",
+        "округление"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-slozhenie-i-vychitanie-naturalnyh",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Сложение и вычитание натуральных чисел",
+      "summary": "Компоненты сложения и вычитания, переместительное и сочетательное свойства, свойства нуля, вычитание суммы из числа и числа из суммы, прикидка и проверка.",
+      "order": 5020,
+      "targetPath": "05-matematika/02-slozhenie-i-vychitanie-naturalnyh.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "сложение натуральных чисел",
+        "вычитание",
+        "переместительное свойство",
+        "сочетательное свойство",
+        "слагаемое",
+        "уменьшаемое",
+        "вычитаемое",
+        "проверка вычислений"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-umnozhenie-i-delenie-naturalnyh",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Умножение, деление и деление с остатком",
+      "summary": "Свойства умножения, распределительный закон для упрощения вычислений, деление натуральных чисел, деление с остатком и порядок выполнения действий.",
+      "order": 5030,
+      "targetPath": "05-matematika/03-umnozhenie-i-delenie-naturalnyh.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "06-tekstovye-zadachi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "умножение натуральных чисел",
+        "распределительное свойство",
+        "деление",
+        "деление с остатком",
+        "неполное частное",
+        "порядок действий",
+        "скобки"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-stepen-chisla-i-vyrazheniya",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Степень числа, буквенные выражения и простые уравнения",
+      "summary": "Квадрат, куб и степень с натуральным показателем, числовые и буквенные выражения, запись формул и решение простейших и составных уравнений.",
+      "order": 5040,
+      "targetPath": "05-matematika/04-stepen-chisla-i-vyrazheniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "степень числа",
+        "квадрат числа",
+        "куб числа",
+        "буквенные выражения",
+        "формулы",
+        "уравнение",
+        "корень уравнения",
+        "неизвестный компонент"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-delimost-i-prostye-chisla",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Делители, кратные и признаки делимости",
+      "summary": "Понятие делителя и кратного, признаки делимости на 2, 3, 5, 9 и 10, простые и составные числа, начальное разложение на множители.",
+      "order": 5050,
+      "targetPath": "05-matematika/05-delimost-i-prostye-chisla.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "делители и кратные",
+        "признаки делимости",
+        "делимость на 2 5 10",
+        "делимость на 3 и 9",
+        "простые числа",
+        "составные числа",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-naglyadnaya-geometriya-otrezki-ugly",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Отрезок, прямая, луч, углы и многоугольники",
+      "summary": "Базовые плоские фигуры, метрические единицы длины, виды углов и измерение транспортиром, ломаная, многоугольник, периметр и виды треугольников.",
+      "order": 5060,
+      "targetPath": "05-matematika/06-naglyadnaya-geometriya-otrezki-ugly.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "отрезок",
+        "прямая и луч",
+        "виды углов",
+        "транспортир",
+        "ломаная",
+        "периметр многоугольника",
+        "единицы длины",
+        "треугольник"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g5-ploshchad-pryamougolnika-i-kvadrata",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Площадь прямоугольника, квадрата и составных фигур",
+      "summary": "Понятие площади, формулы площади прямоугольника и квадрата, ар и гектар, перевод единиц площади и вычисление площадей фигур на клетчатой бумаге.",
+      "order": 5070,
+      "targetPath": "05-matematika/07-ploshchad-pryamougolnika-i-kvadrata.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "площадь прямоугольника",
+        "площадь квадрата",
+        "единицы площади",
+        "гектар и ар",
+        "равные фигуры",
+        "составные фигуры",
+        "клетчатая бумага"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g5-parallelepiped-i-obem",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Прямоугольный параллелепипед, куб и объём",
+      "summary": "Грани, рёбра и вершины прямоугольного параллелепипеда и куба, развёртки, площадь поверхности, формулы объёма и перевод единиц объёма.",
+      "order": 5080,
+      "targetPath": "05-matematika/08-parallelepiped-i-obem.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "прямоугольный параллелепипед",
+        "куб",
+        "развёртка",
+        "площадь поверхности",
+        "объём параллелепипеда",
+        "единицы объёма",
+        "литр"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g5-obyknovennye-drobi-osnovy",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Обыкновенные дроби и смешанные числа",
+      "summary": "Доли и обыкновенные дроби, правильные и неправильные дроби, выделение целой части, смешанные числа, сравнение, сложение и вычитание с одинаковыми знаменателями.",
+      "order": 5090,
+      "targetPath": "05-matematika/09-obyknovennye-drobi-osnovy.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-5"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "обыкновенные дроби",
+        "числитель и знаменатель",
+        "правильные дроби",
+        "неправильные дроби",
+        "смешанные числа",
+        "выделение целой части",
+        "одинаковые знаменатели"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-desyatichnye-drobi-i-deistviya",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Десятичные дроби: сравнение, округление и действия с ними",
+      "summary": "Разрядная запись десятичных дробей, сравнение, округление, сложение, вычитание, умножение, деление и перевод между обыкновенными и десятичными дробями.",
+      "order": 5100,
+      "targetPath": "05-matematika/10-desyatichnye-drobi-i-deistviya.md",
+      "existingNotePath": "01-drobi/03-desyatichnye-drobi.md",
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "десятичные дроби",
+        "сравнение десятичных дробей",
+        "округление",
+        "сложение десятичных дробей",
+        "умножение десятичных дробей",
+        "деление десятичных дробей",
+        "перевод дроби"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g5-srednee-arifmeticheskoe-i-procenty",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Среднее арифметическое и введение в проценты",
+      "summary": "Среднее арифметическое нескольких чисел и средняя скорость, понятие одного процента, перевод процентов в десятичную дробь и базовые расчёты с процентами.",
+      "order": 5110,
+      "targetPath": "05-matematika/11-srednee-arifmeticheskoe-i-procenty.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "03-procenty",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "среднее арифметическое",
+        "средняя скорость",
+        "проценты",
+        "один процент",
+        "перевод в проценты",
+        "задачи на проценты"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g5-tekstovye-zadachi-dvizhenie-i-stoimost",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Текстовые задачи на движение, стоимость и округление",
+      "summary": "Зависимости между скоростью, временем и расстоянием, движение навстречу, вдогонку и по течению, задачи на цену и стоимость, округление с избытком и недостатком.",
+      "order": 5120,
+      "targetPath": "05-matematika/12-tekstovye-zadachi-dvizhenie-i-stoimost.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
+      "sourceDirs": [
+        "06-tekstovye-zadachi",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "задачи на движение",
+        "скорость время расстояние",
+        "движение по течению",
+        "цена количество стоимость",
+        "округление с избытком",
+        "округление с недостатком",
+        "арифметический способ"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g5-tablicy-diagrammy-i-kombinatorika",
+      "grade": 5,
+      "subject": "Математика",
+      "section": "05-matematika",
+      "topic": "5 класс · Математика",
+      "title": "Таблицы, диаграммы и основы комбинаторики",
+      "summary": "Чтение и построение таблиц, столбчатых и круговых диаграмм, систематический перебор вариантов, дерево возможных вариантов и правило умножения.",
+      "order": 5130,
+      "targetPath": "05-matematika/13-tablicy-diagrammy-i-kombinatorika.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "merzlyak-5",
+        "vilenkin-5"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "таблицы",
+        "столбчатые диаграммы",
+        "круговые диаграммы",
+        "комбинаторные задачи",
+        "перебор вариантов",
+        "дерево вариантов",
+        "логические задачи"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-nod-i-nok",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Разложение на простые множители, НОД и НОК",
+      "summary": "Основная теорема арифметики, каноническое разложение, наибольший общий делитель, взаимно простые числа, наименьшее общее кратное и алгоритм Евклида.",
+      "order": 6010,
+      "targetPath": "06-matematika/01-nod-i-nok.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "простые множители",
+        "НОД",
+        "наибольший общий делитель",
+        "НОК",
+        "наименьшее общее кратное",
+        "взаимно простые числа",
+        "алгоритм Евклида",
+        "делимость суммы и произведения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-osnovnoe-svoistvo-drobi-i-sravnenie",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Основное свойство дроби, сокращение и приведение к общему знаменателю",
+      "summary": "Сокращение дробей через НОД, несократимые дроби, приведение к наименьшему общему знаменателю через НОК, сравнение дробей и связь с процентами.",
+      "order": 6020,
+      "targetPath": "06-matematika/02-osnovnoe-svoistvo-drobi-i-sravnenie.md",
+      "existingNotePath": "01-drobi/01-drobi-i-procenty.md",
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "03-procenty"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "основное свойство дроби",
+        "сокращение дробей",
+        "общий знаменатель",
+        "сравнение дробей",
+        "дополнительный множитель",
+        "несократимая дробь"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g6-slozhenie-i-vychitanie-drobei",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Сложение и вычитание обыкновенных дробей и смешанных чисел",
+      "summary": "Сложение и вычитание дробей с разными знаменателями, действия со смешанными числами, занимание единицы из целой части и выделение целой части.",
+      "order": 6030,
+      "targetPath": "06-matematika/03-slozhenie-i-vychitanie-drobei.md",
+      "existingNotePath": "01-drobi/02-slozhenie-drobei.md",
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "сложение дробей",
+        "вычитание дробей",
+        "разные знаменатели",
+        "смешанные числа",
+        "наименьший общий знаменатель",
+        "выделение целой части"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-umnozhenie-i-delenie-drobei",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Умножение и деление обыкновенных дробей и смешанных чисел",
+      "summary": "Умножение дробей и смешанных чисел, предварительное сокращение, распределительное свойство, взаимно обратные числа, деление дробей и дробные выражения.",
+      "order": 6040,
+      "targetPath": "06-matematika/04-umnozhenie-i-delenie-drobei.md",
+      "existingNotePath": "01-drobi/02b-umnozhenie-i-delenie-drobei.md",
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "умножение дробей",
+        "деление дробей",
+        "взаимно обратные числа",
+        "смешанные числа",
+        "сокращение крест-накрест",
+        "дробные выражения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-zadachi-na-drobi-i-procenty",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Задачи на части, дроби и проценты",
+      "summary": "Три основные задачи на дроби и проценты: часть от числа, число по его части, процентное отношение величин, задачи на остаток и изменение на p процентов.",
+      "order": 6050,
+      "targetPath": "06-matematika/05-zadachi-na-drobi-i-procenty.md",
+      "existingNotePath": "02-uravneniya/01c-tekstovye-zadachi-chasti-i-procenty.md",
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "03-procenty",
+        "06-tekstovye-zadachi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "нахождение дроби от числа",
+        "нахождение числа по дроби",
+        "процентное отношение",
+        "часть от остатка",
+        "увеличение на проценты",
+        "текстовые задачи"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g6-otnosheniya-masshtab-i-proporcionalnost",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Отношения, масштаб и пропорциональные зависимости",
+      "summary": "Отношение двух величин, деление числа в данном отношении, масштаб карт и чертежей, прямая и обратная пропорциональные зависимости.",
+      "order": 6060,
+      "targetPath": "06-matematika/06-otnosheniya-masshtab-i-proporcionalnost.md",
+      "existingNotePath": "01-drobi/04-otnosheniya-i-masshtab.md",
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "04-proporcii",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "отношение чисел",
+        "деление в данном отношении",
+        "масштаб",
+        "прямая пропорциональность",
+        "обратная пропорциональность",
+        "карта и план"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-proporcii-i-lineinye-uravneniya",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Пропорции и решение простейших линейных уравнений",
+      "summary": "Основное свойство пропорции, нахождение неизвестного члена пропорции, перенос слагаемых и базовый алгоритм решения линейных уравнений.",
+      "order": 6070,
+      "targetPath": "06-matematika/07-proporcii-i-lineinye-uravneniya.md",
+      "existingNotePath": "02-uravneniya/01-proporcii-i-uravneniya.md",
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "04-proporcii",
+        "05-uravneniya"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "пропорция",
+        "основное свойство пропорции",
+        "крайние и средние члены",
+        "решение пропорций",
+        "линейное уравнение",
+        "перенос слагаемых"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-okruzhnost-krug-i-simmetriya",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Длина окружности, площадь круга, симметрия и пространственные тела",
+      "summary": "Число пи, формулы длины окружности и площади круга, шар и сфера, осевая и центральная симметрия, наглядные представления о призме, пирамиде, цилиндре и конусе.",
+      "order": 6080,
+      "targetPath": "06-matematika/08-okruzhnost-krug-i-simmetriya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-6"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "длина окружности",
+        "площадь круга",
+        "число пи",
+        "шар и сфера",
+        "осевая симметрия",
+        "центральная симметрия",
+        "цилиндр и конус",
+        "призма и пирамида"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g6-polozhitelnye-i-otricatelnye-chisla",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Положительные и отрицательные числа, модуль и координатная прямая",
+      "summary": "Отрицательные и противоположные числа, множество целых чисел, координатная прямая, геометрический и алгебраический смысл модуля, сравнение чисел.",
+      "order": 6090,
+      "targetPath": "06-matematika/09-polozhitelnye-i-otricatelnye-chisla.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "vilenkin-6",
+        "makarychev-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "отрицательные числа",
+        "координатная прямая",
+        "противоположные числа",
+        "целые числа",
+        "модуль числа",
+        "сравнение отрицательных чисел"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g6-slozhenie-i-vychitanie-racionalnyh",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Сложение и вычитание положительных и отрицательных чисел",
+      "summary": "Сложение чисел с одинаковыми и разными знаками, замена вычитания сложением с противоположным числом, алгебраическая сумма и длина отрезка на координатной прямой.",
+      "order": 6100,
+      "targetPath": "06-matematika/10-slozhenie-i-vychitanie-racionalnyh.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "сложение отрицательных чисел",
+        "сложение чисел с разными знаками",
+        "вычитание отрицательных чисел",
+        "алгебраическая сумма",
+        "расстояние на координатной прямой"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g6-umnozhenie-i-delenie-racionalnyh",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Умножение и деление рациональных чисел, периодические дроби",
+      "summary": "Правила знаков при умножении и делении, свойства действий с рациональными числами, представление обыкновенной дроби в виде бесконечной периодической дроби.",
+      "order": 6110,
+      "targetPath": "06-matematika/11-umnozhenie-i-delenie-racionalnyh.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "умножение отрицательных чисел",
+        "деление отрицательных чисел",
+        "правило знаков",
+        "рациональные числа",
+        "периодическая дробь",
+        "свойства действий"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-raskrytie-skobok-i-podobnye",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Раскрытие скобок, коэффициент и приведение подобных слагаемых",
+      "summary": "Раскрытие скобок со знаками плюс и минус, распределительный закон для рациональных чисел, числовой коэффициент и приведение подобных слагаемых в уравнениях.",
+      "order": 6120,
+      "targetPath": "06-matematika/12-raskrytie-skobok-i-podobnye.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "раскрытие скобок",
+        "коэффициент",
+        "подобные слагаемые",
+        "приведение подобных",
+        "знак минус перед скобкой",
+        "буквенные выражения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g6-koordinatnaya-ploskost-i-pryamye",
+      "grade": 6,
+      "subject": "Математика",
+      "section": "06-matematika",
+      "topic": "6 класс · Математика",
+      "title": "Перпендикулярные и параллельные прямые, координатная плоскость",
+      "summary": "Взаимное расположение прямых на плоскости, декартова система координат, абсцисса и ордината точки, координатные четверти и чтение графиков зависимостей.",
+      "order": 6130,
+      "targetPath": "06-matematika/13-koordinatnaya-ploskost-i-pryamye.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "atanasyan-7-9"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "координатная плоскость",
+        "абсцисса и ордината",
+        "координатные четверти",
+        "параллельные прямые",
+        "перпендикулярные прямые",
+        "графики зависимостей"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g7-alg-vyrazheniya-i-tozhdestva",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Алгебраические выражения, допустимые значения и тождества",
+      "summary": "Выражения с переменными, допустимые значения, тождественно равные выражения, раскрытие скобок, приведение подобных слагаемых и вычисления по формулам.",
+      "order": 7010,
+      "targetPath": "07-algebra/01-vyrazheniya-i-tozhdestva.md",
+      "existingNotePath": "03-algebra/00-uproshchenie-vyrazhenii.md",
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "выражения с переменными",
+        "тождества",
+        "тождественные преобразования",
+        "допустимые значения",
+        "упрощение выражений",
+        "подобные слагаемые"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-alg-lineinye-uravneniya",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Линейные уравнения с одной переменной",
+      "summary": "Равносильные преобразования уравнений, анализ числа корней ax = b, избавление от дробных коэффициентов умножением на НОК, уравнения с процентами и проверка.",
+      "order": 7020,
+      "targetPath": "07-algebra/02-lineinye-uravneniya.md",
+      "existingNotePath": "02-uravneniya/01b-uravneniya-s-drobyami-i-procentami.md",
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "02-drobi",
+        "03-procenty"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "линейное уравнение",
+        "корень уравнения",
+        "равносильность",
+        "число корней",
+        "уравнения с дробями",
+        "избавление от знаменателей"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-alg-tekstovye-zadachi-uravneniya",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Решение текстовых задач с помощью линейных уравнений",
+      "summary": "Математическое моделирование текстовых условий: выбор неизвестной, составление таблицы и уравнения для задач на движение, совместную работу, доли и смеси.",
+      "order": 7030,
+      "targetPath": "07-algebra/03-tekstovye-zadachi-uravneniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "06-tekstovye-zadachi",
+        "03-procenty",
+        "05-uravneniya"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "текстовые задачи",
+        "составление уравнения",
+        "математическая модель",
+        "задачи на движение",
+        "совместная работа",
+        "сплавы и смеси"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-alg-funkciya-i-lineinaya-funkciya",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Понятие функции и линейная функция",
+      "summary": "Аргумент, значение функции, область определения, способы задания, прямая пропорциональность y = kx, линейная функция y = kx + b, график y = |x| и взаимное расположение прямых.",
+      "order": 7040,
+      "targetPath": "07-algebra/04-funkciya-i-lineinaya-funkciya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "понятие функции",
+        "аргумент",
+        "область определения",
+        "линейная функция",
+        "прямая пропорциональность",
+        "угловой коэффициент",
+        "график модуля"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g7-alg-stepen-i-odnochleny",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Степень с натуральным показателем и одночлены",
+      "summary": "Умножение и деление степеней с одинаковыми основаниями, возведение степени и произведения в степень, одночлен, его стандартный вид, степень и действия с одночленами.",
+      "order": 7050,
+      "targetPath": "07-algebra/05-stepen-i-odnochleny.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "02-drobi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "степень с натуральным показателем",
+        "свойства степеней",
+        "одночлен",
+        "стандартный вид одночлена",
+        "степень одночлена",
+        "умножение одночленов"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-alg-mnogochleny-i-deistviya",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Многочлены: действия и разложение на множители",
+      "summary": "Стандартный вид и степень многочлена, сложение, вычитание, умножение многочлена на одночлен и на многочлен, вынесение общего множителя и способ группировки.",
+      "order": 7060,
+      "targetPath": "07-algebra/06-mnogochleny-i-deistviya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "многочлен",
+        "стандартный вид многочлена",
+        "степень многочлена",
+        "умножение многочленов",
+        "вынесение общего множителя",
+        "способ группировки",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-alg-formuly-sokrashchennogo-umnozheniya",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Формулы сокращённого умножения",
+      "summary": "Квадрат суммы и разности, разность квадратов, сумма и разность кубов, куб суммы и разности, применение формул для упрощения выражений и разложения на множители.",
+      "order": 7070,
+      "targetPath": "07-algebra/07-formuly-sokrashchennogo-umnozheniya.md",
+      "existingNotePath": "03-algebra/01-stepeni-i-fsu.md",
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "07-geometriya"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "формулы сокращённого умножения",
+        "квадрат суммы",
+        "квадрат разности",
+        "разность квадратов",
+        "сумма кубов",
+        "разность кубов",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-alg-sistemy-lineinyh-uravnenii",
+      "grade": 7,
+      "subject": "Алгебра",
+      "section": "07-algebra",
+      "topic": "7 класс · Алгебра",
+      "title": "Линейные уравнения с двумя переменными и их системы",
+      "summary": "График линейного уравнения с двумя переменными, решение систем способом подстановки, способом сложения и графически, число решений системы и текстовые задачи.",
+      "order": 7080,
+      "targetPath": "07-algebra/08-sistemy-lineinyh-uravnenii.md",
+      "existingNotePath": "02-uravneniya/03-sistemy-uravnenii.md",
+      "sourceTextbooks": [
+        "makarychev-7",
+        "nikolsky-7"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "06-tekstovye-zadachi"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "системы линейных уравнений",
+        "метод подстановки",
+        "метод сложения",
+        "графический способ",
+        "уравнение с двумя переменными",
+        "число решений системы"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g7-geom-nachalnye-svedeniya-ugly",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Начальные понятия геометрии: смежные и вертикальные углы",
+      "summary": "Аксиомы, теоремы, доказательства, отрезки и углы, биссектриса угла, свойства смежных и вертикальных углов, перпендикулярные прямые.",
+      "order": 7510,
+      "targetPath": "07-geometriya/01-nachalnye-svedeniya-ugly.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "аксиома и теорема",
+        "смежные углы",
+        "вертикальные углы",
+        "биссектриса угла",
+        "перпендикулярные прямые",
+        "отрезок и луч"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-geom-priznaki-ravenstva-treugolnikov",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Треугольник и три признака равенства треугольников",
+      "summary": "Элементы треугольника, медиана, биссектриса и высота, формулировки и применение первого, второго и третьего признаков равенства треугольников.",
+      "order": 7520,
+      "targetPath": "07-geometriya/02-priznaki-ravenstva-treugolnikov.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "равенство треугольников",
+        "признаки равенства",
+        "медиана",
+        "биссектриса",
+        "высота треугольника",
+        "периметр треугольника"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-geom-ravnobedrennyi-treugolnik",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Равнобедренный и равносторонний треугольники",
+      "summary": "Свойства углов при основании и медианы равнобедренного треугольника, признаки равнобедренного треугольника, свойства равностороннего треугольника и осевая симметрия.",
+      "order": 7530,
+      "targetPath": "07-geometriya/03-ravnobedrennyi-treugolnik.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "равнобедренный треугольник",
+        "равносторонний треугольник",
+        "углы при основании",
+        "медиана высота биссектриса",
+        "осевая симметрия",
+        "признаки равнобедренного треугольника"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-geom-parallelnye-pryamye",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Параллельные прямые: признаки, свойства и аксиома параллельности",
+      "summary": "Углы при пересечении двух прямых секущей (накрест лежащие, соответственные, односторонние), признаки и свойства параллельных прямых, аксиома параллельности и следствия.",
+      "order": 7540,
+      "targetPath": "07-geometriya/04-parallelnye-pryamye.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "параллельные прямые",
+        "секущая",
+        "накрест лежащие углы",
+        "соответственные углы",
+        "односторонние углы",
+        "аксиома параллельности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-geom-summa-uglov-i-neravenstvo-treugolnika",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Сумма углов треугольника и неравенство треугольника",
+      "summary": "Теорема о сумме углов треугольника, свойство внешнего угла, соотношения между сторонами и углами треугольника, неравенство треугольника и длина ломаной.",
+      "order": 7550,
+      "targetPath": "07-geometriya/05-summa-uglov-i-neravenstvo-treugolnika.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "сумма углов треугольника",
+        "внешний угол треугольника",
+        "неравенство треугольника",
+        "большая сторона и больший угол",
+        "остроугольный тупоугольный"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-geom-pryamougolnyi-treugolnik",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Прямоугольный треугольник: свойства и признаки равенства",
+      "summary": "Сумма острых углов, катет против угла 30 градусов, медиана к гипотенузе, признаки равенства прямоугольных треугольников, перпендикуляр, наклонная и расстояние от точки до прямой.",
+      "order": 7560,
+      "targetPath": "07-geometriya/06-pryamougolnyi-treugolnik.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "прямоугольный треугольник",
+        "катет и гипотенуза",
+        "угол 30 градусов",
+        "медиана к гипотенузе",
+        "признаки равенства прямоугольных треугольников",
+        "расстояние от точки до прямой"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-geom-okruzhnost-i-postroeniya",
+      "grade": 7,
+      "subject": "Геометрия",
+      "section": "07-geometriya",
+      "topic": "7 класс · Геометрия",
+      "title": "Окружность, геометрическое место точек и построения",
+      "summary": "Хорда, диаметр, касательная и секущая, серединный перпендикуляр и биссектриса как ГМТ, базовые построения циркулем и линейкой, вписанная и описанная окружности треугольника.",
+      "order": 7570,
+      "targetPath": "07-geometriya/07-okruzhnost-i-postroeniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "окружность",
+        "хорда и диаметр",
+        "касательная к окружности",
+        "геометрическое место точек",
+        "серединный перпендикуляр",
+        "построения циркулем и линейкой",
+        "вписанная и описанная окружность"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g7-vis-tablicy-diagrammy-grafiki",
+      "grade": 7,
+      "subject": "Вероятность и статистика",
+      "section": "07-veroyatnost",
+      "topic": "7 класс · Вероятность и статистика",
+      "title": "Представление данных: таблицы, диаграммы и графики",
+      "summary": "Извлечение и интерпретация данных из таблиц, столбчатых и круговых диаграмм, графиков реальных зависимостей, подсчёт итогов и долей.",
+      "order": 7810,
+      "targetPath": "07-veroyatnost/01-tablicy-diagrammy-grafiki.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "таблицы данных",
+        "столбчатые диаграммы",
+        "круговые диаграммы",
+        "графики реальных процессов",
+        "интерпретация данных",
+        "статистика"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g7-vis-opisatelnaya-statistika",
+      "grade": 7,
+      "subject": "Вероятность и статистика",
+      "section": "07-veroyatnost",
+      "topic": "7 класс · Вероятность и статистика",
+      "title": "Описательная статистика: среднее, медиана, мода и размах",
+      "summary": "Числовые характеристики набора данных: среднее арифметическое, медиана, мода, наибольшее и наименьшее значения, размах, устойчивость медианы к выбросам и случайная изменчивость.",
+      "order": 7820,
+      "targetPath": "07-veroyatnost/02-opisatelnaya-statistika.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "описательная статистика",
+        "среднее арифметическое",
+        "медиана числового ряда",
+        "размах",
+        "мода",
+        "выбросы",
+        "случайная изменчивость"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g7-vis-sluchainyi-opyt-i-chastota",
+      "grade": 7,
+      "subject": "Вероятность и статистика",
+      "section": "07-veroyatnost",
+      "topic": "7 класс · Вероятность и статистика",
+      "title": "Случайный опыт, частота и вероятность события",
+      "summary": "Случайные, достоверные и невозможные события, относительная частота и её устойчивость, опыты с монетой и игральной костью, оценка вероятности.",
+      "order": 7830,
+      "targetPath": "07-veroyatnost/03-sluchainyi-opyt-i-chastota.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "случайный опыт",
+        "случайное событие",
+        "частота события",
+        "вероятность",
+        "монета и игральная кость",
+        "достоверное событие",
+        "невозможное событие"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g7-vis-grafy-osnovy",
+      "grade": 7,
+      "subject": "Вероятность и статистика",
+      "section": "07-veroyatnost",
+      "topic": "7 класс · Вероятность и статистика",
+      "title": "Графы: вершины, рёбра, степени и пути",
+      "summary": "Основные понятия теории графов, лемма о рукопожатиях, связность, цепи и циклы, эйлеров путь, ориентированные графы и решение задач с помощью графов.",
+      "order": 7840,
+      "targetPath": "07-veroyatnost/04-grafy-osnovy.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-7"
+      ],
+      "sourceDirs": [
+        "00-programma-i-karta-tem",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "граф",
+        "вершины и рёбра",
+        "степень вершины",
+        "лемма о рукопожатиях",
+        "связный граф",
+        "цепи и циклы",
+        "эйлеров путь",
+        "ориентированный граф"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g8-alg-racionalnye-drobi-slozhenie",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Алгебраические дроби: сокращение, сложение и вычитание",
+      "summary": "Рациональные выражения, область допустимых значений, основное свойство алгебраической дроби, сокращение, сложение и вычитание дробей с одинаковыми и разными знаменателями.",
+      "order": 8010,
+      "targetPath": "08-algebra/01-racionalnye-drobi-slozhenie.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "02-drobi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "алгебраическая дробь",
+        "рациональные выражения",
+        "ОДЗ",
+        "основное свойство дроби",
+        "сокращение алгебраических дробей",
+        "сложение и вычитание дробей"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g8-alg-racionalnye-drobi-umnozhenie",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Умножение, деление и преобразование рациональных выражений",
+      "summary": "Умножение, деление и возведение в степень алгебраических дробей, упрощение многоэтажных и комбинированных рациональных выражений.",
+      "order": 8020,
+      "targetPath": "08-algebra/02-racionalnye-drobi-umnozhenie.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "02-drobi",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "умножение алгебраических дробей",
+        "деление алгебраических дробей",
+        "возведение дроби в степень",
+        "преобразование рациональных выражений",
+        "тождественные преобразования"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-alg-obratnaya-proporcionalnost-i-funkcii",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Функции y = k/x, y = x^2, y = x^3, y = sqrt(x) и их графики",
+      "summary": "Обратная пропорциональность и гипербола, квадратичная и кубическая параболы, график квадратного корня, чтение свойств по графику и графическое решение уравнений.",
+      "order": 8030,
+      "targetPath": "08-algebra/03-obratnaya-proporcionalnost-i-funkcii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "обратная пропорциональность",
+        "гипербола",
+        "парабола",
+        "кубическая парабола",
+        "график квадратного корня",
+        "графическое решение уравнений"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g8-alg-kvadratnye-korni",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Арифметический квадратный корень и иррациональные числа",
+      "summary": "Понятие иррационального и действительного числа, определение и свойства квадратного корня, вынесение и внесение множителя, тождество sqrt(a^2) = |a| и освобождение от иррациональности.",
+      "order": 8040,
+      "targetPath": "08-algebra/04-kvadratnye-korni.md",
+      "existingNotePath": "03-algebra/02-kvadratnye-korni.md",
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "02-drobi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "арифметический квадратный корень",
+        "иррациональные числа",
+        "свойства корней",
+        "вынесение множителя из-под корня",
+        "избавление от иррациональности",
+        "действительные числа"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-alg-kvadratnye-uravneniya-i-vieta",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Квадратные уравнения, дискриминант и теорема Виета",
+      "summary": "Неполные квадратные уравнения, формула корней через дискриминант и четверть дискриминанта, теорема Виета, разложение квадратного трёхчлена на множители.",
+      "order": 8050,
+      "targetPath": "08-algebra/05-kvadratnye-uravneniya-i-vieta.md",
+      "existingNotePath": "03-algebra/03-kvadratnye-uravneniya.md",
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "квадратные уравнения",
+        "неполные квадратные уравнения",
+        "дискриминант",
+        "теорема Виета",
+        "квадратный трёхчлен",
+        "разложение на множители"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-alg-drobno-racionalnye-uravneniya",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Дробно-рациональные уравнения и текстовые задачи",
+      "summary": "Алгоритм решения дробно-рациональных уравнений, отбор посторонних корней через ОДЗ, составление дробно-рациональных уравнений в задачах на движение и совместную работу.",
+      "order": 8060,
+      "targetPath": "08-algebra/06-drobno-racionalnye-uravneniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "06-tekstovye-zadachi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "дробно-рациональные уравнения",
+        "посторонние корни",
+        "ОДЗ",
+        "общий знаменатель",
+        "задачи на движение по воде",
+        "задачи на совместную работу"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-alg-lineinye-neravenstva-i-sistemy",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Числовые неравенства, линейные неравенства и их системы",
+      "summary": "Свойства числовых неравенств, сложение и умножение неравенств, числовые промежутки, решение линейных неравенств, систем и двойных неравенств.",
+      "order": 8070,
+      "targetPath": "08-algebra/07-lineinye-neravenstva-i-sistemy.md",
+      "existingNotePath": "02-uravneniya/02-lineinye-neravenstva.md",
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "числовые неравенства",
+        "линейные неравенства",
+        "числовые промежутки",
+        "системы неравенств",
+        "смена знака неравенства",
+        "двойные неравенства"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-alg-stepen-s-celym-pokazatelem",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Степень с целым показателем и стандартный вид числа",
+      "summary": "Определение нулевого и отрицательного целого показателя, свойства степеней с целым показателем, преобразование выражений и стандартная запись больших и малых чисел.",
+      "order": 8080,
+      "targetPath": "08-algebra/08-stepen-s-celym-pokazatelem.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "merzlyak-8"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "степень с целым показателем",
+        "отрицательный показатель",
+        "свойства степеней",
+        "стандартный вид числа",
+        "порядок числа",
+        "мантисса"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-alg-uravneniya-i-neravenstva-s-modulem",
+      "grade": 8,
+      "subject": "Алгебра",
+      "section": "08-algebra",
+      "topic": "8 класс · Алгебра",
+      "title": "Уравнения и неравенства с модулем",
+      "summary": "Раскрытие модуля по определению и геометрический смысл |x - a|, равносильные переходы для |f(x)| = g(x), |f(x)| < a и |f(x)| > a, метод интервалов для нескольких модулей.",
+      "order": 8090,
+      "targetPath": "08-algebra/09-uravneniya-i-neravenstva-s-modulem.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "merzlyak-8",
+        "makarychev-8"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem/mathus-ru"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "уравнения с модулем",
+        "неравенства с модулем",
+        "раскрытие модуля",
+        "геометрический смысл модуля",
+        "равносильные переходы"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g8-geom-mnogougolniki-i-parallelogramm",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Многоугольники и параллелограмм",
+      "summary": "Выпуклые многоугольники, формула суммы углов n-угольника, определение, свойства и признаки параллелограмма, центральная симметрия.",
+      "order": 8510,
+      "targetPath": "08-geometriya/01-mnogougolniki-i-parallelogramm.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "многоугольник",
+        "сумма углов многоугольника",
+        "параллелограмм",
+        "свойства параллелограмма",
+        "признаки параллелограмма",
+        "центральная симметрия"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-geom-pryamougolnik-romb-kvadrat",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Прямоугольник, ромб и квадрат",
+      "summary": "Частные виды параллелограмма: свойства и признаки прямоугольника, ромба и квадрата, равенство и перпендикулярность диагоналей, оси симметрии.",
+      "order": 8520,
+      "targetPath": "08-geometriya/02-pryamougolnik-romb-kvadrat.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "прямоугольник",
+        "ромб",
+        "квадрат",
+        "свойства диагоналей",
+        "признаки прямоугольника",
+        "признаки ромба",
+        "симметрия четырёхугольников"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-geom-trapeciya-fales-srednyaya-liniya",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Трапеция, теорема Фалеса и средние линии",
+      "summary": "Виды трапеций и свойства равнобедренной трапеции, теорема Фалеса и теорема о пропорциональных отрезках, средняя линия треугольника и трапеции, свойство медиан и центр масс.",
+      "order": 8530,
+      "targetPath": "08-geometriya/03-trapeciya-fales-srednyaya-liniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "трапеция",
+        "равнобедренная трапеция",
+        "теорема Фалеса",
+        "средняя линия треугольника",
+        "средняя линия трапеции",
+        "пропорциональные отрезки",
+        "удвоение медианы"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-geom-ploshchadi-mnogougolnikov",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Площади многоугольников и свойства площадей",
+      "summary": "Основные свойства площади, формулы площади треугольника (включая формулу Герона), параллелограмма, ромба и трапеции, метод площадей и фигуры на клетчатой решётке.",
+      "order": 8540,
+      "targetPath": "08-geometriya/04-ploshchadi-mnogougolnikov.md",
+      "existingNotePath": "05-geometriya/02-okruzhnost-i-ploshchadi.md",
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "площадь треугольника",
+        "площадь параллелограмма",
+        "площадь ромба",
+        "площадь трапеции",
+        "формула Герона",
+        "метод площадей",
+        "клетчатая бумага"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g8-geom-teorema-pifagora-i-trigonometriya",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Теорема Пифагора и тригонометрия прямоугольного треугольника",
+      "summary": "Прямая и обратная теоремы Пифагора, пифагоровы тройки, синус, косинус и тангенс острого угла, основное тригонометрическое тождество, табличные углы 30, 45 и 60 градусов.",
+      "order": 8550,
+      "targetPath": "08-geometriya/05-teorema-pifagora-i-trigonometriya.md",
+      "existingNotePath": "05-geometriya/01-treugolniki-i-pifagor.md",
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "теорема Пифагора",
+        "обратная теорема Пифагора",
+        "пифагоровы тройки",
+        "синус косинус тангенс",
+        "основное тригонометрическое тождество",
+        "углы 30 45 60"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-geom-podobie-treugolnikov",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Подобие треугольников и пропорциональные отрезки",
+      "summary": "Определение подобных треугольников, коэффициент подобия, три признака подобия, отношение периметров и площадей, пропорциональные отрезки в прямоугольном треугольнике и свойство биссектрисы.",
+      "order": 8560,
+      "targetPath": "08-geometriya/06-podobie-treugolnikov.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "подобие треугольников",
+        "признаки подобия",
+        "коэффициент подобия",
+        "отношение площадей подобных фигур",
+        "высота к гипотенузе",
+        "свойство биссектрисы"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-geom-centralnye-i-vpisannye-ugly",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Центральные и вписанные углы, касательная и две окружности",
+      "summary": "Градусная мера дуги, теорема о вписанном угле и её следствия, угол между касательной и хордой, углы между хордами и секущими, взаимное расположение и касание двух окружностей.",
+      "order": 8570,
+      "targetPath": "08-geometriya/07-centralnye-i-vpisannye-ugly.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "центральный угол",
+        "вписанный угол",
+        "угол между касательной и хордой",
+        "углы между хордами и секущими",
+        "касание окружностей",
+        "общие касательные"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-geom-vpisannye-i-opisannye-chetyrehugolniki",
+      "grade": 8,
+      "subject": "Геометрия",
+      "section": "08-geometriya",
+      "topic": "8 класс · Геометрия",
+      "title": "Замечательные точки треугольника, вписанные и описанные четырёхугольники",
+      "summary": "Четыре замечательные точки треугольника, центры вписанной и описанной окружностей, критерии вписанного и описанного четырёхугольников и формула S = pr.",
+      "order": 8580,
+      "targetPath": "08-geometriya/08-vpisannye-i-opisannye-chetyrehugolniki.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "замечательные точки треугольника",
+        "ортоцентр",
+        "инцентр",
+        "вписанный четырёхугольник",
+        "описанный четырёхугольник",
+        "радиус вписанной окружности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g8-vis-mnozhestva-i-diagrammy-eilera",
+      "grade": 8,
+      "subject": "Вероятность и статистика",
+      "section": "08-veroyatnost",
+      "topic": "8 класс · Вероятность и статистика",
+      "title": "Множества, операции над множествами и диаграммы Эйлера",
+      "summary": "Элементы, подмножества, пустое множество, объединение, пересечение и дополнение множеств, законы операций и формула включений и исключений на диаграммах Эйлера.",
+      "order": 8810,
+      "targetPath": "08-veroyatnost/01-mnozhestva-i-diagrammy-eilera.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "merzlyak-8",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "множество",
+        "подмножество",
+        "объединение множеств",
+        "пересечение множеств",
+        "дополнение",
+        "диаграммы Эйлера",
+        "формула включений и исключений"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g8-vis-dispersiya-i-standartnoe-otklonenie",
+      "grade": 8,
+      "subject": "Вероятность и статистика",
+      "section": "08-veroyatnost",
+      "topic": "8 класс · Вероятность и статистика",
+      "title": "Рассеивание данных: дисперсия и стандартное отклонение",
+      "summary": "Отклонения от среднего, формулы дисперсии и стандартного отклонения числового набора, свойства при сдвиге и масштабировании данных, диаграмма рассеивания.",
+      "order": 8820,
+      "targetPath": "08-veroyatnost/02-dispersiya-i-standartnoe-otklonenie.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "дисперсия",
+        "стандартное отклонение",
+        "меры рассеивания",
+        "отклонение от среднего",
+        "диаграмма рассеивания",
+        "статистика"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g8-vis-klassicheskaya-veroyatnost-i-derevo",
+      "grade": 8,
+      "subject": "Вероятность и статистика",
+      "section": "08-veroyatnost",
+      "topic": "8 класс · Вероятность и статистика",
+      "title": "Классическая вероятность и дерево случайного опыта",
+      "summary": "Элементарные события, опыты с равновозможными исходами, классическая формула вероятности, граф-дерево и правило умножения для многоэтапных экспериментов.",
+      "order": 8830,
+      "targetPath": "08-veroyatnost/03-klassicheskaya-veroyatnost-i-derevo.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-8",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "классическое определение вероятности",
+        "равновозможные исходы",
+        "элементарные события",
+        "дерево вероятностей",
+        "правило умножения",
+        "дерево в графах"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g8-vis-slozhenie-i-umnozhenie-veroyatnostei",
+      "grade": 8,
+      "subject": "Вероятность и статистика",
+      "section": "08-veroyatnost",
+      "topic": "8 класс · Вероятность и статистика",
+      "title": "Операции над событиями, сложение и умножение вероятностей",
+      "summary": "Противоположное событие, объединение и пересечение событий, несовместные события, теорема сложения вероятностей, условная вероятность и независимые события.",
+      "order": 8840,
+      "targetPath": "08-veroyatnost/04-slozhenie-i-umnozhenie-veroyatnostei.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "противоположное событие",
+        "несовместные события",
+        "сложение вероятностей",
+        "независимые события",
+        "умножение вероятностей",
+        "условная вероятность"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g9-alg-svoistva-funkcii",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Свойства функций и преобразования графиков",
+      "summary": "Область определения и множество значений, нули функции, промежутки знакопостоянства, возрастание и убывание, чётность и нечётность, параллельные переносы и растяжения графиков.",
+      "order": 9010,
+      "targetPath": "09-algebra/01-svoistva-funkcii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "свойства функций",
+        "область определения",
+        "нули функции",
+        "возрастание и убывание",
+        "чётные и нечётные функции",
+        "преобразование графиков"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-alg-kvadratichnaya-funkciya",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Квадратичная функция, её свойства и график",
+      "summary": "Построение параболы y = ax^2 + bx + c, координаты вершины, ось симметрии, влияние коэффициентов a, b, c, наибольшее и наименьшее значения и пересечения с осями.",
+      "order": 9020,
+      "targetPath": "09-algebra/02-kvadratichnaya-funkciya.md",
+      "existingNotePath": "04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md",
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "квадратичная функция",
+        "парабола",
+        "вершина параболы",
+        "ось симметрии",
+        "направление ветвей",
+        "график квадратичной функции"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-alg-kvadratnye-neravenstva-i-intervaly",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Квадратные и дробно-рациональные неравенства, метод интервалов",
+      "summary": "Решение квадратных неравенств по графику параболы, обобщённый метод интервалов для целых и дробно-рациональных неравенств, кратные корни и особые случаи.",
+      "order": 9030,
+      "targetPath": "09-algebra/03-kvadratnye-neravenstva-i-intervaly.md",
+      "existingNotePath": "03-algebra/04-kvadratnye-neravenstva.md",
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "квадратные неравенства",
+        "метод интервалов",
+        "дробно-рациональные неравенства",
+        "кратные корни",
+        "знак параболы",
+        "выколотые точки"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-alg-uravneniya-vysshih-stepenei",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Целые уравнения высших степеней и биквадратные уравнения",
+      "summary": "Степень целого уравнения, разложение на множители, введение новой переменной, биквадратные и возвратные уравнения, решение уравнений третьей и четвёртой степеней.",
+      "order": 9040,
+      "targetPath": "09-algebra/04-uravneniya-vysshih-stepenei.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "целые уравнения",
+        "биквадратные уравнения",
+        "замена переменной",
+        "уравнения высших степеней",
+        "разложение на множители",
+        "кубические уравнения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-alg-nelineinye-sistemy-uravnenii",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Системы нелинейных уравнений и неравенств с двумя переменными",
+      "summary": "Системы второй степени (подстановка, сложение, замена переменной, симметрические системы), графическая интерпретация уравнений и неравенств с двумя переменными, текстовые задачи.",
+      "order": 9050,
+      "targetPath": "09-algebra/05-nelineinye-sistemy-uravnenii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "06-tekstovye-zadachi",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "системы уравнений второй степени",
+        "нелинейные системы",
+        "графическое решение систем",
+        "неравенства с двумя переменными",
+        "симметрические системы"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-alg-stepennaya-funkciya-i-koren-n",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Степенная функция и корень n-й степени",
+      "summary": "Свойства и графики степенной функции y = x^n для чётных и нечётных показателей, определение и свойства корня n-й степени, простейшие иррациональные уравнения.",
+      "order": 9060,
+      "targetPath": "09-algebra/06-stepennaya-funkciya-i-koren-n.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "05-uravneniya"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "степенная функция",
+        "корень n-й степени",
+        "чётный показатель",
+        "нечётный показатель",
+        "свойства корня",
+        "график степенной функции"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-alg-posledovatelnosti-i-arifmeticheskaya-progressiya",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Числовые последовательности и арифметическая прогрессия",
+      "summary": "Способы задания последовательностей (аналитический и рекуррентный), определение, формула n-го члена, характеристическое свойство и сумма первых n членов арифметической прогрессии.",
+      "order": 9070,
+      "targetPath": "09-algebra/07-posledovatelnosti-i-arifmeticheskaya-progressiya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "06-tekstovye-zadachi"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "числовая последовательность",
+        "рекуррентная формула",
+        "арифметическая прогрессия",
+        "разность прогрессии",
+        "сумма арифметической прогрессии",
+        "формула n-го члена"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-alg-geometricheskaya-progressiya",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Геометрическая прогрессия и формула сложных процентов",
+      "summary": "Определение и знаменатель геометрической прогрессии, среднее геометрическое, формула n-го члена, сумма первых n членов, бесконечно убывающая прогрессия и сложные проценты.",
+      "order": 9080,
+      "targetPath": "09-algebra/08-geometricheskaya-progressiya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "06-tekstovye-zadachi",
+        "03-procenty"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "геометрическая прогрессия",
+        "знаменатель прогрессии",
+        "сумма геометрической прогрессии",
+        "бесконечно убывающая прогрессия",
+        "среднее геометрическое",
+        "сложные проценты"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-alg-deistvitelnye-chisla-i-priblizheniya",
+      "grade": 9,
+      "subject": "Алгебра",
+      "section": "09-algebra",
+      "topic": "9 класс · Алгебра",
+      "title": "Действительные числа, приближения и оценка вычислений",
+      "summary": "Множества N, Z, Q, R, взаимно однозначное соответствие с координатной прямой, абсолютная и относительная погрешность, правила округления, прикидка и оценка результатов.",
+      "order": 9090,
+      "targetPath": "09-algebra/09-deistvitelnye-chisla-i-priblizheniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "действительные числа",
+        "рациональные и иррациональные числа",
+        "приближённые вычисления",
+        "точность приближения",
+        "погрешность",
+        "прикидка и оценка"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-geom-vektory-na-ploskosti",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Векторы на плоскости и действия над ними",
+      "summary": "Понятие вектора, длина, коллинеарность, равенство векторов, правила треугольника и параллелограмма для сложения, вычитание, умножение на число и разложение по двум неколлинеарным векторам.",
+      "order": 9510,
+      "targetPath": "09-geometriya/01-vektory-na-ploskosti.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "вектор",
+        "длина вектора",
+        "коллинеарные векторы",
+        "сложение векторов",
+        "правило треугольника",
+        "правило параллелограмма",
+        "разложение вектора"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-geom-metod-koordinat-pryamaya-okruzhnost",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Метод координат: расстояние, уравнения прямой и окружности",
+      "summary": "Координаты вектора и точки, координаты середины отрезка, длина вектора и расстояние между точками, уравнения окружности и прямой, их пересечение.",
+      "order": 9520,
+      "targetPath": "09-geometriya/02-metod-koordinat-pryamaya-okruzhnost.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "метод координат",
+        "координаты вектора",
+        "середина отрезка",
+        "расстояние между точками",
+        "уравнение окружности",
+        "уравнение прямой"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-geom-trigonometriya-0-180",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Синус, косинус и тангенс углов от 0 до 180 градусов",
+      "summary": "Единичная полуокружность, тригонометрические функции тупых углов, основное тождество, формулы приведения для 90 - a и 180 - a, формула площади треугольника через синус угла.",
+      "order": 9530,
+      "targetPath": "09-geometriya/03-trigonometriya-0-180.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "тригонометрия от 0 до 180",
+        "единичная полуокружность",
+        "тупой угол",
+        "формулы приведения",
+        "площадь треугольника через синус",
+        "координаты точки на окружности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-geom-teoremy-sinusov-i-kosinusov",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Теорема синусов, теорема косинусов и решение треугольников",
+      "summary": "Обобщённая теорема синусов с радиусом описанной окружности, теорема косинусов, определение вида треугольника по сторонам и основные задачи решения треугольников.",
+      "order": 9540,
+      "targetPath": "09-geometriya/04-teoremy-sinusov-i-kosinusov.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "теорема синусов",
+        "теорема косинусов",
+        "решение треугольников",
+        "радиус описанной окружности",
+        "произвольный треугольник"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-geom-skalyarnoe-proizvedenie-vektorov",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Скалярное произведение векторов на плоскости",
+      "summary": "Геометрическое и координатное определения скалярного произведения, критерий перпендикулярности векторов, вычисление углов и длин векторно-координатным методом.",
+      "order": 9550,
+      "targetPath": "09-geometriya/05-skalyarnoe-proizvedenie-vektorov.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "скалярное произведение",
+        "угол между векторами",
+        "перпендикулярность векторов",
+        "координаты вектора",
+        "свойства скалярного произведения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-geom-pravilnye-mnogougolniki-i-krug",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Правильные многоугольники, длина дуги и площадь сектора",
+      "summary": "Формулы сторон, радиусов вписанной и описанной окружностей правильного n-угольника (треугольник, квадрат, шестиугольник), радианная мера, длина дуги, площадь круга, сектора и сегмента.",
+      "order": 9560,
+      "targetPath": "09-geometriya/06-pravilnye-mnogougolniki-i-krug.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "правильные многоугольники",
+        "правильный шестиугольник",
+        "длина окружности",
+        "длина дуги",
+        "площадь сектора",
+        "площадь сегмента",
+        "радиан"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-geom-metrika-okruzhnosti-i-dvizheniya",
+      "grade": 9,
+      "subject": "Геометрия",
+      "section": "09-geometriya",
+      "topic": "9 класс · Геометрия",
+      "title": "Хорды, секущие, касательная и движения плоскости",
+      "summary": "Теоремы о произведении отрезков пересекающихся хорд, секущих и о квадрате касательной; движения плоскости: осевая и центральная симметрия, параллельный перенос, поворот и гомотетия.",
+      "order": 9570,
+      "targetPath": "09-geometriya/07-metrika-okruzhnosti-i-dvizheniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "произведение отрезков хорд",
+        "теорема о секущих",
+        "квадрат касательной",
+        "движения плоскости",
+        "параллельный перенос",
+        "поворот",
+        "гомотетия"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g9-vis-kombinatorika-perestanovki-sochetaniya",
+      "grade": 9,
+      "subject": "Вероятность и статистика",
+      "section": "09-veroyatnost",
+      "topic": "9 класс · Вероятность и статистика",
+      "title": "Комбинаторика: перестановки, размещения, сочетания и треугольник Паскаля",
+      "summary": "Правила суммы и произведения, факториал, формулы числа перестановок, размещений и сочетаний, свойства биномиальных коэффициентов и треугольник Паскаля.",
+      "order": 9810,
+      "targetPath": "09-veroyatnost/01-kombinatorika-perestanovki-sochetaniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "комбинаторика",
+        "факториал",
+        "перестановки",
+        "размещения",
+        "сочетания",
+        "треугольник Паскаля",
+        "правило произведения"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g9-vis-geometricheskaya-veroyatnost",
+      "grade": 9,
+      "subject": "Вероятность и статистика",
+      "section": "09-veroyatnost",
+      "topic": "9 класс · Вероятность и статистика",
+      "title": "Геометрическая вероятность",
+      "summary": "Вычисление вероятности попадания случайной точки в часть отрезка, дуги окружности или плоской фигуры, задача о встрече на координатном квадрате.",
+      "order": 9820,
+      "targetPath": "09-veroyatnost/02-geometricheskaya-veroyatnost.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "makarychev-9",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "геометрическая вероятность",
+        "выбор точки на отрезке",
+        "выбор точки в фигуре",
+        "отношение площадей",
+        "задача о встрече"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g9-vis-ispytaniya-bernulli",
+      "grade": 9,
+      "subject": "Вероятность и статистика",
+      "section": "09-veroyatnost",
+      "topic": "9 класс · Вероятность и статистика",
+      "title": "Серия независимых испытаний и формула Бернулли",
+      "summary": "Схема испытаний Бернулли (успех и неудача), вероятность ровно k успехов в n испытаниях, испытания до первого успеха и типовые задачи.",
+      "order": 9830,
+      "targetPath": "09-veroyatnost/03-ispytaniya-bernulli.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "испытания Бернулли",
+        "формула Бернулли",
+        "успех и неудача",
+        "серия независимых испытаний",
+        "испытания до первого успеха"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g9-vis-sluchainaya-velichina-i-zbch",
+      "grade": 9,
+      "subject": "Вероятность и статистика",
+      "section": "09-veroyatnost",
+      "topic": "9 класс · Вероятность и статистика",
+      "title": "Случайная величина, математическое ожидание и закон больших чисел",
+      "summary": "Таблица распределения дискретной случайной величины, математическое ожидание и дисперсия (в том числе для схемы Бернулли), смысл закона больших чисел.",
+      "order": 9840,
+      "targetPath": "09-veroyatnost/04-sluchainaya-velichina-i-zbch.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "00-programma-i-karta-tem"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "случайная величина",
+        "распределение вероятностей",
+        "математическое ожидание",
+        "дисперсия случайной величины",
+        "закон больших чисел"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-korni-i-stepen-s-racionalnym-pokazatelem",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Арифметический корень n-й степени и степень с рациональным показателем",
+      "summary": "Свойства корня натуральной степени, переход к дробным и действительным показателям, тождественные преобразования степенных и радикальных выражений.",
+      "order": 10010,
+      "targetPath": "10-algebra/01-korni-i-stepen-s-racionalnym-pokazatelem.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "корень натуральной степени",
+        "степень с рациональным показателем",
+        "степень с действительным показателем",
+        "свойства степеней",
+        "преобразование иррациональных выражений"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-stepennaya-i-obratnaya-funkcii",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Степенная функция, обратные функции и равносильность уравнений",
+      "summary": "Свойства и графики y = x^p при разных показателях p, взаимно обратные функции и симметрия их графиков, равносильные уравнения и уравнения-следствия.",
+      "order": 10020,
+      "targetPath": "10-algebra/02-stepennaya-i-obratnaya-funkcii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "степенная функция",
+        "обратная функция",
+        "равносильные уравнения",
+        "уравнение-следствие",
+        "посторонние корни",
+        "потеря корней"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g10-alg-irracionalnye-uravneniya-i-neravenstva",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Иррациональные уравнения и неравенства",
+      "summary": "Равносильные схемы для уравнений sqrt(f) = g и неравенств sqrt(f) < g, sqrt(f) > g, возведение в степень, замена переменной, оценка и монотонность.",
+      "order": 10030,
+      "targetPath": "10-algebra/03-irracionalnye-uravneniya-i-neravenstva.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "иррациональные уравнения",
+        "иррациональные неравенства",
+        "равносильный переход",
+        "возведение в квадрат",
+        "ОДЗ",
+        "замена переменной"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-pokazatelnaya-funkciya-i-uravneniya",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Показательная функция и показательные уравнения",
+      "summary": "Определение, свойства и график функции y = a^x при a > 1 и 0 < a < 1, основные методы решения показательных уравнений: приведение к одному основанию, вынесение множителя, замена переменной и однородные уравнения.",
+      "order": 10040,
+      "targetPath": "10-algebra/04-pokazatelnaya-funkciya-i-uravneniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "показательная функция",
+        "график показательной функции",
+        "показательные уравнения",
+        "приведение к одному основанию",
+        "однородные показательные уравнения"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g10-alg-pokazatelnye-neravenstva-i-sistemy",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Показательные неравенства и системы",
+      "summary": "Учёт монотонности основания при решении показательных неравенств, замена переменной, метод рационализации для переменного основания и системы показательных уравнений.",
+      "order": 10050,
+      "targetPath": "10-algebra/05-pokazatelnye-neravenstva-i-sistemy.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "показательные неравенства",
+        "монотонность показательной функции",
+        "системы показательных уравнений",
+        "метод рационализации",
+        "замена переменной"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-logarifm-i-svoistva",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Логарифм числа и свойства логарифмов",
+      "summary": "Определение логарифма, основное логарифмическое тождество, логарифм произведения, частного и степени, формула перехода к новому основанию, десятичный и натуральный логарифмы.",
+      "order": 10060,
+      "targetPath": "10-algebra/06-logarifm-i-svoistva.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "логарифм",
+        "основное логарифмическое тождество",
+        "свойства логарифмов",
+        "переход к новому основанию",
+        "десятичный логарифм",
+        "натуральный логарифм"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-logarifmicheskaya-funkciya-i-uravneniya",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Логарифмическая функция и логарифмические уравнения",
+      "summary": "Свойства и график y = log_a(x) как обратной к показательной функции, методы решения логарифмических уравнений: по определению, потенцирование, замена переменной, логарифмирование и учёт ОДЗ.",
+      "order": 10070,
+      "targetPath": "10-algebra/07-logarifmicheskaya-funkciya-i-uravneniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "логарифмическая функция",
+        "график логарифма",
+        "логарифмические уравнения",
+        "потенцирование",
+        "логарифмирование",
+        "ОДЗ логарифма"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g10-alg-logarifmicheskie-neravenstva",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Логарифмические неравенства и метод рационализации",
+      "summary": "Решение логарифмических неравенств с постоянным и переменным основанием, равносильные системы с ОДЗ и метод рационализации (замены множителей).",
+      "order": 10080,
+      "targetPath": "10-algebra/08-logarifmicheskie-neravenstva.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "логарифмические неравенства",
+        "переменное основание",
+        "метод рационализации",
+        "замена множителей",
+        "ОДЗ логарифма",
+        "равносильные неравенства"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-trigonometricheskaya-okruzhnost",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Числовая окружность, синус, косинус, тангенс и основные тождества",
+      "summary": "Радианная мера угла, поворот точки на единичной окружности, определения sin, cos, tg, ctg произвольного числа, знаки по четвертям, чётность и основные тригонометрические тождества.",
+      "order": 10090,
+      "targetPath": "10-algebra/09-trigonometricheskaya-okruzhnost.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "радианная мера",
+        "единичная окружность",
+        "тригонометрическая окружность",
+        "знаки по четвертям",
+        "синус косинус тангенс котангенс",
+        "тригонометрические тождества"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g10-alg-formuly-trigonometrii",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Формулы приведения, сложения, двойного и половинного угла",
+      "summary": "Мнемоническое правило формул приведения, формулы сложения аргументов, синус и косинус двойного и половинного угла, понижение степени, преобразование сумм в произведения и обратно.",
+      "order": 10100,
+      "targetPath": "10-algebra/10-formuly-trigonometrii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "формулы приведения",
+        "формулы сложения",
+        "двойной угол",
+        "половинный угол",
+        "понижение степени",
+        "сумма синусов и косинусов",
+        "тригонометрические преобразования"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-alg-trigonometricheskie-funkcii-i-arkfunkcii",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Тригонометрические и обратные тригонометрические функции",
+      "summary": "Область определения, множество значений, периодичность, чётность и графики sin x, cos x, tg x, ctg x; определения и свойства arcsin, arccos, arctg, arcctg.",
+      "order": 10110,
+      "targetPath": "10-algebra/11-trigonometricheskie-funkcii-i-arkfunkcii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "синусоида",
+        "косинусоида",
+        "тангенсоида",
+        "периодичность функций",
+        "арксинус",
+        "арккосинус",
+        "арктангенс",
+        "обратные тригонометрические функции"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g10-alg-trigonometricheskie-uravneniya-i-neravenstva",
+      "grade": 10,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "10-algebra",
+      "topic": "10 класс · Алгебра и начала анализа",
+      "title": "Тригонометрические уравнения, отбор корней и неравенства",
+      "summary": "Простейшие тригонометрические уравнения и частные случаи, сведение к квадратным, однородные уравнения, метод вспомогательного угла, отбор корней на отрезке и простейшие неравенства.",
+      "order": 10120,
+      "targetPath": "10-algebra/12-trigonometricheskie-uravneniya-i-neravenstva.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "тригонометрические уравнения",
+        "отбор корней на отрезке",
+        "однородные уравнения",
+        "метод вспомогательного угла",
+        "тригонометрические неравенства",
+        "частные случаи"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-geom-aksiomy-stereometrii",
+      "grade": 10,
+      "subject": "Геометрия",
+      "section": "10-geometriya",
+      "topic": "10 класс · Стереометрия",
+      "title": "Аксиомы стереометрии и следствия из них",
+      "summary": "Основные понятия пространства, три аксиомы стереометрии, способы задания плоскости и следствия о прямой и точке, пересекающихся и параллельных прямых.",
+      "order": 10510,
+      "targetPath": "10-geometriya/01-aksiomy-stereometrii.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "стереометрия",
+        "аксиомы стереометрии",
+        "следствия из аксиом",
+        "задание плоскости",
+        "пересечение плоскостей"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-geom-parallelnost-v-prostranstve",
+      "grade": 10,
+      "subject": "Геометрия",
+      "section": "10-geometriya",
+      "topic": "10 класс · Стереометрия",
+      "title": "Параллельность прямых и плоскостей, скрещивающиеся прямые",
+      "summary": "Взаимное расположение прямых в пространстве, признак скрещивающихся прямых, угол между прямыми, признаки и свойства параллельности прямой и плоскости, двух плоскостей.",
+      "order": 10520,
+      "targetPath": "10-geometriya/02-parallelnost-v-prostranstve.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "параллельность в пространстве",
+        "скрещивающиеся прямые",
+        "угол между скрещивающимися прямыми",
+        "параллельность прямой и плоскости",
+        "параллельные плоскости"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-geom-tetraedr-parallelepiped-secheniya",
+      "grade": 10,
+      "subject": "Геометрия",
+      "section": "10-geometriya",
+      "topic": "10 класс · Стереометрия",
+      "title": "Тетраэдр, параллелепипед и построение сечений",
+      "summary": "Свойства тетраэдра и параллелепипеда, правила построения сечений многогранников методом следов, методом параллельного переноса и вычисление площади сечения.",
+      "order": 10530,
+      "targetPath": "10-geometriya/03-tetraedr-parallelepiped-secheniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "тетраэдр",
+        "параллелепипед",
+        "сечение многогранника",
+        "метод следов",
+        "построение сечений",
+        "площадь сечения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-geom-perpendikulyarnost-v-prostranstve",
+      "grade": 10,
+      "subject": "Геометрия",
+      "section": "10-geometriya",
+      "topic": "10 класс · Стереометрия",
+      "title": "Перпендикулярность прямой и плоскости, теорема о трёх перпендикулярах",
+      "summary": "Признак и свойства перпендикулярности прямой и плоскости, перпендикуляр и наклонная, прямая и обратная теоремы о трёх перпендикулярах, угол между прямой и плоскостью.",
+      "order": 10540,
+      "targetPath": "10-geometriya/04-perpendikulyarnost-v-prostranstve.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "перпендикулярность прямой и плоскости",
+        "теорема о трёх перпендикулярах",
+        "проекция наклонной",
+        "угол между прямой и плоскостью",
+        "ортогональное проектирование"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-geom-dvugrannyi-ugol-i-rasstoyaniya",
+      "grade": 10,
+      "subject": "Геометрия",
+      "section": "10-geometriya",
+      "topic": "10 класс · Стереометрия",
+      "title": "Двугранный угол, перпендикулярность плоскостей и расстояния",
+      "summary": "Линейный угол двугранного угла, угол между плоскостями, признак перпендикулярности плоскостей, площадь ортогональной проекции, расстояния в пространстве (включая метод объёмов).",
+      "order": 10550,
+      "targetPath": "10-geometriya/05-dvugrannyi-ugol-i-rasstoyaniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "двугранный угол",
+        "линейный угол",
+        "перпендикулярность плоскостей",
+        "расстояние от точки до плоскости",
+        "расстояние между скрещивающимися прямыми",
+        "площадь проекции"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g10-geom-prizma-piramida-mnogogranniki",
+      "grade": 10,
+      "subject": "Геометрия",
+      "section": "10-geometriya",
+      "topic": "10 класс · Стереометрия",
+      "title": "Призма, пирамида и правильные многогранники",
+      "summary": "Прямая, наклонная и правильная призмы, правильная и усечённая пирамиды, апофема, формулы площадей боковой и полной поверхностей, пять платоновых тел.",
+      "order": 10560,
+      "targetPath": "10-geometriya/06-prizma-piramida-mnogogranniki.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "призма",
+        "пирамида",
+        "усечённая пирамида",
+        "апофема",
+        "площадь боковой поверхности",
+        "правильные многогранники",
+        "платоновы тела"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g10-vis-kombinatorika-i-binom-nyutona",
+      "grade": 10,
+      "subject": "Вероятность и статистика",
+      "section": "10-veroyatnost",
+      "topic": "10 класс · Вероятность и статистика",
+      "title": "Комбинаторика с повторениями и бином Ньютона",
+      "summary": "Перестановки, размещения и сочетания с повторениями, бином Ньютона, свойства биномиальных коэффициентов и комбинаторные тождества.",
+      "order": 10810,
+      "targetPath": "10-veroyatnost/01-kombinatorika-i-binom-nyutona.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "08-veroyatnost-i-statistika"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "бином Ньютона",
+        "биномиальные коэффициенты",
+        "перестановки с повторениями",
+        "сочетания с повторениями",
+        "комбинаторика",
+        "треугольник Паскаля"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g10-vis-uslovnaya-veroyatnost-i-baies",
+      "grade": 10,
+      "subject": "Вероятность и статистика",
+      "section": "10-veroyatnost",
+      "topic": "10 класс · Вероятность и статистика",
+      "title": "Условная вероятность, формула полной вероятности и формула Байеса",
+      "summary": "Полная группа гипотез, вычисление вероятности сложного события по формуле полной вероятности, переоценка вероятностей гипотез по формуле Байеса и дерево событий.",
+      "order": 10820,
+      "targetPath": "10-veroyatnost/02-uslovnaya-veroyatnost-i-baies.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "условная вероятность",
+        "формула полной вероятности",
+        "формула Байеса",
+        "гипотезы",
+        "дерево вероятностей",
+        "теорема умножения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-alg-predel-i-nepreryvnost",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Предел, непрерывность функции и асимптоты",
+      "summary": "Предел последовательности и функции, вычисление простейших пределов, непрерывность на отрезке, точки разрыва, вертикальные, горизонтальные и наклонные асимптоты.",
+      "order": 11010,
+      "targetPath": "11-algebra/01-predel-i-nepreryvnost.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "предел последовательности",
+        "предел функции",
+        "непрерывность функции",
+        "точки разрыва",
+        "асимптоты",
+        "дробно-линейная функция"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-alg-proizvodnaya-i-pravila-differencirovaniya",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Производная и правила дифференцирования",
+      "summary": "Приращение аргумента и функции, определение производной, таблица производных элементарных функций, производные суммы, произведения, частного и сложной функции.",
+      "order": 11020,
+      "targetPath": "11-algebra/02-proizvodnaya-i-pravila-differencirovaniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "производная",
+        "правила дифференцирования",
+        "таблица производных",
+        "производная произведения",
+        "производная частного",
+        "производная сложной функции"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-alg-geometricheskii-i-fizicheskii-smysl",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Геометрический и физический смысл производной, касательная",
+      "summary": "Угловой коэффициент касательной, уравнение касательной к графику функции, чтение производной по графику, мгновенная скорость и ускорение прямолинейного движения.",
+      "order": 11030,
+      "targetPath": "11-algebra/03-geometricheskii-i-fizicheskii-smysl.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "геометрический смысл производной",
+        "уравнение касательной",
+        "физический смысл производной",
+        "мгновенная скорость",
+        "ускорение",
+        "угловой коэффициент"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-alg-issledovanie-funkcii-i-ekstremumy",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Исследование функций с помощью производной и экстремумы",
+      "summary": "Признаки возрастания и убывания, критические и стационарные точки, точки максимума и минимума, вторая производная, выпуклость, точки перегиба и схема построения графика.",
+      "order": 11040,
+      "targetPath": "11-algebra/04-issledovanie-funkcii-i-ekstremumy.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "исследование функции",
+        "монотонность",
+        "критические точки",
+        "экстремумы функции",
+        "максимум и минимум",
+        "вторая производная",
+        "выпуклость и перегиб"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-alg-naibolshee-i-naimenshee-znacheniya",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Наибольшее и наименьшее значения функции на отрезке и оптимизация",
+      "summary": "Алгоритм поиска глобальных экстремумов на отрезке, случай единственной точки экстремума, прикладные, геометрические и экономические задачи на оптимизацию.",
+      "order": 11050,
+      "targetPath": "11-algebra/05-naibolshee-i-naimenshee-znacheniya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "наибольшее значение функции",
+        "наименьшее значение функции",
+        "экстремум на отрезке",
+        "задачи на оптимизацию",
+        "прикладные задачи производной"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-alg-pervoobraznaya-i-neopredelennyi-integral",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Первообразная и правила нахождения первообразных",
+      "summary": "Определение и основное свойство первообразной, таблица первообразных элементарных функций, три правила интегрирования и поиск первообразной через заданную точку.",
+      "order": 11060,
+      "targetPath": "11-algebra/06-pervoobraznaya-i-neopredelennyi-integral.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "первообразная",
+        "таблица первообразных",
+        "правила нахождения первообразных",
+        "неопределённый интеграл",
+        "семейство первообразных"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-alg-opredelennyi-integral-i-ploshchadi",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Определённый интеграл, формула Ньютона–Лейбница и площади фигур",
+      "summary": "Криволинейная трапеция, геометрический смысл определённого интеграла, формула Ньютона–Лейбница, площадь области между двумя графиками и вычисление объёмов тел вращения.",
+      "order": 11070,
+      "targetPath": "11-algebra/07-opredelennyi-integral-i-ploshchadi.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "определённый интеграл",
+        "криволинейная трапеция",
+        "формула Ньютона-Лейбница",
+        "площадь с помощью интеграла",
+        "объём тела вращения"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-alg-mnogochleny-bezu-i-kompleksnye-chisla",
+      "grade": 11,
+      "subject": "Алгебра и начала математического анализа",
+      "section": "11-algebra",
+      "topic": "11 класс · Алгебра и начала анализа",
+      "title": "Многочлены, теорема Безу и комплексные числа",
+      "summary": "Деление многочленов с остатком, схема Горнера, теорема Безу и поиск рациональных корней; алгебраическая и тригонометрическая формы комплексных чисел, сопряжённые числа и действия.",
+      "order": 11080,
+      "targetPath": "11-algebra/08-mnogochleny-bezu-i-kompleksnye-chisla.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "nikolsky-10-11",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege/fipi-2026",
+        "00-programma-i-karta-tem/mathus-ru"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "теорема Безу",
+        "схема Горнера",
+        "деление многочленов",
+        "комплексные числа",
+        "мнимая единица",
+        "сопряжённые комплексные числа",
+        "модуль и аргумент"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-geom-vektory-v-prostranstve",
+      "grade": 11,
+      "subject": "Геометрия",
+      "section": "11-geometriya",
+      "topic": "11 класс · Стереометрия",
+      "title": "Векторы в пространстве и компланарность",
+      "summary": "Операции над пространственными векторами, правило параллелепипеда, признак компланарности трёх векторов и разложение вектора по трём некомпланарным векторам.",
+      "order": 11510,
+      "targetPath": "11-geometriya/01-vektory-v-prostranstve.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "векторы в пространстве",
+        "компланарные векторы",
+        "правило параллелепипеда",
+        "разложение по базису",
+        "коллинеарность"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-geom-metod-koordinat-v-prostranstve",
+      "grade": 11,
+      "subject": "Геометрия",
+      "section": "11-geometriya",
+      "topic": "11 класс · Стереометрия",
+      "title": "Метод координат в пространстве: углы, плоскости и расстояния",
+      "summary": "Прямоугольная система координат Oxyz, скалярное произведение, уравнение плоскости и вектор нормали, формулы углов и расстояний между точками, прямыми и плоскостями.",
+      "order": 11520,
+      "targetPath": "11-geometriya/02-metod-koordinat-v-prostranstve.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "метод координат в пространстве",
+        "уравнение плоскости",
+        "вектор нормали",
+        "скалярное произведение",
+        "угол между плоскостями",
+        "расстояние от точки до плоскости"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-geom-cilindr-i-konus",
+      "grade": 11,
+      "subject": "Геометрия",
+      "section": "11-geometriya",
+      "topic": "11 класс · Стереометрия",
+      "title": "Цилиндр, конус и усечённый конус",
+      "summary": "Тела вращения, образующая, ось и развёртки цилиндра и конуса, осевые и параллельные сечения, формулы площадей боковой и полной поверхностей цилиндра, конуса и усечённого конуса.",
+      "order": 11530,
+      "targetPath": "11-geometriya/03-cilindr-i-konus.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "цилиндр",
+        "конус",
+        "усечённый конус",
+        "образующая",
+        "осевое сечение",
+        "площадь боковой поверхности",
+        "тела вращения"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-geom-sfera-i-shar",
+      "grade": 11,
+      "subject": "Геометрия",
+      "section": "11-geometriya",
+      "topic": "11 класс · Стереометрия",
+      "title": "Сфера, шар и комбинации пространственных тел",
+      "summary": "Уравнение сферы, взаимное расположение сферы и плоскости, касательная плоскость, площадь сферы, вписанные и описанные сферы для многогранников и тел вращения.",
+      "order": 11540,
+      "targetPath": "11-geometriya/04-sfera-i-shar.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "сфера и шар",
+        "уравнение сферы",
+        "касательная плоскость к сфере",
+        "сечение шара",
+        "площадь сферы",
+        "вписанная и описанная сфера"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-geom-obemy-tel",
+      "grade": 11,
+      "subject": "Геометрия",
+      "section": "11-geometriya",
+      "topic": "11 класс · Стереометрия",
+      "title": "Объёмы многогранников и тел вращения",
+      "summary": "Свойства объёма, формулы объёмов призмы, пирамиды, усечённой пирамиды, цилиндра, конуса, шара и его частей, объёмы составных и подобных тел.",
+      "order": 11550,
+      "targetPath": "11-geometriya/05-obemy-tel.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-10-11",
+        "smirnov-10-11"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "объём призмы",
+        "объём пирамиды",
+        "объём цилиндра",
+        "объём конуса",
+        "объём шара",
+        "подобные тела",
+        "составной многогранник"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-vis-raspredeleniya-veroyatnostei",
+      "grade": 11,
+      "subject": "Вероятность и статистика",
+      "section": "11-veroyatnost",
+      "topic": "11 класс · Вероятность и статистика",
+      "title": "Распределения вероятностей: дискретные и непрерывные",
+      "summary": "Биномиальное и геометрическое распределения, функция распределения и плотность вероятности, равномерное, показательное и нормальное распределения, правило трёх сигм.",
+      "order": 11810,
+      "targetPath": "11-veroyatnost/01-raspredeleniya-veroyatnostei.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "биномиальное распределение",
+        "нормальное распределение",
+        "равномерное распределение",
+        "показательное распределение",
+        "плотность вероятности",
+        "правило трёх сигм"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-vis-vyborochnye-issledovaniya-i-regressiya",
+      "grade": 11,
+      "subject": "Вероятность и статистика",
+      "section": "11-veroyatnost",
+      "topic": "11 класс · Вероятность и статистика",
+      "title": "Выборочные исследования, корреляция и линейная регрессия",
+      "summary": "Генеральная совокупность и выборка, смещённые и несмещённые оценки, проявления закона больших чисел, линейная зависимость на диаграмме рассеивания и прямая регрессии.",
+      "order": 11820,
+      "targetPath": "11-veroyatnost/02-vyborochnye-issledovaniya-i-regressiya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "08-veroyatnost-i-statistika",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "выборочное исследование",
+        "генеральная совокупность",
+        "закон больших чисел",
+        "диаграмма рассеивания",
+        "линейная регрессия",
+        "корреляция"
+      ],
+      "suggestedInteractive": [
+        "check",
+        "match",
+        "steps"
+      ]
+    },
+    {
+      "id": "g11-ege-tekstovye-i-prikladnye-zadachi",
+      "grade": 11,
+      "subject": "Подготовка к ЕГЭ",
+      "section": "11-ege",
+      "topic": "11 класс · Подготовка к ЕГЭ",
+      "title": "Текстовые и прикладные задачи ЕГЭ",
+      "summary": "Систематизация задач на движение по прямой, воде и окружности, совместную работу, смеси и сплавы, прогрессии и расчёты по прикладным физическим формулам.",
+      "order": 11910,
+      "targetPath": "11-ege/01-tekstovye-i-prikladnye-zadachi.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "makarychev-9"
+      ],
+      "sourceDirs": [
+        "06-tekstovye-zadachi",
+        "03-procenty",
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "текстовые задачи ЕГЭ",
+        "движение по окружности",
+        "движение по воде",
+        "сплавы и смеси",
+        "совместная работа",
+        "прикладные формулы"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-ege-ekonomicheskie-zadachi",
+      "grade": 11,
+      "subject": "Подготовка к ЕГЭ",
+      "section": "11-ege",
+      "topic": "11 класс · Подготовка к ЕГЭ",
+      "title": "Финансовая математика: кредиты, вклады и оптимизация",
+      "summary": "Математические модели банковских вкладов, аннуитетных и дифференцированных платежей по кредитам, таблицы долга и задачи на оптимальное распределение ресурсов.",
+      "order": 11920,
+      "targetPath": "11-ege/02-ekonomicheskie-zadachi.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "03-procenty",
+        "06-tekstovye-zadachi",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "экономическая задача ЕГЭ",
+        "аннуитетный платёж",
+        "дифференцированный платёж",
+        "кредиты и вклады",
+        "сложные проценты",
+        "оптимизация"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-ege-neravenstva-i-racionalizaciya",
+      "grade": 11,
+      "subject": "Подготовка к ЕГЭ",
+      "section": "11-ege",
+      "topic": "11 класс · Подготовка к ЕГЭ",
+      "title": "Комбинированные уравнения и неравенства: ОДЗ и метод рационализации",
+      "summary": "Сводная таблица равносильных замен множителей для показательных, логарифмических, иррациональных и модульных неравенств, оформление ограничений и типичные ошибки.",
+      "order": 11930,
+      "targetPath": "11-ege/03-neravenstva-i-racionalizaciya.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "05-uravneniya",
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "метод рационализации",
+        "комбинированные неравенства",
+        "замена множителей",
+        "ОДЗ",
+        "смешанные уравнения",
+        "ЕГЭ вторая часть"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-ege-planimetriya-chast-2",
+      "grade": 11,
+      "subject": "Подготовка к ЕГЭ",
+      "section": "11-ege",
+      "topic": "11 класс · Подготовка к ЕГЭ",
+      "title": "Продвинутая планиметрия: окружности, подобие, теоремы Менелая и Чевы",
+      "summary": "Ключевые конфигурации планиметрических задач повышенной сложности: вспомогательная окружность, четыре точки на окружности, касающиеся окружности, теоремы Менелая, Чевы и Птолемея.",
+      "order": 11940,
+      "targetPath": "11-ege/04-planimetriya-chast-2.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
+      "sourceDirs": [
+        "07-geometriya",
+        "07-geometriya/100urokov",
+        "00-programma-i-karta-tem/mathus-ru",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "geometry",
+      "keywords": [
+        "планиметрия ЕГЭ",
+        "вспомогательная окружность",
+        "четыре точки на окружности",
+        "теорема Менелая",
+        "теорема Чевы",
+        "касающиеся окружности"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    },
+    {
+      "id": "g11-ege-zadachi-s-parametrom",
+      "grade": 11,
+      "subject": "Подготовка к ЕГЭ",
+      "section": "11-ege",
+      "topic": "11 класс · Подготовка к ЕГЭ",
+      "title": "Задачи с параметром: аналитический и графический методы",
+      "summary": "Расположение корней квадратного трёхчлена, плоскости (x; y) и (x; a), семейство прямых и окружностей, использование симметрии, чётности, монотонности и оценки значений.",
+      "order": 11950,
+      "targetPath": "11-ege/05-zadachi-s-parametrom.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "alimov-10-11",
+        "nikolsky-10-11"
+      ],
+      "sourceDirs": [
+        "00-programma-i-karta-tem/mathus-ru",
+        "09-podgotovka-k-ege/fipi-2026"
+      ],
+      "suggestedVisual": "plot",
+      "keywords": [
+        "задачи с параметром",
+        "метод областей",
+        "плоскость xOa",
+        "расположение корней квадратного трёхчлена",
+        "инвариантность и симметрия",
+        "монотонность"
+      ],
+      "suggestedInteractive": [
+        "explore",
+        "check",
+        "match"
+      ]
+    },
+    {
+      "id": "g11-ege-teoriya-chisel-zadacha-19",
+      "grade": 11,
+      "subject": "Подготовка к ЕГЭ",
+      "section": "11-ege",
+      "topic": "11 класс · Подготовка к ЕГЭ",
+      "title": "Свойства целых чисел: делимость, остатки и метод оценка плюс пример",
+      "summary": "Арифметика остатков, десятичная запись чисел, чётность и инварианты, разложение на множители в целых числах, принцип Дирихле и структура доказательства оценка плюс пример.",
+      "order": 11960,
+      "targetPath": "11-ege/06-teoriya-chisel-zadacha-19.md",
+      "existingNotePath": null,
+      "sourceTextbooks": [
+        "nikolsky-10-11",
+        "alimov-10-11"
+      ],
+      "sourceDirs": [
+        "09-podgotovka-k-ege",
+        "09-podgotovka-k-ege/fipi-2026",
+        "00-programma-i-karta-tem/mathus-ru",
+        "00-programma-i-karta-tem/problems-ru"
+      ],
+      "suggestedVisual": "none",
+      "keywords": [
+        "теория чисел",
+        "десятичная запись числа",
+        "остатки от деления",
+        "оценка плюс пример",
+        "уравнения в целых числах",
+        "инвариант",
+        "принцип Дирихле"
+      ],
+      "suggestedInteractive": [
+        "steps",
+        "check",
+        "order"
+      ]
+    }
+  ]
+}

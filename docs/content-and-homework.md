@@ -82,3 +82,21 @@ bun scripts/seed-bank.ts               # загрузка стартового �
 bun scripts/import-library.ts          # импорт задач из локальной library/ в банк
 bun scripts/s3-smoke.ts                # проверка S3 или локального хранилища
 ```
+
+## Локальный конвейер генерации уроков (5–11 классы)
+
+В `scripts/lessons/` расположен модульный конвейер для подготовки и проверки уроков по программе 5–11 классов (`curriculum-5-11.json`, 127 тем) на базе локальной библиотеки учебников `library/`.
+
+- **RAG-индекс (`scripts/lessons/rag.ts`):** индексирует учебники `library/01-uchebniki/` и тематические папки в локальный SQLite-кэш `.dev/lesson-rag.sqlite`. Без `VOYAGE_API_KEY` работает автономный SQLite FTS5 BM25; при наличии `VOYAGE_API_KEY` доступен режим `hybrid` / `voyage` с постоянным кэшированием эмбеддингов (`voyage-4`), реранкингом (`rerank-2.5`) и учётом расхода бесплатной квоты 200M токенов.
+- **Провайдеры LLM и защита нулевой стоимости (`scripts/lessons/providers.ts`):** при заданном `OPENROUTER_API_KEY` перед каждым запуском проверяется каталог `/api/v1/models` — допускаются только модели с суффиксом `:free` и нулевыми `pricing.prompt` / `pricing.completion` (по умолчанию `nvidia/nemotron-3-ultra-550b-a55b:free` с цепочкой бесплатных резервных моделей); платные модели блокируются без явного `--allow-paid`. Для полностью офлайн-генерации поддерживается `--provider local` (OpenAI-совместимый сервер `llama-server` / Ollama).
+- **Валидация и автоисправление (`scripts/lessons/validate.ts`, `scripts/lessons/interactive-schema.ts`):** каждый урок проверяется через `validateNote`, компиляцию KaTeX (`throwOnError: true`), парсер схем `plot`/`geometry`, строгую JSON-схему интерактивных блоков (`check`, `steps`, `explore`, `order`, `match`, по умолчанию 2–3 блока на урок; отключается через `--no-interactive`) и редакционные правила (без эмодзи, без восклицательных знаков в тексте, без смешения латиницы и кириллицы). При ошибке выполняется до 2 автоматических проходов исправления.
+
+```sh
+bun run lessons:plan -- --missing-only                # сводка учебного плана 5–11 классов
+bun run lessons:index                                 # построить или обновить SQLite FTS5 индекс из library/
+bun run lessons:index -- --embed                      # дополнительно закэшировать эмбеддинги Voyage AI
+bun run lessons:generate -- --grade 7 --limit 3       # сгенерировать до 3 уроков за 7 класс
+bun run lessons:generate -- --id g7-alg-stepen-i-odnochleny --dry-run
+bun run lessons:validate -- content/notes             # проверить все .md-уроки в каталоге
+bun run lessons:status                                # статус RAG-индекса, квоты Voyage и OpenRouter
+```
