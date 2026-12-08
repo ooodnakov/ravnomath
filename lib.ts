@@ -103,6 +103,8 @@ export interface NoteInput {
   topic?: string;
   summary?: string;
   order?: number | null;
+  grade?: number | null;
+  subject?: string;
   content: string;
   textbooks?: NoteTextbookRefInput[];
 }
@@ -112,6 +114,8 @@ export interface NormalizedNote {
   topic: string;
   summary: string;
   order: number | null;
+  grade?: number | null;
+  subject?: string;
   content: string;
   textbooks?: NormalizedNoteTextbookRef[];
 }
@@ -543,6 +547,17 @@ export function grade(
 
 const NOTE_TEXTBOOK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const MAX_NOTE_TEXTBOOKS = 20;
+export const NOTE_GRADE_MIN = 5;
+export const NOTE_GRADE_MAX = 11;
+export const NOTE_SUBJECTS = [
+  'Математика',
+  'Алгебра',
+  'Геометрия',
+  'Вероятность и статистика',
+  'Алгебра и начала анализа',
+  'Алгебра и начала математического анализа',
+  'Подготовка к ЕГЭ',
+] as const;
 
 export function validateNote(n: unknown): string | null {
   if (!isRecord(n)) return 'Некорректные данные';
@@ -561,6 +576,19 @@ export function validateNote(n: unknown): string | null {
     (typeof n.order !== 'number' || !Number.isFinite(n.order) || Math.abs(n.order) > 100000)
   ) {
     return 'Порядок должен быть числом от -100000 до 100000';
+  }
+  if (
+    n.grade !== undefined &&
+    n.grade !== null &&
+    (typeof n.grade !== 'number' ||
+      !Number.isInteger(n.grade) ||
+      n.grade < NOTE_GRADE_MIN ||
+      n.grade > NOTE_GRADE_MAX)
+  ) {
+    return `Класс должен быть целым числом от ${NOTE_GRADE_MIN} до ${NOTE_GRADE_MAX}`;
+  }
+  if (n.subject !== undefined && (typeof n.subject !== 'string' || n.subject.trim().length > 80)) {
+    return 'Предмет должен быть строкой до 80 символов';
   }
   if (typeof n.content !== 'string' || !n.content.trim()) return 'Добавьте текст конспекта';
   if (n.content.length > 40000) return 'Текст конспекта слишком длинный';
@@ -601,12 +629,29 @@ export function normalizeNote(n: NoteInput): NormalizedNote {
       normalizedTextbooks.push({ textbookId, section, pages });
     }
   }
+  const normalizedGrade =
+    n.grade === undefined
+      ? undefined
+      : typeof n.grade === 'number' &&
+          Number.isInteger(n.grade) &&
+          n.grade >= NOTE_GRADE_MIN &&
+          n.grade <= NOTE_GRADE_MAX
+        ? n.grade
+        : null;
+  const normalizedSubject =
+    n.subject === undefined
+      ? undefined
+      : typeof n.subject === 'string'
+        ? n.subject.trim()
+        : '';
   return {
     title: n.title.trim(),
     topic: typeof n.topic === 'string' ? n.topic.trim() : '',
     summary: typeof n.summary === 'string' ? n.summary.trim() : '',
     order: typeof n.order === 'number' && Number.isFinite(n.order) ? Math.trunc(n.order) : null,
     content: n.content.replace(/\r\n?/g, '\n').trim(),
+    ...(normalizedGrade !== undefined ? { grade: normalizedGrade } : {}),
+    ...(normalizedSubject !== undefined ? { subject: normalizedSubject } : {}),
     ...(normalizedTextbooks !== undefined ? { textbooks: normalizedTextbooks } : {}),
   };
 }

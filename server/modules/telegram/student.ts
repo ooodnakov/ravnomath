@@ -482,7 +482,7 @@ async function loadVisibleLessonGroups(
     SELECT id, title, topic, summary, module_id
     FROM notes
     ORDER BY sort_order ASC, updated_at DESC, created_at DESC
-    LIMIT 200
+    LIMIT 1000
   `;
 
   const accessUser = toCheckAccessUser(user);

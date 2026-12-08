@@ -77,6 +77,8 @@ const lessonSummarySchema = z.object({
   topic: z.string(),
   summary: z.string(),
   order: z.number().int(),
+  grade: z.number().int().min(5).max(11).nullable(),
+  subject: z.string(),
   source: z.enum(['repo', 'db']),
   progress_status: z.enum(['unread', 'reading', 'completed']),
   completed_at: z.string().nullable(),
@@ -96,6 +98,12 @@ const personalLessonNoteSchema = z.object({
   updated_at: z.string(),
 });
 
+function parseStudentLessonGrade(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isInteger(n) && n >= 5 && n <= 11 ? n : null;
+}
+
 function formatLessonSummary(row: DbRow, iso: (value: unknown) => string) {
   const progressStatus: 'unread' | 'reading' | 'completed' =
     row.progress_status === 'completed' || row.progress_status === 'reading'
@@ -107,6 +115,8 @@ function formatLessonSummary(row: DbRow, iso: (value: unknown) => string) {
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
     order: typeof row.sort_order === 'number' ? row.sort_order : 1000,
+    grade: parseStudentLessonGrade(row.grade),
+    subject: typeof row.subject === 'string' ? row.subject : '',
     source: (row.source === 'repo' ? 'repo' : 'db') as 'repo' | 'db',
     progress_status: progressStatus,
     completed_at: row.completed_at ? iso(row.completed_at) : null,
@@ -765,6 +775,8 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       description: 'Возвращает доступные уроки учебника с темами, краткими описаниями и вашим статусом изучения.',
       inputSchema: {
         topic: z.string().optional().describe('Фильтр по теме'),
+        grade: z.number().int().min(5).max(11).optional().describe('Фильтр по классу (5–11)'),
+        subject: z.string().optional().describe('Фильтр по предмету'),
         query: z.string().optional().describe('Поиск по названию, теме или описанию'),
       },
       outputSchema: {
@@ -772,39 +784,110 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       },
       annotations: annotations.read,
     },
-    async ({ topic, query }) => {
+    async ({ topic, grade, subject, query }) => {
       const rows = await sql`
-        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.source, n.module_id, n.updated_at,
+        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.grade, n.subject, n.source, n.module_id, n.updated_at,
                lp.status AS progress_status, lp.completed_at
         FROM notes n
         LEFT JOIN lesson_progress lp ON lp.lesson_id = n.id AND lp.user_id = ${actorUserId}
         ORDER BY n.sort_order ASC, n.created_at ASC
-        LIMIT 200
+        LIMIT 1000
       `;
 
+      // Batch lesson entitlements & gated module checks instead of N+1 checkAccess() per row
+      const entRows = await sql<{
+        scope_id: string;
+        status: string;
+        starts_at: string | Date | null;
+        ends_at: string | Date | null;
+      }>`
+        SELECT scope_id, status, starts_at, ends_at
+        FROM entitlements
+        WHERE user_id = ${actorUserId} AND scope_type = 'lesson'
+      `;
+      const now = Date.now();
+      const isEntitlementActive = (e: {
+        status: string;
+        starts_at: string | Date | null;
+        ends_at: string | Date | null;
+      }) => {
+        if (e.status !== 'active') return false;
+        if (e.starts_at && new Date(e.starts_at).getTime() > now) return false;
+        if (e.ends_at && new Date(e.ends_at).getTime() <= now) return false;
+        return true;
+      };
+      const globalLessonEnts = entRows.filter((e) => e.scope_id === '');
+      const entsByLesson = new Map<string, typeof entRows>();
+      for (const e of entRows) {
+        if (!e.scope_id) continue;
+        const list = entsByLesson.get(e.scope_id) ?? [];
+        list.push(e);
+        entsByLesson.set(e.scope_id, list);
+      }
+
+      const gatedModuleIds = [
+        ...new Set(rows.filter((r) => r.module_id).map((r) => String(r.module_id))),
+      ];
+      let moduleCourseMap = new Map<string, string | null>();
+      let enrolledCourseIds = new Set<string>();
+      let plannedLessonIds = new Set<string>();
+      if (gatedModuleIds.length > 0) {
+        const [modRows, enrRows, planRows] = await Promise.all([
+          sql<{ id: string; course_id: string | null }>`
+            SELECT id, course_id FROM modules WHERE id = ANY(${gatedModuleIds}::text[])
+          `,
+          sql<{ course_id: string }>`
+            SELECT course_id FROM enrollments WHERE user_id = ${actorUserId} AND status = 'active'
+          `,
+          sql<{ lesson_id: string }>`
+            SELECT pi.lesson_id
+            FROM plan_items pi
+            JOIN study_plans sp ON sp.id = pi.plan_id
+            WHERE sp.student_id = ${actorUserId} AND pi.lesson_id IS NOT NULL
+          `,
+        ]);
+        moduleCourseMap = new Map(
+          modRows.map((m) => [String(m.id), m.course_id ? String(m.course_id) : null]),
+        );
+        enrolledCourseIds = new Set(enrRows.map((e) => String(e.course_id)));
+        plannedLessonIds = new Set(planRows.map((p) => String(p.lesson_id)));
+      }
+
       const topicFilter = typeof topic === 'string' && topic.trim() ? topic.trim().toLowerCase() : null;
+      const gradeFilter = typeof grade === 'number' && Number.isInteger(grade) ? grade : null;
+      const subjectFilter = typeof subject === 'string' && subject.trim() ? subject.trim().toLowerCase() : null;
       const queryFilter = typeof query === 'string' && query.trim() ? query.trim().toLowerCase() : null;
 
       const lessons: ReturnType<typeof formatLessonSummary>[] = [];
       for (const row of rows) {
-        const allowed = await checkAccess({
-          sql,
-          user: studentActor,
-          scopeType: 'lesson',
-          scopeId: String(row.id),
-        });
+        const lessonId = String(row.id);
+        const lessonEnts = entsByLesson.get(lessonId);
+        let allowed: boolean;
+        if (globalLessonEnts.length > 0 || (lessonEnts && lessonEnts.length > 0)) {
+          const combined = lessonEnts ? [...globalLessonEnts, ...lessonEnts] : globalLessonEnts;
+          allowed = combined.some(isEntitlementActive);
+        } else if (!row.module_id) {
+          allowed = true;
+        } else {
+          const courseId = moduleCourseMap.get(String(row.module_id)) ?? null;
+          allowed = !courseId || enrolledCourseIds.has(courseId) || plannedLessonIds.has(lessonId);
+        }
         if (!allowed) continue;
+
         const item = formatLessonSummary(row, iso);
         if (topicFilter && item.topic.toLowerCase() !== topicFilter) continue;
+        if (gradeFilter !== null && item.grade !== gradeFilter) continue;
+        if (subjectFilter && item.subject.toLowerCase() !== subjectFilter) continue;
         if (queryFilter) {
-          const hay = `${item.title}\n${item.topic}\n${item.summary}`.toLowerCase();
+          const hay = `${item.title}\n${item.topic}\n${item.subject}\n${item.summary}`.toLowerCase();
           if (!hay.includes(queryFilter)) continue;
         }
         lessons.push(item);
       }
 
       const lines = lessons.map(
-        (l) => `- ${l.title} (${l.id})${l.topic ? ` · ${l.topic}` : ''} [${l.progress_status}]`,
+        (l) =>
+          `- ${l.title} (${l.id})${l.grade ? ` · ${l.grade} кл.` : ''}${l.subject ? ` · ${l.subject}` : ''}${l.topic ? ` · ${l.topic}` : ''} [${l.progress_status}]`,
       );
       return okResult(lessons.length ? `Уроков: ${lessons.length}\n${lines.join('\n')}` : 'Уроков не найдено.', {
         lessons,
@@ -829,7 +912,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
     },
     async ({ id }) => {
       const rows = await sql`
-        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.source, n.content, n.updated_at,
+        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.grade, n.subject, n.source, n.content, n.updated_at,
                lp.status AS progress_status, lp.completed_at
         FROM notes n
         LEFT JOIN lesson_progress lp ON lp.lesson_id = n.id AND lp.user_id = ${actorUserId}

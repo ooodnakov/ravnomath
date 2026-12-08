@@ -732,7 +732,7 @@ export async function fetchHomeworkTemplates(signal?: AbortSignal): Promise<Home
 }
 
 export async function fetchNoteTemplates(signal?: AbortSignal): Promise<Note[]> {
-  const data = await apiRequest<{ notes?: Note[] }>('/api/notes', { signal });
+  const data = await apiRequest<{ notes?: Note[] }>('/api/notes?slim=1', { signal });
   return data.notes ?? [];
 }
 

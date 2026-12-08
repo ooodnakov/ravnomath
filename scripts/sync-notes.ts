@@ -2,9 +2,9 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
-import { loadMarkdownNotes } from '../server/notes-sync.ts';
+import { computeFallbackOrder, loadMarkdownNotes } from '../server/notes-sync.ts';
 import { resolveNotesDir } from '../server/shared/content-paths.ts';
-import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../src/math/frontmatter.ts';
+import { humanizeSlug, parseNoteMarkdown } from '../src/math/frontmatter.ts';
 
 const DEFAULT_SITE = 'http://localhost:5173';
 
@@ -16,6 +16,8 @@ interface LocalSyncNote {
   summary: string;
   content: string;
   order: number;
+  grade: number | null;
+  subject: string;
   textbooks: NormalizedNoteTextbookRef[];
 }
 
@@ -26,6 +28,8 @@ interface RemoteSyncNote {
   summary?: string;
   content: string;
   order?: number;
+  grade?: number | null;
+  subject?: string;
   source?: string;
   textbooks?: Array<{ textbookId: string; section?: string; pages?: string }>;
 }
@@ -62,11 +66,11 @@ function loadSingleFile(filePath: string, baseDir: string): LocalSyncNote {
   const safeRel = rel.startsWith('..') ? path.basename(full) : rel;
   const fileName = path.basename(full);
   const dirName = path.basename(path.dirname(full));
-  const fileOrder = numericPrefixOf(fileName);
+  const fallbackOrder = computeFallbackOrder(safeRel);
   const parsed = parseNoteMarkdown(raw, {
     fallbackTitle: humanizeSlug(fileName),
     fallbackTopic: dirName && dirName !== 'notes' ? humanizeSlug(dirName) : '',
-    fallbackOrder: fileOrder !== null ? fileOrder * 10 : 500,
+    fallbackOrder,
   });
   const error = validateNote(parsed);
   if (error) {
@@ -81,7 +85,9 @@ function loadSingleFile(filePath: string, baseDir: string): LocalSyncNote {
     topic: clean.topic,
     summary: clean.summary,
     content: clean.content,
-    order: clean.order ?? 500,
+    order: clean.order ?? fallbackOrder,
+    grade: clean.grade ?? null,
+    subject: clean.subject ?? '',
     textbooks: clean.textbooks ?? [],
   };
 }
@@ -125,12 +131,15 @@ function sameTextbooks(
 }
 
 function isSameNote(remote: RemoteSyncNote, local: LocalSyncNote): boolean {
+  const remoteGrade = typeof remote.grade === 'number' ? remote.grade : null;
   return (
     remote.title === local.title &&
     (remote.topic || '') === local.topic &&
     (remote.summary || '') === local.summary &&
     remote.content === local.content &&
     (typeof remote.order === 'number' ? remote.order : 1000) === local.order &&
+    remoteGrade === local.grade &&
+    (remote.subject || '') === local.subject &&
     sameTextbooks(remote.textbooks, local.textbooks)
   );
 }
@@ -205,6 +214,8 @@ for (const local of notes) {
           topic: local.topic,
           summary: local.summary,
           order: local.order,
+          grade: local.grade,
+          subject: local.subject,
           content: local.content,
           textbooks: local.textbooks,
         }),
@@ -241,6 +252,8 @@ for (const local of notes) {
         topic: local.topic,
         summary: local.summary,
         order: local.order,
+        grade: local.grade,
+        subject: local.subject,
         content: local.content,
         textbooks: local.textbooks,
       }),

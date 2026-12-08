@@ -17,11 +17,114 @@ import type { AnyMathApp, ManagedSqlClient } from '../server/types.ts';
 
 const DEV_ADMIN_SECRET = 'local-dev-admin-secret-0123456789abcdef';
 const DEV_OCR_WORKER_SECRET = 'local-dev-ocr-worker-secret-0123456789ab';
+const WATCHER_DEBOUNCE_MS = 200;
 
 interface DevApiContext {
   sql: ManagedSqlClient;
   app: AnyMathApp;
   listener: ReturnType<typeof getRequestListener>;
+}
+
+export interface DebouncedContentSyncOptions {
+  debounceMs?: number;
+  onSyncTextbooks: () => Promise<void>;
+  onSyncNotes: () => Promise<void>;
+  onError?: (error: unknown) => void;
+}
+
+export interface DebouncedContentSyncController {
+  schedule(kind: 'notes' | 'textbooks'): void;
+  flush(): Promise<void>;
+  dispose(): void;
+}
+
+/**
+ * Coalesces bursts of filesystem events into a single debounced, serialized sync pass.
+ * Prevents concurrent `syncRepoNotes` storms when dozens of `.md` files are written at once.
+ */
+export function createDebouncedContentSync({
+  debounceMs = WATCHER_DEBOUNCE_MS,
+  onSyncTextbooks,
+  onSyncNotes,
+  onError,
+}: DebouncedContentSyncOptions): DebouncedContentSyncController {
+  let pendingNotes = false;
+  let pendingTextbooks = false;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let activeRun: Promise<void> | null = null;
+
+  const runLoop = async (): Promise<void> => {
+    while (!disposed && (pendingTextbooks || pendingNotes)) {
+      const doTextbooks = pendingTextbooks;
+      const doNotes = pendingNotes;
+      pendingTextbooks = false;
+      pendingNotes = false;
+
+      try {
+        if (doTextbooks) {
+          await onSyncTextbooks();
+        }
+        if (doNotes) {
+          await onSyncNotes();
+        }
+      } catch (error) {
+        onError?.(error);
+      }
+    }
+  };
+
+  const startFlush = (): Promise<void> => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (disposed) return Promise.resolve();
+    if (!activeRun) {
+      activeRun = runLoop().finally(() => {
+        activeRun = null;
+        if (!disposed && (pendingTextbooks || pendingNotes)) {
+          scheduleTimer();
+        }
+      });
+    }
+    return activeRun;
+  };
+
+  const scheduleTimer = () => {
+    if (disposed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void startFlush();
+    }, debounceMs);
+  };
+
+  return {
+    schedule(kind: 'notes' | 'textbooks') {
+      if (disposed) return;
+      if (kind === 'textbooks') pendingTextbooks = true;
+      else pendingNotes = true;
+      if (!activeRun) {
+        scheduleTimer();
+      }
+    },
+    flush() {
+      return startFlush();
+    },
+    dispose() {
+      disposed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
+}
+
+function isFileInsideDir(filePath: string, dirPath: string): boolean {
+  const rel = path.relative(path.resolve(dirPath), path.resolve(filePath));
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
@@ -35,6 +138,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
       const initialHomeworkPath = resolveInitialHomeworkPath(env);
       const starterBankPath = resolveStarterBankPath(env);
       const textbooksPath = resolveTextbooksPath(env);
+      const resolvedTextbooksPath = path.resolve(textbooksPath);
 
       function ensure(): Promise<DevApiContext> {
         if (!ready) {
@@ -77,36 +181,47 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
         return ready;
       }
 
-      const resync = async (filePath: string) => {
-        if (!filePath || !ready) return;
-        const resolvedFile = path.resolve(filePath);
-        const isTextbooksFile = resolvedFile === path.resolve(textbooksPath);
-        const isNoteFile = filePath.startsWith(notesDir) && /\.md$/i.test(filePath);
-        if (!isTextbooksFile && !isNoteFile) return;
-        try {
+      const contentSync = createDebouncedContentSync({
+        debounceMs: WATCHER_DEBOUNCE_MS,
+        onSyncTextbooks: async () => {
+          if (!ready) return;
           const { sql, app } = await ready;
           await app.ensureInitialized();
-          if (isTextbooksFile) {
-            const tbResult = await syncTextbooks({ sql, textbooksPath });
-            console.log(`[dev-api] textbooks.json synced (${tbResult.upserted})`);
+          const tbResult = await syncTextbooks({ sql, textbooksPath });
+          console.log(`[dev-api] textbooks.json synced (${tbResult.upserted})`);
+        },
+        onSyncNotes: async () => {
+          if (!ready) return;
+          const { sql, app } = await ready;
+          await app.ensureInitialized();
+          const result = await syncRepoNotes({ sql, notesDir });
+          if (result.inserted || result.updated) {
+            console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
           }
-          if (isNoteFile) {
-            const result = await syncRepoNotes({ sql, notesDir });
-            if (result.inserted || result.updated) {
-              console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
-            }
-          }
-        } catch (e) {
+        },
+        onError: (e) => {
           console.error('[dev-api] content sync error:', e instanceof Error ? e.message : String(e));
+        },
+      });
+
+      const handleWatcherEvent = (filePath: string) => {
+        if (!filePath || !ready) return;
+        const resolvedFile = path.resolve(filePath);
+        if (resolvedFile.toLowerCase() === resolvedTextbooksPath.toLowerCase()) {
+          contentSync.schedule('textbooks');
+          return;
+        }
+        if (isFileInsideDir(resolvedFile, notesDir) && /\.md$/i.test(resolvedFile)) {
+          contentSync.schedule('notes');
         }
       };
+
       server.watcher.add(notesDir);
       server.watcher.add(textbooksPath);
-      server.watcher.on('add', (filePath: string) => {
-        void resync(filePath);
-      });
-      server.watcher.on('change', (filePath: string) => {
-        void resync(filePath);
+      server.watcher.on('add', handleWatcherEvent);
+      server.watcher.on('change', handleWatcherEvent);
+      server.httpServer?.once('close', () => {
+        contentSync.dispose();
       });
 
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {

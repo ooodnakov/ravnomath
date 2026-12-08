@@ -48,6 +48,7 @@ import {
   type NotesRpcApp,
 } from '../../shared/contracts/notes.ts';
 import type { NoteTextbookRef } from '../../shared/contracts/textbooks.ts';
+import { countMarkdownSections } from '../../src/math/frontmatter.ts';
 import { noteContentHash, syncRepoNotes } from '../notes-sync.ts';
 import { resolveInitialHomeworkPath } from '../shared/content-paths.ts';
 import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
@@ -144,14 +145,34 @@ function knownIds(hw: HomeworkLike | null | undefined): Set<string> {
   return knownQuestionIds(hw);
 }
 
-function noteRow(row: DbRow, textbooks: NoteTextbookRef[] = []): Note {
+const MAX_NOTES_LIST = 1000;
+
+function parseRowGrade(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return Number.isInteger(n) && n >= 5 && n <= 11 ? n : null;
+}
+
+function noteRow(
+  row: DbRow,
+  textbooks: NoteTextbookRef[] = [],
+  options: { slim?: boolean } = {},
+): Note {
+  const rawContent = typeof row.content === 'string' ? row.content : String(row.content ?? '');
+  const sectionCount =
+    typeof row.section_count === 'number'
+      ? row.section_count
+      : countMarkdownSections(rawContent);
   return {
     id: String(row.id),
     title: String(row.title),
     topic: typeof row.topic === 'string' ? row.topic : '',
     summary: typeof row.summary === 'string' ? row.summary : '',
-    content: String(row.content),
+    content: options.slim ? '' : rawContent,
     order: typeof row.sort_order === 'number' ? row.sort_order : Number(row.sort_order ?? 1000),
+    grade: parseRowGrade(row.grade),
+    subject: typeof row.subject === 'string' ? row.subject : '',
+    sectionCount,
     source: row.source === 'repo' ? 'repo' : 'db',
     moduleId: row.module_id ? String(row.module_id) : null,
     createdBy: row.created_by ? String(row.created_by) : null,
@@ -353,9 +374,9 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     return rows.length ? formatHomeworkRow(rows[0]) : null;
   }
 
-  async function notesPayload(limit: number) {
+  async function notesPayload(limit = MAX_NOTES_LIST) {
     const rows = await sql`
-      SELECT id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
       FROM notes
       ORDER BY sort_order ASC, updated_at DESC, created_at DESC
       LIMIT ${limit}
@@ -536,14 +557,16 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const clean = normalizeNote(body as unknown as NoteInput);
     const id = randomUUID();
     const sortOrder = clean.order ?? 1000;
-    const hash = noteContentHash({ ...clean, order: sortOrder });
+    const grade = clean.grade ?? null;
+    const subject = clean.subject ?? '';
+    const hash = noteContentHash({ ...clean, order: sortOrder, grade, subject });
     const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
     const createdBy = c.get('user')?.id || null;
 
     const rows = await sql`
-      INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
-      VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, 'db', ${hash}, ${moduleId}, ${createdBy})
-      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+      INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, created_by)
+      VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, 'db', ${hash}, ${moduleId}, ${createdBy})
+      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
     `;
     if (clean.textbooks !== undefined) {
       await replaceNoteTextbooks(sql, id, clean.textbooks);
@@ -556,8 +579,14 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const id = rawId.trim();
     if (!id) return { ok: false, status: 400, error: 'Некорректные данные' };
 
-    const existingRows = await sql<{ id: string; sort_order: number | null; created_by: string | null }>`
-      SELECT id, sort_order, created_by
+    const existingRows = await sql<{
+      id: string;
+      sort_order: number | null;
+      grade: number | null;
+      subject: string | null;
+      created_by: string | null;
+    }>`
+      SELECT id, sort_order, grade, subject, created_by
       FROM notes
       WHERE id = ${id}
       LIMIT 1
@@ -576,15 +605,19 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const clean = normalizeNote(body as unknown as NoteInput);
     const source = isAdmin && body.source === 'repo' ? 'repo' : 'db';
     const nextOrder = clean.order !== null ? clean.order : Number(existing.sort_order ?? 1000);
-    const hash = noteContentHash({ ...clean, order: nextOrder });
+    const nextGrade = clean.grade !== undefined ? clean.grade : parseRowGrade(existing.grade);
+    const nextSubject =
+      clean.subject !== undefined ? clean.subject : typeof existing.subject === 'string' ? existing.subject : '';
+    const hash = noteContentHash({ ...clean, order: nextOrder, grade: nextGrade, subject: nextSubject });
 
     const rows = await sql`
       UPDATE notes
       SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
-          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
+          content = ${clean.content}, sort_order = ${nextOrder}, grade = ${nextGrade},
+          subject = ${nextSubject}, source = ${source},
           content_hash = ${hash}, updated_at = now()
       WHERE id = ${id}
-      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
     `;
     if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
     if (clean.textbooks !== undefined) {
@@ -635,32 +668,36 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       typeof body.id === 'string' && body.id.trim() && body.id.trim().length <= 160 ? body.id.trim() : '';
     const id = customId || randomUUID();
     const sortOrder = clean.order ?? 1000;
+    const grade = clean.grade ?? null;
+    const subject = clean.subject ?? '';
     const source = body.source === 'repo' ? 'repo' : 'db';
-    const hash = noteContentHash({ ...clean, order: sortOrder });
+    const hash = noteContentHash({ ...clean, order: sortOrder, grade, subject });
     const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
     const createdBy = c.get('user')?.id || null;
 
     const rows =
       customId && body.upsert
         ? await sql`
-            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
-            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, created_by)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, ${source}, ${hash}, ${moduleId}, ${createdBy})
             ON CONFLICT (id) DO UPDATE SET
               title = EXCLUDED.title,
               topic = EXCLUDED.topic,
               summary = EXCLUDED.summary,
               content = EXCLUDED.content,
               sort_order = EXCLUDED.sort_order,
+              grade = EXCLUDED.grade,
+              subject = EXCLUDED.subject,
               source = EXCLUDED.source,
               content_hash = EXCLUDED.content_hash,
               module_id = COALESCE(EXCLUDED.module_id, notes.module_id),
               updated_at = now()
-            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+            RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
           `
         : await sql`
-            INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash, module_id, created_by)
-            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${source}, ${hash}, ${moduleId}, ${createdBy})
-            RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, created_by)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, ${source}, ${hash}, ${moduleId}, ${createdBy})
+            RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
           `;
     if (clean.textbooks !== undefined) {
       await replaceNoteTextbooks(sql, id, clean.textbooks);
@@ -676,18 +713,24 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     if (error) return { ok: false, status: 400, error };
     const clean = normalizeNote(body as unknown as NoteInput);
     const source = body.source === 'repo' ? 'repo' : 'db';
-    const existing = await sql<{ sort_order: number | null }>`SELECT sort_order FROM notes WHERE id = ${id} LIMIT 1`;
+    const existing = await sql<{ sort_order: number | null; grade: number | null; subject: string | null }>`
+      SELECT sort_order, grade, subject FROM notes WHERE id = ${id} LIMIT 1
+    `;
     if (!existing.length) return { ok: false, status: 404, error: 'Конспект не найден' };
     const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
-    const hash = noteContentHash({ ...clean, order: nextOrder });
+    const nextGrade = clean.grade !== undefined ? clean.grade : parseRowGrade(existing[0].grade);
+    const nextSubject =
+      clean.subject !== undefined ? clean.subject : typeof existing[0].subject === 'string' ? existing[0].subject : '';
+    const hash = noteContentHash({ ...clean, order: nextOrder, grade: nextGrade, subject: nextSubject });
 
     const rows = await sql`
       UPDATE notes
       SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
-          content = ${clean.content}, sort_order = ${nextOrder}, source = ${source},
+          content = ${clean.content}, sort_order = ${nextOrder}, grade = ${nextGrade},
+          subject = ${nextSubject}, source = ${source},
           content_hash = ${hash}, updated_at = now()
       WHERE id = ${id}
-      RETURNING id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
     `;
     if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
     if (clean.textbooks !== undefined) {
@@ -736,11 +779,12 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   });
 
   app.get('/api/notes', async (c) => {
+    const slim = c.req.query('slim') === '1' || c.req.query('slim') === 'true';
     const rows = await sql`
-      SELECT id, title, topic, summary, content, sort_order, source, module_id, created_by, created_at, updated_at
+      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
       FROM notes
       ORDER BY sort_order ASC, updated_at DESC, created_at DESC
-      LIMIT 100
+      LIMIT ${MAX_NOTES_LIST}
     `;
     const user = c.get('user');
     const isPrivileged = Boolean(
@@ -753,7 +797,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         rows.map((row) => String(row.id)),
       );
       return c.json({
-        notes: rows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [])),
+        notes: rows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [], { slim })),
       });
     }
 
@@ -761,7 +805,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     for (const row of rows) {
       if (!row.module_id) {
         visibleRows.push(row);
-      } else if (user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: row.id }))) {
+      } else if (user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) }))) {
         visibleRows.push(row);
       }
     }
@@ -770,8 +814,37 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       visibleRows.map((row) => String(row.id)),
     );
     return c.json({
-      notes: visibleRows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [])),
+      notes: visibleRows.map((row) => noteRow(row, textbooksMap.get(String(row.id)) ?? [], { slim })),
     });
+  });
+
+  app.get('/api/notes/:id', async (c) => {
+    const id = (c.req.param('id') || '').trim();
+    if (!id) return c.json({ error: 'Урок не найден' }, 404);
+    const rows = await sql`
+      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      FROM notes
+      WHERE id = ${id}
+      LIMIT 1
+    `;
+    if (!rows.length) return c.json({ error: 'Урок не найден' }, 404);
+
+    const row = rows[0];
+    const user = c.get('user');
+    const isPrivileged = Boolean(
+      c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher',
+    );
+    if (!isPrivileged && row.module_id) {
+      const allowed = user
+        ? await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) })
+        : false;
+      if (!allowed) {
+        return c.json({ error: 'Нет доступа к уроку' }, 403);
+      }
+    }
+
+    const textbooks = (await getNoteTextbooksMap(sql, [String(row.id)])).get(String(row.id)) ?? [];
+    return c.json({ note: noteRow(row, textbooks) });
   });
 
   app.post('/api/submit', publicSubmitLimiter, async (c) => {
@@ -984,7 +1057,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
   const notesRouter = createOpenApiSubApp()
     .openapi({ ...listTeacherNotesRoute, middleware: staffOnly }, async (c) => {
-      return c.json(await notesPayload(200), 200);
+      return c.json(await notesPayload(MAX_NOTES_LIST), 200);
     })
     .openapi({ ...createTeacherNoteRoute, middleware: staffOnly }, async (c) => {
       const body = c.req.valid('json');
@@ -1013,7 +1086,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ ok: true as const }, 200);
     })
     .openapi({ ...listAdminNotesRoute, middleware: adminOnly }, async (c) => {
-      return c.json(await notesPayload(200), 200);
+      return c.json(await notesPayload(MAX_NOTES_LIST), 200);
     })
     .openapi({ ...createAdminNoteRoute, middleware: adminOnly }, async (c) => {
       const body = c.req.valid('json');

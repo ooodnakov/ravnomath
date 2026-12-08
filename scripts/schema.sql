@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0020)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0021)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -664,3 +664,10 @@ CREATE TABLE IF NOT EXISTS telegram_processed_updates (
 
 CREATE INDEX IF NOT EXISTS idx_telegram_processed_updates_created
   ON telegram_processed_updates (created_at);
+
+-- 0021_notes_curriculum_meta
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS grade smallint;
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS subject text NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS notes_grade_subject_idx
+  ON notes (grade, subject, sort_order);

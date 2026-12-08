@@ -20,6 +20,8 @@ export interface ParsedNoteMarkdown {
   topic: string;
   summary: string;
   order: number | null;
+  grade?: number | null;
+  subject?: string;
   content: string;
   textbooks?: NoteTextbookFrontmatterRef[];
 }
@@ -28,6 +30,8 @@ export interface ParseNoteMarkdownOptions {
   fallbackTitle?: string;
   fallbackTopic?: string;
   fallbackOrder?: number | null;
+  fallbackGrade?: number | null;
+  fallbackSubject?: string;
 }
 
 export interface FormatNoteMarkdownInput {
@@ -36,6 +40,8 @@ export interface FormatNoteMarkdownInput {
   topic?: string;
   summary?: string;
   order?: number | null;
+  grade?: number | null;
+  subject?: string;
   content: string;
   textbooks?: ReadonlyArray<NoteTextbookFrontmatterInput>;
 }
@@ -131,7 +137,7 @@ function parseShorthandTextbookItem(raw: string): NoteTextbookFrontmatterRef {
 
 /**
  * Parses a Markdown study note with optional YAML frontmatter.
- * Supported frontmatter fields: `id`, `title`, `topic`, `summary`, `order`, `textbooks`.
+ * Supported frontmatter fields: `id`, `title`, `topic`, `summary`, `order`, `grade`, `subject`, `textbooks`.
  */
 export function parseNoteMarkdown(
   raw: string,
@@ -256,6 +262,29 @@ export function parseNoteMarkdown(
     order = Math.trunc(options.fallbackOrder);
   }
 
+  let grade: number | null = null;
+  if (meta.grade !== undefined && meta.grade !== '') {
+    const rawGrade = meta.grade.trim();
+    if (/^-?\d+$/.test(rawGrade)) {
+      const parsedGrade = Number(rawGrade);
+      if (Number.isSafeInteger(parsedGrade)) grade = parsedGrade;
+    }
+  }
+  if (
+    grade === null &&
+    typeof options.fallbackGrade === 'number' &&
+    Number.isSafeInteger(options.fallbackGrade)
+  ) {
+    grade = options.fallbackGrade;
+  }
+
+  const subject =
+    typeof meta.subject === 'string' && meta.subject.trim()
+      ? meta.subject.trim()
+      : typeof options.fallbackSubject === 'string'
+        ? options.fallbackSubject.trim()
+        : '';
+
   return {
     id,
     title,
@@ -263,8 +292,57 @@ export function parseNoteMarkdown(
     summary,
     order,
     content: body,
+    ...(grade !== null ? { grade } : {}),
+    ...(subject ? { subject } : {}),
     ...(textbooks.length > 0 ? { textbooks } : {}),
   };
+}
+
+/**
+ * Counts top-level Markdown sections (`#`/`##`, falling back to `###`) without building an AST.
+ * Ignores headings inside fenced code blocks and `$$` display math blocks.
+ */
+export function countMarkdownSections(markdown: string): number {
+  if (!markdown) return 0;
+  let major = 0;
+  let total = 0;
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let inMath = false;
+
+  const lines = markdown.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (fenceChar) {
+      const closeRe = fenceChar === '`' ? /^(`{3,})\s*$/ : /^(~{3,})\s*$/;
+      const closeMatch = closeRe.exec(trimmed);
+      if (closeMatch && closeMatch[1].length >= fenceLen) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (inMath) {
+      if (trimmed === '$$') inMath = false;
+      continue;
+    }
+    if (trimmed === '$$') {
+      inMath = true;
+      continue;
+    }
+    const openFence = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (openFence) {
+      fenceChar = openFence[1][0] as '`' | '~';
+      fenceLen = openFence[1].length;
+      continue;
+    }
+    const heading = /^(#{1,3})\s+\S/.exec(trimmed);
+    if (heading) {
+      total += 1;
+      if (heading[1].length <= 2) major += 1;
+    }
+  }
+  return major > 0 ? major : total;
 }
 
 /**
@@ -278,6 +356,12 @@ export function formatNoteMarkdown(note: FormatNoteMarkdownInput): string {
   lines.push(`title: ${formatYamlValue(note.title || '')}`);
   if (note.topic && String(note.topic).trim()) {
     lines.push(`topic: ${formatYamlValue(note.topic)}`);
+  }
+  if (typeof note.grade === 'number' && Number.isInteger(note.grade) && note.grade >= 5 && note.grade <= 11) {
+    lines.push(`grade: ${note.grade}`);
+  }
+  if (note.subject && String(note.subject).trim()) {
+    lines.push(`subject: ${formatYamlValue(note.subject)}`);
   }
   if (typeof note.order === 'number' && Number.isFinite(note.order)) {
     lines.push(`order: ${Math.trunc(note.order)}`);

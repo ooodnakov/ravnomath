@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { ArrowLeft, BookMarked, BookOpen, Check, ChevronRight, ExternalLink, NotebookPen } from 'lucide-react';
-import { ApiError, fetchNotes } from '../api';
+import { ApiError, fetchNoteById, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
 import { TOPIC_FALLBACK } from '../format';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
@@ -13,13 +13,20 @@ import type { Note } from '../types';
 import { LessonSelectionNotes } from './LessonSelectionNotes';
 import {
   NotesCatalog,
+  formatGradeLabel,
   formatNoteDate,
   formatNoteMeta,
   noteTopic,
 } from './LessonsCatalog';
 import './notes.css';
 
-export { NotesCatalog, groupNotesByTopic, noteTopic } from './LessonsCatalog';
+export {
+  NotesCatalog,
+  formatGradeLabel,
+  groupNotesByTopic,
+  noteTopic,
+  parseStudentGrade,
+} from './LessonsCatalog';
 export type { NoteTopicGroup, NotesCatalogProps } from './LessonsCatalog';
 export { LessonSelectionNotes } from './LessonSelectionNotes';
 export type { LessonSelectionNotesProps } from './LessonSelectionNotes';
@@ -228,6 +235,8 @@ export function NoteReader({
 
   const noteMeta = note ? formatNoteMeta(sectionCount, formatNoteDate(note)) : '';
   const noteTopicText = note ? note.topic.trim() : '';
+  const noteSubjectText = note ? (note.subject ?? '').trim() : '';
+  const noteGrade = note && typeof note.grade === 'number' ? note.grade : null;
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
 
   let majorIndex = 0;
@@ -290,8 +299,12 @@ export function NoteReader({
         <article className="note-article">
           <div className="sheet note-sheet">
             <header className="note-head">
-              {noteTopicText || noteMeta ? (
+              {noteTopicText || noteGrade !== null || noteSubjectText || noteMeta ? (
                 <div className="note-head__meta">
+                  {noteGrade !== null ? (
+                    <span className="note-meta-badge num">{formatGradeLabel(noteGrade)}</span>
+                  ) : null}
+                  {noteSubjectText ? <span className="note-meta-badge">{noteSubjectText}</span> : null}
                   {noteTopicText ? <span className="topic-tag">{noteTopicText}</span> : null}
                   {noteMeta ? <span className="meta num">{noteMeta}</span> : null}
                 </div>
@@ -524,10 +537,22 @@ interface NotesAppProps {
   noteId: string | null;
 }
 
+interface SingleNoteState {
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  note: Note | null;
+  message: string;
+}
+
 export function NotesApp({ noteId }: NotesAppProps) {
   const [state, setState] = useState<NotesState>({
     status: 'loading',
     notes: [],
+    message: '',
+  });
+  const [fullNotesById, setFullNotesById] = useState<Record<string, Note>>({});
+  const [singleState, setSingleState] = useState<SingleNoteState>({
+    status: 'idle',
+    note: null,
     message: '',
   });
   const [reloadToken, setReloadToken] = useState(0);
@@ -536,7 +561,7 @@ export function NotesApp({ noteId }: NotesAppProps) {
     const controller = new AbortController();
     setState({ status: 'loading', notes: [], message: '' });
 
-    fetchNotes(controller.signal)
+    fetchNotes({ signal: controller.signal, slim: true })
       .then((response) => {
         setState({ status: 'ready', notes: response.notes, message: '' });
       })
@@ -552,10 +577,46 @@ export function NotesApp({ noteId }: NotesAppProps) {
     return () => controller.abort();
   }, [reloadToken]);
 
-  const activeNote = useMemo(
-    () => (noteId ? state.notes.find((item) => item.id === noteId) ?? null : null),
-    [noteId, state.notes],
-  );
+  useEffect(() => {
+    if (!noteId) {
+      setSingleState({ status: 'idle', note: null, message: '' });
+      return;
+    }
+
+    const cached = fullNotesById[noteId];
+    if (cached && cached.content.trim().length > 0) {
+      setSingleState({ status: 'ready', note: cached, message: '' });
+      return;
+    }
+
+    const controller = new AbortController();
+    setSingleState({ status: 'loading', note: null, message: '' });
+
+    fetchNoteById(noteId, controller.signal)
+      .then((response) => {
+        setFullNotesById((prev) => ({ ...prev, [noteId]: response.note }));
+        setSingleState({ status: 'ready', note: response.note, message: '' });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiError && error.status === 404) {
+          setSingleState({ status: 'ready', note: null, message: '' });
+          return;
+        }
+        setSingleState({
+          status: 'error',
+          note: null,
+          message: error instanceof ApiError ? error.message : LIST_ERROR,
+        });
+      });
+
+    return () => controller.abort();
+  }, [noteId, reloadToken]);
+
+  const activeNote = useMemo(() => {
+    if (!noteId) return null;
+    return fullNotesById[noteId] ?? singleState.note ?? null;
+  }, [noteId, fullNotesById, singleState.note]);
 
   useEffect(() => {
     if (activeNote) {
@@ -568,14 +629,19 @@ export function NotesApp({ noteId }: NotesAppProps) {
     };
   }, [activeNote]);
 
-  const handleRetry = () => setReloadToken((token) => token + 1);
+  const handleRetry = () => {
+    setFullNotesById({});
+    setReloadToken((token) => token + 1);
+  };
   const handleOpenNote = (id: string) => navigate(`/notes/${encodeURIComponent(id)}`);
 
   if (noteId) {
+    const readerStatus: 'loading' | 'error' | 'ready' =
+      singleState.status === 'idle' ? 'loading' : singleState.status;
     return (
       <NoteReader
-        status={state.status}
-        error={state.message}
+        status={readerStatus}
+        error={singleState.message}
         note={activeNote}
         notes={state.notes}
         onRetry={handleRetry}

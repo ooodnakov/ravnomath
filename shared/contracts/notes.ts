@@ -21,6 +21,9 @@ export const NoteSchema = z
     summary: z.string(),
     content: z.string(),
     order: z.number().int(),
+    grade: z.number().int().min(5).max(11).nullable(),
+    subject: z.string(),
+    sectionCount: z.number().int().min(0).optional(),
     source: NoteSourceSchema,
     moduleId: z.string().nullable(),
     createdBy: z.string().nullable(),
@@ -52,6 +55,14 @@ export const NoteWriteBodySchema = z
       .max(100000, 'Порядок должен быть числом от -100000 до 100000')
       .nullable()
       .optional(),
+    grade: z
+      .number()
+      .int('Класс должен быть целым числом от 5 до 11')
+      .min(5, 'Класс должен быть целым числом от 5 до 11')
+      .max(11, 'Класс должен быть целым числом от 5 до 11')
+      .nullable()
+      .optional(),
+    subject: z.string().trim().max(80, 'Предмет должен быть строкой до 80 символов').optional(),
     source: NoteSourceSchema.optional(),
     moduleId: z.string().nullable().optional(),
     upsert: z.boolean().optional(),

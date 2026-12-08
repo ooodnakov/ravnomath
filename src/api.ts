@@ -211,8 +211,24 @@ export function saveComment(
   });
 }
 
-export function fetchNotes(signal?: AbortSignal): Promise<NotesListResponse> {
-  return request<NotesListResponse>('/api/notes', { signal });
+export interface FetchNotesOptions {
+  signal?: AbortSignal;
+  slim?: boolean;
+}
+
+export function fetchNotes(
+  signalOrOptions?: AbortSignal | FetchNotesOptions,
+): Promise<NotesListResponse> {
+  const opts: FetchNotesOptions =
+    signalOrOptions && 'aborted' in signalOrOptions
+      ? { signal: signalOrOptions, slim: false }
+      : (signalOrOptions ?? {});
+  const query = opts.slim ? '?slim=1' : '';
+  return request<NotesListResponse>(`/api/notes${query}`, { signal: opts.signal });
+}
+
+export function fetchNoteById(id: string, signal?: AbortSignal): Promise<NoteResponse> {
+  return request<NoteResponse>(`/api/notes/${encodeURIComponent(id)}`, { signal });
 }
 
 export function fetchAdminNotes(

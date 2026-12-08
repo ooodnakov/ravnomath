@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { ArrowLeftRight, ChevronDown, X } from 'lucide-react';
-import { ApiError, fetchHomeworks, fetchNotes } from '../api';
+import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import { flattenQuestions } from '../questions';
@@ -208,6 +208,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     items: [],
     error: '',
   });
+  const [fullNotesById, setFullNotesById] = useState<Record<string, Note>>({});
+  const [noteDetailErrors, setNoteDetailErrors] = useState<
+    Record<string, { notFound?: boolean; error?: string }>
+  >({});
   const [assignmentsState, setAssignmentsState] = useState<ResourceState<StudentAssignment>>({
     status: 'ready',
     items: [],
@@ -341,12 +345,12 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return () => controller.abort();
   }, [hwReloadToken]);
 
-  // Fetch lessons
+  // Fetch lessons catalog (slim payload without full Markdown bodies)
   useEffect(() => {
     const controller = new AbortController();
     setNotesState({ status: 'loading', items: [], error: '' });
 
-    fetchNotes(controller.signal)
+    fetchNotes({ signal: controller.signal, slim: true })
       .then((response) => {
         setNotesState({ status: 'ready', items: response.notes, error: '' });
       })
@@ -361,6 +365,56 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     return () => controller.abort();
   }, [notesReloadToken]);
+
+  const activePrimaryNoteId = route.view === 'note' ? route.id : null;
+  const activeSplitNoteId =
+    isDesktopSplitAllowed && splitKey && parseItemKey(splitKey)?.kind === 'note'
+      ? parseItemKey(splitKey)!.id
+      : null;
+
+  // Fetch full lesson content on demand via GET /api/notes/:id
+  useEffect(() => {
+    const wantedIds = Array.from(
+      new Set([activePrimaryNoteId, activeSplitNoteId].filter((id): id is string => Boolean(id))),
+    ).filter((id) => !fullNotesById[id] && !noteDetailErrors[id]);
+    if (wantedIds.length === 0) return;
+
+    const controller = new AbortController();
+    for (const id of wantedIds) {
+      fetchNoteById(id, controller.signal)
+        .then((response) => {
+          setFullNotesById((prev) => ({ ...prev, [id]: response.note }));
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof ApiError && error.status === 404) {
+            setNoteDetailErrors((prev) => ({ ...prev, [id]: { notFound: true } }));
+            return;
+          }
+          setNoteDetailErrors((prev) => ({
+            ...prev,
+            [id]: { error: error instanceof ApiError ? error.message : NOTES_ERROR },
+          }));
+        });
+    }
+
+    return () => controller.abort();
+  }, [activePrimaryNoteId, activeSplitNoteId, fullNotesById, noteDetailErrors, notesReloadToken]);
+
+  const handleRetryNotes = useCallback(() => {
+    setFullNotesById({});
+    setNoteDetailErrors({});
+    setNotesReloadToken((token) => token + 1);
+  }, []);
+
+  const resolveNoteForReader = (id: string): { status: 'loading' | 'error' | 'ready'; note: Note | null; error: string } => {
+    const cached = fullNotesById[id];
+    if (cached) return { status: 'ready', note: cached, error: '' };
+    const err = noteDetailErrors[id];
+    if (err?.notFound) return { status: 'ready', note: null, error: '' };
+    if (err?.error) return { status: 'error', note: null, error: err.error };
+    return { status: 'loading', note: null, error: '' };
+  };
 
   // Track localStorage drafts live
   useEffect(() => {
@@ -509,7 +563,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       const hw = homeworkMap.get(route.id);
       document.title = hw ? `${hw.title} — ${BASE_TITLE}` : `Домашняя работа — ${BASE_TITLE}`;
     } else if (route.view === 'note') {
-      const note = noteMap.get(route.id);
+      const note = noteMap.get(route.id) ?? fullNotesById[route.id];
       document.title = note ? `${note.title} — ${BASE_TITLE}` : `Урок — ${BASE_TITLE}`;
     } else if (route.view === 'notes') {
       document.title = `Уроки — ${BASE_TITLE}`;
@@ -519,7 +573,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return () => {
       document.title = BASE_TITLE;
     };
-  }, [route, homeworkMap, noteMap, assignmentMap, assignmentBySubmissionId]);
+  }, [route, homeworkMap, noteMap, fullNotesById, assignmentMap, assignmentBySubmissionId]);
 
   useEffect(() => {
     if (!isMobileDrawerMode && mobileDrawerOpen) {
@@ -899,9 +953,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           status={notesState.status}
           notes={notesState.items}
           error={notesState.error}
-          onRetry={() => setNotesReloadToken((token) => token + 1)}
+          onRetry={handleRetryNotes}
           onOpenNote={(id) => openItem('note', id)}
           completedLessonIds={user ? completedLessonIds : undefined}
+          studentGrade={user?.grade ?? null}
           initialTopic={notesTopicFromSearch}
           embedded
         />
@@ -909,19 +964,19 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     }
 
     if (route.view === 'note') {
-      const note = noteMap.get(route.id) ?? null;
+      const resolved = resolveNoteForReader(route.id);
       return (
         <NoteReader
-          status={notesState.status}
-          error={notesState.error}
-          note={note}
+          status={resolved.status}
+          error={resolved.error}
+          note={resolved.note}
           notes={notesState.items}
-          onRetry={() => setNotesReloadToken((token) => token + 1)}
+          onRetry={handleRetryNotes}
           onOpenNote={(id) => openItem('note', id)}
           onBackToNotes={() => navigateWorkbench('/notes')}
           onBackToHomeworks={() => navigateWorkbench(user ? '/plan' : '/')}
           isAuthenticated={Boolean(user)}
-          lessonCompleted={note ? completedLessonIds.has(note.id) : false}
+          lessonCompleted={resolved.note ? completedLessonIds.has(resolved.note.id) : false}
           onLessonStatusChange={handleLessonStatusChange}
           embedded
         />
@@ -998,19 +1053,19 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     if (!splitItem) return null;
 
     if (splitItem.kind === 'note') {
-      const note = noteMap.get(splitItem.id) ?? null;
+      const resolved = resolveNoteForReader(splitItem.id);
       return (
         <NoteReader
-          status={notesState.status}
-          error={notesState.error}
-          note={note}
+          status={resolved.status}
+          error={resolved.error}
+          note={resolved.note}
           notes={notesState.items}
-          onRetry={() => setNotesReloadToken((token) => token + 1)}
+          onRetry={handleRetryNotes}
           onOpenNote={(id) => setSplitKey(makeItemKey('note', id))}
           onBackToNotes={() => navigateWorkbench('/notes')}
           onBackToHomeworks={() => navigateWorkbench(user ? '/plan' : '/')}
           isAuthenticated={Boolean(user)}
-          lessonCompleted={note ? completedLessonIds.has(note.id) : false}
+          lessonCompleted={resolved.note ? completedLessonIds.has(resolved.note.id) : false}
           onLessonStatusChange={handleLessonStatusChange}
           embedded
           isSecondaryPane
@@ -1159,7 +1214,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         onOpenAssignmentSmart={openAssignmentSmart}
         onOpenInSplit={handleOpenInSplit}
         onRetryHomeworks={() => setHwReloadToken((token) => token + 1)}
-        onRetryNotes={() => setNotesReloadToken((token) => token + 1)}
+        onRetryNotes={handleRetryNotes}
         onRetryAssignments={() => setAssignmentsReloadToken((token) => token + 1)}
       />
 

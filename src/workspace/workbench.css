@@ -613,6 +613,23 @@
   list-style: none;
 }
 
+.wb-grade-filter {
+  padding: 2px 4px 6px;
+}
+
+.wb-grade-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
 .wb-topic-tree {
   display: flex;
   flex-direction: column;
