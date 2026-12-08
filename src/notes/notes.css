@@ -770,6 +770,10 @@
   padding: 36px 40px 42px;
 }
 
+.note-sheet__body {
+  min-width: 0;
+}
+
 .note-head {
   display: flex;
   flex-direction: column;
@@ -802,7 +806,7 @@
 }
 
 .note-head__summary {
-  max-width: 62ch;
+  max-width: 68ch;
   color: var(--ink-2);
   font-size: 16px;
   line-height: 1.6;
@@ -851,10 +855,10 @@
 
 .note-toc__link {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 10px;
   min-height: 44px;
-  padding: 8px 10px;
+  padding: 10px 10px;
   border-radius: 8px;
   color: var(--ink);
   font-size: var(--text-sm);
@@ -1589,6 +1593,64 @@
   min-height: 44px;
 }
 
+@container wb-pane (min-width: 1020px) {
+  .wb-pane__scroll .note-reader-wrap:not(.note-reader-wrap--with-toc) {
+    max-width: 960px;
+  }
+
+  .note-sheet--with-toc {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 264px;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'head toc'
+      'rule toc'
+      'body toc';
+    column-gap: 44px;
+    padding: 40px 38px 48px 44px;
+  }
+
+  .note-sheet--with-toc > .note-head {
+    grid-area: head;
+  }
+
+  .note-sheet--with-toc > .note-head__rule {
+    grid-area: rule;
+  }
+
+  .note-sheet--with-toc > .note-sheet__body {
+    grid-area: body;
+  }
+
+  .note-sheet--with-toc > .note-toc {
+    grid-area: toc;
+    position: sticky;
+    top: 24px;
+    align-self: start;
+    max-height: calc(100vh - 108px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    margin-bottom: 0;
+    padding: 2px 0 4px 24px;
+    border: 0;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .note-sheet--with-toc .note-margin-marker {
+    right: -34px;
+  }
+}
+
+@container wb-pane (min-width: 1360px) {
+  .note-sheet--with-toc {
+    grid-template-columns: minmax(0, 1fr) 288px;
+    column-gap: 52px;
+    padding: 44px 44px 52px 52px;
+  }
+}
+
 @media (max-width: 560px) {
   .notes-controls {
     margin-bottom: 20px;
@@ -1700,6 +1762,21 @@
 
   .note-next {
     padding: 16px;
+  }
+}
+
+@container wb-pane (max-width: 720px) {
+  .note-breadcrumbs {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .note-breadcrumbs__sep--lead {
+    display: none;
+  }
+
+  .note-breadcrumbs__topic {
+    padding-inline: 0;
   }
 }
 

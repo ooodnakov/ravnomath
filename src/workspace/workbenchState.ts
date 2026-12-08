@@ -31,6 +31,7 @@ export type ActiveKey =
 export interface WorkbenchTab {
   kind: ItemKind;
   id: string;
+  pinned?: boolean;
 }
 
 export interface PersistedState {
@@ -120,9 +121,89 @@ export function dedupeTabs(items: WorkbenchTab[]): WorkbenchTab[] {
     const key = makeItemKey(item.kind, item.id);
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push(item);
+    result.push(item.pinned ? { kind: item.kind, id: item.id, pinned: true } : { kind: item.kind, id: item.id });
   }
   return result;
+}
+
+export function normalizeTabsOrder(items: WorkbenchTab[]): WorkbenchTab[] {
+  const unique = dedupeTabs(items);
+  const pinned: WorkbenchTab[] = [];
+  const unpinned: WorkbenchTab[] = [];
+  for (const tab of unique) {
+    if (tab.pinned) pinned.push(tab);
+    else unpinned.push(tab);
+  }
+  return [...pinned, ...unpinned];
+}
+
+export function togglePinTab(
+  tabs: WorkbenchTab[],
+  kind: ItemKind,
+  id: string,
+): WorkbenchTab[] {
+  const index = tabs.findIndex((tab) => tab.kind === kind && tab.id === id);
+  if (index === -1) return tabs;
+
+  const target = tabs[index];
+  const rest = tabs.filter((_, i) => i !== index);
+  const pinned = rest.filter((tab) => tab.pinned);
+  const unpinned = rest.filter((tab) => !tab.pinned);
+
+  if (target.pinned) {
+    return [...pinned, { kind: target.kind, id: target.id }, ...unpinned];
+  }
+  return [...pinned, { kind: target.kind, id: target.id, pinned: true }, ...unpinned];
+}
+
+export function reorderTabs(
+  tabs: WorkbenchTab[],
+  fromKey: ItemKey,
+  toKey: ItemKey,
+  side: 'before' | 'after',
+): WorkbenchTab[] {
+  if (fromKey === toKey) return tabs;
+  const fromIndex = tabs.findIndex((tab) => makeItemKey(tab.kind, tab.id) === fromKey);
+  if (fromIndex === -1) return tabs;
+
+  const moving = tabs[fromIndex];
+  const rest = tabs.filter((_, i) => i !== fromIndex);
+  const targetIndex = rest.findIndex((tab) => makeItemKey(tab.kind, tab.id) === toKey);
+  if (targetIndex === -1) return tabs;
+
+  const pinnedCount = rest.filter((tab) => tab.pinned).length;
+  const rawInsert = side === 'after' ? targetIndex + 1 : targetIndex;
+  const insertIndex = moving.pinned
+    ? Math.max(0, Math.min(rawInsert, pinnedCount))
+    : Math.max(pinnedCount, Math.min(rawInsert, rest.length));
+
+  const next = [...rest];
+  next.splice(insertIndex, 0, moving);
+
+  const unchanged = next.every(
+    (tab, i) =>
+      tab.kind === tabs[i]?.kind &&
+      tab.id === tabs[i]?.id &&
+      Boolean(tab.pinned) === Boolean(tabs[i]?.pinned),
+  );
+  return unchanged ? tabs : next;
+}
+
+export function moveTabByOffset(
+  tabs: WorkbenchTab[],
+  key: ItemKey,
+  delta: -1 | 1,
+): WorkbenchTab[] {
+  const index = tabs.findIndex((tab) => makeItemKey(tab.kind, tab.id) === key);
+  if (index === -1) return tabs;
+  const targetIndex = index + delta;
+  if (targetIndex < 0 || targetIndex >= tabs.length) return tabs;
+  if (Boolean(tabs[index].pinned) !== Boolean(tabs[targetIndex].pinned)) return tabs;
+
+  const next = [...tabs];
+  const [moving] = next.splice(index, 1);
+  next.splice(targetIndex, 0, moving);
+  return next;
 }
 
 export function readPersistedState(initialRoute: StudentRoute): PersistedState {
@@ -156,11 +237,15 @@ export function readPersistedState(initialRoute: StudentRoute): PersistedState {
         } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
           const obj = entry as Record<string, unknown>;
           if (isItemKind(obj.kind) && typeof obj.id === 'string' && obj.id) {
-            candidateTabs.push({ kind: obj.kind, id: obj.id });
+            candidateTabs.push(
+              obj.pinned === true
+                ? { kind: obj.kind, id: obj.id, pinned: true }
+                : { kind: obj.kind, id: obj.id },
+            );
           }
         }
       }
-      tabs = dedupeTabs(candidateTabs);
+      tabs = normalizeTabsOrder(candidateTabs);
     }
 
     const parsedSplit = parseItemKey(record.splitKey);
@@ -175,7 +260,7 @@ export function readPersistedState(initialRoute: StudentRoute): PersistedState {
 
   const routeItem = routeToItem(initialRoute);
   if (routeItem) {
-    tabs = dedupeTabs([...tabs, routeItem]);
+    tabs = normalizeTabsOrder([...tabs, routeItem]);
   }
 
   return {

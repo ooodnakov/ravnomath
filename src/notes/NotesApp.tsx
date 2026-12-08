@@ -259,11 +259,15 @@ export function NoteReader({
     displayChapterText,
   ].filter(Boolean);
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
+  const hasToc = status === 'ready' && Boolean(note) && headings.length >= 2;
 
   let majorIndex = 0;
 
   const content = (
-    <div className="wrap" ref={containerRef}>
+    <div
+      className={hasToc ? 'wrap note-reader-wrap note-reader-wrap--with-toc' : 'wrap note-reader-wrap'}
+      ref={containerRef}
+    >
       {!isSecondaryPane ? (
         <div className="note-breadcrumbs">
           <a href="/notes" className="btn btn--quiet note-back" onClick={handleBack}>
@@ -339,7 +343,7 @@ export function NoteReader({
 
       {status === 'ready' && note ? (
         <article className="note-article">
-          <div className="sheet note-sheet">
+          <div className={hasToc ? 'sheet note-sheet note-sheet--with-toc' : 'sheet note-sheet'}>
             <header className="note-head">
               {displayChapterText || noteGrade !== null || noteSubjectText || noteMeta ? (
                 <div className="note-head__meta">
@@ -399,66 +403,67 @@ export function NoteReader({
 
             <hr className="divider note-head__rule" />
 
-            <LessonSelectionNotes
-              lessonId={note.id}
-              lessonTitle={note.title}
-              lessonTopic={noteTopicText}
-              contentKey={note.content}
-              isAuthenticated={isAuthenticated}
-              drawerOpen={notesDrawerOpen}
-              onDrawerOpenChange={setNotesDrawerOpen}
-              onCountChange={setPersonalNotesCount}
-              beforeBody={
-                headings.length >= 2 ? (
-                  <nav className="note-toc" aria-label="Оглавление урока">
-                    <p className="note-toc__title">
-                      <BookOpen size={15} aria-hidden="true" />
-                      <span>Оглавление</span>
-                    </p>
-                    <ol className="note-toc__list">
-                      {headings.map((heading) => {
-                        const isSub = heading.level >= 3;
-                        if (!isSub) majorIndex += 1;
-                        const firstNode = heading.children[0];
-                        const hasLeadingNumber =
-                          !isSub &&
-                          firstNode?.type === 'text' &&
-                          /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
-                        const scopedId = `${headingIdPrefix}-${heading.id}`;
-                        return (
-                          <li
-                            key={scopedId}
-                            className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
-                          >
-                            <a
-                              className="note-toc__link"
-                              href={`#${scopedId}`}
-                              onClick={handleJumpHeading(scopedId)}
-                            >
-                              {!hasLeadingNumber ? (
-                                <span className="note-toc__marker num" aria-hidden="true">
-                                  {isSub ? '—' : majorIndex}
-                                </span>
-                              ) : null}
-                              <span className="note-toc__text">
-                                {renderInlineNodes(heading.children)}
-                              </span>
-                            </a>
-                          </li>
-                        );
-                      })}
-                    </ol>
-                  </nav>
-                ) : null
-              }
-            >
-              <MathMarkdown
-                content={note.content}
-                blocks={blocks}
-                headingIdPrefix={headingIdPrefix}
-                noteKey={note.id}
-              />
-            </LessonSelectionNotes>
+            {hasToc ? (
+              <nav className="note-toc" aria-label="Оглавление урока">
+                <p className="note-toc__title">
+                  <BookOpen size={15} aria-hidden="true" />
+                  <span>Оглавление</span>
+                </p>
+                <ol className="note-toc__list">
+                  {headings.map((heading) => {
+                    const isSub = heading.level >= 3;
+                    if (!isSub) majorIndex += 1;
+                    const firstNode = heading.children[0];
+                    const hasLeadingNumber =
+                      !isSub &&
+                      firstNode?.type === 'text' &&
+                      /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
+                    const scopedId = `${headingIdPrefix}-${heading.id}`;
+                    return (
+                      <li
+                        key={scopedId}
+                        className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
+                      >
+                        <a
+                          className="note-toc__link"
+                          href={`#${scopedId}`}
+                          onClick={handleJumpHeading(scopedId)}
+                        >
+                          {!hasLeadingNumber ? (
+                            <span className="note-toc__marker num" aria-hidden="true">
+                              {isSub ? '—' : majorIndex}
+                            </span>
+                          ) : null}
+                          <span className="note-toc__text">
+                            {renderInlineNodes(heading.children)}
+                          </span>
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </nav>
+            ) : null}
+
+            <div className="note-sheet__body">
+              <LessonSelectionNotes
+                lessonId={note.id}
+                lessonTitle={note.title}
+                lessonTopic={noteTopicText}
+                contentKey={note.content}
+                isAuthenticated={isAuthenticated}
+                drawerOpen={notesDrawerOpen}
+                onDrawerOpenChange={setNotesDrawerOpen}
+                onCountChange={setPersonalNotesCount}
+              >
+                <MathMarkdown
+                  content={note.content}
+                  blocks={blocks}
+                  headingIdPrefix={headingIdPrefix}
+                  noteKey={note.id}
+                />
+              </LessonSelectionNotes>
+            </div>
           </div>
 
           {note.textbooks && note.textbooks.length > 0 ? (

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { ArrowLeftRight, ChevronDown, X } from 'lucide-react';
+import { ArrowLeftRight, X } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { StudentRoute } from '../navigation';
@@ -35,8 +35,9 @@ import {
   hasHomeworkDraft,
 } from '../student/StudentApp';
 import type { GrammaticalGender, Homework, Note } from '../types';
+import { SplitPanePicker } from './SplitPanePicker';
 import { WorkbenchSidebar } from './WorkbenchSidebar';
-import { WorkbenchTabBar, renderTabIcon } from './WorkbenchTabBar';
+import { WorkbenchTabBar } from './WorkbenchTabBar';
 import {
   ASSIGNMENTS_ERROR,
   BASE_TITLE,
@@ -46,10 +47,13 @@ import {
   NOTES_ERROR,
   itemPath,
   makeItemKey,
+  moveTabByOffset,
   parseItemKey,
   readPersistedState,
+  reorderTabs,
   routeToActiveKey,
   routeToItem,
+  togglePinTab,
   useMediaQuery,
   writePersistedState,
 } from './workbenchState';
@@ -710,6 +714,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       const targetKey = makeItemKey(kind, id);
       const index = tabs.findIndex((tab) => tab.kind === kind && tab.id === id);
       if (index === -1) return;
+      if (tabs[index].pinned) return;
       const nextTabs = tabs.filter((_, i) => i !== index);
       setTabs(nextTabs);
 
@@ -729,6 +734,43 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       }
     },
     [tabs, activeKey],
+  );
+
+  const handleTogglePinTab = useCallback((kind: ItemKind, id: string) => {
+    setTabs((current) => togglePinTab(current, kind, id));
+  }, []);
+
+  const handleReorderTab = useCallback(
+    (fromKey: ItemKey, toKey: ItemKey, side: 'before' | 'after') => {
+      setTabs((current) => reorderTabs(current, fromKey, toKey, side));
+    },
+    [],
+  );
+
+  const handleMoveTab = useCallback((key: ItemKey, delta: -1 | 1) => {
+    setTabs((current) => moveTabByOffset(current, key, delta));
+  }, []);
+
+  const handleCloseOtherTabs = useCallback(
+    (keepKind: ItemKind, keepId: string) => {
+      const keepKey = makeItemKey(keepKind, keepId);
+      setTabs((current) => {
+        const next = current.filter(
+          (tab) => tab.pinned || (tab.kind === keepKind && tab.id === keepId),
+        );
+        return next.length === current.length ? current : next;
+      });
+      if (
+        activeItem &&
+        makeItemKey(activeItem.kind, activeItem.id) !== keepKey &&
+        !tabs.some(
+          (tab) => tab.pinned && tab.kind === activeItem.kind && tab.id === activeItem.id,
+        )
+      ) {
+        navigate(itemPath({ kind: keepKind, id: keepId }), { scrollTop: false });
+      }
+    },
+    [activeItem, tabs],
   );
 
   const pickSplitCompanion = useCallback((): ItemKey | null => {
@@ -1162,7 +1204,14 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     splitKey !== null &&
     ((splitItem?.kind === 'note' && noteMap.has(splitItem.id)) ||
       (splitItem?.kind === 'homework' && homeworkMap.has(splitItem.id)) ||
-      (splitItem?.kind === 'assignment' && assignmentMap.has(splitItem.id)));
+      (splitItem?.kind === 'assignment' && assignmentMap.has(splitItem.id)) ||
+      (splitItem?.kind === 'submission' && assignmentBySubmissionId.has(splitItem.id)));
+
+  const splitPickerTitle = splitItem
+    ? splitHasValidOption
+      ? tabTitle(splitItem)
+      : 'Загрузка…'
+    : '';
 
   return (
     <div
@@ -1248,6 +1297,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           onNavigate={navigateWorkbench}
           onOpenItem={openItem}
           onCloseTab={closeTab}
+          onTogglePinTab={handleTogglePinTab}
+          onReorderTab={handleReorderTab}
+          onMoveTab={handleMoveTab}
+          onCloseOtherTabs={handleCloseOtherTabs}
+          onOpenInSplit={handleOpenInSplit}
           onUnreadChange={setUnreadNotifications}
           onToggleSplit={handleToggleSplit}
         />
@@ -1267,51 +1321,16 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
             >
               <div className="wb-split-head">
                 <div className="wb-split-picker-wrap">
-                  {renderTabIcon(splitItem.kind, 'wb-split-picker-icon')}
-                  <label className="sr-only" htmlFor="wb-split-picker">
-                    Открыть в правой панели
-                  </label>
-                  <select
-                    id="wb-split-picker"
-                    className="wb-split-select"
+                  <SplitPanePicker
                     value={splitKey}
-                    onChange={(event) => handleSplitSelectChange(event.target.value)}
-                  >
-                    {!splitHasValidOption ? (
-                      <option value={splitKey}>Загрузка…</option>
-                    ) : null}
-                    {notesState.items.length > 0 ? (
-                      <optgroup label="Уроки">
-                        {notesState.items.map((note) => (
-                          <option key={note.id} value={makeItemKey('note', note.id)}>
-                            {note.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : null}
-                    {user && assignmentsState.items.length > 0 ? (
-                      <optgroup label="Мои задания">
-                        {assignmentsState.items.map((asgn) => (
-                          <option key={asgn.id} value={makeItemKey('assignment', asgn.id)}>
-                            {asgn.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : null}
-                    {homeworksState.items.length > 0 ? (
-                      <optgroup label="Домашние работы">
-                        {homeworksState.items.map((hw) => (
-                          <option key={hw.id} value={makeItemKey('homework', hw.id)}>
-                            {hw.title}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ) : null}
-                  </select>
-                  <ChevronDown
-                    size={15}
-                    className="wb-split-picker-chevron"
-                    aria-hidden="true"
+                    selectedItem={splitItem}
+                    selectedTitle={splitPickerTitle}
+                    notes={notesState.items}
+                    assignments={assignmentsState.items}
+                    homeworks={homeworksState.items}
+                    showAssignments={Boolean(user)}
+                    completedLessonIds={user ? completedLessonIds : undefined}
+                    onSelect={handleSplitSelectChange}
                   />
                 </div>
 
