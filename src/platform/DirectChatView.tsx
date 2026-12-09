@@ -900,11 +900,14 @@ export function DirectChatView({
                                 !snippet ? ' chat-thread-item__snippet--empty' : ''
                               }`}
                             >
-                              {snippet
-                                ? isOwnLast
-                                  ? `Вы: ${snippet}`
-                                  : snippet
-                                : 'Сообщений пока нет'}
+                              {snippet ? (
+                                <>
+                                  {isOwnLast ? 'Вы: ' : ''}
+                                  <MathText text={snippet} />
+                                </>
+                              ) : (
+                                'Сообщений пока нет'
+                              )}
                             </span>
                             {thread.unreadCount > 0 ? (
                               <span

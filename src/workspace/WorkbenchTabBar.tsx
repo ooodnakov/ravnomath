@@ -103,6 +103,7 @@ export function WorkbenchTabBar({
 }: WorkbenchTabBarProps) {
   const tabTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const tabItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const overviewNavRef = useRef<HTMLElement | null>(null);
   const draggedKeyRef = useRef<ItemKey | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -111,6 +112,11 @@ export function WorkbenchTabBar({
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
 
   const showDocumentTabs = !isMobileDrawerMode && tabs.length > 0;
+
+  useEffect(() => {
+    const activeOverview = overviewNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    activeOverview?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [route.view, isMobileDrawerMode]);
 
   useEffect(() => {
     if (!showDocumentTabs || !activeItem) return;
@@ -322,7 +328,7 @@ export function WorkbenchTabBar({
         </button>
       ) : null}
 
-      <nav className="wb-overview-nav" aria-label="Разделы">
+      <nav ref={overviewNavRef} className="wb-overview-nav" aria-label="Разделы">
         {user ? (
           <>
             <a

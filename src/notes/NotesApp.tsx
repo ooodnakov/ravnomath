@@ -151,12 +151,15 @@ export function NoteReader({
 
   useEffect(() => {
     setCompleted(Boolean(lessonCompleted));
+    if (!lessonCompleted) {
+      setJustCompleted(false);
+    }
+  }, [lessonCompleted]);
+
+  useEffect(() => {
     setProgressError(null);
     setJustCompleted(false);
     setQuizError(null);
-  }, [lessonCompleted, note?.id]);
-
-  useEffect(() => {
     setPersonalNotesCount(0);
     setNotesDrawerOpen(false);
   }, [note?.id]);
