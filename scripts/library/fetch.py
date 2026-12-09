@@ -2,13 +2,13 @@
 
 Запуск (из корня репозитория):
     .venv/Scripts/python.exe scripts/library/fetch.py            # всё
-    .venv/Scripts/python.exe scripts/library/fetch.py sdamgia    # один источник
-    .venv/Scripts/python.exe scripts/library/fetch.py --list
+    .venv/Scripts/python.exe scripts/library/fetch.py sdamgia --exams all --problems 5 --resume
+    .venv/Scripts/python.exe scripts/library/fetch.py sdamgia --library-dir ./library --exams oge,ege
 
-Источники: interneturok (5-6 класс), sdamgia (каталог + задачи с решениями),
-fipi (навигатор, открытый банк, демоверсия/спецификация/кодификатор 2026),
-edsoo (федеральная программа 5-9), mathprosto (уроки по темам с формулами-
-картинками). ЯКласс и моиуроки.рф пишут только статус: первый отдаёт
+Источники: interneturok (5-6 класс), sdamgia (ВПР 5-8, ОГЭ, ЕГЭ профиль и база:
+каталоги и задачи в JSONL), fipi (навигатор, открытый банк, демоверсия/спецификация/
+кодификатор 2026), edsoo (федеральная программа 5-9), mathprosto (уроки по темам
+с формулами-картинками). ЯКласс и моиуроки.рф пишут только статус: первый отдаёт
 редирект-петлю, второй не резолвится.
 
 library/ в .gitignore: это локальная копия чужих материалов, не для репозитория.
@@ -19,19 +19,33 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import re
 import sys
 import time
 import zipfile
+from collections import Counter
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import requests
-from bs4 import BeautifulSoup, NavigableString
+from bs4 import BeautifulSoup, NavigableString, Tag
 from bs4.element import Comment
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "library"
+
+
+def resolve_library_dir(cli_dir: str | Path | None = None) -> Path:
+    """Определяет каталог библиотеки: --library-dir -> ANYMATH_LIBRARY_DIR -> ROOT/library."""
+    if cli_dir:
+        return Path(cli_dir).expanduser().resolve()
+    env_dir = os.environ.get("ANYMATH_LIBRARY_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return ROOT / "library"
+
+
+OUT = resolve_library_dir()
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -39,6 +53,51 @@ UA = (
 HEADERS = {"User-Agent": UA, "Accept-Language": "ru-RU,ru;q=0.9"}
 
 SDAMGIA = "https://mathb-ege.sdamgia.ru"
+SDAMGIA_EXAMS: dict[str, dict] = {
+    "vpr5": {
+        "base_url": "https://math5-vpr.sdamgia.ru",
+        "grade": 5,
+        "subject": "Математика",
+        "title": "ВПР 5 класс, математика",
+    },
+    "vpr6": {
+        "base_url": "https://math6-vpr.sdamgia.ru",
+        "grade": 6,
+        "subject": "Математика",
+        "title": "ВПР 6 класс, математика",
+    },
+    "vpr7": {
+        "base_url": "https://math7-vpr.sdamgia.ru",
+        "grade": 7,
+        "subject": "Алгебра",
+        "title": "ВПР 7 класс, математика",
+    },
+    "vpr8": {
+        "base_url": "https://math8-vpr.sdamgia.ru",
+        "grade": 8,
+        "subject": "Алгебра",
+        "title": "ВПР 8 класс, математика",
+    },
+    "oge": {
+        "base_url": "https://math-oge.sdamgia.ru",
+        "grade": 9,
+        "subject": "Подготовка к ОГЭ",
+        "title": "ОГЭ, математика",
+    },
+    "ege": {
+        "base_url": "https://math-ege.sdamgia.ru",
+        "grade": 11,
+        "subject": "Подготовка к ЕГЭ",
+        "title": "ЕГЭ, профильная математика",
+    },
+    "egeb": {
+        "base_url": "https://mathb-ege.sdamgia.ru",
+        "grade": 11,
+        "subject": "Подготовка к ЕГЭ",
+        "title": "ЕГЭ, базовая математика",
+    },
+}
+SDAMGIA_EXAM_ORDER = tuple(SDAMGIA_EXAMS.keys())
 IU = "https://interneturok.ru"
 FIPI = "https://fipi.ru"
 EDSOO = "https://edsoo.ru"
@@ -78,7 +137,12 @@ def slug(text: str, limit: int = 80) -> str:
 
 
 def clean(text: str) -> str:
-    text = text.replace("\u00ad", "").replace("\u2009", " ").replace("\u202f", " ")
+    text = (
+        text.replace("\u00ad", "")
+        .replace("\u2009", " ")
+        .replace("\u202f", " ")
+        .replace("\u00a0", " ")
+    )
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
@@ -109,10 +173,21 @@ class Fetcher:
         raise RuntimeError(f"не удалось получить {url}: {last}")
 
 
-def write(path: Path, text: str) -> None:
+def _display_path(path: Path, base_dir: Path | None = None) -> str:
+    for root in (base_dir, ROOT):
+        if root is None:
+            continue
+        try:
+            return str(path.relative_to(root))
+        except ValueError:
+            continue
+    return str(path)
+
+
+def write(path: Path, text: str, base_dir: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text.rstrip() + "\n", encoding="utf-8")
-    print(f"  -> {path.relative_to(ROOT)}")
+    print(f"  -> {_display_path(path, base_dir)}")
 
 
 # ---------------------------------------------------------------- interneturok
@@ -162,40 +237,82 @@ def fetch_interneturok(fetcher: Fetcher) -> None:
 
 # --------------------------------------------------------------------- sdamgia
 
+SDAMGIA_UI_IMG_PREFIXES = ("/img/", "img/", "data:")
+SDAMGIA_NOISE_RE = re.compile(
+    r"Спрятать решение|Показать решение|Нажмите, чтобы решить задание\.|"
+    r"Сообщить об ошибке|Добавить в избранное"
+)
 
-def sdamgia_catalog(fetcher: Fetcher) -> list[dict]:
-    soup = BeautifulSoup(fetcher.get(f"{SDAMGIA}/prob_catalog"), "lxml")
+
+def parse_sdamgia_catalog(html: str, base_url: str) -> list[dict]:
+    """Разбирает /prob_catalog для любого экзамена СДАМ ГИА (включая задания Д1..Д38)."""
+    soup = BeautifulSoup(html, "lxml")
     themes: list[dict] = []
+    seen_cats: set[str] = set()
+
     for row in soup.select(".cat_category"):
-        num = row.find("span", class_="pcat_num")
-        if not num or row.find_parent("div", class_="cat_children"):
+        if row.find_parent("div", class_="cat_children"):
             continue
         name_el = row.find("b", class_="cat_name")
         if not name_el:
             continue
-        num_text = clean(num.get_text())
-        for span in name_el.find_all("span"):
-            span.decompose()
-        theme = {
-            "num": num_text,
-            "name": clean(name_el.get_text()).strip(" ."),
-            "items": [],
-        }
+
+        num_el = row.find("span", class_="pcat_num")
+        raw_name = clean(name_el.get_text(" "))
+        if num_el:
+            num_text = clean(num_el.get_text())
+            name_copy = BeautifulSoup(str(name_el), "lxml")
+            for span in name_copy.find_all("span"):
+                span.decompose()
+            theme_name = clean(name_copy.get_text(" ")).strip(" .")
+        else:
+            m_extra = re.match(r"^(?:Задания?\s+)?([А-ЯA-Z]?\d+[^.]*)\.\s*(.+)$", raw_name)
+            if m_extra:
+                num_text = clean(m_extra.group(1))
+                theme_name = clean(m_extra.group(2)).strip(" .")
+            else:
+                num_text = ""
+                theme_name = raw_name.strip(" .")
+
+        items: list[dict] = []
         for item in row.select(".cat_children > .cat_category"):
             link = item.find("a", class_="cat_name", href=True)
             if not link:
                 continue
+            href = link["href"]
+            cat_id = str(item.get("data-id") or "").strip()
+            if not cat_id:
+                m_cid = re.search(r"category_id=(\d+)", href)
+                cat_id = m_cid.group(1) if m_cid else ""
+            if not cat_id or cat_id in seen_cats:
+                continue
+            seen_cats.add(cat_id)
             count_el = item.find("div", class_="cat_count")
-            theme["items"].append(
+            count_digits = re.search(r"\d+", clean(count_el.get_text())) if count_el else None
+            items.append(
                 {
-                    "id": item.get("data-id"),
-                    "name": clean(link.get_text()),
-                    "url": urljoin(SDAMGIA + "/", link["href"]),
-                    "count": int(clean(count_el.get_text()) or 0) if count_el else 0,
+                    "id": cat_id,
+                    "name": clean(link.get_text(" ")),
+                    "url": urljoin(base_url.rstrip("/") + "/", href),
+                    "count": int(count_digits.group(0)) if count_digits else 0,
                 }
             )
-        themes.append(theme)
+        if items:
+            themes.append({"num": num_text, "name": theme_name, "items": items})
     return themes
+
+
+def sdamgia_catalog(fetcher: Fetcher, base_url: str = SDAMGIA) -> list[dict]:
+    return parse_sdamgia_catalog(fetcher.get(f"{base_url.rstrip('/')}/prob_catalog"), base_url)
+
+
+def sdamgia_page_url(category_url: str, page: int) -> str:
+    """Формирует URL страницы каталога /test?filter=all&category_id=X&page=N."""
+    parsed = urlparse(category_url)
+    params = dict(parse_qsl(parsed.query, keep_blank_values=True))
+    params.setdefault("filter", "all")
+    params["page"] = str(page)
+    return urlunparse(parsed._replace(query=urlencode(params)))
 
 
 def target_dir(theme_name: str, item_name: str) -> str:
@@ -206,79 +323,604 @@ def target_dir(theme_name: str, item_name: str) -> str:
     return DEFAULT_DIR
 
 
-def problem_markdown(fetcher: Fetcher, pid: str, images_dir: Path) -> str:
-    soup = BeautifulSoup(fetcher.get(f"{SDAMGIA}/problem?id={pid}"), "lxml")
-    box = soup.select_one(".prob_maindiv")
-    if not box:
-        return f"### Задача {pid}\n\n_не удалось разобрать страницу_\n"
+def _is_sdamgia_formula_img(img: Tag) -> bool:
+    classes = [c.lower() for c in (img.get("class") or [])]
+    src = (img.get("src") or "").strip()
+    return "tex" in classes or "/formula/svg/" in src or "/formula/" in src
 
-    for img in box.find_all("img"):
-        src = img.get("src") or ""
-        name = ""
-        if "/formula/svg/" in src:
-            url = urljoin(SDAMGIA + "/", src)
-            match = re.search(r"/([0-9a-fA-F]+)\.svg", url)
-            if match:
-                name = f"{pid}-{match.group(1)}.svg"
-        elif src.startswith("/get_file"):
-            url = urljoin(SDAMGIA + "/", src)
-            name = f"{pid}-{src.split('=')[-1]}.png"
-        if not name:
+
+def _is_sdamgia_ui_img(img: Tag) -> bool:
+    classes = [c.lower() for c in (img.get("class") or [])]
+    src = (img.get("src") or "").strip()
+    if not src:
+        return True
+    if any(c in ("briefcase", "icon") for c in classes):
+        return True
+    lower = src.lower()
+    if lower.startswith(SDAMGIA_UI_IMG_PREFIXES) or "/img/" in lower:
+        return True
+    return False
+
+
+def _extract_sdamgia_fragment(
+    node: Tag,
+    *,
+    base_url: str,
+    pid: str,
+    skip_formula_svg: bool,
+    record_figures: bool,
+    formula_alts: list[str],
+    figure_urls: list[str],
+    fetcher: Fetcher | None = None,
+    images_dir: Path | None = None,
+) -> str:
+    """Извлекает чистый текст из .pbody/.probtext/.solution/.answer с обработкой формул и рисунков."""
+    clone = BeautifulSoup(str(node), "lxml")
+    for bad in clone.select("script, style, noscript, .prob_crits"):
+        bad.decompose()
+
+    for sup in clone.find_all("sup"):
+        txt = clean(sup.get_text(" "))
+        if txt:
+            sup.replace_with(clone.new_string(f"^{{{txt}}}" if len(txt) > 1 else f"^{txt}"))
+        else:
+            sup.decompose()
+    for sub in clone.find_all("sub"):
+        txt = clean(sub.get_text(" "))
+        if txt:
+            sub.replace_with(clone.new_string(f"_{{{txt}}}" if len(txt) > 1 else f"_{txt}"))
+        else:
+            sub.decompose()
+
+    for img in list(clone.find_all("img")):
+        src = (img.get("src") or "").strip()
+        if _is_sdamgia_formula_img(img):
+            alt_clean = clean(img.get("alt") or "")
+            if alt_clean:
+                formula_alts.append(alt_clean)
+            if skip_formula_svg or fetcher is None or images_dir is None:
+                replacement = f" [[tex: {alt_clean}]] " if alt_clean else " "
+                img.replace_with(clone.new_string(replacement))
+            else:
+                url = urljoin(base_url.rstrip("/") + "/", src)
+                match = re.search(r"/([0-9a-fA-F]+)\.svg", url)
+                name = f"{pid}-{match.group(1)}.svg" if match else ""
+                if name:
+                    images_dir.mkdir(parents=True, exist_ok=True)
+                    try:
+                        (images_dir / name).write_bytes(fetcher.get(url, binary=True))
+                        alt_safe = (alt_clean or "формула").replace("[", "(").replace("]", ")")
+                        img.replace_with(clone.new_string(f" ![{alt_safe}](images/{name}) "))
+                        continue
+                    except Exception:
+                        pass
+                replacement = f" [[tex: {alt_clean}]] " if alt_clean else " "
+                img.replace_with(clone.new_string(replacement))
+            continue
+
+        if _is_sdamgia_ui_img(img):
             img.decompose()
             continue
-        images_dir.mkdir(parents=True, exist_ok=True)
+
+        full_url = urljoin(base_url.rstrip("/") + "/", src)
+        if record_figures and full_url not in figure_urls:
+            figure_urls.append(full_url)
+        if not skip_formula_svg and fetcher is not None and images_dir is not None and "/get_file" in src:
+            file_id = src.split("=")[-1]
+            name = f"{pid}-{file_id}.png"
+            images_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                (images_dir / name).write_bytes(fetcher.get(full_url, binary=True))
+                alt_safe = (clean(img.get("alt") or "") or "рисунок").replace("[", "(").replace("]", ")")
+                img.replace_with(clone.new_string(f" ![{alt_safe}](images/{name}) "))
+                continue
+            except Exception:
+                pass
+        img.decompose()
+
+    chunks: list[str] = []
+
+    def walk(el) -> None:
+        if isinstance(el, Comment):
+            return
+        if isinstance(el, NavigableString):
+            chunks.append(str(el))
+            return
+        if not isinstance(el, Tag):
+            return
+        name = (el.name or "").lower()
+        if name in ("script", "style", "noscript"):
+            return
+        if name == "br":
+            chunks.append("\n")
+            return
+        if name in ("p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"):
+            chunks.append("\n")
+            for child in el.children:
+                walk(child)
+            chunks.append("\n")
+            return
+        if name in ("td", "th"):
+            for child in el.children:
+                walk(child)
+            chunks.append(" ")
+            return
+        for child in el.children:
+            walk(child)
+
+    walk(clone)
+    raw_text = "".join(chunks)
+    raw_text = raw_text.replace("\u00ad", "").replace("\u2009", " ").replace("\u202f", " ").replace("\u00a0", " ")
+    raw_text = SDAMGIA_NOISE_RE.sub("", raw_text)
+    raw_text = re.split(r"Аналоги к заданию", raw_text)[0]
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in raw_text.splitlines()]
+    text = "\n".join(line for line in lines if line)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _extract_problem_id(container: Tag, box: Tag) -> str:
+    cid = str(container.get("id") or "")
+    m = re.search(r"problem_(\d+)", cid)
+    if m:
+        return m.group(1)
+    for scope in (box, container):
+        link = scope.select_one('a[href*="problem?id="]')
+        if link:
+            m_link = re.search(r"id=(\d+)", link.get("href") or "")
+            if m_link:
+                return m_link.group(1)
+    sol = box.select_one(".solution")
+    if sol and sol.get("id"):
+        m_sol = re.search(r"sol(\d+)", str(sol.get("id")))
+        if m_sol:
+            return m_sol.group(1)
+    return ""
+
+
+def _clean_answer_text(raw: str) -> str:
+    text = clean(raw)
+    text = re.sub(r"^Ответ\s*:\s*", "", text, flags=re.I).strip()
+    return text
+
+
+def _fallback_answer_from_solution(solution_text: str) -> str:
+    if not solution_text:
+        return ""
+    matches = list(re.finditer(r"(?:^|\n|\s)Ответ\s*:\s*(.+)$", solution_text, flags=re.I | re.S))
+    if not matches:
+        return ""
+    tail = matches[-1].group(1).strip()
+    first_line = tail.splitlines()[0].strip()
+    return first_line.rstrip(".")
+
+
+def parse_sdamgia_problem_box(
+    container: Tag,
+    *,
+    base_url: str,
+    exam: str,
+    grade: int,
+    subject: str,
+    theme_num: str,
+    theme_name: str,
+    category_id: str,
+    category_name: str,
+    skip_formula_svg: bool = True,
+    fetcher: Fetcher | None = None,
+    images_dir: Path | None = None,
+    fallback_pid: str = "",
+) -> dict | None:
+    """Разбирает один .problem_container (или .prob_maindiv) в структурированную запись."""
+    box = (
+        container.select_one(".prob_maindiv:not([id^='submaindiv'])")
+        or container.select_one(".prob_maindiv")
+        or container
+    )
+    pid = _extract_problem_id(container, box) or fallback_pid
+    if not pid:
+        return None
+
+    formula_alts: list[str] = []
+    figure_urls: list[str] = []
+
+    # Собираем условие только из .nobreak (.probtext + .pbody), избегая .prob_crits и .solution.
+    nobreak = box.select_one(".nobreak")
+    prompt_nodes: list[Tag] = []
+    if nobreak is not None:
+        for child in nobreak.select(".probtext, .pbody"):
+            if child.find_parent(class_="probtext") is not None:
+                continue
+            if child.find_parent(class_="prob_crits") is not None:
+                continue
+            prompt_nodes.append(child)
+    else:
+        for child in box.select(".probtext, .pbody"):
+            if child.find_parent(class_="probtext") is not None:
+                continue
+            if child.find_parent(class_="prob_crits") is not None:
+                continue
+            if child.find_parent(class_="solution") is not None:
+                continue
+            prompt_nodes.append(child)
+
+    prompt_parts = [
+        _extract_sdamgia_fragment(
+            node,
+            base_url=base_url,
+            pid=pid,
+            skip_formula_svg=skip_formula_svg,
+            record_figures=True,
+            formula_alts=formula_alts,
+            figure_urls=figure_urls,
+            fetcher=fetcher,
+            images_dir=images_dir,
+        )
+        for node in prompt_nodes
+    ]
+    prompt = "\n\n".join(part for part in prompt_parts if part).strip()
+
+    ans_node = box.select_one(".answer")
+    answer = ""
+    if ans_node is not None:
+        answer = _clean_answer_text(
+            _extract_sdamgia_fragment(
+                ans_node,
+                base_url=base_url,
+                pid=pid,
+                skip_formula_svg=skip_formula_svg,
+                record_figures=False,
+                formula_alts=formula_alts,
+                figure_urls=figure_urls,
+                fetcher=fetcher,
+                images_dir=images_dir,
+            )
+        )
+
+    sol_node = box.select_one(".solution")
+    solution = ""
+    if sol_node is not None:
+        sol_clone = BeautifulSoup(str(sol_node), "lxml")
+        for nested_ans in sol_clone.select(".answer"):
+            nested_ans.decompose()
+        solution = _extract_sdamgia_fragment(
+            sol_clone,
+            base_url=base_url,
+            pid=pid,
+            skip_formula_svg=skip_formula_svg,
+            record_figures=False,
+            formula_alts=formula_alts,
+            figure_urls=figure_urls,
+            fetcher=fetcher,
+            images_dir=images_dir,
+        )
+        solution = re.sub(r"^Решение\s*\.?\s*", "", solution, flags=re.I).strip()
+
+    if not answer and solution:
+        answer = _fallback_answer_from_solution(solution)
+
+    return {
+        "source": "sdamgia",
+        "exam": exam,
+        "grade": grade,
+        "subject": subject,
+        "problem_id": pid,
+        "url": f"{base_url.rstrip('/')}/problem?id={pid}",
+        "theme_num": str(theme_num),
+        "theme_name": theme_name,
+        "category_id": str(category_id),
+        "category_name": category_name,
+        "prompt": prompt,
+        "solution": solution,
+        "answer": answer,
+        "has_figure": bool(figure_urls),
+        "figure_urls": figure_urls,
+        "formula_alts": formula_alts,
+    }
+
+
+def parse_sdamgia_test_page(
+    html: str,
+    *,
+    base_url: str,
+    exam: str,
+    grade: int,
+    subject: str,
+    theme_num: str,
+    theme_name: str,
+    category_id: str,
+    category_name: str,
+    skip_formula_svg: bool = True,
+    fetcher: Fetcher | None = None,
+    images_dir: Path | None = None,
+) -> list[dict]:
+    """Извлекает все задачи со страницы /test?filter=all&category_id=X&page=N."""
+    soup = BeautifulSoup(html, "lxml")
+    records: list[dict] = []
+    for pc in soup.select(".problem_container"):
+        rec = parse_sdamgia_problem_box(
+            pc,
+            base_url=base_url,
+            exam=exam,
+            grade=grade,
+            subject=subject,
+            theme_num=theme_num,
+            theme_name=theme_name,
+            category_id=category_id,
+            category_name=category_name,
+            skip_formula_svg=skip_formula_svg,
+            fetcher=fetcher,
+            images_dir=images_dir,
+        )
+        if rec:
+            records.append(rec)
+    return records
+
+
+def _fetch_sdamgia_problem_fallback(
+    fetcher: Fetcher,
+    *,
+    base_url: str,
+    exam: str,
+    grade: int,
+    subject: str,
+    theme_num: str,
+    theme_name: str,
+    category_id: str,
+    category_name: str,
+    pid: str,
+    skip_formula_svg: bool,
+    images_dir: Path | None,
+) -> dict | None:
+    html = fetcher.get(f"{base_url.rstrip('/')}/problem?id={pid}")
+    soup = BeautifulSoup(html, "lxml")
+    container = soup.select_one(".prob_maindiv") or soup
+    rec = parse_sdamgia_problem_box(
+        container,
+        base_url=base_url,
+        exam=exam,
+        grade=grade,
+        subject=subject,
+        theme_num=theme_num,
+        theme_name=theme_name,
+        category_id=category_id,
+        category_name=category_name,
+        skip_formula_svg=skip_formula_svg,
+        fetcher=fetcher,
+        images_dir=images_dir,
+        fallback_pid=pid,
+    )
+    return rec
+
+
+def _load_existing_jsonl(path: Path) -> tuple[list[dict], set[str], Counter[str]]:
+    records: list[dict] = []
+    seen_ids: set[str] = set()
+    cat_counts: Counter[str] = Counter()
+    if not path.exists():
+        return records, seen_ids, cat_counts
+    with path.open("r", encoding="utf-8") as fp:
+        for line in fp:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            pid = str(obj.get("problem_id") or "")
+            if not pid or pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            cat_id = str(obj.get("category_id") or "")
+            if cat_id:
+                cat_counts[cat_id] += 1
+            records.append(obj)
+    return records, seen_ids, cat_counts
+
+
+def _format_legacy_problem_md(rec: dict) -> str:
+    parts = [f"### Задача {rec['problem_id']}", "", f"Источник: {rec['url']}", "", rec["prompt"]]
+    if rec.get("solution"):
+        parts += ["", "Решение.", "", rec["solution"]]
+    if rec.get("answer"):
+        parts += ["", f"Ответ: {rec['answer']}"]
+    return "\n".join(parts) + "\n"
+
+
+def fetch_sdamgia_exam(
+    fetcher: Fetcher,
+    exam: str,
+    *,
+    out_dir: Path,
+    per_category: int = 5,
+    skip_formula_svg: bool = True,
+    resume: bool = False,
+    legacy_md: bool = False,
+) -> dict[str, int]:
+    meta = SDAMGIA_EXAMS[exam]
+    base_url = meta["base_url"]
+    grade = meta["grade"]
+    subject = meta["subject"]
+    title = meta["title"]
+
+    exam_dir = out_dir / "sdamgia" / exam
+    exam_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = exam_dir / "problems.jsonl"
+    images_dir = exam_dir / "images"
+
+    print(f"sdamgia/{exam}: каталог ({base_url})")
+    themes = sdamgia_catalog(fetcher, base_url)
+    catalog_lines = [
+        f"# РЕШУ ({title}): каталог заданий",
+        "",
+        f"Источник: {base_url}/prob_catalog",
+        "",
+    ]
+    total_subcats = 0
+    for theme in themes:
+        prefix = f"Т{theme['num']}. " if theme["num"] else ""
+        catalog_lines += [f"## {prefix}{theme['name']}", ""]
+        for item in theme["items"]:
+            total_subcats += 1
+            catalog_lines.append(
+                f"- {item['name']} — {item['count']} заданий (category_id={item['id']})"
+            )
+        catalog_lines.append("")
+    write(exam_dir / "catalog.md", "\n".join(catalog_lines), out_dir)
+    if exam == "egeb" and legacy_md:
+        write(out_dir / "09-podgotovka-k-ege" / "sdamgia-katalog.md", "\n".join(catalog_lines), out_dir)
+
+    seen_ids: set[str] = set()
+    cat_counts: Counter[str] = Counter()
+    if resume and jsonl_path.exists():
+        existing, seen_ids, cat_counts = _load_existing_jsonl(jsonl_path)
+        with jsonl_path.open("w", encoding="utf-8") as fp:
+            for obj in existing:
+                fp.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        print(f"  resume: загружено {len(seen_ids)} существующих задач")
+
+    mode = "a" if (resume and jsonl_path.exists()) else "w"
+    added = 0
+    skipped_cats = 0
+
+    with jsonl_path.open(mode, encoding="utf-8") as fp:
+        for theme in themes:
+            for item in theme["items"]:
+                cat_id = str(item["id"])
+                if resume and cat_counts.get(cat_id, 0) >= per_category:
+                    skipped_cats += 1
+                    continue
+
+                collected_for_cat: list[dict] = []
+                seen_on_cat: set[str] = set()
+                page = 1
+                max_pages = max(1, per_category + 2)
+
+                while len(seen_on_cat) < per_category and page <= max_pages:
+                    page_url = sdamgia_page_url(item["url"], page)
+                    try:
+                        html = fetcher.get(page_url)
+                    except Exception as exc:
+                        print(f"  [warn] {exam} cat={cat_id} p={page}: {exc}", file=sys.stderr)
+                        break
+
+                    parsed = parse_sdamgia_test_page(
+                        html,
+                        base_url=base_url,
+                        exam=exam,
+                        grade=grade,
+                        subject=subject,
+                        theme_num=theme["num"],
+                        theme_name=theme["name"],
+                        category_id=cat_id,
+                        category_name=item["name"],
+                        skip_formula_svg=skip_formula_svg,
+                        fetcher=None if skip_formula_svg else fetcher,
+                        images_dir=None if skip_formula_svg else images_dir,
+                    )
+                    if not parsed:
+                        break
+
+                    new_on_page = 0
+                    for rec in parsed:
+                        pid = rec["problem_id"]
+                        if pid in seen_on_cat:
+                            continue
+                        seen_on_cat.add(pid)
+                        new_on_page += 1
+
+                        if pid not in seen_ids:
+                            if not rec["prompt"]:
+                                try:
+                                    fb = _fetch_sdamgia_problem_fallback(
+                                        fetcher,
+                                        base_url=base_url,
+                                        exam=exam,
+                                        grade=grade,
+                                        subject=subject,
+                                        theme_num=theme["num"],
+                                        theme_name=theme["name"],
+                                        category_id=cat_id,
+                                        category_name=item["name"],
+                                        pid=pid,
+                                        skip_formula_svg=skip_formula_svg,
+                                        images_dir=None if skip_formula_svg else images_dir,
+                                    )
+                                    if fb and fb["prompt"]:
+                                        rec = fb
+                                except Exception as exc:
+                                    print(f"  [warn] fallback {exam} id={pid}: {exc}", file=sys.stderr)
+
+                            if rec["prompt"]:
+                                seen_ids.add(pid)
+                                cat_counts[cat_id] += 1
+                                collected_for_cat.append(rec)
+                                fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                                fp.flush()
+                                added += 1
+
+                        if len(seen_on_cat) >= per_category:
+                            break
+
+                    if new_on_page == 0:
+                        break
+                    if item.get("count") and len(seen_on_cat) >= int(item["count"]):
+                        break
+                    page += 1
+
+                if legacy_md and collected_for_cat:
+                    folder = target_dir(theme["name"], item["name"])
+                    md_path = out_dir / folder / f"sdamgia-{exam}-t{theme['num']}-{slug(item['name'])}.md"
+                    if exam == "egeb":
+                        md_path = out_dir / folder / f"sdamgia-t{theme['num']}-{slug(item['name'])}.md"
+                    parts = [
+                        f"# Т{theme['num']}. {theme['name']} / {item['name']}",
+                        "",
+                        f"Источник: {item['url']}",
+                        "",
+                        f"Заданий в каталоге: {item['count']}; выгружено: {len(collected_for_cat)}.",
+                        "",
+                    ]
+                    parts += [_format_legacy_problem_md(rec) for rec in collected_for_cat]
+                    write(md_path, "\n".join(parts), out_dir)
+
+    print(
+        f"sdamgia/{exam}: подтем={total_subcats}, пропущено={skipped_cats}, "
+        f"добавлено={added}, всего в JSONL={len(seen_ids)}"
+    )
+    return {"subcategories": total_subcats, "added": added, "total": len(seen_ids)}
+
+
+def fetch_sdamgia(
+    fetcher: Fetcher,
+    per_category: int,
+    *,
+    out_dir: Path | None = None,
+    exams: list[str] | None = None,
+    skip_formula_svg: bool = True,
+    resume: bool = False,
+    legacy_md: bool = False,
+) -> dict[str, dict[str, int]]:
+    lib_dir = out_dir or OUT
+    selected = exams or list(SDAMGIA_EXAM_ORDER)
+    summary: dict[str, dict[str, int]] = {}
+    for exam in selected:
+        if exam not in SDAMGIA_EXAMS:
+            print(f"  [warn] неизвестный экзамен: {exam}", file=sys.stderr)
+            continue
         try:
-            (images_dir / name).write_bytes(fetcher.get(url, binary=True))
-        except Exception:
-            img.decompose()
-            continue
-        alt = clean(img.get("alt") or "формула") or "формула"
-        alt = alt.replace("[", "(").replace("]", ")")
-        img.replace_with(soup.new_string(f"![{alt}](images/{name})"))
-
-    body = clean(box.get_text("\n"))
-    body = re.split(r"Аналоги к заданию", body)[0]
-    body = re.sub(r"Спрятать решение|Показать решение|Нажмите, чтобы решить задание\.", "", body)
-    body = re.sub(r"\n{3,}", "\n\n", body)
-    return f"### Задача {pid}\n\nИсточник: {SDAMGIA}/problem?id={pid}\n\n{body}\n"
-
-
-def fetch_sdamgia(fetcher: Fetcher, per_category: int) -> None:
-    print("sdamgia: каталог")
-    themes = sdamgia_catalog(fetcher)
-    catalog = ["# РЕШУ ЕГЭ, базовая математика: каталог заданий", "", f"Источник: {SDAMGIA}/prob_catalog", ""]
-    for theme in themes:
-        catalog += [f"## Т{theme['num']}. {theme['name']}", ""]
-        for item in theme["items"]:
-            catalog.append(f"- {item['name']} — {item['count']} заданий (category_id={item['id']})")
-        catalog.append("")
-    write(OUT / "09-podgotovka-k-ege" / "sdamgia-katalog.md", "\n".join(catalog))
-
-    for theme in themes:
-        for item in theme["items"]:
-            folder = target_dir(theme["name"], item["name"])
-            path = OUT / folder / f"sdamgia-t{theme['num']}-{slug(item['name'])}.md"
-            print(f"sdamgia: {theme['num']}. {item['name']} ({item['count']})")
-            soup = BeautifulSoup(fetcher.get(item["url"]), "lxml")
-            ids: list[str] = []
-            for box in soup.select(".problem_container"):
-                link = box.select_one('a[href*="problem?id="]')
-                if link:
-                    pid = re.search(r"id=(\d+)", link["href"]).group(1)
-                    if pid not in ids:
-                        ids.append(pid)
-            ids = ids[:per_category]
-            parts = [
-                f"# Т{theme['num']}. {theme['name']} / {item['name']}",
-                "",
-                f"Источник: {item['url']}",
-                "",
-                f"Заданий в каталоге: {item['count']}; выгружено: {len(ids)}.",
-                "",
-            ]
-            for pid in ids:
-                parts.append(problem_markdown(fetcher, pid, path.parent / "images"))
-            write(path, "\n".join(parts))
+            summary[exam] = fetch_sdamgia_exam(
+                fetcher,
+                exam,
+                out_dir=lib_dir,
+                per_category=per_category,
+                skip_formula_svg=skip_formula_svg,
+                resume=resume,
+                legacy_md=legacy_md,
+            )
+        except Exception as exc:
+            print(f"  [warn] sdamgia/{exam}: {exc}", file=sys.stderr)
+    return summary
 
 
 # ------------------------------------------------------------------------ fipi
@@ -325,7 +967,7 @@ def fetch_fipi(fetcher: Fetcher) -> None:
             text = "\n".join(page.extract_text() or "" for page in PdfReader(str(pdf)).pages)
             write(pdf.with_suffix(".md"), f"# {pdf.name}\n\n" + text)
         except Exception as exc:  # нечитаемый PDF оставляем как есть
-            print(f"  ! {pdf.name}: {exc}", file=sys.stderr)
+            print(f"  [warn] {pdf.name}: {exc}", file=sys.stderr)
 
 
 # ----------------------------------------------------------------------- edsoo
@@ -537,7 +1179,7 @@ def fetch_mathprosto(fetcher: Fetcher) -> None:
             try:
                 fetch_mathprosto_lesson(fetcher, lesson, OUT / folder, base)
             except Exception as exc:  # один урок не должен ронять всю выгрузку
-                print(f"  ! {lesson['url']}: {exc}", file=sys.stderr)
+                print(f"  [warn] {lesson['url']}: {exc}", file=sys.stderr)
                 lines.append(f"- {lesson['title']} (не выгружен: {lesson['url']})")
                 continue
             lines.append(f"- [{lesson['title']}](../{folder}/{base}.md)")
@@ -598,12 +1240,70 @@ def write_index(themes_count: int) -> None:
     )
 
 
+def parse_exams_arg(raw: str) -> list[str]:
+    val = (raw or "all").strip().lower()
+    if val in ("", "all"):
+        return list(SDAMGIA_EXAM_ORDER)
+    exams = [part.strip() for part in val.split(",") if part.strip()]
+    unknown = [e for e in exams if e not in SDAMGIA_EXAMS]
+    if unknown:
+        raise ValueError(
+            f"Неизвестные экзамены: {', '.join(unknown)}. Доступны: {', '.join(SDAMGIA_EXAM_ORDER)}"
+        )
+    return exams
+
+
 def main() -> None:
+    global OUT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("sources", nargs="*", help="interneturok, sdamgia, fipi, edsoo, mathprosto, notes (по умолчанию все)")
+    parser.add_argument(
+        "sources",
+        nargs="*",
+        help="interneturok, sdamgia, fipi, edsoo, mathprosto, notes (по умолчанию все)",
+    )
+    parser.add_argument(
+        "--library-dir",
+        type=str,
+        default=None,
+        help="каталог библиотеки (иначе ANYMATH_LIBRARY_DIR или library/)",
+    )
+    parser.add_argument(
+        "--exams",
+        type=str,
+        default="all",
+        help="экзамены СДАМ ГИА через запятую или all: vpr5,vpr6,vpr7,vpr8,oge,ege,egeb",
+    )
     parser.add_argument("--problems", type=int, default=5, help="задач на подтему (по умолчанию 5)")
     parser.add_argument("--delay", type=float, default=0.35, help="пауза между запросами, с")
+    parser.add_argument(
+        "--skip-formula-svg",
+        dest="skip_formula_svg",
+        action="store_true",
+        default=True,
+        help="не скачивать SVG формул СДАМ ГИА, оставлять [[tex: ...]] (по умолчанию)",
+    )
+    parser.add_argument(
+        "--download-formula-svg",
+        dest="skip_formula_svg",
+        action="store_false",
+        help="скачивать SVG формул СДАМ ГИА (устаревший режим)",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=False,
+        help="пропускать уже выгруженные задачи из существующего JSONL",
+    )
+    parser.add_argument(
+        "--legacy-md",
+        action="store_true",
+        default=False,
+        help="дополнительно писать legacy-файлы sdamgia-t*.md",
+    )
     args = parser.parse_args()
+
+    OUT = resolve_library_dir(args.library_dir)
+    exams = parse_exams_arg(args.exams)
 
     fetcher = Fetcher(args.delay)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -612,7 +1312,15 @@ def main() -> None:
     if "interneturok" in wanted:
         fetch_interneturok(fetcher)
     if "sdamgia" in wanted:
-        fetch_sdamgia(fetcher, max(1, args.problems))
+        fetch_sdamgia(
+            fetcher,
+            max(1, args.problems),
+            out_dir=OUT,
+            exams=exams,
+            skip_formula_svg=args.skip_formula_svg,
+            resume=args.resume,
+            legacy_md=args.legacy_md,
+        )
     if "fipi" in wanted:
         fetch_fipi(fetcher)
     if "edsoo" in wanted:
@@ -622,7 +1330,7 @@ def main() -> None:
     if "notes" in wanted:
         fetch_unavailable(fetcher)
     if len(wanted) > 1:
-        write_index(len(list((OUT).rglob("sdamgia-t*.md"))))
+        write_index(len(list(OUT.rglob("sdamgia-t*.md"))))
     print(f"готово, запросов: {fetcher.count}")
 
 
