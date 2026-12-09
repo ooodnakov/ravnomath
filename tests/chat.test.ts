@@ -294,6 +294,7 @@ test('threads include zero-message peers, sort by lastMessageAt DESC NULLS LAST 
       lastMessageBody: null,
       lastMessageSenderId: null,
       lastMessageAt: null,
+      lastMessageAttachmentCount: 0,
       unreadCount: 0,
     });
 
@@ -797,6 +798,133 @@ test('input validation rejects invalid bodies and missing peerId with clean Russ
       assert.ok(msg.length > 0);
       assert.ok(!msg.includes('!'), `Error string must not contain exclamation mark: ${msg}`);
     }
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('rich chat: multipart image/PDF upload with CSP, cross-thread attachment RBAC, replies, edits, reactions, and soft-delete', async () => {
+  const env = await makeEnv();
+  try {
+    const { app, req, seedUsers } = env;
+    const { teacherA, teacherB, student1 } = await seedUsers();
+
+    // 1. Send image-only + PDF message via multipart/form-data
+    const pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const pdfBytes = new TextEncoder().encode('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
+
+    const form = new FormData();
+    form.set('peerId', teacherA.id);
+    form.set('body', '');
+    form.append('files', new File([pngBytes], 'solution.png', { type: 'image/png' }));
+    form.append('files', new File([pdfBytes], 'notes.pdf', { type: 'application/pdf' }));
+
+    const uploadRes = await app.fetch(
+      new Request('http://localhost/api/chat/messages', {
+        method: 'POST',
+        headers: { Cookie: student1.cookie },
+        body: form,
+      }),
+    );
+    assert.equal(uploadRes.status, 201);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const uploadJson: any = await uploadRes.json();
+    assert.equal(uploadJson.ok, true);
+    assert.equal(uploadJson.message.attachments.length, 2);
+    const pngAtt = uploadJson.message.attachments[0];
+    const pdfAtt = uploadJson.message.attachments[1];
+    assert.equal(pngAtt.mimeType, 'image/png');
+    assert.equal(pdfAtt.mimeType, 'application/pdf');
+
+    // Participant teacherA can fetch both; PDF enforces sandbox CSP
+    const pdfFetch = await app.fetch(
+      new Request(`http://localhost${pdfAtt.url}`, { headers: { Cookie: teacherA.cookie } }),
+    );
+    assert.equal(pdfFetch.status, 200);
+    assert.equal(pdfFetch.headers.get('content-type'), 'application/pdf');
+    assert.equal(pdfFetch.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+
+    // Unlinked teacherB is denied access to chat attachment
+    const forbiddenFetch = await app.fetch(
+      new Request(`http://localhost${pngAtt.url}`, { headers: { Cookie: teacherB.cookie } }),
+    );
+    assert.equal(forbiddenFetch.status, 403);
+
+    // 2. Teacher replies to student1's message
+    const replyRes = await req('POST', '/api/chat/messages', {
+      cookie: teacherA.cookie,
+      body: { peerId: student1.id, body: 'Отличное фото, проверим шаг 2', replyToId: uploadJson.message.id },
+    });
+    assert.equal(replyRes.status, 201);
+    assert.equal(replyRes.json.message.replyToId, uploadJson.message.id);
+    assert.equal(replyRes.json.message.replyTo.attachmentCount, 2);
+
+    // 3. Reactions toggle & allowlist
+    const badReact = await req('POST', `/api/chat/messages/${replyRes.json.message.id}/reactions`, {
+      cookie: student1.cookie,
+      body: { reaction: 'invalid_emoji' },
+    });
+    assert.equal(badReact.status, 400);
+
+    const addReact = await req('POST', `/api/chat/messages/${replyRes.json.message.id}/reactions`, {
+      cookie: student1.cookie,
+      body: { reaction: 'like' },
+    });
+    assert.equal(addReact.status, 200);
+    assert.deepEqual(addReact.json.reactions, [{ reaction: 'like', count: 1, reactedByMe: true }]);
+
+    const addReactTeacher = await req('POST', `/api/chat/messages/${replyRes.json.message.id}/reactions`, {
+      cookie: teacherA.cookie,
+      body: { reaction: 'like' },
+    });
+    assert.equal(addReactTeacher.status, 200);
+    assert.deepEqual(addReactTeacher.json.reactions, [{ reaction: 'like', count: 2, reactedByMe: true }]);
+
+    // Toggle off
+    const removeReact = await req('POST', `/api/chat/messages/${replyRes.json.message.id}/reactions`, {
+      cookie: student1.cookie,
+      body: { reaction: 'like' },
+    });
+    assert.equal(removeReact.status, 200);
+    assert.deepEqual(removeReact.json.reactions, [{ reaction: 'like', count: 1, reactedByMe: false }]);
+
+    // 4. Edit own message succeeds; editing peer's message fails 403
+    const forbiddenEdit = await req('PATCH', `/api/chat/messages/${replyRes.json.message.id}`, {
+      cookie: student1.cookie,
+      body: { body: 'Попытка подмены' },
+    });
+    assert.equal(forbiddenEdit.status, 403);
+
+    const editOwn = await req('PATCH', `/api/chat/messages/${replyRes.json.message.id}`, {
+      cookie: teacherA.cookie,
+      body: { body: 'Отличное фото, проверим $x^2 = 4$' },
+    });
+    assert.equal(editOwn.status, 200);
+    assert.equal(editOwn.json.message.body, 'Отличное фото, проверим $x^2 = 4$');
+    assert.ok(editOwn.json.message.editedAt);
+
+    // 5. Soft-delete own message removes attachments and clears unread/reactions
+    const delForbidden = await req('DELETE', `/api/chat/messages/${uploadJson.message.id}`, {
+      cookie: teacherA.cookie,
+    });
+    assert.equal(delForbidden.status, 403);
+
+    const delOwn = await req('DELETE', `/api/chat/messages/${uploadJson.message.id}`, {
+      cookie: student1.cookie,
+    });
+    assert.equal(delOwn.status, 200);
+    assert.ok(delOwn.json.message.deletedAt);
+    assert.equal(delOwn.json.message.body, '');
+    assert.equal(delOwn.json.message.attachments.length, 0);
+
+    // Deleted attachment is no longer downloadable
+    const deletedFetch = await app.fetch(
+      new Request(`http://localhost${pngAtt.url}`, { headers: { Cookie: teacherA.cookie } }),
+    );
+    assert.equal(deletedFetch.status, 404);
   } finally {
     await env.cleanup();
   }

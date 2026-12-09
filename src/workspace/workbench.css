@@ -968,6 +968,41 @@
   display: none;
 }
 
+.wb-topbar__close-all {
+  align-self: center;
+  margin-right: 4px;
+  color: var(--ink-3);
+}
+
+.wb-topbar__close-all .wb-hit-visual {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.wb-topbar__close-all:focus-visible {
+  outline: none;
+}
+
+.wb-topbar__close-all:focus-visible .wb-hit-visual {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wb-topbar__close-all:hover {
+    background: transparent;
+  }
+
+  .wb-topbar__close-all:hover .wb-hit-visual {
+    border-color: var(--line-strong);
+    background: rgba(21, 27, 32, 0.08);
+    color: var(--ink);
+  }
+}
+
 .wb-overview-nav {
   display: inline-flex;
   align-items: center;
@@ -1168,6 +1203,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wb-tab[data-preview] .wb-tab__title {
+  font-style: italic;
 }
 
 .wb-tab__pin,

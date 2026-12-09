@@ -69,8 +69,8 @@ export interface WorkbenchSidebarProps {
   onUnreadChange: (count: number) => void;
   onLogout: () => Promise<void>;
   onNavigate: (to: string) => void;
-  onOpenItem: (kind: ItemKind, id: string) => void;
-  onOpenAssignmentSmart: (assignment: StudentAssignment) => void;
+  onOpenItem: (kind: ItemKind, id: string, options?: { keep?: boolean }) => void;
+  onOpenAssignmentSmart: (assignment: StudentAssignment, options?: { keep?: boolean }) => void;
   onOpenInSplit: (kind: ItemKind, id: string) => void;
   onRetryHomeworks: () => void;
   onRetryNotes: () => void;
@@ -322,6 +322,12 @@ export function WorkbenchSidebar({
       if (!isPlainLeftClick(event)) return;
       event.preventDefault();
       onOpenItem(kind, id);
+    };
+
+  const handleItemLinkDoubleClick =
+    (kind: ItemKind, id: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+      event.preventDefault();
+      onOpenItem(kind, id, { keep: true });
     };
 
   const hasSidebarSearchEmpty =
@@ -643,6 +649,10 @@ export function WorkbenchSidebar({
                                   event.preventDefault();
                                   onOpenAssignmentSmart(asgn);
                                 }}
+                                onDoubleClick={(event) => {
+                                  event.preventDefault();
+                                  onOpenAssignmentSmart(asgn, { keep: true });
+                                }}
                               >
                                 <span className="wb-asgn-row__top">
                                   <ClipboardList
@@ -836,6 +846,7 @@ export function WorkbenchSidebar({
                                             aria-current={isActive ? 'page' : undefined}
                                             title={note.title}
                                             onClick={handleItemLinkClick('note', note.id)}
+                                            onDoubleClick={handleItemLinkDoubleClick('note', note.id)}
                                           >
                                             <span
                                               className="wb-lesson-index num"
@@ -952,6 +963,7 @@ export function WorkbenchSidebar({
                               aria-current={isActive ? 'page' : undefined}
                               title={hw.title}
                               onClick={handleItemLinkClick('homework', hw.id)}
+                              onDoubleClick={handleItemLinkDoubleClick('homework', hw.id)}
                             >
                               <ClipboardList
                                 size={16}

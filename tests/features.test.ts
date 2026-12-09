@@ -2375,22 +2375,29 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     });
     assert.equal(crossDelTok.status, 404);
 
-    // 1. tools/list for student exposes ONLY the 11 student tools (zero teacher/admin tools)
+    // 1. tools/list for student exposes ONLY the 18 student + self-scoped chat tools (zero teacher/admin tools)
     const toolsList = await env.mcpCall(studentToken, 'tools/list', {});
     assert.equal(toolsList.status, 200);
     const exposedNames = (toolsList.json?.result?.tools || []).map((t: { name: string }) => t.name).sort();
     assert.deepEqual(exposedNames, [
+      'delete_chat_message',
       'delete_my_lesson_note',
+      'edit_chat_message',
+      'get_chat_messages',
       'get_lesson',
       'get_my_assignment',
       'get_my_mastery',
       'get_my_profile_and_plan',
       'get_my_submission',
+      'list_chat_threads',
       'list_lessons',
       'list_my_assignments',
       'list_my_lesson_notes',
       'list_my_submissions',
+      'mark_chat_read',
       'save_my_lesson_note',
+      'send_chat_message',
+      'toggle_chat_reaction',
     ]);
 
     // 2. Teacher/admin tools are blocked when called with student token
@@ -2572,7 +2579,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 20);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 27);
   } finally {
     await env.cleanup();
   }

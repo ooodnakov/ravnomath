@@ -13,6 +13,7 @@ import { formatDate, plural, questionCountLabel } from '../format';
 import { isPlainLeftClick } from '../navigation';
 import { HOMEWORK_FORMAT_LABELS, resolveHomeworkFormat } from '../questions';
 import { fetchMyPlan } from './studentApi';
+import { StudentDashboardSection } from './StudentDashboardSection';
 import type {
   AssignmentStatus,
   PlatformUser,
@@ -441,6 +442,13 @@ export function StudyPlanView({
             </div>
           ) : null}
         </header>
+
+        <StudentDashboardSection
+          userId={user.id}
+          onOpenNote={onOpenNote}
+          onOpenSubmission={onOpenSubmission}
+          onNavigate={onNavigate}
+        />
 
         {revisionAssignments.length > 0 ? (
           <section className="plan-attention" aria-label="Требует доработки">

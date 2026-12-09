@@ -1,19 +1,35 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import path from 'node:path';
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { toIso, toIsoOrNull } from '../../shared/contracts/common.ts';
 import { readJsonBody } from '../shared/http.ts';
 import { extractClientIp, rateLimit } from '../shared/rate-limit.ts';
 import type { AppDeps, AppEnv, AuthRole, AuthUser, DbRow, SqlClient } from '../types.ts';
+import { detectAllowedMedia, MAX_UPLOAD_BYTES, type UploadedFileLike } from './media.ts';
 import { createNotification } from './notifications.ts';
 
 const FORBIDDEN_ERROR = 'Нет доступа к этому диалогу';
 const PEER_NOT_FOUND_ERROR = 'Собеседник не найден';
+const MESSAGE_NOT_FOUND_ERROR = 'Сообщение не найдено';
 const DEFAULT_LIMIT = 50;
 const MIN_LIMIT = 1;
 const MAX_LIMIT = 100;
 const MAX_BODY_LENGTH = 4000;
 const MAX_NOTIFICATION_BODY_LENGTH = 140;
+const MAX_ATTACHMENTS_PER_MESSAGE = 6;
+
+export const CHAT_REACTION_KEYS = [
+  'like',
+  'check',
+  'heart',
+  'lightbulb',
+  'question',
+  'star',
+] as const;
+
+export type ChatReactionKey = (typeof CHAT_REACTION_KEYS)[number];
+const CHAT_REACTION_SET = new Set<string>(CHAT_REACTION_KEYS);
 
 const ISO_TS_RE =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
@@ -36,7 +52,34 @@ export interface ChatThread {
   lastMessageBody: string | null;
   lastMessageSenderId: string | null;
   lastMessageAt: string | null;
+  lastMessageAttachmentCount: number;
   unreadCount: number;
+}
+
+export interface ChatAttachment {
+  id: string;
+  messageId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sortOrder: number;
+  url: string;
+  createdAt: string;
+}
+
+export interface ChatReactionSummary {
+  reaction: ChatReactionKey;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export interface ChatReplyPreview {
+  id: string;
+  senderId: string;
+  senderName: string;
+  body: string;
+  deletedAt: string | null;
+  attachmentCount: number;
 }
 
 export interface ChatMessage {
@@ -47,8 +90,14 @@ export interface ChatMessage {
   senderName: string;
   senderRole: AuthRole;
   body: string;
+  replyToId: string | null;
+  replyTo: ChatReplyPreview | null;
+  editedAt: string | null;
+  deletedAt: string | null;
   readAt: string | null;
   createdAt: string;
+  attachments: ChatAttachment[];
+  reactions: ChatReactionSummary[];
 }
 
 type PairResolution =
@@ -71,7 +120,7 @@ let lastUuidSeq = 0;
  * Generates a lexicographically sortable RFC 9562 UUIDv7 so messages created
  * within the same millisecond break ties deterministically in chronological order.
  */
-function generateMessageId(): string {
+export function generateMessageId(): string {
   const nowMs = Date.now();
   if (nowMs > lastUuidMs) {
     lastUuidMs = nowMs;
@@ -145,10 +194,73 @@ function parseIsoTimestamp(raw: string | undefined): string | null {
   return trimmed;
 }
 
-function buildNotificationBody(senderName: string, body: string): string {
+function isUploadedFile(value: unknown): value is UploadedFileLike {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as UploadedFileLike).arrayBuffer === 'function'
+  );
+}
+
+async function readFileBounded(
+  file: UploadedFileLike,
+  maxBytes: number,
+): Promise<{ tooLarge: true; buffer?: undefined } | { tooLarge?: undefined; buffer: Buffer }> {
+  if (typeof file.stream === 'function') {
+    const reader = file.stream().getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { tooLarge: true };
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return { buffer: Buffer.concat(chunks) };
+  }
+  const buffer = Buffer.from(await file.arrayBuffer());
+  if (buffer.length > maxBytes) return { tooLarge: true };
+  return { buffer };
+}
+
+function sanitizeChatFilename(rawName: unknown, ext: string): string {
+  const base =
+    typeof rawName === 'string'
+      ? path
+          .basename(rawName)
+          .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '')
+          .trim()
+      : '';
+  if (!base) return `attachment.${ext}`;
+  return base.slice(0, 200);
+}
+
+function describeAttachmentsSummary(attachments: ReadonlyArray<{ mimeType: string }>): string {
+  if (attachments.length === 0) return '';
+  const allImages = attachments.every((a) => a.mimeType.startsWith('image/'));
+  if (allImages) {
+    return attachments.length === 1 ? 'Фото' : `Фото (${attachments.length})`;
+  }
+  return attachments.length === 1 ? 'Файл' : `Файлы (${attachments.length})`;
+}
+
+function buildNotificationBody(
+  senderName: string,
+  body: string,
+  attachments: ReadonlyArray<{ mimeType: string }> = [],
+): string {
   const cleanName = senderName.trim();
   const singleLine = body.replace(/\s+/g, ' ').trim();
-  const combined = cleanName ? `${cleanName}: ${singleLine}` : singleLine;
+  const attSummary = describeAttachmentsSummary(attachments);
+  const content =
+    singleLine && attSummary
+      ? `${attSummary} · ${singleLine}`
+      : singleLine || attSummary || 'Новое сообщение';
+  const combined = cleanName ? `${cleanName}: ${content}` : content;
   if (combined.length <= MAX_NOTIFICATION_BODY_LENGTH) return combined;
   return `${combined.slice(0, MAX_NOTIFICATION_BODY_LENGTH - 1).trimEnd()}…`;
 }
@@ -165,25 +277,157 @@ function formatThread(row: DbRow): ChatThread {
     lastMessageBody: typeof row.last_message_body === 'string' ? row.last_message_body : null,
     lastMessageSenderId: row.last_message_sender_id ? String(row.last_message_sender_id) : null,
     lastMessageAt: toIsoOrNull(row.last_message_at),
+    lastMessageAttachmentCount: Number(row.last_message_attachment_count || 0),
     unreadCount: Number(row.unread_count || 0),
   };
 }
 
-function formatMessage(row: DbRow): ChatMessage {
+function formatAttachmentRow(row: DbRow): ChatAttachment {
+  const id = String(row.id);
   return {
-    id: String(row.id),
-    teacherId: String(row.teacher_id),
-    studentId: String(row.student_id),
-    senderId: String(row.sender_id),
-    senderName: String(row.sender_name ?? ''),
-    senderRole: row.sender_role as AuthRole,
-    body: String(row.body ?? ''),
-    readAt: toIsoOrNull(row.read_at),
+    id,
+    messageId: String(row.message_id),
+    originalName: String(row.original_name ?? ''),
+    mimeType: String(row.mime_type ?? ''),
+    sizeBytes: Number(row.size_bytes || 0),
+    sortOrder: Number(row.sort_order || 0),
+    url: `/api/chat/attachments/${encodeURIComponent(id)}/file`,
     createdAt: toIso(row.created_at),
   };
 }
 
-async function resolveChatPair(
+export function aggregateReactions(
+  rows: ReadonlyArray<DbRow>,
+  currentUserId: string,
+): Map<string, ChatReactionSummary[]> {
+  const byMessage = new Map<string, Map<ChatReactionKey, { count: number; reactedByMe: boolean }>>();
+  for (const row of rows) {
+    const msgId = String(row.message_id);
+    const key = String(row.reaction);
+    if (!CHAT_REACTION_SET.has(key)) continue;
+    const reaction = key as ChatReactionKey;
+    const userId = String(row.user_id);
+
+    let msgMap = byMessage.get(msgId);
+    if (!msgMap) {
+      msgMap = new Map();
+      byMessage.set(msgId, msgMap);
+    }
+    const existing = msgMap.get(reaction);
+    if (existing) {
+      existing.count += 1;
+      if (userId === currentUserId) existing.reactedByMe = true;
+    } else {
+      msgMap.set(reaction, { count: 1, reactedByMe: userId === currentUserId });
+    }
+  }
+
+  const out = new Map<string, ChatReactionSummary[]>();
+  for (const [msgId, msgMap] of byMessage.entries()) {
+    const ordered: ChatReactionSummary[] = [];
+    for (const key of CHAT_REACTION_KEYS) {
+      const entry = msgMap.get(key);
+      if (entry && entry.count > 0) {
+        ordered.push({ reaction: key, count: entry.count, reactedByMe: entry.reactedByMe });
+      }
+    }
+    out.set(msgId, ordered);
+  }
+  return out;
+}
+
+export async function hydrateMessages(
+  sql: SqlClient,
+  rows: ReadonlyArray<DbRow>,
+  currentUserId: string,
+): Promise<ChatMessage[]> {
+  if (rows.length === 0) return [];
+
+  const messageIds = rows.map((row) => String(row.id));
+  const replyIds = Array.from(
+    new Set(
+      rows
+        .map((row) => (row.reply_to_id ? String(row.reply_to_id) : null))
+        .filter((id): id is string => Boolean(id)),
+    ),
+  );
+
+  const [attachmentRows, reactionRows, replyRows] = await Promise.all([
+    sql`
+      SELECT id, message_id, original_name, mime_type, size_bytes, sort_order, created_at
+      FROM chat_attachments
+      WHERE message_id = ANY(${messageIds}::text[])
+      ORDER BY sort_order ASC, created_at ASC, id ASC
+    `,
+    sql`
+      SELECT message_id, user_id, reaction
+      FROM chat_reactions
+      WHERE message_id = ANY(${messageIds}::text[])
+    `,
+    replyIds.length > 0
+      ? sql`
+          SELECT
+            cm.id,
+            cm.sender_id,
+            u.full_name AS sender_name,
+            cm.body,
+            cm.deleted_at,
+            (SELECT COUNT(*)::int FROM chat_attachments ca WHERE ca.message_id = cm.id) AS attachment_count
+          FROM chat_messages cm
+          JOIN users u ON u.id = cm.sender_id
+          WHERE cm.id = ANY(${replyIds}::text[])
+        `
+      : Promise.resolve([] as DbRow[]),
+  ]);
+
+  const attachmentsByMessage = new Map<string, ChatAttachment[]>();
+  for (const row of attachmentRows) {
+    const att = formatAttachmentRow(row);
+    const list = attachmentsByMessage.get(att.messageId);
+    if (list) list.push(att);
+    else attachmentsByMessage.set(att.messageId, [att]);
+  }
+
+  const reactionsByMessage = aggregateReactions(reactionRows, currentUserId);
+
+  const replyMap = new Map<string, ChatReplyPreview>();
+  for (const r of replyRows) {
+    const deletedAt = toIsoOrNull(r.deleted_at);
+    replyMap.set(String(r.id), {
+      id: String(r.id),
+      senderId: String(r.sender_id),
+      senderName: String(r.sender_name ?? ''),
+      body: deletedAt ? '' : String(r.body ?? ''),
+      deletedAt,
+      attachmentCount: deletedAt ? 0 : Number(r.attachment_count || 0),
+    });
+  }
+
+  return rows.map((row) => {
+    const id = String(row.id);
+    const deletedAt = toIsoOrNull(row.deleted_at);
+    const replyToId = row.reply_to_id ? String(row.reply_to_id) : null;
+    return {
+      id,
+      teacherId: String(row.teacher_id),
+      studentId: String(row.student_id),
+      senderId: String(row.sender_id),
+      senderName: String(row.sender_name ?? ''),
+      senderRole: row.sender_role as AuthRole,
+      body: deletedAt ? '' : String(row.body ?? ''),
+      replyToId,
+      replyTo: replyToId ? replyMap.get(replyToId) ?? null : null,
+      editedAt: deletedAt ? null : toIsoOrNull(row.edited_at),
+      deletedAt,
+      readAt: toIsoOrNull(row.read_at),
+      createdAt: toIso(row.created_at),
+      attachments: deletedAt ? [] : attachmentsByMessage.get(id) ?? [],
+      reactions: deletedAt ? [] : reactionsByMessage.get(id) ?? [],
+    };
+  });
+}
+
+export async function resolveChatPair(
   sql: SqlClient,
   user: AuthUser,
   peerId: string,
@@ -276,7 +520,7 @@ async function resolveChatPair(
   return { ok: false, status: 403, error: FORBIDDEN_ERROR };
 }
 
-async function getUnreadTotal(sql: SqlClient, user: AuthUser): Promise<number> {
+export async function getUnreadTotal(sql: SqlClient, user: AuthUser): Promise<number> {
   if (user.role === 'student') {
     const rows = await sql`
       SELECT COUNT(*)::int AS cnt
@@ -285,6 +529,7 @@ async function getUnreadTotal(sql: SqlClient, user: AuthUser): Promise<number> {
       WHERE cm.student_id = ${user.id}
         AND cm.sender_id <> ${user.id}
         AND cm.read_at IS NULL
+        AND cm.deleted_at IS NULL
         AND (
           (peer.role IN ('teacher', 'admin') AND EXISTS (
             SELECT 1 FROM teacher_students ts
@@ -306,6 +551,7 @@ async function getUnreadTotal(sql: SqlClient, user: AuthUser): Promise<number> {
       WHERE cm.teacher_id = ${user.id}
         AND cm.sender_id <> ${user.id}
         AND cm.read_at IS NULL
+        AND cm.deleted_at IS NULL
         AND peer.role = 'student'
     `;
     return Number(rows[0]?.cnt || 0);
@@ -319,6 +565,7 @@ async function getUnreadTotal(sql: SqlClient, user: AuthUser): Promise<number> {
       WHERE cm.teacher_id = ${user.id}
         AND cm.sender_id <> ${user.id}
         AND cm.read_at IS NULL
+        AND cm.deleted_at IS NULL
         AND peer.role = 'student'
         AND (
           peer.active = true
@@ -334,7 +581,7 @@ async function getUnreadTotal(sql: SqlClient, user: AuthUser): Promise<number> {
   return 0;
 }
 
-async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]> {
+export async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]> {
   if (user.role === 'student') {
     const rows = await sql`
       SELECT
@@ -348,12 +595,20 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
         lm.body AS last_message_body,
         lm.sender_id AS last_message_sender_id,
         lm.created_at AS last_message_at,
+        COALESCE(lm.attachment_count, 0)::int AS last_message_attachment_count,
         COALESCE(uc.unread_count, 0)::int AS unread_count
       FROM users u
       LEFT JOIN LATERAL (
-        SELECT cm.id, cm.body, cm.sender_id, cm.created_at
+        SELECT
+          cm.id,
+          cm.body,
+          cm.sender_id,
+          cm.created_at,
+          (SELECT COUNT(*)::int FROM chat_attachments ca WHERE ca.message_id = cm.id) AS attachment_count
         FROM chat_messages cm
-        WHERE cm.teacher_id = u.id AND cm.student_id = ${user.id}
+        WHERE cm.teacher_id = u.id
+          AND cm.student_id = ${user.id}
+          AND cm.deleted_at IS NULL
         ORDER BY cm.created_at DESC, cm.id DESC
         LIMIT 1
       ) lm ON true
@@ -364,6 +619,7 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
           AND cm.student_id = ${user.id}
           AND cm.sender_id <> ${user.id}
           AND cm.read_at IS NULL
+          AND cm.deleted_at IS NULL
       ) uc ON true
       WHERE (
         u.role IN ('teacher', 'admin')
@@ -397,13 +653,21 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
         lm.body AS last_message_body,
         lm.sender_id AS last_message_sender_id,
         lm.created_at AS last_message_at,
+        COALESCE(lm.attachment_count, 0)::int AS last_message_attachment_count,
         COALESCE(uc.unread_count, 0)::int AS unread_count
       FROM teacher_students ts
       JOIN users u ON u.id = ts.student_id
       LEFT JOIN LATERAL (
-        SELECT cm.id, cm.body, cm.sender_id, cm.created_at
+        SELECT
+          cm.id,
+          cm.body,
+          cm.sender_id,
+          cm.created_at,
+          (SELECT COUNT(*)::int FROM chat_attachments ca WHERE ca.message_id = cm.id) AS attachment_count
         FROM chat_messages cm
-        WHERE cm.teacher_id = ${user.id} AND cm.student_id = u.id
+        WHERE cm.teacher_id = ${user.id}
+          AND cm.student_id = u.id
+          AND cm.deleted_at IS NULL
         ORDER BY cm.created_at DESC, cm.id DESC
         LIMIT 1
       ) lm ON true
@@ -414,6 +678,7 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
           AND cm.student_id = u.id
           AND cm.sender_id <> ${user.id}
           AND cm.read_at IS NULL
+          AND cm.deleted_at IS NULL
       ) uc ON true
       WHERE ts.teacher_id = ${user.id}
         AND u.role = 'student'
@@ -435,12 +700,20 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
         lm.body AS last_message_body,
         lm.sender_id AS last_message_sender_id,
         lm.created_at AS last_message_at,
+        COALESCE(lm.attachment_count, 0)::int AS last_message_attachment_count,
         COALESCE(uc.unread_count, 0)::int AS unread_count
       FROM users u
       LEFT JOIN LATERAL (
-        SELECT cm.id, cm.body, cm.sender_id, cm.created_at
+        SELECT
+          cm.id,
+          cm.body,
+          cm.sender_id,
+          cm.created_at,
+          (SELECT COUNT(*)::int FROM chat_attachments ca WHERE ca.message_id = cm.id) AS attachment_count
         FROM chat_messages cm
-        WHERE cm.teacher_id = ${user.id} AND cm.student_id = u.id
+        WHERE cm.teacher_id = ${user.id}
+          AND cm.student_id = u.id
+          AND cm.deleted_at IS NULL
         ORDER BY cm.created_at DESC, cm.id DESC
         LIMIT 1
       ) lm ON true
@@ -451,6 +724,7 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
           AND cm.student_id = u.id
           AND cm.sender_id <> ${user.id}
           AND cm.read_at IS NULL
+          AND cm.deleted_at IS NULL
       ) uc ON true
       WHERE u.role = 'student'
         AND (
@@ -468,8 +742,55 @@ async function listThreads(sql: SqlClient, user: AuthUser): Promise<ChatThread[]
   return [];
 }
 
+export async function resolveMessageAccess(
+  sql: SqlClient,
+  user: AuthUser,
+  messageId: string,
+): Promise<
+  | { ok: true; row: DbRow; peerId: string }
+  | { ok: false; status: ContentfulStatusCode; error: string }
+> {
+  const rows = await sql`
+    SELECT
+      cm.id,
+      cm.teacher_id,
+      cm.student_id,
+      cm.sender_id,
+      u.full_name AS sender_name,
+      u.role AS sender_role,
+      cm.body,
+      cm.reply_to_id,
+      cm.edited_at,
+      cm.deleted_at,
+      cm.read_at,
+      cm.created_at
+    FROM chat_messages cm
+    JOIN users u ON u.id = cm.sender_id
+    WHERE cm.id = ${messageId}
+    LIMIT 1
+  `;
+  if (!rows.length) {
+    return { ok: false, status: 404, error: MESSAGE_NOT_FOUND_ERROR };
+  }
+
+  const row = rows[0];
+  const teacherId = String(row.teacher_id);
+  const studentId = String(row.student_id);
+  if (user.id !== teacherId && user.id !== studentId) {
+    return { ok: false, status: 403, error: FORBIDDEN_ERROR };
+  }
+
+  const peerId = user.id === teacherId ? studentId : teacherId;
+  const pair = await resolveChatPair(sql, user, peerId);
+  if (!pair.ok) {
+    return { ok: false, status: pair.status, error: pair.error };
+  }
+
+  return { ok: true, row, peerId };
+}
+
 export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, auth, jobs, mailer, appUrl, logger } = deps;
+  const { sql, storage, auth, jobs, mailer, appUrl, logger } = deps;
   const { requireUser } = auth;
 
   const sendMessageLimiter = rateLimit({
@@ -477,6 +798,13 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     max: 60,
     keyGenerator: (c) => `chat-send:${c.get('user')?.id || extractClientIp(c)}`,
     message: 'Слишком много сообщений. Подождите немного.',
+  });
+
+  const reactionLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 120,
+    keyGenerator: (c) => `chat-react:${c.get('user')?.id || extractClientIp(c)}`,
+    message: 'Слишком частые реакции. Подождите немного.',
   });
 
   // GET /api/chat/threads
@@ -521,6 +849,9 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             u.full_name AS sender_name,
             u.role AS sender_role,
             cm.body,
+            cm.reply_to_id,
+            cm.edited_at,
+            cm.deleted_at,
             cm.read_at,
             cm.created_at
           FROM chat_messages cm
@@ -540,6 +871,9 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             u.full_name AS sender_name,
             u.role AS sender_role,
             cm.body,
+            cm.reply_to_id,
+            cm.edited_at,
+            cm.deleted_at,
             cm.read_at,
             cm.created_at
           FROM chat_messages cm
@@ -554,33 +888,81 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     pageRows.reverse();
 
+    const messages = await hydrateMessages(sql, pageRows, user.id);
+
     return c.json(
       {
         peer: pair.peer,
         teacherId: pair.teacherId,
         studentId: pair.studentId,
-        messages: pageRows.map(formatMessage),
+        messages,
         hasMore,
       },
       200,
     );
   });
 
-  // POST /api/chat/messages
+  // POST /api/chat/messages (supports JSON and multipart/form-data with files)
   app.post('/api/chat/messages', requireUser, sendMessageLimiter, async (c) => {
     const user = c.get('user')!;
-    const rawBody = await readJsonBody(c);
-    if (!rawBody) {
-      return c.json({ error: 'Некорректные данные' }, 400);
+    const contentType = (c.req.header('content-type') || '').toLowerCase();
+
+    let peerId = '';
+    let trimmedBody = '';
+    let replyToId: string | null = null;
+    const uploadedFiles: UploadedFileLike[] = [];
+
+    if (contentType.includes('multipart/form-data')) {
+      let form: FormData;
+      try {
+        form = await c.req.formData();
+      } catch {
+        return c.json({ error: 'Некорректные данные формы' }, 400);
+      }
+
+      const rawPeer = form.get('peerId');
+      const rawText = form.get('body');
+      const rawReply = form.get('replyToId');
+      peerId = typeof rawPeer === 'string' ? rawPeer.trim() : '';
+      trimmedBody = typeof rawText === 'string' ? rawText.trim() : '';
+      replyToId = typeof rawReply === 'string' && rawReply.trim() ? rawReply.trim() : null;
+
+      for (const fieldName of ['files', 'file'] as const) {
+        for (const entry of form.getAll(fieldName)) {
+          if (isUploadedFile(entry)) {
+            uploadedFiles.push(entry);
+          }
+        }
+      }
+    } else {
+      const rawBody = await readJsonBody(c);
+      if (!rawBody) {
+        return c.json({ error: 'Некорректные данные' }, 400);
+      }
+      peerId = typeof rawBody.peerId === 'string' ? rawBody.peerId.trim() : '';
+      trimmedBody = typeof rawBody.body === 'string' ? rawBody.body.trim() : '';
+      replyToId =
+        typeof rawBody.replyToId === 'string' && rawBody.replyToId.trim()
+          ? rawBody.replyToId.trim()
+          : null;
     }
 
-    const peerId = typeof rawBody.peerId === 'string' ? rawBody.peerId.trim() : '';
     if (!peerId) {
       return c.json({ error: 'Укажите собеседника' }, 400);
     }
 
-    const trimmedBody = typeof rawBody.body === 'string' ? rawBody.body.trim() : '';
-    if (trimmedBody.length < 1 || trimmedBody.length > MAX_BODY_LENGTH) {
+    if (uploadedFiles.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      return c.json(
+        { error: `К одному сообщению можно прикрепить не более ${MAX_ATTACHMENTS_PER_MESSAGE} файлов` },
+        400,
+      );
+    }
+
+    if (trimmedBody.length > MAX_BODY_LENGTH) {
+      return c.json({ error: 'Текст сообщения должен содержать от 1 до 4000 символов' }, 400);
+    }
+
+    if (uploadedFiles.length === 0 && trimmedBody.length < 1) {
       return c.json({ error: 'Текст сообщения должен содержать от 1 до 4000 символов' }, 400);
     }
 
@@ -589,25 +971,125 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ error: pair.error }, pair.status);
     }
 
-    const id = generateMessageId();
-    const inserted = await sql`
-      INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body)
-      VALUES (${id}, ${pair.teacherId}, ${pair.studentId}, ${user.id}, ${trimmedBody})
-      RETURNING id, teacher_id, student_id, sender_id, body, read_at, created_at
-    `;
+    if (replyToId) {
+      const targetRows = await sql`
+        SELECT id
+        FROM chat_messages
+        WHERE id = ${replyToId}
+          AND teacher_id = ${pair.teacherId}
+          AND student_id = ${pair.studentId}
+        LIMIT 1
+      `;
+      if (!targetRows.length) {
+        return c.json({ error: 'Сообщение для ответа не найдено в этом диалоге' }, 400);
+      }
+    }
 
-    const row = inserted[0];
-    const message: ChatMessage = {
-      id: String(row.id),
-      teacherId: String(row.teacher_id),
-      studentId: String(row.student_id),
-      senderId: String(row.sender_id),
-      senderName: String(user.full_name ?? ''),
-      senderRole: user.role,
-      body: String(row.body),
-      readAt: toIsoOrNull(row.read_at),
-      createdAt: toIso(row.created_at),
+    interface PreparedFile {
+      id: string;
+      storageKey: string;
+      originalName: string;
+      mimeType: string;
+      sizeBytes: number;
+      sortOrder: number;
+      buffer: Buffer;
+    }
+
+    const preparedFiles: PreparedFile[] = [];
+    const safePairSeg = `${pair.teacherId}_${pair.studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    for (let i = 0; i < uploadedFiles.length; i += 1) {
+      const file = uploadedFiles[i];
+      if (typeof file.size === 'number' && file.size > MAX_UPLOAD_BYTES) {
+        return c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413);
+      }
+      const read = await readFileBounded(file, MAX_UPLOAD_BYTES);
+      if (read.tooLarge) {
+        return c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413);
+      }
+      const buffer = read.buffer;
+      if (buffer.length === 0) {
+        return c.json({ error: 'Файл пустой' }, 400);
+      }
+      const detected = detectAllowedMedia(buffer);
+      if (!detected) {
+        return c.json({ error: 'Допускаются только файлы JPEG, PNG, WebP или PDF' }, 400);
+      }
+      const attId = randomUUID();
+      preparedFiles.push({
+        id: attId,
+        storageKey: `chat/${safePairSeg}/${attId}.${detected.ext}`,
+        originalName: sanitizeChatFilename(file.name, detected.ext),
+        mimeType: detected.mimeType,
+        sizeBytes: buffer.length,
+        sortOrder: i,
+        buffer,
+      });
+    }
+
+    const uploadedKeys: string[] = [];
+    try {
+      for (const file of preparedFiles) {
+        await storage.put(file.storageKey, file.buffer, { contentType: file.mimeType });
+        uploadedKeys.push(file.storageKey);
+      }
+    } catch (err) {
+      for (const key of uploadedKeys) {
+        await storage.delete(key).catch(() => {});
+      }
+      throw err;
+    }
+
+    const id = generateMessageId();
+    let insertedRows: DbRow[];
+    try {
+      insertedRows = await sql`
+        INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, reply_to_id)
+        VALUES (${id}, ${pair.teacherId}, ${pair.studentId}, ${user.id}, ${trimmedBody}, ${replyToId})
+        RETURNING
+          id,
+          teacher_id,
+          student_id,
+          sender_id,
+          body,
+          reply_to_id,
+          edited_at,
+          deleted_at,
+          read_at,
+          created_at
+      `;
+
+      for (const file of preparedFiles) {
+        await sql`
+          INSERT INTO chat_attachments (
+            id, message_id, uploader_id, storage_key, original_name, mime_type, size_bytes, sort_order
+          )
+          VALUES (
+            ${file.id},
+            ${id},
+            ${user.id},
+            ${file.storageKey},
+            ${file.originalName},
+            ${file.mimeType},
+            ${file.sizeBytes},
+            ${file.sortOrder}
+          )
+        `;
+      }
+    } catch (err) {
+      for (const key of uploadedKeys) {
+        await storage.delete(key).catch(() => {});
+      }
+      await sql`DELETE FROM chat_messages WHERE id = ${id}`.catch(() => {});
+      throw err;
+    }
+
+    const baseRow = {
+      ...insertedRows[0],
+      sender_name: String(user.full_name ?? ''),
+      sender_role: user.role,
     };
+    const [message] = await hydrateMessages(sql, [baseRow], user.id);
 
     const recipientLink =
       pair.peer.role === 'student'
@@ -623,7 +1105,7 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       userId: pair.peer.id,
       kind: 'chat_message',
       title: 'Новое сообщение',
-      body: buildNotificationBody(user.full_name, trimmedBody),
+      body: buildNotificationBody(user.full_name, trimmedBody, preparedFiles),
       link: recipientLink,
       payload: {
         messageId: message.id,
@@ -637,6 +1119,232 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     });
 
     return c.json({ ok: true as const, message }, 201);
+  });
+
+  // PATCH /api/chat/messages/:id
+  app.patch('/api/chat/messages/:id', requireUser, sendMessageLimiter, async (c) => {
+    const user = c.get('user')!;
+    const id = (c.req.param('id') || '').trim();
+    if (!id) {
+      return c.json({ error: MESSAGE_NOT_FOUND_ERROR }, 404);
+    }
+
+    const rawBody = await readJsonBody(c);
+    if (!rawBody || typeof rawBody.body !== 'string') {
+      return c.json({ error: 'Некорректные данные' }, 400);
+    }
+
+    const access = await resolveMessageAccess(sql, user, id);
+    if (!access.ok) {
+      return c.json({ error: access.error }, access.status);
+    }
+
+    if (String(access.row.sender_id) !== user.id) {
+      return c.json({ error: 'Можно редактировать только свои сообщения' }, 403);
+    }
+
+    if (access.row.deleted_at) {
+      return c.json({ error: 'Нельзя редактировать удалённое сообщение' }, 400);
+    }
+
+    const trimmedBody = rawBody.body.trim();
+    if (trimmedBody.length > MAX_BODY_LENGTH) {
+      return c.json({ error: 'Текст сообщения должен содержать не более 4000 символов' }, 400);
+    }
+
+    const attCountRows = await sql`
+      SELECT COUNT(*)::int AS cnt FROM chat_attachments WHERE message_id = ${id}
+    `;
+    const attCount = Number(attCountRows[0]?.cnt || 0);
+    if (attCount === 0 && trimmedBody.length < 1) {
+      return c.json({ error: 'Текст сообщения не может быть пустым' }, 400);
+    }
+
+    const updated = await sql`
+      UPDATE chat_messages
+      SET body = ${trimmedBody}, edited_at = now()
+      WHERE id = ${id}
+      RETURNING
+        id,
+        teacher_id,
+        student_id,
+        sender_id,
+        body,
+        reply_to_id,
+        edited_at,
+        deleted_at,
+        read_at,
+        created_at
+    `;
+
+    const [message] = await hydrateMessages(
+      sql,
+      [{ ...updated[0], sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
+      user.id,
+    );
+
+    return c.json({ ok: true as const, message }, 200);
+  });
+
+  // DELETE /api/chat/messages/:id
+  app.delete('/api/chat/messages/:id', requireUser, async (c) => {
+    const user = c.get('user')!;
+    const id = (c.req.param('id') || '').trim();
+    if (!id) {
+      return c.json({ error: MESSAGE_NOT_FOUND_ERROR }, 404);
+    }
+
+    const access = await resolveMessageAccess(sql, user, id);
+    if (!access.ok) {
+      return c.json({ error: access.error }, access.status);
+    }
+
+    if (String(access.row.sender_id) !== user.id) {
+      return c.json({ error: 'Можно удалять только свои сообщения' }, 403);
+    }
+
+    if (access.row.deleted_at) {
+      const [message] = await hydrateMessages(sql, [access.row], user.id);
+      return c.json({ ok: true as const, message }, 200);
+    }
+
+    const attachments = await sql`
+      SELECT storage_key FROM chat_attachments WHERE message_id = ${id}
+    `;
+    await sql`DELETE FROM chat_attachments WHERE message_id = ${id}`;
+    await sql`DELETE FROM chat_reactions WHERE message_id = ${id}`;
+    const updated = await sql`
+      UPDATE chat_messages
+      SET body = '', deleted_at = now(), edited_at = NULL
+      WHERE id = ${id}
+      RETURNING
+        id,
+        teacher_id,
+        student_id,
+        sender_id,
+        body,
+        reply_to_id,
+        edited_at,
+        deleted_at,
+        read_at,
+        created_at
+    `;
+
+    for (const att of attachments) {
+      const key = typeof att.storage_key === 'string' ? att.storage_key : '';
+      if (key) {
+        await storage.delete(key).catch(() => {});
+      }
+    }
+
+    const [message] = await hydrateMessages(
+      sql,
+      [{ ...updated[0], sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
+      user.id,
+    );
+
+    return c.json({ ok: true as const, message }, 200);
+  });
+
+  // POST /api/chat/messages/:id/reactions
+  app.post('/api/chat/messages/:id/reactions', requireUser, reactionLimiter, async (c) => {
+    const user = c.get('user')!;
+    const id = (c.req.param('id') || '').trim();
+    if (!id) {
+      return c.json({ error: MESSAGE_NOT_FOUND_ERROR }, 404);
+    }
+
+    const rawBody = await readJsonBody(c);
+    const reaction = typeof rawBody?.reaction === 'string' ? rawBody.reaction.trim() : '';
+    if (!CHAT_REACTION_SET.has(reaction)) {
+      return c.json({ error: 'Неподдерживаемая реакция' }, 400);
+    }
+
+    const access = await resolveMessageAccess(sql, user, id);
+    if (!access.ok) {
+      return c.json({ error: access.error }, access.status);
+    }
+
+    if (access.row.deleted_at) {
+      return c.json({ error: 'Нельзя поставить реакцию на удалённое сообщение' }, 400);
+    }
+
+    const removed = await sql`
+      DELETE FROM chat_reactions
+      WHERE message_id = ${id} AND user_id = ${user.id} AND reaction = ${reaction}
+      RETURNING reaction
+    `;
+    if (removed.length === 0) {
+      await sql`
+        INSERT INTO chat_reactions (message_id, user_id, reaction)
+        VALUES (${id}, ${user.id}, ${reaction})
+        ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+      `;
+    }
+
+    const reactionRows = await sql`
+      SELECT message_id, user_id, reaction
+      FROM chat_reactions
+      WHERE message_id = ${id}
+    `;
+    const reactions = aggregateReactions(reactionRows, user.id).get(id) ?? [];
+
+    return c.json({ ok: true as const, messageId: id, reactions }, 200);
+  });
+
+  // GET /api/chat/attachments/:id/file
+  app.get('/api/chat/attachments/:id/file', requireUser, async (c) => {
+    const user = c.get('user')!;
+    const id = (c.req.param('id') || '').trim();
+    if (!id) {
+      return c.json({ error: 'Файл не найден' }, 404);
+    }
+
+    const rows = await sql`
+      SELECT
+        ca.id,
+        ca.storage_key,
+        ca.mime_type,
+        ca.original_name,
+        cm.teacher_id,
+        cm.student_id,
+        cm.deleted_at
+      FROM chat_attachments ca
+      JOIN chat_messages cm ON cm.id = ca.message_id
+      WHERE ca.id = ${id}
+      LIMIT 1
+    `;
+    if (!rows.length || rows[0].deleted_at) {
+      return c.json({ error: 'Файл не найден' }, 404);
+    }
+
+    const row = rows[0];
+    const teacherId = String(row.teacher_id);
+    const studentId = String(row.student_id);
+    if (user.id !== teacherId && user.id !== studentId) {
+      return c.json({ error: 'Нет доступа к файлу' }, 403);
+    }
+
+    const peerId = user.id === teacherId ? studentId : teacherId;
+    const pair = await resolveChatPair(sql, user, peerId);
+    if (!pair.ok) {
+      return c.json({ error: 'Нет доступа к файлу' }, 403);
+    }
+
+    const fileObj = await storage.get(String(row.storage_key));
+    if (!fileObj || !fileObj.buffer) {
+      return c.json({ error: 'Файл не найден в хранилище' }, 404);
+    }
+
+    const mimeType = String(row.mime_type);
+    c.header('Content-Type', mimeType);
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('Content-Disposition', 'inline');
+    if (mimeType === 'application/pdf') {
+      c.header('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
+    c.header('Cache-Control', 'private, max-age=300');
+    return c.body(new Uint8Array(fileObj.buffer), 200);
   });
 
   // POST /api/chat/read
@@ -664,6 +1372,7 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         AND student_id = ${pair.studentId}
         AND sender_id <> ${user.id}
         AND read_at IS NULL
+        AND deleted_at IS NULL
       RETURNING id
     `;
 

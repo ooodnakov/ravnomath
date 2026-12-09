@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { registerChatMcpTools } from './mcp-tools-chat.ts';
 import { registerCoreMcpTools } from './mcp-tools-core.ts';
 import { registerPlatformMcpTools } from './mcp-tools-platform.ts';
 import { registerStudentMcpTools } from './mcp-tools-student.ts';
@@ -191,10 +192,12 @@ export function createMcpServer({
   if (isStudentActor) {
     if (actorUserId) {
       registerStudentMcpTools(server, ctx);
+      registerChatMcpTools(server, ctx);
     }
   } else {
     registerCoreMcpTools(server, ctx);
     registerPlatformMcpTools(server, ctx);
+    registerChatMcpTools(server, ctx);
   }
 
   return server;

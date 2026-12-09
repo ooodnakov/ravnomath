@@ -173,6 +173,15 @@ export async function deleteUserCompletely(
        OR assignment_id IN (SELECT id FROM assignments WHERE student_id = ${userId})
   `;
 
+  const chatAttachments = await sql`
+    SELECT id, storage_key
+    FROM chat_attachments
+    WHERE uploader_id = ${userId}
+       OR message_id IN (
+         SELECT id FROM chat_messages WHERE teacher_id = ${userId} OR student_id = ${userId}
+       )
+  `;
+
   const deleted = await runInTx(sql, async (txSql) => {
     await txSql`
       DELETE FROM submission_attachments
@@ -184,7 +193,7 @@ export async function deleteUserCompletely(
     return txSql`DELETE FROM users WHERE id = ${userId} RETURNING id, email, role, full_name`;
   });
 
-  await deleteStorageKeys(storage, attachments);
+  await deleteStorageKeys(storage, [...attachments, ...chatAttachments]);
 
   if (deleted.length) {
     const auditMeta = JSON.stringify({

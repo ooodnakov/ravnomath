@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent, MouseEvent, RefObject } from 'react';
 import {
+  Check,
   ClipboardCheck,
   ClipboardList,
   Columns2,
@@ -61,6 +62,8 @@ export interface WorkbenchTabBarProps {
   onNavigate: (to: string) => void;
   onOpenItem: (kind: ItemKind, id: string) => void;
   onCloseTab: (kind: ItemKind, id: string) => void;
+  onCloseAllTabs: () => void;
+  onKeepTab: (kind: ItemKind, id: string) => void;
   onTogglePinTab: (kind: ItemKind, id: string) => void;
   onReorderTab: (fromKey: ItemKey, toKey: ItemKey, side: 'before' | 'after') => void;
   onMoveTab: (key: ItemKey, delta: -1 | 1) => void;
@@ -93,6 +96,8 @@ export function WorkbenchTabBar({
   onNavigate,
   onOpenItem,
   onCloseTab,
+  onCloseAllTabs,
+  onKeepTab,
   onTogglePinTab,
   onReorderTab,
   onMoveTab,
@@ -294,14 +299,16 @@ export function WorkbenchTabBar({
 
   const handleTabContextMenu = (tab: WorkbenchTab) => (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
-    const menuWidth = 228;
-    const menuHeight = 204;
+    const menuWidth = 236;
+    const menuHeight = 256;
     const rect = event.currentTarget.getBoundingClientRect();
     const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8));
     const anchorY = rect.bottom + 4;
     const y = Math.max(8, Math.min(anchorY, window.innerHeight - menuHeight - 8));
     setContextMenu({ tab, x, y });
   };
+
+  const hasClosableTabs = tabs.some((tab) => !tab.pinned);
 
   const hasOtherClosableTabs = contextMenu
     ? tabs.some(
@@ -415,6 +422,7 @@ export function WorkbenchTabBar({
               const key = makeItemKey(tab.kind, tab.id);
               const isActive = activeKey === key;
               const isPinned = Boolean(tab.pinned);
+              const isPreview = Boolean(tab.preview) && !isPinned;
               const label = tabTitle(tab);
               const hasDraft = tab.kind === 'homework' && draftIds.has(tab.id);
               const isDragging = draggingKey === key;
@@ -430,6 +438,7 @@ export function WorkbenchTabBar({
                   draggable
                   data-active={isActive || undefined}
                   data-pinned={isPinned || undefined}
+                  data-preview={isPreview || undefined}
                   data-dragging={isDragging || undefined}
                   onDragStart={handleTabDragStart(key)}
                   onDragOver={handleTabDragOver(key)}
@@ -451,8 +460,17 @@ export function WorkbenchTabBar({
                     role="tab"
                     aria-selected={isActive}
                     className="wb-tab__trigger"
-                    title={isPinned ? `${label} (закреплена)` : label}
+                    title={
+                      isPinned
+                        ? `${label} (закреплена)`
+                        : isPreview
+                          ? `${label} (предпросмотр — двойной клик, чтобы оставить открытой)`
+                          : label
+                    }
                     onClick={() => onOpenItem(tab.kind, tab.id)}
+                    onDoubleClick={() => {
+                      if (isPreview) onKeepTab(tab.kind, tab.id);
+                    }}
                     onMouseDown={(event) => {
                       if (event.button === 1) event.preventDefault();
                     }}
@@ -514,6 +532,20 @@ export function WorkbenchTabBar({
         ) : null}
       </div>
 
+      {showDocumentTabs && hasClosableTabs ? (
+        <button
+          type="button"
+          className="wb-icon-btn wb-topbar__close-all"
+          aria-label="Закрыть все открытые вкладки"
+          title="Закрыть все открытые вкладки"
+          onClick={onCloseAllTabs}
+        >
+          <span className="wb-hit-visual">
+            <X size={15} aria-hidden="true" />
+          </span>
+        </button>
+      ) : null}
+
       {contextMenu ? (
         <div
           ref={menuRef}
@@ -522,6 +554,21 @@ export function WorkbenchTabBar({
           aria-label="Действия со вкладкой"
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
         >
+          {contextMenu.tab.preview && !contextMenu.tab.pinned ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-tab-menu__item"
+              onClick={() => {
+                onKeepTab(contextMenu.tab.kind, contextMenu.tab.id);
+                setContextMenu(null);
+              }}
+            >
+              <Check size={15} aria-hidden="true" />
+              <span>Оставить открытой</span>
+            </button>
+          ) : null}
+
           <button
             type="button"
             role="menuitem"
@@ -586,6 +633,21 @@ export function WorkbenchTabBar({
             >
               <X size={15} aria-hidden="true" />
               <span>Закрыть остальные</span>
+            </button>
+          ) : null}
+
+          {hasClosableTabs ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-tab-menu__item"
+              onClick={() => {
+                onCloseAllTabs();
+                setContextMenu(null);
+              }}
+            >
+              <X size={15} aria-hidden="true" />
+              <span>Закрыть все вкладки</span>
             </button>
           ) : null}
         </div>

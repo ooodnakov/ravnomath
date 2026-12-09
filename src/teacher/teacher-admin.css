@@ -432,14 +432,16 @@
   gap: 8px;
 }
 
-.course-module-row--stacked {
+.teacher-flat-row.course-module-row--stacked {
   flex-direction: column;
   align-items: stretch;
+  justify-content: flex-start;
   gap: 8px;
 }
 
 .course-module-row__top {
   display: flex;
+  width: 100%;
   align-items: center;
   justify-content: space-between;
   gap: 10px;

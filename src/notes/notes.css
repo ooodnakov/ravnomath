@@ -1600,14 +1600,14 @@
 
   .note-sheet--with-toc {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 264px;
+    grid-template-columns: 264px minmax(0, 1fr);
     grid-template-rows: auto auto minmax(0, 1fr);
     grid-template-areas:
-      'head toc'
-      'rule toc'
-      'body toc';
+      'toc head'
+      'toc rule'
+      'toc body';
     column-gap: 44px;
-    padding: 40px 38px 48px 44px;
+    padding: 40px 44px 48px 34px;
   }
 
   .note-sheet--with-toc > .note-head {
@@ -1631,23 +1631,23 @@
     overflow-y: auto;
     scrollbar-width: thin;
     margin-bottom: 0;
-    padding: 2px 0 4px 24px;
+    padding: 2px 24px 4px 0;
     border: 0;
-    border-left: 1px solid var(--line);
+    border-right: 1px solid var(--line);
     border-radius: 0;
     background: transparent;
   }
 
   .note-sheet--with-toc .note-margin-marker {
-    right: -34px;
+    right: -38px;
   }
 }
 
 @container wb-pane (min-width: 1360px) {
   .note-sheet--with-toc {
-    grid-template-columns: minmax(0, 1fr) 288px;
+    grid-template-columns: 288px minmax(0, 1fr);
     column-gap: 52px;
-    padding: 44px 44px 52px 52px;
+    padding: 44px 52px 52px 40px;
   }
 }
 

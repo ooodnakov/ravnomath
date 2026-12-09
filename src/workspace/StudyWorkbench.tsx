@@ -49,8 +49,10 @@ import {
   MOBILE_DRAWER_QUERY,
   NOTES_ERROR,
   itemPath,
+  keepPreviewTab,
   makeItemKey,
   moveTabByOffset,
+  openTabInList,
   parseItemKey,
   readPersistedState,
   reorderTabs,
@@ -545,12 +547,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       key,
       ...recentKeysRef.current.filter((entry) => entry !== key),
     ];
-    setTabs((current) => {
-      if (current.some((tab) => tab.kind === activeItem.kind && tab.id === activeItem.id)) {
-        return current;
-      }
-      return [...current, activeItem];
-    });
+    setTabs((current) => openTabInList(current, activeItem));
   }, [activeItem?.kind, activeItem?.id]);
 
   useEffect(() => {
@@ -676,20 +673,16 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   }, []);
 
   const openItem = useCallback(
-    (kind: ItemKind, id: string) => {
+    (kind: ItemKind, id: string, options?: { keep?: boolean }) => {
       const item: WorkbenchTab = { kind, id };
-      setTabs((current) =>
-        current.some((tab) => tab.kind === kind && tab.id === id)
-          ? current
-          : [...current, item],
-      );
+      setTabs((current) => openTabInList(current, item, options));
       navigateWorkbench(itemPath(item));
     },
     [navigateWorkbench],
   );
 
   const openAssignmentSmart = useCallback(
-    (assignment: StudentAssignment) => {
+    (assignment: StudentAssignment, options?: { keep?: boolean }) => {
       if (
         assignment.lastSubmissionId &&
         (assignment.status === 'submitted' ||
@@ -698,10 +691,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           assignment.status === 'needs_revision' ||
           assignment.status === 'revision')
       ) {
-        openItem('submission', assignment.lastSubmissionId);
+        openItem('submission', assignment.lastSubmissionId, options);
         return;
       }
-      openItem('assignment', assignment.id);
+      openItem('assignment', assignment.id, options);
     },
     [openItem],
   );
@@ -824,6 +817,35 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const handleTogglePinTab = useCallback((kind: ItemKind, id: string) => {
     setTabs((current) => togglePinTab(current, kind, id));
   }, []);
+
+  const handleKeepTab = useCallback((kind: ItemKind, id: string) => {
+    setTabs((current) => keepPreviewTab(current, kind, id));
+  }, []);
+
+  const handleCloseAllTabs = useCallback(() => {
+    const nextTabs = tabs.filter((tab) => tab.pinned);
+    if (nextTabs.length === tabs.length) return;
+    setTabs(nextTabs);
+
+    if (
+      activeItem &&
+      !nextTabs.some((tab) => tab.kind === activeItem.kind && tab.id === activeItem.id)
+    ) {
+      if (nextTabs.length > 0) {
+        navigate(itemPath(nextTabs[nextTabs.length - 1]), { scrollTop: false });
+      } else {
+        const fallbackRoute =
+          activeItem.kind === 'note'
+            ? '/notes'
+            : activeItem.kind === 'assignment' || activeItem.kind === 'submission'
+              ? '/plan'
+              : user
+                ? '/plan'
+                : '/';
+        navigate(fallbackRoute, { scrollTop: false });
+      }
+    }
+  }, [tabs, activeItem, user]);
 
   const handleReorderTab = useCallback(
     (fromKey: ItemKey, toKey: ItemKey, side: 'before' | 'after') => {
@@ -1417,6 +1439,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           onNavigate={navigateWorkbench}
           onOpenItem={openItem}
           onCloseTab={closeTab}
+          onCloseAllTabs={handleCloseAllTabs}
+          onKeepTab={handleKeepTab}
           onTogglePinTab={handleTogglePinTab}
           onReorderTab={handleReorderTab}
           onMoveTab={handleMoveTab}

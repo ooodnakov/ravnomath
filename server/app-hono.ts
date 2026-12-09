@@ -10,6 +10,7 @@ import { createJobQueue } from './shared/jobs.ts';
 import { createMailer } from './shared/mailer.ts';
 import { checkAccess } from './shared/entitlements.ts';
 import { rateLimit } from './shared/rate-limit.ts';
+import { registerAnalyticsRoutes } from './modules/analytics.ts';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.ts';
 import { registerEmailVerificationRoutes } from './modules/email-verification.ts';
 import { registerTelegramAuthRoutes } from './modules/telegram-auth.ts';
@@ -243,7 +244,12 @@ export function createApp({
 
   app.use('/api/*', async (c, next) => {
     const p = c.req.path;
-    if (p === '/api/media/upload' || /^\/api\/media\/qr\/[^/]+\/upload$/.test(p)) {
+    if (
+      p === '/api/media/upload' ||
+      /^\/api\/media\/qr\/[^/]+\/upload$/.test(p) ||
+      (p === '/api/chat/messages' &&
+        (c.req.header('content-type') || '').toLowerCase().includes('multipart/form-data'))
+    ) {
       return uploadBodyLimit(c, next);
     }
     if (p.startsWith('/api/worker/ocr/')) {
@@ -311,6 +317,7 @@ export function createApp({
   registerMasteryRoutes(app, deps);
   registerNotificationRoutes(app, deps);
   registerChatRoutes(app, deps);
+  registerAnalyticsRoutes(app, deps);
   registerBankRoutes(app, deps);
   registerLessonNotesRoutes(app, deps);
   const telegramBot = registerTelegramBotRoutes(app, deps);

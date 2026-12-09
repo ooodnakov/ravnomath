@@ -34,6 +34,7 @@ export interface WorkbenchTab {
   kind: ItemKind;
   id: string;
   pinned?: boolean;
+  preview?: boolean;
 }
 
 export interface PersistedState {
@@ -120,6 +121,16 @@ export function itemPath(item: WorkbenchTab): string {
   }
 }
 
+function normalizeTabEntry(item: WorkbenchTab): WorkbenchTab {
+  if (item.pinned) {
+    return { kind: item.kind, id: item.id, pinned: true };
+  }
+  if (item.preview) {
+    return { kind: item.kind, id: item.id, preview: true };
+  }
+  return { kind: item.kind, id: item.id };
+}
+
 export function dedupeTabs(items: WorkbenchTab[]): WorkbenchTab[] {
   const seen = new Set<ItemKey>();
   const result: WorkbenchTab[] = [];
@@ -127,9 +138,54 @@ export function dedupeTabs(items: WorkbenchTab[]): WorkbenchTab[] {
     const key = makeItemKey(item.kind, item.id);
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push(item.pinned ? { kind: item.kind, id: item.id, pinned: true } : { kind: item.kind, id: item.id });
+    result.push(normalizeTabEntry(item));
   }
   return result;
+}
+
+export function openTabInList(
+  tabs: WorkbenchTab[],
+  item: { kind: ItemKind; id: string },
+  options?: { keep?: boolean },
+): WorkbenchTab[] {
+  const keep = Boolean(options?.keep);
+  const existingIndex = tabs.findIndex((tab) => tab.kind === item.kind && tab.id === item.id);
+  if (existingIndex !== -1) {
+    const existing = tabs[existingIndex];
+    if (keep && existing.preview && !existing.pinned) {
+      const next = [...tabs];
+      next[existingIndex] = { kind: existing.kind, id: existing.id };
+      return next;
+    }
+    return tabs;
+  }
+
+  if (keep) {
+    return [...tabs, { kind: item.kind, id: item.id }];
+  }
+
+  const previewIndex = tabs.findIndex((tab) => tab.preview && !tab.pinned);
+  const nextTab: WorkbenchTab = { kind: item.kind, id: item.id, preview: true };
+  if (previewIndex !== -1) {
+    const next = [...tabs];
+    next[previewIndex] = nextTab;
+    return next;
+  }
+  return [...tabs, nextTab];
+}
+
+export function keepPreviewTab(
+  tabs: WorkbenchTab[],
+  kind: ItemKind,
+  id: string,
+): WorkbenchTab[] {
+  const index = tabs.findIndex((tab) => tab.kind === kind && tab.id === id);
+  if (index === -1) return tabs;
+  const target = tabs[index];
+  if (!target.preview || target.pinned) return tabs;
+  const next = [...tabs];
+  next[index] = { kind: target.kind, id: target.id };
+  return next;
 }
 
 export function normalizeTabsOrder(items: WorkbenchTab[]): WorkbenchTab[] {
@@ -172,7 +228,10 @@ export function reorderTabs(
   const fromIndex = tabs.findIndex((tab) => makeItemKey(tab.kind, tab.id) === fromKey);
   if (fromIndex === -1) return tabs;
 
-  const moving = tabs[fromIndex];
+  const rawMoving = tabs[fromIndex];
+  const moving: WorkbenchTab = rawMoving.preview
+    ? { kind: rawMoving.kind, id: rawMoving.id }
+    : rawMoving;
   const rest = tabs.filter((_, i) => i !== fromIndex);
   const targetIndex = rest.findIndex((tab) => makeItemKey(tab.kind, tab.id) === toKey);
   if (targetIndex === -1) return tabs;
@@ -190,7 +249,8 @@ export function reorderTabs(
     (tab, i) =>
       tab.kind === tabs[i]?.kind &&
       tab.id === tabs[i]?.id &&
-      Boolean(tab.pinned) === Boolean(tabs[i]?.pinned),
+      Boolean(tab.pinned) === Boolean(tabs[i]?.pinned) &&
+      Boolean(tab.preview) === Boolean(tabs[i]?.preview),
   );
   return unchanged ? tabs : next;
 }
@@ -207,7 +267,10 @@ export function moveTabByOffset(
   if (Boolean(tabs[index].pinned) !== Boolean(tabs[targetIndex].pinned)) return tabs;
 
   const next = [...tabs];
-  const [moving] = next.splice(index, 1);
+  const [rawMoving] = next.splice(index, 1);
+  const moving: WorkbenchTab = rawMoving.preview
+    ? { kind: rawMoving.kind, id: rawMoving.id }
+    : rawMoving;
   next.splice(targetIndex, 0, moving);
   return next;
 }
@@ -243,11 +306,13 @@ export function readPersistedState(initialRoute: StudentRoute): PersistedState {
         } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
           const obj = entry as Record<string, unknown>;
           if (isItemKind(obj.kind) && typeof obj.id === 'string' && obj.id) {
-            candidateTabs.push(
-              obj.pinned === true
-                ? { kind: obj.kind, id: obj.id, pinned: true }
-                : { kind: obj.kind, id: obj.id },
-            );
+            if (obj.pinned === true) {
+              candidateTabs.push({ kind: obj.kind, id: obj.id, pinned: true });
+            } else if (obj.preview === true) {
+              candidateTabs.push({ kind: obj.kind, id: obj.id, preview: true });
+            } else {
+              candidateTabs.push({ kind: obj.kind, id: obj.id });
+            }
           }
         }
       }
@@ -265,8 +330,14 @@ export function readPersistedState(initialRoute: StudentRoute): PersistedState {
   }
 
   const routeItem = routeToItem(initialRoute);
+  // Drop stale preview tabs from previous sessions unless matching the current route.
+  tabs = tabs.filter(
+    (tab) =>
+      !tab.preview ||
+      (routeItem !== null && tab.kind === routeItem.kind && tab.id === routeItem.id),
+  );
   if (routeItem) {
-    tabs = normalizeTabsOrder([...tabs, routeItem]);
+    tabs = normalizeTabsOrder(openTabInList(tabs, routeItem));
   }
 
   return {

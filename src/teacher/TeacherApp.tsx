@@ -28,6 +28,7 @@ import {
   TeacherLoginView,
   TeacherStudentOnlyView,
 } from './TeacherAuthGate';
+import { TeacherDashboardView } from './TeacherDashboardView';
 import { UsersAdminView } from './UsersAdminView';
 import {
   fetchAuthMe,
@@ -53,6 +54,7 @@ export interface TeacherAppProps {
 }
 
 type TeacherTab =
+  | 'overview'
   | 'queue'
   | 'students'
   | 'messages'
@@ -80,6 +82,12 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
     return { tab: 'students', submissionId: null, studentId: decodeRouteSegment(studentMatch[1]) };
   }
 
+  if (pathname === '/teacher/overview' || pathname === '/teacher/overview/') {
+    return { tab: 'overview', submissionId: null, studentId: null };
+  }
+  if (pathname === '/teacher/queue' || pathname === '/teacher/queue/') {
+    return { tab: 'queue', submissionId: null, studentId: null };
+  }
   if (pathname === '/teacher/students' || pathname === '/teacher/students/') {
     return { tab: 'students', submissionId: null, studentId: null };
   }
@@ -120,7 +128,7 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
     return { tab: 'users', submissionId: null, studentId: null };
   }
 
-  return { tab: 'queue', submissionId: null, studentId: null };
+  return { tab: isAdmin ? 'overview' : 'queue', submissionId: null, studentId: null };
 }
 
 export function TeacherApp({ onNavigate }: TeacherAppProps) {
@@ -305,6 +313,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [contentReady, setContentReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [dashboardRefreshToken, setDashboardRefreshToken] = useState(0);
 
   const navigateLocal = useCallback(
     (to: string) => {
@@ -445,6 +454,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   }, [courses, homeworks, notes]);
 
   const handleRefresh = async () => {
+    setDashboardRefreshToken((t) => t + 1);
     const ok = await loadCoreData();
     if (ok) {
       toast.add({ title: 'Данные обновлены', type: 'success', timeout: 3000 });
@@ -453,8 +463,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
 
   const handleTabChange = (nextTab: TeacherTab) => {
     switch (nextTab) {
+      case 'overview':
+        navigateLocal(isAdmin ? '/teacher' : '/teacher/overview');
+        break;
       case 'queue':
-        navigateLocal('/teacher');
+        navigateLocal(isAdmin ? '/teacher/queue' : '/teacher');
         break;
       case 'students':
         navigateLocal('/teacher/students');
@@ -523,6 +536,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const roleLabel = isAdmin ? 'Администратор' : 'Преподаватель';
   const showRoleInBadge = user.fullName.trim().toLowerCase() !== roleLabel.toLowerCase();
   const pageTitleMap: Record<TeacherTab, string> = {
+    overview: isAdmin ? 'Обзор платформы' : 'Обзор преподавателя',
     queue: route.submissionId ? 'Проверка работы' : 'Очередь проверки',
     students: route.studentId ? 'Профиль ученика' : 'Ученики и группы',
     messages: 'Сообщения',
@@ -597,6 +611,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 onValueChange={(nextValue) => handleTabChange(nextValue as TeacherTab)}
                 options={
                   [
+                    { value: 'overview', label: 'Обзор' },
                     {
                       value: 'queue',
                       label: pendingCount > 0 ? `Проверка (${pendingCount})` : 'Проверка',
@@ -624,6 +639,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             </div>
 
             <Tabs.List className="teacher-tablist" aria-label="Разделы кабинета преподавателя">
+              <Tabs.Tab className="teacher-tab" value="overview">
+                <span>Обзор</span>
+              </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="queue">
                 <span>Проверка</span>
                 {pendingCount > 0 ? (
@@ -691,18 +709,37 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             </button>
           </div>
 
+          <Tabs.Panel className="teacher-panel" value="overview">
+            <TeacherDashboardView
+              isAdmin={isAdmin}
+              refreshToken={dashboardRefreshToken}
+              onOpenQueue={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
+              onOpenMessages={(peerId) =>
+                navigateLocal(
+                  peerId
+                    ? `/teacher/messages?peer=${encodeURIComponent(peerId)}`
+                    : '/teacher/messages',
+                )
+              }
+              onOpenStudent={(studentId) =>
+                navigateLocal(`/teacher/students/${encodeURIComponent(studentId)}`)
+              }
+              onOpenCourses={() => navigateLocal('/teacher/courses')}
+            />
+          </Tabs.Panel>
+
           <Tabs.Panel className="teacher-panel" value="queue">
             {route.submissionId ? (
               <SplitReviewWorkbench
                 submissionId={route.submissionId}
-                onBack={() => navigateLocal('/teacher')}
+                onBack={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
                 onSelectSubmission={(id) =>
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
                 onFinalized={handleSubmissionFinalized}
                 onDeleted={(deletedId) => {
                   handleSubmissionDeleted(deletedId);
-                  navigateLocal('/teacher');
+                  navigateLocal(isAdmin ? '/teacher/queue' : '/teacher');
                 }}
               />
             ) : (

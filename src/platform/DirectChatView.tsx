@@ -1,12 +1,29 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent, MouseEvent } from 'react';
+import type { ChangeEvent, ClipboardEvent, DragEvent, FormEvent, KeyboardEvent, MouseEvent } from 'react';
 import {
   ArrowLeft,
   Check,
   CheckCheck,
+  ChevronLeft,
+  ChevronRight,
+  CircleCheck,
+  Copy,
+  Download,
+  FileText,
+  Heart,
+  HelpCircle,
+  Lightbulb,
   MessageSquare,
+  Paperclip,
+  Pencil,
+  Reply,
   Search,
   SendHorizontal,
+  Sigma,
+  SmilePlus,
+  Star,
+  ThumbsUp,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ApiError } from '../api';
@@ -14,24 +31,68 @@ import { MathText } from '../math/MathText';
 import { isPlainLeftClick } from '../navigation';
 import { useMediaQuery } from '../workspace/workbenchState';
 import {
+  CHAT_REACTION_KEYS,
+  deleteChatMessage,
+  editChatMessage,
   fetchChatMessages,
   fetchChatThreads,
   markChatRead,
   sendChatMessage,
+  toggleChatReaction,
 } from './chatApi';
-import type { ChatMessage, ChatPeer, ChatThread } from './chatApi';
+import type {
+  ChatAttachment,
+  ChatMessage,
+  ChatPeer,
+  ChatReactionKey,
+  ChatThread,
+} from './chatApi';
 import type { PlatformUser, UserRole } from './studentTypes';
 import './chat.css';
 
 const MOBILE_CHAT_QUERY = '(max-width: 760px)';
 const POLL_INTERVAL_MS = 8000;
 const MESSAGES_PAGE_LIMIT = 50;
+const MAX_PENDING_FILES = 6;
+const MAX_FILE_BYTES = 15 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
 
 const ROLE_LABELS: Record<UserRole, string> = {
   student: 'Ученик',
   teacher: 'Преподаватель',
   admin: 'Администратор',
 };
+
+const REACTION_LABELS: Record<ChatReactionKey, string> = {
+  like: 'Понятно',
+  check: 'Верно',
+  heart: 'Спасибо',
+  lightbulb: 'Идея',
+  question: 'Есть вопрос',
+  star: 'Важно',
+};
+
+function renderReactionIcon(key: ChatReactionKey, size = 14) {
+  switch (key) {
+    case 'like':
+      return <ThumbsUp size={size} aria-hidden="true" />;
+    case 'check':
+      return <CircleCheck size={size} aria-hidden="true" />;
+    case 'heart':
+      return <Heart size={size} aria-hidden="true" />;
+    case 'lightbulb':
+      return <Lightbulb size={size} aria-hidden="true" />;
+    case 'question':
+      return <HelpCircle size={size} aria-hidden="true" />;
+    case 'star':
+      return <Star size={size} aria-hidden="true" />;
+  }
+}
 
 const MONTHS = [
   'января',
@@ -63,6 +124,17 @@ const SHORT_MONTHS = [
   'дек',
 ];
 
+interface PendingFileItem {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+}
+
+interface LightboxState {
+  images: ChatAttachment[];
+  index: number;
+}
+
 export type ChatCurrentUser = Pick<PlatformUser, 'id' | 'fullName' | 'role'> & {
   grade?: string;
 };
@@ -91,6 +163,12 @@ function formatPeerSubtitle(role: UserRole, grade: string): string {
     return `${ROLE_LABELS[role]} · ${cleanGrade}`;
   }
   return ROLE_LABELS[role];
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
 function localDayKey(date: Date): string {
@@ -153,6 +231,23 @@ function collapseSnippet(body: string): string {
   return body.replace(/\s+/g, ' ').trim();
 }
 
+function threadSnippetText(thread: ChatThread): string {
+  const text = thread.lastMessageBody ? collapseSnippet(thread.lastMessageBody) : '';
+  const attCount = thread.lastMessageAttachmentCount || 0;
+  if (text && attCount > 0) {
+    return attCount === 1 ? `Вложение · ${text}` : `Вложения (${attCount}) · ${text}`;
+  }
+  if (text) return text;
+  if (attCount > 0) {
+    return attCount === 1 ? 'Вложение' : `Вложения (${attCount})`;
+  }
+  return '';
+}
+
+function hasMathFormula(text: string): boolean {
+  return /\$[^$\n]+\$/.test(text) || /\$\$[\s\S]+?\$\$/.test(text);
+}
+
 function compareMessagesAsc(a: ChatMessage, b: ChatMessage): number {
   const ta = Date.parse(a.createdAt);
   const tb = Date.parse(b.createdAt);
@@ -213,6 +308,16 @@ export function DirectChatView({
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const [draft, setDraft] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<PendingFileItem[]>([]);
+  const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
+  const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
+  const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
   const [reloadThreadsToken, setReloadThreadsToken] = useState(0);
@@ -221,6 +326,10 @@ export function DirectChatView({
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const messageElRefs = useRef<Record<string, HTMLElement | null>>({});
+  const pendingFilesRef = useRef<PendingFileItem[]>([]);
+  pendingFilesRef.current = pendingFiles;
 
   const onUnreadChangeRef = useRef(onUnreadChange);
   onUnreadChangeRef.current = onUnreadChange;
@@ -245,7 +354,47 @@ export function DirectChatView({
     | null
   >(null);
 
-  // Sync external initialPeerId changes (e.g. clicking "Написать" on another student).
+  const clearPendingFiles = useCallback(() => {
+    setPendingFiles((prev) => {
+      for (const item of prev) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+      return [];
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const item of pendingFilesRef.current) {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
+
+  // Close lightbox with Escape and navigate with arrow keys.
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setLightbox(null);
+      } else if (event.key === 'ArrowLeft' && lightbox.images.length > 1) {
+        event.preventDefault();
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length } : null,
+        );
+      } else if (event.key === 'ArrowRight' && lightbox.images.length > 1) {
+        event.preventDefault();
+        setLightbox((prev) =>
+          prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null,
+        );
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightbox]);
+
+  // Sync external initialPeerId changes.
   useEffect(() => {
     if (!cleanInitialPeerId) return;
     if (selectedPeerIdRef.current !== cleanInitialPeerId) {
@@ -255,9 +404,14 @@ export function DirectChatView({
       setSelectedPeerId(cleanInitialPeerId);
       setDraft(draftsByPeerRef.current[cleanInitialPeerId] ?? '');
       setSendError('');
+      setReplyingTo(null);
+      setEditingMsg(null);
+      setReactionPickerMsgId(null);
+      setConfirmDeleteMsgId(null);
+      clearPendingFiles();
     }
     setMobilePane('thread');
-  }, [cleanInitialPeerId]);
+  }, [cleanInitialPeerId, clearPendingFiles]);
 
   const markPeerReadSafe = useCallback(async (peerId: string) => {
     if (!currentUserIdRef.current || !peerId) return;
@@ -289,7 +443,7 @@ export function DirectChatView({
     }
   }, []);
 
-  // Initial thread load when user is signed in.
+  // Initial thread load.
   useEffect(() => {
     if (!currentUser) {
       setThreads([]);
@@ -338,7 +492,6 @@ export function DirectChatView({
     return () => controller.abort();
   }, [currentUser?.id, reloadThreadsToken]);
 
-  // Auto-select first thread on desktop resize if nothing is selected yet.
   useEffect(() => {
     if (!currentUser || threadsStatus !== 'ready' || threads.length === 0) return;
     if (selectedPeerId) return;
@@ -381,7 +534,7 @@ export function DirectChatView({
 
         const isThreadVisible = !isMobileRef.current || mobilePaneRef.current === 'thread';
         const hasUnreadFromPeer = sorted.some(
-          (msg) => msg.senderId !== currentUser.id && !msg.readAt,
+          (msg) => msg.senderId !== currentUser.id && !msg.readAt && !msg.deletedAt,
         );
         if (isThreadVisible && hasUnreadFromPeer) {
           void markPeerReadSafe(targetPeerId);
@@ -405,7 +558,6 @@ export function DirectChatView({
     return () => controller.abort();
   }, [currentUser?.id, selectedPeerId, reloadMessagesToken, markPeerReadSafe]);
 
-  // Also mark read when entering a thread that has unread badge count (e.g. re-opening on mobile).
   useEffect(() => {
     if (!currentUser || !selectedPeerId) return;
     if (isMobile && mobilePane !== 'thread') return;
@@ -415,7 +567,7 @@ export function DirectChatView({
     }
   }, [currentUser, selectedPeerId, isMobile, mobilePane, threads, markPeerReadSafe]);
 
-  // Poll threads and active conversation every 8s while document is visible.
+  // Poll threads and active conversation every 8s while visible.
   useEffect(() => {
     if (!currentUser) return;
     let disposed = false;
@@ -483,7 +635,7 @@ export function DirectChatView({
           });
 
           const hasUnreadPeerMsg = payload.messages.some(
-            (msg) => msg.senderId !== currentUser.id && !msg.readAt,
+            (msg) => msg.senderId !== currentUser.id && !msg.readAt && !msg.deletedAt,
           );
           if (hasUnreadPeerMsg || threadUnreadCount > 0) {
             void markPeerReadSafe(peerId);
@@ -512,7 +664,6 @@ export function DirectChatView({
     };
   }, [currentUser?.id, markPeerReadSafe]);
 
-  // Apply scroll preservation or scroll-to-bottom after DOM updates.
   useLayoutEffect(() => {
     const action = pendingScrollActionRef.current;
     if (!action) return;
@@ -527,7 +678,6 @@ export function DirectChatView({
     }
   }, [messages, selectedPeerId, mobilePane]);
 
-  // Auto-grow composer textarea.
   useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -574,21 +724,137 @@ export function DirectChatView({
     if (!currentUser) return null;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i];
-      if (msg.senderId === currentUser.id && msg.readAt) {
+      if (msg.senderId === currentUser.id && msg.readAt && !msg.deletedAt) {
         return msg.id;
       }
     }
     return null;
   }, [messages, currentUser]);
 
+  const addFilesToPending = useCallback((incoming: File[]) => {
+    if (incoming.length === 0) return;
+    setSendError('');
+    setPendingFiles((prev) => {
+      const next = [...prev];
+      for (const file of incoming) {
+        if (next.length >= MAX_PENDING_FILES) {
+          setSendError(`К одному сообщению можно прикрепить не более ${MAX_PENDING_FILES} файлов.`);
+          break;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          setSendError(`Файл «${file.name}» больше 15 МБ.`);
+          continue;
+        }
+        const mime = file.type.toLowerCase();
+        if (mime && !ALLOWED_MIME_TYPES.has(mime)) {
+          setSendError('Допускаются только изображения JPEG, PNG, WebP или PDF.');
+          continue;
+        }
+        const previewUrl = mime.startsWith('image/') ? URL.createObjectURL(file) : null;
+        next.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          previewUrl,
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const removePendingFile = (id: string) => {
+    setPendingFiles((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    if (files.length > 0) {
+      setEditingMsg(null);
+      addFilesToPending(files);
+    }
+  };
+
+  const handleComposerPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (editingMsg) return;
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      addFilesToPending(files);
+    }
+  };
+
+  const handleStageDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (editingMsg || !selectedPeerId) return;
+    if (Array.from(event.dataTransfer.types).includes('Files')) {
+      event.preventDefault();
+      if (!isDraggingFiles) setIsDraggingFiles(true);
+    }
+  };
+
+  const handleStageDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleStageDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDraggingFiles(false);
+    if (editingMsg || !selectedPeerId) return;
+    const files = Array.from(event.dataTransfer.files);
+    if (files.length > 0) {
+      addFilesToPending(files);
+    }
+  };
+
+  const handleInsertFormula = () => {
+    const el = textareaRef.current;
+    if (!el) {
+      setDraft((prev) => `${prev}$ $`);
+      return;
+    }
+    const start = el.selectionStart ?? draft.length;
+    const end = el.selectionEnd ?? draft.length;
+    const selected = draft.slice(start, end);
+    const wrapped = selected ? `$${selected}$` : '$$';
+    const next = `${draft.slice(0, start)}${wrapped}${draft.slice(end)}`;
+    setDraft(next);
+    if (selectedPeerId && !editingMsg) {
+      draftsByPeerRef.current[selectedPeerId] = next;
+    }
+    requestAnimationFrame(() => {
+      el.focus();
+      const cursorPos = selected ? start + wrapped.length : start + 1;
+      el.setSelectionRange(cursorPos, cursorPos);
+    });
+  };
+
   const handleSelectThread = (peerId: string) => {
-    if (selectedPeerId && selectedPeerId !== peerId) {
+    if (selectedPeerId && selectedPeerId !== peerId && !editingMsg) {
       draftsByPeerRef.current[selectedPeerId] = draft;
     }
     if (selectedPeerId !== peerId) {
       setSelectedPeerId(peerId);
       setDraft(draftsByPeerRef.current[peerId] ?? '');
       setSendError('');
+      setReplyingTo(null);
+      setEditingMsg(null);
+      setReactionPickerMsgId(null);
+      setConfirmDeleteMsgId(null);
+      clearPendingFiles();
     }
     setMobilePane('thread');
   };
@@ -627,17 +893,172 @@ export function DirectChatView({
     }
   };
 
+  const startEditMessage = (msg: ChatMessage) => {
+    if (msg.deletedAt) return;
+    if (selectedPeerId && !editingMsg) {
+      draftsByPeerRef.current[selectedPeerId] = draft;
+    }
+    setReplyingTo(null);
+    setReactionPickerMsgId(null);
+    setConfirmDeleteMsgId(null);
+    clearPendingFiles();
+    setEditingMsg(msg);
+    setDraft(msg.body);
+    setSendError('');
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(msg.body.length, msg.body.length);
+      }
+    });
+  };
+
+  const cancelEditOrReply = () => {
+    if (editingMsg) {
+      setEditingMsg(null);
+      setDraft(selectedPeerId ? draftsByPeerRef.current[selectedPeerId] ?? '' : '');
+    }
+    setReplyingTo(null);
+    setSendError('');
+  };
+
+  const handleToggleReaction = async (messageId: string, reaction: ChatReactionKey) => {
+    setReactionPickerMsgId(null);
+    // Optimistic update
+    setMessages((prev) =>
+      prev.map((msg) => {
+        if (msg.id !== messageId) return msg;
+        const existing = msg.reactions.find((r) => r.reaction === reaction);
+        let nextReactions = msg.reactions;
+        if (existing) {
+          if (existing.reactedByMe) {
+            nextReactions =
+              existing.count <= 1
+                ? msg.reactions.filter((r) => r.reaction !== reaction)
+                : msg.reactions.map((r) =>
+                    r.reaction === reaction
+                      ? { ...r, count: r.count - 1, reactedByMe: false }
+                      : r,
+                  );
+          } else {
+            nextReactions = msg.reactions.map((r) =>
+              r.reaction === reaction ? { ...r, count: r.count + 1, reactedByMe: true } : r,
+            );
+          }
+        } else {
+          nextReactions = [...msg.reactions, { reaction, count: 1, reactedByMe: true }];
+        }
+        return { ...msg, reactions: nextReactions };
+      }),
+    );
+
+    try {
+      const res = await toggleChatReaction(messageId, reaction);
+      setMessages((prev) =>
+        prev.map((msg) => (msg.id === messageId ? { ...msg, reactions: res.reactions } : msg)),
+      );
+    } catch {
+      // Next poll or manual retry will reconcile.
+    }
+  };
+
+  const handleDeleteMessage = async (msg: ChatMessage) => {
+    setConfirmDeleteMsgId(null);
+    setReactionPickerMsgId(null);
+    try {
+      const res = await deleteChatMessage(msg.id);
+      setMessages((prev) => prev.map((item) => (item.id === msg.id ? res.message : item)));
+      if (editingMsg?.id === msg.id) {
+        cancelEditOrReply();
+      }
+      if (replyingTo?.id === msg.id) {
+        setReplyingTo(null);
+      }
+      void fetchChatThreads()
+        .then((fresh) => {
+          setThreads(fresh.threads);
+          setUnreadTotal(fresh.unreadTotal);
+          onUnreadChangeRef.current?.(fresh.unreadTotal);
+        })
+        .catch(() => {});
+    } catch (err: unknown) {
+      setSendError(
+        err instanceof ApiError ? err.message : 'Не получилось удалить сообщение.',
+      );
+    }
+  };
+
+  const handleCopyMessage = async (msg: ChatMessage) => {
+    if (!msg.body) return;
+    try {
+      await navigator.clipboard.writeText(msg.body);
+      setCopiedMsgId(msg.id);
+      window.setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
+      }, 1500);
+    } catch {
+      // Clipboard unavailable.
+    }
+  };
+
+  const scrollToMessage = (messageId: string) => {
+    const el = messageElRefs.current[messageId];
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setHighlightedMsgId(messageId);
+    window.setTimeout(() => {
+      setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
+    }, 1600);
+  };
+
   const handleSend = async () => {
     if (!currentUser || !selectedPeerId || sending) return;
     const body = draft.trim();
-    if (!body) return;
+
+    if (editingMsg) {
+      if (!body && editingMsg.attachments.length === 0) {
+        setSendError('Текст сообщения не может быть пустым.');
+        return;
+      }
+      setSending(true);
+      setSendError('');
+      try {
+        const res = await editChatMessage(editingMsg.id, body);
+        setMessages((prev) =>
+          prev.map((item) => (item.id === editingMsg.id ? res.message : item)),
+        );
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.lastMessageId === res.message.id ? { ...t, lastMessageBody: res.message.body } : t,
+          ),
+        );
+        setEditingMsg(null);
+        setDraft(draftsByPeerRef.current[selectedPeerId] ?? '');
+      } catch (err: unknown) {
+        setSendError(
+          err instanceof ApiError ? err.message : 'Не получилось сохранить изменения.',
+        );
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (!body && pendingFiles.length === 0) return;
 
     const targetPeerId = selectedPeerId;
+    const filesToSend = pendingFiles.map((item) => item.file);
+    const replyToId = replyingTo?.id ?? null;
+
     setSending(true);
     setSendError('');
 
     try {
-      const res = await sendChatMessage(targetPeerId, body);
+      const res = await sendChatMessage(targetPeerId, body, {
+        files: filesToSend,
+        replyToId,
+      });
       const sent = res.message;
 
       if (selectedPeerIdRef.current === targetPeerId) {
@@ -645,6 +1066,8 @@ export function DirectChatView({
         setMessages((prev) => mergeMessages(prev, [sent]));
         setDraft('');
         draftsByPeerRef.current[targetPeerId] = '';
+        setReplyingTo(null);
+        clearPendingFiles();
       } else {
         draftsByPeerRef.current[targetPeerId] = '';
       }
@@ -658,9 +1081,7 @@ export function DirectChatView({
               setUnreadTotal(fresh.unreadTotal);
               onUnreadChangeRef.current?.(fresh.unreadTotal);
             })
-            .catch(() => {
-              // Ignore background thread refresh error.
-            });
+            .catch(() => {});
           return prev;
         }
         const updated = prev.map((item) =>
@@ -671,6 +1092,7 @@ export function DirectChatView({
                 lastMessageBody: sent.body,
                 lastMessageSenderId: sent.senderId,
                 lastMessageAt: sent.createdAt,
+                lastMessageAttachmentCount: sent.attachments.length,
               }
             : item,
         );
@@ -697,6 +1119,29 @@ export function DirectChatView({
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Escape' && (editingMsg || replyingTo)) {
+      event.preventDefault();
+      cancelEditOrReply();
+      return;
+    }
+
+    if (
+      event.key === 'ArrowUp' &&
+      !draft &&
+      !editingMsg &&
+      pendingFiles.length === 0 &&
+      currentUser
+    ) {
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const candidate = messages[i];
+        if (candidate.senderId === currentUser.id && !candidate.deletedAt) {
+          event.preventDefault();
+          startEditMessage(candidate);
+          return;
+        }
+      }
+    }
+
     if (
       event.key === 'Enter' &&
       !event.shiftKey &&
@@ -716,7 +1161,6 @@ export function DirectChatView({
     onNavigate(to);
   };
 
-  // Guest prompt
   if (!currentUser) {
     return (
       <div className={`chat-page chat-page--${mode} page-enter`}>
@@ -724,8 +1168,8 @@ export function DirectChatView({
           <section className="sheet chat-standalone__card" aria-label="Сообщения">
             <h1 className="chat-standalone__title">Сообщения</h1>
             <p className="chat-standalone__text">
-              Войдите в аккаунт, чтобы переписываться с преподавателем, задавать вопросы по заданиям
-              и отправлять формулы прямо в чате.
+              Войдите в аккаунт, чтобы переписываться с преподавателем, отправлять фото решений и
+              формулы прямо в чате.
             </p>
             <div className="chat-standalone__actions">
               <a href="/login" className="btn" onClick={handleAnchor('/login')}>
@@ -738,7 +1182,6 @@ export function DirectChatView({
     );
   }
 
-  // Empty state when user has no linked peers and no initialPeerId was passed
   if (threadsStatus === 'ready' && threads.length === 0 && !selectedPeerId) {
     return (
       <div className={`chat-page chat-page--${mode} page-enter`}>
@@ -770,6 +1213,10 @@ export function DirectChatView({
   const showSearch = threads.length > 4;
   const effectiveMobilePane: 'list' | 'thread' =
     selectedPeerId && mobilePane === 'thread' ? 'thread' : 'list';
+  const showMathPreview = hasMathFormula(draft);
+  const canSubmit = editingMsg
+    ? Boolean(draft.trim()) || editingMsg.attachments.length > 0
+    : Boolean(draft.trim()) || pendingFiles.length > 0;
 
   return (
     <div className={`chat-page chat-page--${mode} page-enter`}>
@@ -778,7 +1225,6 @@ export function DirectChatView({
         aria-label="Личные сообщения"
         data-mobile-pane={effectiveMobilePane}
       >
-        {/* Left pane: threads */}
         <aside className="chat-sidebar" aria-label="Список диалогов">
           <div className="chat-sidebar__head">
             <h2 className="chat-sidebar__title">Сообщения</h2>
@@ -863,9 +1309,7 @@ export function DirectChatView({
               <ul className="chat-thread-list">
                 {filteredThreads.map((thread) => {
                   const isActive = selectedPeerId === thread.peerId;
-                  const snippet = thread.lastMessageBody
-                    ? collapseSnippet(thread.lastMessageBody)
-                    : '';
+                  const snippet = threadSnippetText(thread);
                   const isOwnLast = thread.lastMessageSenderId === currentUser.id;
                   const subtitle = formatPeerSubtitle(thread.peerRole, thread.peerGrade);
                   const shortTime = formatThreadTime(thread.lastMessageAt);
@@ -928,8 +1372,13 @@ export function DirectChatView({
           </div>
         </aside>
 
-        {/* Right pane: active conversation */}
-        <div className="chat-stage" aria-label="Переписка">
+        <div
+          className={`chat-stage${isDraggingFiles ? ' chat-stage--dragging' : ''}`}
+          aria-label="Переписка"
+          onDragOver={handleStageDragOver}
+          onDragLeave={handleStageDragLeave}
+          onDrop={handleStageDrop}
+        >
           {!selectedPeerId ? (
             <div className="chat-timeline">
               <div className="chat-timeline__center">
@@ -1024,13 +1473,14 @@ export function DirectChatView({
                         </span>
                         <p className="chat-timeline__empty-title">Напишите первое сообщение</p>
                         <p className="chat-timeline__empty-text">
-                          Здесь можно обсудить урок, уточнить условие задачи или разобрать решение.
-                          Формулы поддерживаются в $...$.
+                          Здесь можно обсудить урок, прикрепить фото тетради или PDF и написать
+                          формулы в $...$.
                         </p>
                       </div>
                     ) : (
                       messages.map((msg, index) => {
                         const isOwn = msg.senderId === currentUser.id;
+                        const isDeleted = Boolean(msg.deletedAt);
                         const prevMsg = index > 0 ? messages[index - 1] : null;
                         const currDate = new Date(msg.createdAt);
                         const prevDate = prevMsg ? new Date(prevMsg.createdAt) : null;
@@ -1040,6 +1490,15 @@ export function DirectChatView({
                             Number.isNaN(prevDate.getTime()) ||
                             localDayKey(currDate) !== localDayKey(prevDate));
                         const isLatestReadOwn = isOwn && msg.id === latestReadOwnMessageId;
+                        const imageAtts = msg.attachments.filter((a) =>
+                          a.mimeType.startsWith('image/'),
+                        );
+                        const fileAtts = msg.attachments.filter(
+                          (a) => !a.mimeType.startsWith('image/'),
+                        );
+                        const pickerOpen = reactionPickerMsgId === msg.id;
+                        const deleteConfirmOpen = confirmDeleteMsgId === msg.id;
+                        const isHighlighted = highlightedMsgId === msg.id;
 
                         return (
                           <Fragment key={msg.id}>
@@ -1051,38 +1510,278 @@ export function DirectChatView({
                               </div>
                             ) : null}
                             <article
-                              className={`chat-msg ${isOwn ? 'chat-msg--own' : 'chat-msg--peer'}`}
+                              ref={(el) => {
+                                messageElRefs.current[msg.id] = el;
+                              }}
+                              className={`chat-msg ${isOwn ? 'chat-msg--own' : 'chat-msg--peer'}${
+                                pickerOpen || deleteConfirmOpen ? ' chat-msg--actions-open' : ''
+                              }${isHighlighted ? ' chat-msg--highlight' : ''}`}
                             >
-                              <div className="chat-bubble">
-                                <div className="chat-bubble__body">
-                                  <MathText text={msg.body} />
-                                </div>
-                                <div className="chat-bubble__meta">
-                                  <time className="num" dateTime={msg.createdAt}>
-                                    {formatShortTime(msg.createdAt)}
-                                  </time>
-                                  {isOwn ? (
-                                    msg.readAt ? (
+                              <div className="chat-msg__row">
+                                <div
+                                  className={`chat-bubble${isDeleted ? ' chat-bubble--deleted' : ''}`}
+                                >
+                                  {isDeleted ? (
+                                    <p className="chat-bubble__deleted">Сообщение удалено</p>
+                                  ) : (
+                                    <>
+                                      {msg.replyTo ? (
+                                        <button
+                                          type="button"
+                                          className="chat-reply-quote"
+                                          onClick={() => scrollToMessage(msg.replyTo!.id)}
+                                        >
+                                          <span className="chat-reply-quote__author">
+                                            {msg.replyTo.senderName || 'Сообщение'}
+                                          </span>
+                                          <span className="chat-reply-quote__text">
+                                            {msg.replyTo.deletedAt ? (
+                                              'Сообщение удалено'
+                                            ) : msg.replyTo.body ? (
+                                              <MathText text={collapseSnippet(msg.replyTo.body)} />
+                                            ) : msg.replyTo.attachmentCount > 0 ? (
+                                              'Вложение'
+                                            ) : (
+                                              'Сообщение'
+                                            )}
+                                          </span>
+                                        </button>
+                                      ) : null}
+
+                                      {imageAtts.length > 0 || fileAtts.length > 0 ? (
+                                        <div
+                                          className={`chat-attachments${
+                                            !msg.body ? ' chat-attachments--only' : ''
+                                          }`}
+                                        >
+                                          {imageAtts.length > 0 ? (
+                                            <div
+                                              className={`chat-img-grid${
+                                                imageAtts.length > 1 ? ' chat-img-grid--multi' : ''
+                                              }`}
+                                            >
+                                              {imageAtts.map((img, imgIdx) => (
+                                                <button
+                                                  key={img.id}
+                                                  type="button"
+                                                  className="chat-img-btn"
+                                                  aria-label={`Открыть изображение ${img.originalName}`}
+                                                  onClick={() =>
+                                                    setLightbox({ images: imageAtts, index: imgIdx })
+                                                  }
+                                                >
+                                                  <img
+                                                    src={img.url}
+                                                    alt={img.originalName}
+                                                    loading="lazy"
+                                                  />
+                                                </button>
+                                              ))}
+                                            </div>
+                                          ) : null}
+
+                                          {fileAtts.map((file) => (
+                                            <a
+                                              key={file.id}
+                                              href={file.url}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="chat-file-card"
+                                            >
+                                              <FileText
+                                                size={18}
+                                                className="chat-file-card__icon"
+                                                aria-hidden="true"
+                                              />
+                                              <span className="chat-file-card__info">
+                                                <span className="chat-file-card__name">
+                                                  {file.originalName}
+                                                </span>
+                                                <span className="chat-file-card__size num">
+                                                  {formatBytes(file.sizeBytes)}
+                                                </span>
+                                              </span>
+                                            </a>
+                                          ))}
+                                        </div>
+                                      ) : null}
+
+                                      {msg.body ? (
+                                        <div className="chat-bubble__body">
+                                          <MathText text={msg.body} />
+                                        </div>
+                                      ) : null}
+                                    </>
+                                  )}
+
+                                  <div className="chat-bubble__meta">
+                                    {msg.editedAt && !isDeleted ? (
                                       <span
-                                        className="chat-bubble__status chat-bubble__status--read"
-                                        title="Прочитано"
-                                        aria-label={isLatestReadOwn ? undefined : 'Прочитано'}
+                                        className="chat-bubble__edited"
+                                        title={`Изменено ${formatShortTime(msg.editedAt)}`}
                                       >
-                                        <CheckCheck size={14} aria-hidden="true" />
-                                        {isLatestReadOwn ? <span>Прочитано</span> : null}
+                                        изм.
                                       </span>
-                                    ) : (
-                                      <span
-                                        className="chat-bubble__status"
-                                        title="Отправлено"
-                                        aria-label="Отправлено"
-                                      >
-                                        <Check size={14} aria-hidden="true" />
-                                      </span>
-                                    )
-                                  ) : null}
+                                    ) : null}
+                                    <time className="num" dateTime={msg.createdAt}>
+                                      {formatShortTime(msg.createdAt)}
+                                    </time>
+                                    {isOwn && !isDeleted ? (
+                                      msg.readAt ? (
+                                        <span
+                                          className="chat-bubble__status chat-bubble__status--read"
+                                          title="Прочитано"
+                                          aria-label={isLatestReadOwn ? undefined : 'Прочитано'}
+                                        >
+                                          <CheckCheck size={14} aria-hidden="true" />
+                                          {isLatestReadOwn ? <span>Прочитано</span> : null}
+                                        </span>
+                                      ) : (
+                                        <span
+                                          className="chat-bubble__status"
+                                          title="Отправлено"
+                                          aria-label="Отправлено"
+                                        >
+                                          <Check size={14} aria-hidden="true" />
+                                        </span>
+                                      )
+                                    ) : null}
+                                  </div>
                                 </div>
+
+                                {!isDeleted ? (
+                                  <div className="chat-msg__actions" aria-label="Действия с сообщением">
+                                    <button
+                                      type="button"
+                                      className="chat-action-btn"
+                                      title="Реакция"
+                                      aria-label="Поставить реакцию"
+                                      aria-expanded={pickerOpen}
+                                      onClick={() => {
+                                        setConfirmDeleteMsgId(null);
+                                        setReactionPickerMsgId((prev) =>
+                                          prev === msg.id ? null : msg.id,
+                                        );
+                                      }}
+                                    >
+                                      <SmilePlus size={14} aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="chat-action-btn"
+                                      title="Ответить"
+                                      aria-label="Ответить на сообщение"
+                                      onClick={() => {
+                                        setEditingMsg(null);
+                                        setReactionPickerMsgId(null);
+                                        setConfirmDeleteMsgId(null);
+                                        setReplyingTo(msg);
+                                        textareaRef.current?.focus();
+                                      }}
+                                    >
+                                      <Reply size={14} aria-hidden="true" />
+                                    </button>
+                                    {msg.body ? (
+                                      <button
+                                        type="button"
+                                        className="chat-action-btn"
+                                        title={copiedMsgId === msg.id ? 'Скопировано' : 'Копировать'}
+                                        aria-label="Копировать текст"
+                                        onClick={() => void handleCopyMessage(msg)}
+                                      >
+                                        {copiedMsgId === msg.id ? (
+                                          <Check size={14} aria-hidden="true" />
+                                        ) : (
+                                          <Copy size={14} aria-hidden="true" />
+                                        )}
+                                      </button>
+                                    ) : null}
+                                    {isOwn ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="chat-action-btn"
+                                          title="Редактировать"
+                                          aria-label="Редактировать сообщение"
+                                          onClick={() => startEditMessage(msg)}
+                                        >
+                                          <Pencil size={14} aria-hidden="true" />
+                                        </button>
+                                        {deleteConfirmOpen ? (
+                                          <button
+                                            type="button"
+                                            className="chat-action-btn chat-action-btn--danger"
+                                            onClick={() => void handleDeleteMessage(msg)}
+                                          >
+                                            Удалить
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            className="chat-action-btn"
+                                            title="Удалить"
+                                            aria-label="Удалить сообщение"
+                                            onClick={() => {
+                                              setReactionPickerMsgId(null);
+                                              setConfirmDeleteMsgId(msg.id);
+                                            }}
+                                          >
+                                            <Trash2 size={14} aria-hidden="true" />
+                                          </button>
+                                        )}
+                                      </>
+                                    ) : null}
+                                  </div>
+                                ) : null}
                               </div>
+
+                              {pickerOpen && !isDeleted ? (
+                                <div
+                                  className="chat-reaction-picker"
+                                  role="toolbar"
+                                  aria-label="Выбор реакции"
+                                >
+                                  {CHAT_REACTION_KEYS.map((key) => {
+                                    const reacted = msg.reactions.some(
+                                      (r) => r.reaction === key && r.reactedByMe,
+                                    );
+                                    return (
+                                      <button
+                                        key={key}
+                                        type="button"
+                                        className="chat-reaction-picker__btn"
+                                        data-active={reacted || undefined}
+                                        title={REACTION_LABELS[key]}
+                                        aria-label={REACTION_LABELS[key]}
+                                        aria-pressed={reacted}
+                                        onClick={() => void handleToggleReaction(msg.id, key)}
+                                      >
+                                        {renderReactionIcon(key, 15)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              ) : null}
+
+                              {msg.reactions.length > 0 && !isDeleted ? (
+                                <div className="chat-reactions" aria-label="Реакции">
+                                  {msg.reactions.map((item) => (
+                                    <button
+                                      key={item.reaction}
+                                      type="button"
+                                      className="chat-reaction-pill"
+                                      data-active={item.reactedByMe || undefined}
+                                      title={REACTION_LABELS[item.reaction]}
+                                      aria-label={`${REACTION_LABELS[item.reaction]}: ${item.count}`}
+                                      aria-pressed={item.reactedByMe}
+                                      onClick={() => void handleToggleReaction(msg.id, item.reaction)}
+                                    >
+                                      {renderReactionIcon(item.reaction, 13)}
+                                      <span className="num">{item.count}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
                             </article>
                           </Fragment>
                         );
@@ -1099,7 +1798,118 @@ export function DirectChatView({
                   </div>
                 ) : null}
 
+                {editingMsg ? (
+                  <div className="chat-composer__banner">
+                    <div className="chat-composer__banner-body">
+                      <span className="chat-composer__banner-title">Редактирование сообщения</span>
+                      <span className="chat-composer__banner-text">
+                        {editingMsg.body ? collapseSnippet(editingMsg.body) : 'Вложение'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Отменить редактирование"
+                      onClick={cancelEditOrReply}
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : replyingTo ? (
+                  <div className="chat-composer__banner">
+                    <div className="chat-composer__banner-body">
+                      <span className="chat-composer__banner-title">
+                        Ответ: {replyingTo.senderName || 'Сообщение'}
+                      </span>
+                      <span className="chat-composer__banner-text">
+                        {replyingTo.body
+                          ? collapseSnippet(replyingTo.body)
+                          : replyingTo.attachments.length > 0
+                            ? 'Вложение'
+                            : 'Сообщение'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Отменить ответ"
+                      onClick={() => setReplyingTo(null)}
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
+
+                {pendingFiles.length > 0 ? (
+                  <div className="chat-composer__pending" aria-label="Прикреплённые файлы">
+                    {pendingFiles.map((item) => (
+                      <div key={item.id} className="chat-pending-item">
+                        {item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.file.name}
+                            className="chat-pending-item__thumb"
+                          />
+                        ) : (
+                          <FileText size={22} className="chat-file-card__icon" aria-hidden="true" />
+                        )}
+                        <div className="chat-pending-item__meta">
+                          <span className="chat-pending-item__name">{item.file.name}</span>
+                          <span className="chat-pending-item__size num">
+                            {formatBytes(item.file.size)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="chat-pending-item__remove"
+                          aria-label={`Убрать файл ${item.file.name}`}
+                          onClick={() => removePendingFile(item.id)}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                {showMathPreview ? (
+                  <div className="chat-composer__math-preview" aria-live="polite">
+                    <span className="chat-composer__math-preview-label">Предпросмотр формулы</span>
+                    <MathText text={draft} />
+                  </div>
+                ) : null}
+
                 <div className="chat-composer__row">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    className="sr-only"
+                    onChange={handleFileInputChange}
+                  />
+                  {!editingMsg ? (
+                    <button
+                      type="button"
+                      className="chat-composer__tool-btn"
+                      disabled={sending || pendingFiles.length >= MAX_PENDING_FILES}
+                      title="Прикрепить фото или PDF"
+                      aria-label="Прикрепить фото или PDF"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Paperclip size={17} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="chat-composer__tool-btn"
+                    disabled={sending}
+                    title="Вставить формулу $...$"
+                    aria-label="Вставить формулу"
+                    onClick={handleInsertFormula}
+                  >
+                    <Sigma size={17} aria-hidden="true" />
+                  </button>
                   <label className="sr-only" htmlFor="chat-composer-textarea">
                     Текст сообщения
                   </label>
@@ -1108,37 +1918,50 @@ export function DirectChatView({
                     ref={textareaRef}
                     rows={1}
                     className="chat-composer__input"
-                    placeholder="Написать сообщение…"
+                    placeholder={
+                      editingMsg ? 'Измените текст сообщения…' : 'Написать сообщение…'
+                    }
                     value={draft}
                     readOnly={sending}
                     onChange={(event) => {
                       const nextVal = event.target.value;
                       setDraft(nextVal);
-                      if (selectedPeerId) {
+                      if (selectedPeerId && !editingMsg) {
                         draftsByPeerRef.current[selectedPeerId] = nextVal;
                       }
                       if (sendError) setSendError('');
                     }}
+                    onPaste={handleComposerPaste}
                     onKeyDown={handleComposerKeyDown}
                   />
                   <button
                     type="submit"
                     className="btn chat-composer__send"
-                    disabled={sending || !draft.trim()}
-                    aria-label="Отправить сообщение"
+                    disabled={sending || !canSubmit}
+                    aria-label={editingMsg ? 'Сохранить изменения' : 'Отправить сообщение'}
                   >
-                    <SendHorizontal size={16} aria-hidden="true" />
+                    {editingMsg ? (
+                      <Check size={16} aria-hidden="true" />
+                    ) : (
+                      <SendHorizontal size={16} aria-hidden="true" />
+                    )}
                     <span className="chat-composer__send-label">
-                      {sending ? 'Отправляем…' : 'Отправить'}
+                      {sending
+                        ? editingMsg
+                          ? 'Сохраняем…'
+                          : 'Отправляем…'
+                        : editingMsg
+                          ? 'Сохранить'
+                          : 'Отправить'}
                     </span>
                   </button>
                 </div>
 
                 <p className="chat-composer__hint">
-                  Поддерживаются формулы в <code>$...$</code>
+                  Формулы в <code>$...$</code> · фото JPEG/PNG/WebP и PDF (можно вставить Ctrl+V)
                   <span className="chat-composer__hint-keys">
                     {' '}
-                    · Enter — отправить, Shift+Enter — перенос строки
+                    · Enter — отправить, ↑ — редактировать последнее
                   </span>
                 </p>
               </form>
@@ -1146,6 +1969,83 @@ export function DirectChatView({
           )}
         </div>
       </section>
+
+      {lightbox ? (
+        <div
+          className="chat-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Просмотр изображения"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setLightbox(null);
+          }}
+        >
+          <div className="chat-lightbox__bar">
+            <span className="chat-lightbox__title">
+              {lightbox.images[lightbox.index]?.originalName}
+              {lightbox.images.length > 1
+                ? ` (${lightbox.index + 1} / ${lightbox.images.length})`
+                : ''}
+            </span>
+            <div className="chat-lightbox__actions">
+              <a
+                href={lightbox.images[lightbox.index]?.url}
+                download={lightbox.images[lightbox.index]?.originalName}
+                className="chat-lightbox__btn"
+              >
+                <Download size={16} aria-hidden="true" />
+                <span>Скачать</span>
+              </a>
+              <button
+                type="button"
+                className="chat-lightbox__btn"
+                aria-label="Закрыть просмотр"
+                onClick={() => setLightbox(null)}
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          {lightbox.images.length > 1 ? (
+            <button
+              type="button"
+              className="chat-lightbox__btn chat-lightbox__nav chat-lightbox__nav--prev"
+              aria-label="Предыдущее изображение"
+              onClick={() =>
+                setLightbox((prev) =>
+                  prev
+                    ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length }
+                    : null,
+                )
+              }
+            >
+              <ChevronLeft size={20} aria-hidden="true" />
+            </button>
+          ) : null}
+
+          <img
+            src={lightbox.images[lightbox.index]?.url}
+            alt={lightbox.images[lightbox.index]?.originalName ?? ''}
+            className="chat-lightbox__img"
+          />
+
+          {lightbox.images.length > 1 ? (
+            <button
+              type="button"
+              className="chat-lightbox__btn chat-lightbox__nav chat-lightbox__nav--next"
+              aria-label="Следующее изображение"
+              onClick={() =>
+                setLightbox((prev) =>
+                  prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null,
+                )
+              }
+            >
+              <ChevronRight size={20} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

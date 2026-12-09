@@ -4,6 +4,18 @@ import type { UserRole } from './studentTypes';
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
 const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
 
+export const CHAT_REACTION_KEYS = [
+  'like',
+  'check',
+  'heart',
+  'lightbulb',
+  'question',
+  'star',
+] as const;
+
+export type ChatReactionKey = (typeof CHAT_REACTION_KEYS)[number];
+const CHAT_REACTION_SET = new Set<string>(CHAT_REACTION_KEYS);
+
 export interface ChatThread {
   peerId: string;
   teacherId: string;
@@ -15,6 +27,7 @@ export interface ChatThread {
   lastMessageBody: string | null;
   lastMessageSenderId: string | null;
   lastMessageAt: string | null;
+  lastMessageAttachmentCount: number;
   unreadCount: number;
 }
 
@@ -25,6 +38,32 @@ export interface ChatPeer {
   grade: string;
 }
 
+export interface ChatAttachment {
+  id: string;
+  messageId: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sortOrder: number;
+  url: string;
+  createdAt: string;
+}
+
+export interface ChatReactionSummary {
+  reaction: ChatReactionKey;
+  count: number;
+  reactedByMe: boolean;
+}
+
+export interface ChatReplyPreview {
+  id: string;
+  senderId: string;
+  senderName: string;
+  body: string;
+  deletedAt: string | null;
+  attachmentCount: number;
+}
+
 export interface ChatMessage {
   id: string;
   teacherId: string;
@@ -33,8 +72,14 @@ export interface ChatMessage {
   senderName: string;
   senderRole: UserRole;
   body: string;
+  replyToId: string | null;
+  replyTo: ChatReplyPreview | null;
+  editedAt: string | null;
+  deletedAt: string | null;
   readAt: string | null;
   createdAt: string;
+  attachments: ChatAttachment[];
+  reactions: ChatReactionSummary[];
 }
 
 export interface ChatThreadsResponse {
@@ -54,9 +99,15 @@ export interface ChatMessagesResponse {
   hasMore: boolean;
 }
 
-export interface SendChatMessageResponse {
+export interface ChatMessageMutationResponse {
   ok: true;
   message: ChatMessage;
+}
+
+export interface ToggleChatReactionResponse {
+  ok: true;
+  messageId: string;
+  reactions: ChatReactionSummary[];
 }
 
 export interface MarkChatReadResponse {
@@ -66,8 +117,9 @@ export interface MarkChatReadResponse {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
+  formData?: FormData;
   signal?: AbortSignal;
 }
 
@@ -79,6 +131,7 @@ function errorMessage(data: unknown, status: number): string {
   if (status === 401) return 'Требуется вход в систему.';
   if (status === 403) return 'Нет доступа к этому диалогу.';
   if (status === 404) return 'Диалог не найден.';
+  if (status === 413) return 'Размер файла превышает 15 МБ.';
   if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
   return GENERIC_ERROR;
 }
@@ -87,7 +140,9 @@ async function chatRequest<T>(path: string, options: RequestOptions = {}): Promi
   const headers: Record<string, string> = {};
   let body: BodyInit | undefined;
 
-  if (options.body !== undefined) {
+  if (options.formData) {
+    body = options.formData;
+  } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
@@ -171,6 +226,10 @@ function normalizeThread(raw: unknown): ChatThread {
     lastMessageBody: asNullableString(r.lastMessageBody ?? r.last_message_body),
     lastMessageSenderId: asNullableString(r.lastMessageSenderId ?? r.last_message_sender_id),
     lastMessageAt: asNullableString(r.lastMessageAt ?? r.last_message_at),
+    lastMessageAttachmentCount: Math.max(
+      0,
+      Math.floor(asNumber(r.lastMessageAttachmentCount ?? r.last_message_attachment_count, 0)),
+    ),
     unreadCount: Math.max(0, Math.floor(asNumber(r.unreadCount ?? r.unread_count, 0))),
   };
 }
@@ -185,8 +244,57 @@ function normalizePeer(raw: unknown): ChatPeer {
   };
 }
 
+function normalizeAttachment(raw: unknown): ChatAttachment {
+  const r = asRecord(raw);
+  const id = asString(r.id);
+  return {
+    id,
+    messageId: asString(r.messageId ?? r.message_id),
+    originalName: asString(r.originalName ?? r.original_name, 'Файл'),
+    mimeType: asString(r.mimeType ?? r.mime_type, 'application/octet-stream'),
+    sizeBytes: Math.max(0, Math.floor(asNumber(r.sizeBytes ?? r.size_bytes, 0))),
+    sortOrder: Math.max(0, Math.floor(asNumber(r.sortOrder ?? r.sort_order, 0))),
+    url: asString(r.url, `/api/chat/attachments/${encodeURIComponent(id)}/file`),
+    createdAt: asString(r.createdAt ?? r.created_at),
+  };
+}
+
+function normalizeReactions(raw: unknown): ChatReactionSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatReactionSummary[] = [];
+  for (const item of raw) {
+    const r = asRecord(item);
+    const key = asString(r.reaction);
+    if (!CHAT_REACTION_SET.has(key)) continue;
+    const count = Math.max(0, Math.floor(asNumber(r.count, 0)));
+    if (count <= 0) continue;
+    out.push({
+      reaction: key as ChatReactionKey,
+      count,
+      reactedByMe: Boolean(r.reactedByMe ?? r.reacted_by_me),
+    });
+  }
+  return out;
+}
+
+function normalizeReply(raw: unknown): ChatReplyPreview | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = asString(r.id);
+  if (!id) return null;
+  return {
+    id,
+    senderId: asString(r.senderId ?? r.sender_id),
+    senderName: asString(r.senderName ?? r.sender_name, ''),
+    body: asString(r.body),
+    deletedAt: asNullableString(r.deletedAt ?? r.deleted_at),
+    attachmentCount: Math.max(0, Math.floor(asNumber(r.attachmentCount ?? r.attachment_count, 0))),
+  };
+}
+
 function normalizeMessage(raw: unknown): ChatMessage {
   const r = asRecord(raw);
+  const rawAtts = Array.isArray(r.attachments) ? r.attachments : [];
   return {
     id: asString(r.id),
     teacherId: asString(r.teacherId ?? r.teacher_id),
@@ -195,8 +303,14 @@ function normalizeMessage(raw: unknown): ChatMessage {
     senderName: asString(r.senderName ?? r.sender_name, ''),
     senderRole: asUserRole(r.senderRole ?? r.sender_role),
     body: asString(r.body),
+    replyToId: asNullableString(r.replyToId ?? r.reply_to_id),
+    replyTo: normalizeReply(r.replyTo ?? r.reply_to),
+    editedAt: asNullableString(r.editedAt ?? r.edited_at),
+    deletedAt: asNullableString(r.deletedAt ?? r.deleted_at),
     readAt: asNullableString(r.readAt ?? r.read_at),
     createdAt: asString(r.createdAt ?? r.created_at),
+    attachments: rawAtts.map(normalizeAttachment),
+    reactions: normalizeReactions(r.reactions),
   };
 }
 
@@ -249,14 +363,82 @@ export async function fetchChatMessages(
 export async function sendChatMessage(
   peerId: string,
   body: string,
-): Promise<SendChatMessageResponse> {
-  const data = await chatRequest<{ ok?: unknown; message?: unknown }>('/api/chat/messages', {
-    method: 'POST',
-    body: { peerId, body },
-  });
+  options?: { files?: File[]; replyToId?: string | null },
+): Promise<ChatMessageMutationResponse> {
+  const files = options?.files ?? [];
+  const replyToId = options?.replyToId ?? null;
+
+  let data: { ok?: unknown; message?: unknown };
+  if (files.length > 0) {
+    const formData = new FormData();
+    formData.set('peerId', peerId);
+    formData.set('body', body);
+    if (replyToId) formData.set('replyToId', replyToId);
+    for (const file of files) {
+      formData.append('files', file, file.name);
+    }
+    data = await chatRequest<{ ok?: unknown; message?: unknown }>('/api/chat/messages', {
+      method: 'POST',
+      formData,
+    });
+  } else {
+    data = await chatRequest<{ ok?: unknown; message?: unknown }>('/api/chat/messages', {
+      method: 'POST',
+      body: replyToId ? { peerId, body, replyToId } : { peerId, body },
+    });
+  }
+
   return {
     ok: true,
     message: normalizeMessage(data.message),
+  };
+}
+
+export async function editChatMessage(
+  messageId: string,
+  body: string,
+): Promise<ChatMessageMutationResponse> {
+  const data = await chatRequest<{ ok?: unknown; message?: unknown }>(
+    `/api/chat/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'PATCH',
+      body: { body },
+    },
+  );
+  return {
+    ok: true,
+    message: normalizeMessage(data.message),
+  };
+}
+
+export async function deleteChatMessage(messageId: string): Promise<ChatMessageMutationResponse> {
+  const data = await chatRequest<{ ok?: unknown; message?: unknown }>(
+    `/api/chat/messages/${encodeURIComponent(messageId)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+  return {
+    ok: true,
+    message: normalizeMessage(data.message),
+  };
+}
+
+export async function toggleChatReaction(
+  messageId: string,
+  reaction: ChatReactionKey,
+): Promise<ToggleChatReactionResponse> {
+  const data = await chatRequest<{ ok?: unknown; messageId?: unknown; reactions?: unknown }>(
+    `/api/chat/messages/${encodeURIComponent(messageId)}/reactions`,
+    {
+      method: 'POST',
+      body: { reaction },
+    },
+  );
+  return {
+    ok: true,
+    messageId: asString(data.messageId, messageId),
+    reactions: normalizeReactions(data.reactions),
   };
 }
 
