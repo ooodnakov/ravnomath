@@ -709,9 +709,14 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
     expect(validateBankBatch(withCleanup.records).rejected).toEqual([]);
   });
 
-  test('normalizeCopyAndMath preserves $5!$ and ellipses while cleaning prose ! and emoji', () => {
+  test('normalizeCopyAndMath preserves $5!$, escaped \\$, and ellipses while cleaning prose !, emoji, and empty delimiters', () => {
     expect(normalizeCopyAndMath('Вычислите $5!$! Срочно 🎯...')).toBe('Вычислите $5!$. Срочно ...');
     expect(normalizeCopyAndMath('Решите \\(x + 1 = 2\\) и \\[y = 3\\].')).toBe('Решите $x + 1 = 2$ и $$y = 3$$.');
+    expect(normalizeCopyAndMath('Цена 5\\$ и $x = 1$!')).toBe('Цена 5\\$ и $x = 1$.');
+    expect(normalizeCopyAndMath('\\$10! И ещё $2 + 2 = 4$!')).toBe('\\$10. И ещё $2 + 2 = 4$.');
+    expect(normalizeCopyAndMath('Текст \\(\\) и $x=1$.')).toBe('Текст и $x=1$.');
+    expect(normalizeCopyAndMath('Текст \\[   \\] и $y=2$.')).toBe('Текст и $y=2$.');
+    expect(normalizeCopyAndMath('Текст $  $ и $$$$ и $z=3$.')).toBe('Текст и и $z=3$.');
   });
 
   test('resolveLlmConfig supports all presets and LLM_* env overrides', () => {

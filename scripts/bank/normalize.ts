@@ -179,10 +179,25 @@ function clampDifficulty(value: unknown, fallback = 2): number {
   return Math.max(1, Math.min(5, Math.round(n)));
 }
 
+function findNextUnescapedDollar(input: string, from: number): number {
+  let pos = from;
+  while (pos < input.length) {
+    if (input[pos] === '\\') {
+      pos += 2;
+      continue;
+    }
+    if (input[pos] === '$') {
+      return pos;
+    }
+    pos += 1;
+  }
+  return input.length;
+}
+
 /**
  * Converts `\(...\)` -> `$...$` and `\[...\]` -> `$$...$$`, normalizes whitespace,
  * strips emoji, and replaces prose `!` outside math delimiters with `.` while keeping
- * valid factorials like `$5!$` intact.
+ * valid factorials like `$5!$` and escaped `\$` intact.
  */
 export function normalizeCopyAndMath(raw: string): string {
   let s = String(raw || '')
@@ -190,20 +205,21 @@ export function normalizeCopyAndMath(raw: string): string {
     .replace(/\r\n?/g, '\n')
     .replace(EMOJI_RE, '');
 
-  // Convert \( ... \) and \[ ... \] to AnyMath $ ... $ and $$ ... $$
-  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `$$${inner.trim()}$$`);
-  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => `$${inner.trim()}$`);
+  // Convert \( ... \) and \[ ... \] to AnyMath $ ... $ and $$ ... $$; drop empty delimiters
+  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => {
+    const trimmed = inner.trim();
+    return trimmed ? `$$${trimmed}$$` : '';
+  });
+  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_m, inner: string) => {
+    const trimmed = inner.trim();
+    return trimmed ? `$${trimmed}$` : '';
+  });
 
-  // Walk segments so we clean prose without breaking math expressions or factorials
+  // Walk segments so we clean prose without breaking math expressions, factorials, or escaped `\$`
   const parts: string[] = [];
   let index = 0;
   while (index < s.length) {
     const ch = s[index];
-    if (ch === '\\' && s[index + 1] === '$') {
-      parts.push('\\$');
-      index += 2;
-      continue;
-    }
     if (ch === '$') {
       const display = s[index + 1] === '$';
       const delim = display ? '$$' : '$';
@@ -221,30 +237,35 @@ export function normalizeCopyAndMath(raw: string): string {
         }
         pos = hit + 1;
       }
-      if (end !== -1 && end > start) {
+      if (end !== -1) {
         const mathBody = s
           .slice(start, end)
           .replace(/\\text\s*\{([^}]*)\}/g, (_m, txt: string) => `\\text{${txt.replace(/!/g, '.')}}`)
           .trim();
-        parts.push(mathBody ? `${delim}${mathBody}${delim}` : '');
+        if (mathBody) {
+          parts.push(`${delim}${mathBody}${delim}`);
+        }
         index = end + delim.length;
         continue;
       }
-    }
-
-    // Consume prose until next '$'
-    let nextDollar = s.indexOf('$', index);
-    if (nextDollar === -1) nextDollar = s.length;
-    if (nextDollar === index) {
-      parts.push(s[index]);
-      index += 1;
+      // Unclosed `$` / `$$`: keep literally so validation gate catches it transparently
+      parts.push(delim);
+      index = start;
       continue;
     }
-    const prose = s
+
+    // Consume prose until the next unescaped `$` (skipping `\$` and `\\` pairs atomically)
+    const nextDollar = findNextUnescapedDollar(s, index);
+    let prose = s
       .slice(index, nextDollar)
       .replace(/!+/g, '.')
       .replace(/[ \t]+/g, ' ');
-    parts.push(prose);
+    if (parts.length > 0 && parts[parts.length - 1].endsWith(' ') && prose.startsWith(' ')) {
+      prose = prose.replace(/^[ \t]+/, '');
+    }
+    if (prose) {
+      parts.push(prose);
+    }
     index = nextDollar;
   }
 

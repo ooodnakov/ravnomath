@@ -178,9 +178,13 @@ function runPythonStage(scriptRelPath: string, forwardedArgs: string[], env: Env
     return 1;
   }
   const pythonExe = resolvePythonExecutable(process.cwd(), env);
+  const mergedEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, val] of Object.entries(env)) {
+    if (val !== undefined) mergedEnv[key] = val;
+  }
   const proc = spawnSync(pythonExe, [scriptAbs, ...forwardedArgs], {
     stdio: 'inherit',
-    env: process.env,
+    env: mergedEnv,
   });
   if (proc.error) {
     console.error(`Не удалось запустить ${pythonExe}: ${proc.error.message}`);
