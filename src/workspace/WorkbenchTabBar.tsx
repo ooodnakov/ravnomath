@@ -116,7 +116,7 @@ export function WorkbenchTabBar({
   useEffect(() => {
     const activeOverview = overviewNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
     activeOverview?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [route.view, isMobileDrawerMode]);
+  }, [route.view, isMobileDrawerMode, user?.id, authChecked]);
 
   useEffect(() => {
     if (!showDocumentTabs || !activeItem) return;
