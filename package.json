@@ -24,7 +24,8 @@
     "bank:verify": "bun scripts/bank/cli.ts verify",
     "bank:normalize": "bun scripts/bank/cli.ts normalize",
     "bank:validate": "bun scripts/bank/cli.ts validate",
-    "bank:stats": "bun scripts/bank/cli.ts stats"
+    "bank:stats": "bun scripts/bank/cli.ts stats",
+    "bank:import": "bun scripts/bank/cli.ts import"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

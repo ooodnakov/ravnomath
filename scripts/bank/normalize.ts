@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import type { AnswerValue, LeafQuestion, QuestionType } from '../../lib.ts';
+import type { AnswerValue, LeafQuestion, QuestionType, QuestionVisual } from '../../lib.ts';
+import { isDiagramKind, parseDiagram } from '../../src/math/diagram.ts';
 import { expressionsEquivalent, parseExpression } from '../../src/math/expression.ts';
 import { intervalsEquivalent, parseIntervalSet } from '../../src/math/interval.ts';
 import { loadLessonEnv, type EnvRecord } from '../lessons/env.ts';
@@ -21,7 +22,12 @@ import {
   sanitizeTopicLabel,
   type LoadTopicCatalogOptions,
 } from './topics.ts';
-import { validateTextField } from './validate.ts';
+import {
+  detectOcrGarbage,
+  detectOrphanFigureRef,
+  hasEmoji,
+  validateTextField,
+} from './validate.ts';
 
 export type BankLlmProviderName = 'polza' | 'routerai' | 'deepseek' | 'zai' | 'openrouter' | 'local';
 
@@ -127,9 +133,26 @@ export interface FilteredCandidateRecord {
   reason: string;
 }
 
+export interface ConvertedFigureRecord {
+  candidate_id: string;
+  category: 'diagram_dsl' | 'formula_katex' | 'complex_raster' | string;
+  dsl_valid?: boolean;
+  visual?: {
+    kind?: string;
+    spec?: string;
+    alt?: string;
+    caption?: string;
+  } | null;
+  extracted_latex?: string | null;
+  fallback?: string;
+  reason?: string;
+}
+
 export interface NormalizeCandidatesOptions extends LoadTopicCatalogOptions {
   deterministicOnly?: boolean;
   includeNeedsCleanup?: boolean;
+  figuresPath?: string;
+  figuresMap?: ReadonlyMap<string, ConvertedFigureRecord> | Record<string, ConvertedFigureRecord>;
   provider?: BankLlmProviderName;
   baseUrl?: string;
   apiKey?: string;
@@ -171,6 +194,11 @@ export interface NormalizeCandidatesResult {
 const EMOJI_RE = /[\p{Extended_Pictographic}\u2600-\u27BF\uFE0F\u200D]/gu;
 const FRACTION_RE = /^(-?\d+)\s*\/\s*(-?\d+)$/;
 const LATEX_FRAC_ONLY_RE = /^\\(?:d|t)?frac\s*\{\s*(-?\d+)\s*\}\s*\{\s*(-?\d+)\s*\}$/;
+const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\([^)]+\)/;
+const MARKDOWN_IMAGE_GLOBAL_RE = /!\[[^\]]*\]\([^)]+\)/g;
+const HTML_IMG_RE = /<img\b[^>]*>/i;
+const MAX_VISUAL_SPEC_LEN = 8000;
+const MAX_VISUAL_TEXT_LEN = 300;
 const DEFAULT_OPEN_RUBRIC =
   '1 балл — верно выбран ход решения и выполнены основные преобразования; 1 балл — решение доведено до верного обоснованного ответа.';
 
@@ -771,14 +799,183 @@ function buildQuestionFromCandidate(
   };
 }
 
+/**
+ * Loads `figures-converted.jsonl` produced by `scripts/bank/convert_figures.py`, keyed by `candidate_id`.
+ */
+export function loadConvertedFigures(filePath: string): Map<string, ConvertedFigureRecord> {
+  const map = new Map<string, ConvertedFigureRecord>();
+  const resolved = path.resolve(filePath);
+  if (!existsSync(resolved)) return map;
+
+  const raw = readFileSync(resolved, 'utf8');
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (!isRecord(parsed)) continue;
+      const cid = typeof parsed.candidate_id === 'string' ? parsed.candidate_id.trim() : '';
+      const category = typeof parsed.category === 'string' ? parsed.category.trim().toLowerCase() : '';
+      if (!cid || !category) continue;
+      map.set(cid, {
+        ...(parsed as unknown as ConvertedFigureRecord),
+        candidate_id: cid,
+        category,
+      });
+    } catch {
+      // Skip malformed/partial JSONL line safely
+    }
+  }
+  return map;
+}
+
+function resolveFiguresMap(
+  options: Pick<NormalizeCandidatesOptions, 'figuresMap' | 'figuresPath'>,
+): ReadonlyMap<string, ConvertedFigureRecord> {
+  if (options.figuresMap) {
+    if (options.figuresMap instanceof Map) {
+      return options.figuresMap;
+    }
+    const map = new Map<string, ConvertedFigureRecord>();
+    for (const [key, value] of Object.entries(options.figuresMap)) {
+      if (key && value) map.set(key, value);
+    }
+    return map;
+  }
+  if (options.figuresPath && options.figuresPath.trim()) {
+    return loadConvertedFigures(options.figuresPath.trim());
+  }
+  return new Map<string, ConvertedFigureRecord>();
+}
+
+function sanitizeOptionalVisualText(raw: unknown, field: string): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  const cleaned = normalizeCopyAndMath(raw).slice(0, MAX_VISUAL_TEXT_LEN).trim();
+  if (!cleaned) return undefined;
+  const issues: ValidationIssue[] = [];
+  validateTextField(field, cleaned, issues, { checkFigureRef: false });
+  return issues.length === 0 ? cleaned : undefined;
+}
+
+function validateConvertedDiagramVisual(
+  rawVisual: ConvertedFigureRecord['visual'],
+): QuestionVisual | null {
+  if (!isRecord(rawVisual)) return null;
+  const kind = rawVisual.kind;
+  if (!isDiagramKind(kind)) return null;
+  if (typeof rawVisual.spec !== 'string') return null;
+  const spec = rawVisual.spec.trim();
+  if (!spec || spec.length > MAX_VISUAL_SPEC_LEN) return null;
+  if (spec.includes('!') || hasEmoji(spec)) return null;
+
+  const parsed = parseDiagram(kind, spec);
+  if (!parsed.ok) return null;
+
+  const alt = sanitizeOptionalVisualText(rawVisual.alt, 'visual.alt');
+  const caption = sanitizeOptionalVisualText(rawVisual.caption, 'visual.caption');
+
+  return {
+    kind,
+    spec,
+    ...(alt ? { alt } : {}),
+    ...(caption ? { caption } : {}),
+  };
+}
+
+function applyConvertedFigure(
+  candidate: StagedCandidate,
+  figure: ConvertedFigureRecord | undefined,
+): { candidate: StagedCandidate; rescuedFigure: boolean } {
+  if (!figure) {
+    return { candidate, rescuedFigure: false };
+  }
+
+  const category = String(figure.category || '').trim().toLowerCase();
+
+  if (category === 'diagram_dsl' && figure.dsl_valid === true && figure.visual) {
+    const visual = validateConvertedDiagramVisual(figure.visual);
+    if (!visual) {
+      return { candidate, rescuedFigure: false };
+    }
+    const cleanedPrompt = String(candidate.prompt || '').replace(MARKDOWN_IMAGE_GLOBAL_RE, ' ').trim();
+    const cleanedParent =
+      typeof candidate.parent_prompt === 'string'
+        ? candidate.parent_prompt.replace(MARKDOWN_IMAGE_GLOBAL_RE, ' ').trim() || null
+        : candidate.parent_prompt;
+    return {
+      candidate: {
+        ...candidate,
+        prompt: cleanedPrompt || candidate.prompt,
+        parent_prompt: cleanedParent,
+        visual,
+      },
+      rescuedFigure: true,
+    };
+  }
+
+  if (
+    category === 'formula_katex' &&
+    typeof figure.extracted_latex === 'string' &&
+    figure.extracted_latex.trim()
+  ) {
+    let cleanedLatex = normalizeCopyAndMath(figure.extracted_latex);
+    if (!cleanedLatex) {
+      return { candidate, rescuedFigure: false };
+    }
+    if (!cleanedLatex.includes('$')) {
+      cleanedLatex = `$${cleanedLatex}$`;
+    }
+    const latexIssues: ValidationIssue[] = [];
+    validateTextField('extracted_latex', cleanedLatex, latexIssues, { checkFigureRef: true });
+    if (latexIssues.length > 0) {
+      return { candidate, rescuedFigure: false };
+    }
+
+    const rawPrompt = String(candidate.prompt || '');
+    let nextPrompt = rawPrompt;
+    if (MARKDOWN_IMAGE_RE.test(rawPrompt)) {
+      nextPrompt = rawPrompt.replace(MARKDOWN_IMAGE_RE, cleanedLatex);
+    } else if (!rawPrompt.includes('$') && !rawPrompt.includes('\\(') && !rawPrompt.includes('\\[')) {
+      nextPrompt = `${rawPrompt.trim()} ${cleanedLatex}`.trim();
+    }
+
+    const normalizedPrompt = normalizeCopyAndMath(nextPrompt);
+    const combined = combinePromptWithParent(candidate.parent_prompt, normalizedPrompt);
+    if (!combined || HTML_IMG_RE.test(combined)) {
+      return { candidate, rescuedFigure: false };
+    }
+    if (detectOcrGarbage(combined) !== null || detectOrphanFigureRef(combined) !== null) {
+      return { candidate, rescuedFigure: false };
+    }
+    const promptIssues: ValidationIssue[] = [];
+    validateTextField('prompt', combined, promptIssues, { checkFigureRef: true });
+    if (promptIssues.length > 0) {
+      return { candidate, rescuedFigure: false };
+    }
+
+    return {
+      candidate: {
+        ...candidate,
+        prompt: normalizedPrompt,
+      },
+      rescuedFigure: true,
+    };
+  }
+
+  // `complex_raster`, invalid/unverified `diagram_dsl`, or unrecognized categories keep `has_figure` filtering active
+  return { candidate, rescuedFigure: false };
+}
+
 function filterCandidate(
   candidate: StagedCandidate,
   mode: 'deterministic' | 'llm',
   includeNeedsCleanup: boolean,
+  rescuedFigure: boolean,
 ): string | null {
   if (!candidate || typeof candidate !== 'object') return 'invalid_candidate';
   if (!String(candidate.prompt || '').trim()) return 'empty_prompt';
-  if (candidate.has_figure) return 'has_figure';
+  if (candidate.has_figure && !rescuedFigure) return 'has_figure';
   if (candidate.has_dirty_ocr) return 'has_dirty_ocr';
   if (candidate.sympy_status === 'mismatch') return 'sympy_mismatch';
   if (mode === 'deterministic' && candidate.needs_llm_math_cleanup && !includeNeedsCleanup) {
@@ -1298,18 +1495,24 @@ export async function normalizeCandidates(
     starterBankPath: options.starterBankPath,
   };
 
+  const figuresMap = resolveFiguresMap(options);
   const filtered: FilteredCandidateRecord[] = [];
   const eligible: StagedCandidate[] = [];
 
   for (const cand of candidates) {
-    const reason = filterCandidate(cand, mode, includeNeedsCleanup);
+    const figureEntry =
+      cand && typeof cand.candidate_id === 'string' ? figuresMap.get(cand.candidate_id) : undefined;
+    const { candidate: effectiveCand, rescuedFigure } = cand
+      ? applyConvertedFigure(cand, figureEntry)
+      : { candidate: cand, rescuedFigure: false };
+    const reason = filterCandidate(effectiveCand, mode, includeNeedsCleanup, rescuedFigure);
     if (reason) {
       filtered.push({
         candidate_id: cand?.candidate_id || 'unknown',
         reason,
       });
     } else {
-      eligible.push(cand);
+      eligible.push(effectiveCand);
     }
   }
 

@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isQuestionGroup } from '../../lib.ts';
+import { isQuestionGroup, type HomeworkQuestion } from '../../lib.ts';
 import { loadLessonEnv, type EnvRecord } from '../lessons/env.ts';
+import { runImportCli } from './import.ts';
 import {
   LLM_PROVIDER_PRESETS,
   normalizeCandidates,
@@ -32,6 +33,7 @@ const VALUE_FLAGS = new Set([
   'out',
   'out-dir',
   'library-dir',
+  'figures',
   'provider',
   'base-url',
   'api-key',
@@ -152,13 +154,16 @@ function printHelp(): void {
   verify    Запустить scripts/bank/verify_sympy.py (все флаги передаются напрямую)
   normalize Нормализовать и провалидировать verified.jsonl (детерминированно или через LLM)
   validate  Проверить любой JSON/JSONL-файл банка заданий строгим шлюзом AnyMath
-  stats     Показать статистику по источникам, классам, предметам, темам, типам и сложности
+  stats     Показать статистику по источникам, классам, предметам, темам, типам, иллюстрациям и сложности
+  import    Загрузить валидный JSON банка заданий в PostgreSQL или PGlite батчами
 
 Опции normalize:
   --in <file>               Входной verified.jsonl (по умолчанию <lib>/bank-staging/verified.jsonl)
   --out <file>              Путь к выходному valid-bank.json (соседние файлы пишутся рядом)
   --out-dir <dir>           Каталог вывода (по умолчанию <lib>/bank-staging)
   --library-dir <dir>       Каталог library/ (или переменная ANYMATH_LIBRARY_DIR)
+  --figures <file>          Путь к figures-converted.jsonl (автозагрузка из <lib>/bank-staging/figures-converted.jsonl, если файл существует)
+  --no-figures              Отключить автозагрузку figures-converted.jsonl
   --deterministic-only      Собрать банк без вызовов LLM-API
   --include-needs-cleanup   (с --deterministic-only) Включить кандидатов с needs_llm_math_cleanup
   --provider <name>         Провайдер: ${Object.keys(LLM_PROVIDER_PRESETS).join(', ')}
@@ -243,6 +248,40 @@ function formatBreakdown(title: string, map: Record<string, number>, maxEntries 
   return lines;
 }
 
+function collectQuestionVisualKinds(question: HomeworkQuestion | undefined): string[] {
+  if (!question || typeof question !== 'object') return [];
+  const kinds: string[] = [];
+  if (question.visual && typeof question.visual.kind === 'string' && question.visual.kind.trim()) {
+    kinds.push(question.visual.kind.trim());
+  }
+  if (isQuestionGroup(question) && Array.isArray(question.subquestions)) {
+    for (const sub of question.subquestions) {
+      if (sub?.visual && typeof sub.visual.kind === 'string' && sub.visual.kind.trim()) {
+        kinds.push(sub.visual.kind.trim());
+      }
+    }
+  }
+  return kinds;
+}
+
+function computeVisualStats(items: readonly BankOutputItem[]): {
+  withVisual: number;
+  byVisualKind: Record<string, number>;
+} {
+  let withVisual = 0;
+  const byVisualKind: Record<string, number> = {};
+  for (const item of items) {
+    const kinds = collectQuestionVisualKinds(item.question);
+    if (kinds.length > 0) {
+      withVisual += 1;
+      for (const kind of kinds) {
+        bump(byVisualKind, kind);
+      }
+    }
+  }
+  return { withVisual, byVisualKind };
+}
+
 async function runNormalizeCommand(
   positional: string[],
   flags: Record<string, string | boolean>,
@@ -267,6 +306,23 @@ async function runNormalizeCommand(
     return 1;
   }
 
+  const noFigures = Boolean(flags['no-figures']);
+  const explicitFigures = getStringFlag(flags, 'figures');
+  const defaultFiguresPath = path.join(libraryDir, 'bank-staging', 'figures-converted.jsonl');
+  let figuresPath: string | undefined;
+  if (!noFigures) {
+    if (explicitFigures) {
+      const resolvedFigures = path.resolve(explicitFigures);
+      if (!existsSync(resolvedFigures)) {
+        console.error(`Файл конвертированных рисунков не найден: ${resolvedFigures}`);
+        return 1;
+      }
+      figuresPath = resolvedFigures;
+    } else if (existsSync(defaultFiguresPath)) {
+      figuresPath = defaultFiguresPath;
+    }
+  }
+
   const candidates = readJsonlLines<StagedCandidate>(inputFile);
   const deterministicOnly = Boolean(flags['deterministic-only']);
   const includeNeedsCleanup = Boolean(flags['include-needs-cleanup']);
@@ -279,6 +335,7 @@ async function runNormalizeCommand(
   const result = await normalizeCandidates(candidates, {
     deterministicOnly,
     includeNeedsCleanup,
+    figuresPath,
     provider: providerRaw,
     baseUrl: getStringFlag(flags, 'base-url'),
     apiKey: getStringFlag(flags, 'api-key'),
@@ -357,29 +414,41 @@ async function runNormalizeCommand(
     filteredByReason[f.reason] = (filteredByReason[f.reason] ?? 0) + 1;
   }
 
+  const visualStats = computeVisualStats(validation.valid);
+
   const bankStats = {
     generatedAt: new Date().toISOString(),
     mode: result.mode,
     inputFile,
+    ...(figuresPath ? { figuresFile: figuresPath } : {}),
     inputCandidates: candidates.length,
     filteredOut: result.filtered.length,
     filteredByReason,
     resumedFromCheckpoint: result.resumedCount,
     normalized: result.records.length,
     valid: validation.summary.valid,
+    withVisual: visualStats.withVisual,
+    byVisualKind: visualStats.byVisualKind,
     rejectedByGate: validation.summary.rejected,
     totalRejected: allRejected.length,
     promptTokens: result.promptTokens,
     completionTokens: result.completionTokens,
     errors: result.errors,
-    summary: validation.summary,
+    summary: {
+      ...validation.summary,
+      withVisual: visualStats.withVisual,
+      byVisualKind: visualStats.byVisualKind,
+    },
   };
   writeFileSync(statsPath, `${JSON.stringify(bankStats, null, 2)}\n`, 'utf8');
 
   console.log(
-    `Нормализация (${result.mode}) завершена: вход=${candidates.length}, отфильтровано=${result.filtered.length}, валидно=${validation.summary.valid} (verified=${validation.summary.verified}), отклонено шлюзом=${validation.summary.rejected}.`,
+    `Нормализация (${result.mode}) завершена: вход=${candidates.length}, отфильтровано=${result.filtered.length}, валидно=${validation.summary.valid} (verified=${validation.summary.verified}, с иллюстрациями=${visualStats.withVisual}), отклонено шлюзом=${validation.summary.rejected}.`,
   );
   for (const line of formatBreakdown('По типам', validation.summary.byType)) console.log(line);
+  for (const line of formatBreakdown('По видам иллюстраций', visualStats.byVisualKind)) {
+    console.log(line);
+  }
   if (result.promptTokens > 0 || result.completionTokens > 0) {
     console.log(`Токены LLM: prompt=${result.promptTokens}, completion=${result.completionTokens}.`);
   }
@@ -404,11 +473,15 @@ function runValidateCommand(positional: string[], flags: Record<string, string |
 
   const records = loadBankRecordsFromFile(target);
   const result = validateBankBatch(records);
+  const visualStats = computeVisualStats(result.valid);
 
   console.log(
-    `Проверка ${path.relative(process.cwd(), path.resolve(target)) || target}: всего=${result.summary.total}, валидно=${result.summary.valid} (verified=${result.summary.verified}), отклонено=${result.summary.rejected}.`,
+    `Проверка ${path.relative(process.cwd(), path.resolve(target)) || target}: всего=${result.summary.total}, валидно=${result.summary.valid} (verified=${result.summary.verified}, с иллюстрациями=${visualStats.withVisual}), отклонено=${result.summary.rejected}.`,
   );
   for (const line of formatBreakdown('По типам', result.summary.byType)) console.log(line);
+  for (const line of formatBreakdown('По видам иллюстраций', visualStats.byVisualKind)) {
+    console.log(line);
+  }
   for (const line of formatBreakdown('По сложности', result.summary.byDifficulty as Record<string, number>)) {
     console.log(line);
   }
@@ -431,6 +504,8 @@ function runValidateCommand(positional: string[], flags: Record<string, string |
 interface StatsBuckets {
   total: number;
   verified: number;
+  withVisual: number;
+  byVisualKind: Record<string, number>;
   bySource: Record<string, number>;
   byGrade: Record<string, number>;
   bySubject: Record<string, number>;
@@ -448,6 +523,8 @@ function computeStatsFromRecords(records: readonly unknown[]): StatsBuckets {
   const buckets: StatsBuckets = {
     total: records.length,
     verified: 0,
+    withVisual: 0,
+    byVisualKind: {},
     bySource: {},
     byGrade: {},
     bySubject: {},
@@ -461,6 +538,11 @@ function computeStatsFromRecords(records: readonly unknown[]): StatsBuckets {
     if (isEnrichedBankRecord(entry)) {
       const rec = entry as EnrichedBankRecord;
       if (rec.item.verified || rec.meta.sympy_status === 'verified') buckets.verified += 1;
+      const visualKinds = collectQuestionVisualKinds(rec.item.question);
+      if (visualKinds.length > 0) {
+        buckets.withVisual += 1;
+        for (const kind of visualKinds) bump(buckets.byVisualKind, kind);
+      }
       bump(buckets.bySource, rec.item.source || rec.meta.source || 'unknown');
       const g =
         rec.item.grade !== null && rec.item.grade !== undefined
@@ -485,6 +567,11 @@ function computeStatsFromRecords(records: readonly unknown[]): StatsBuckets {
       if (obj.question && typeof obj.question === 'object') {
         const item = obj as unknown as BankOutputItem;
         if (item.verified) buckets.verified += 1;
+        const visualKinds = collectQuestionVisualKinds(item.question);
+        if (visualKinds.length > 0) {
+          buckets.withVisual += 1;
+          for (const kind of visualKinds) bump(buckets.byVisualKind, kind);
+        }
         bump(buckets.bySource, item.source || 'bank_json');
         bump(buckets.byGrade, typeof item.grade === 'number' ? String(item.grade) : 'unknown');
         bump(buckets.bySubject, item.subject || 'unknown');
@@ -498,6 +585,10 @@ function computeStatsFromRecords(records: readonly unknown[]): StatsBuckets {
       // StagedCandidate JSONL fallback
       const cand = obj as unknown as Partial<StagedCandidate>;
       if (cand.sympy_status === 'verified') buckets.verified += 1;
+      if (cand.visual && typeof cand.visual.kind === 'string' && cand.visual.kind.trim()) {
+        buckets.withVisual += 1;
+        bump(buckets.byVisualKind, cand.visual.kind.trim());
+      }
       bump(buckets.bySource, String(cand.source || 'unknown'));
       const g =
         typeof cand.grade === 'number'
@@ -548,10 +639,14 @@ function runStatsCommand(positional: string[], flags: Record<string, string | bo
       parsed.summary &&
       typeof parsed.summary === 'object'
     ) {
-      const s = (parsed as { summary: Record<string, unknown> }).summary;
+      const root = parsed as Record<string, unknown>;
+      const s = root.summary as Record<string, unknown>;
       stats = {
         total: Number(s.valid ?? s.total ?? 0),
         verified: Number(s.verified ?? 0),
+        withVisual: Number(s.withVisual ?? root.withVisual ?? 0),
+        byVisualKind:
+          ((s.byVisualKind ?? root.byVisualKind) as Record<string, number>) ?? {},
         bySource: (s.bySource as Record<string, number>) ?? {},
         byGrade: (s.byGrade as Record<string, number>) ?? {},
         bySubject: (s.bySubject as Record<string, number>) ?? {},
@@ -573,7 +668,7 @@ function runStatsCommand(positional: string[], flags: Record<string, string | bo
 
   const maxTopics = flags['all-topics'] ? 1000 : 30;
   console.log(
-    `Статистика банка (${path.relative(process.cwd(), resolved) || resolved}): всего заданий ${stats.total} (verified=${stats.verified})`,
+    `Статистика банка (${path.relative(process.cwd(), resolved) || resolved}): всего заданий ${stats.total} (verified=${stats.verified}, с иллюстрациями=${stats.withVisual})`,
   );
   for (const block of [
     formatBreakdown('По источникам', stats.bySource),
@@ -581,6 +676,7 @@ function runStatsCommand(positional: string[], flags: Record<string, string | bo
     formatBreakdown('По предметам', stats.bySubject),
     formatBreakdown('По тегам', stats.byTag),
     formatBreakdown('По типам', stats.byType),
+    formatBreakdown('По видам иллюстраций', stats.byVisualKind),
     formatBreakdown('По сложности', stats.byDifficulty),
     formatBreakdown('По темам', stats.byTopic, maxTopics),
   ]) {
@@ -593,9 +689,16 @@ function runStatsCommand(positional: string[], flags: Record<string, string | bo
 export async function runBankCli(argv: string[] = process.argv.slice(2)): Promise<number> {
   const { command, positional, flags, rawSubArgs } = parseBankCliArgs(argv);
 
-  if (!command || (flags.help && command !== 'extract' && command !== 'verify')) {
+  if (
+    !command ||
+    (flags.help && command !== 'extract' && command !== 'verify' && command !== 'import')
+  ) {
     printHelp();
     return 0;
+  }
+
+  if (command === 'import') {
+    return runImportCli(rawSubArgs);
   }
 
   const env = loadLessonEnv({ envFile: getStringFlag(flags, 'env-file') });

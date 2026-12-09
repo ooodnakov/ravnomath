@@ -699,6 +699,7 @@
 .bank-card__subprompt {
   min-width: 0;
   overflow-wrap: anywhere;
+  overflow-x: auto;
 }
 
 .bank-pagination {
@@ -732,6 +733,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   padding: 18px 20px;
   transition:
     border-color 140ms var(--ease-out),
@@ -1176,18 +1178,31 @@
 .bank-card__prompt {
   font-size: var(--text-md);
   line-height: 1.5;
+  min-width: 0;
   overflow-wrap: anywhere;
+  overflow-x: auto;
 }
 
 .bank-card__answer {
+  min-width: 0;
   overflow-wrap: anywhere;
+  overflow-x: auto;
 }
 
 .bank-card__rubric {
+  min-width: 0;
+  overflow-x: auto;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface-2);
   border: 1px solid var(--line);
+}
+
+.bank-card__prompt .math-inline,
+.bank-card__answer .math-inline,
+.bank-card__subprompt .math-inline,
+.bank-card__rubric .math-inline {
+  white-space: normal;
 }
 
 /* Secret reveal & MCP token creator */
