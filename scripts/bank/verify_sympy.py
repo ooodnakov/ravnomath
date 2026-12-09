@@ -1936,6 +1936,29 @@ def _solve_single_var_equation_real(prompt: str) -> list[sp.Expr] | None:
     diff_eq = sym_l - sym_r
     if diff_eq.has(sp.sin, sp.cos, sp.tan, sp.cot, sp.asin, sp.acos, sp.atan, sp.Abs):
         return None
+
+    # Guard 1: skip multi-radical equations (>= 2 variable-bearing non-integer powers)
+    # to avoid SymPy's `unrad()` exponential RAM/CPU blowup.
+    pows = diff_eq.atoms(sp.Pow)
+    radical_pows = [p for p in pows if not p.exp.is_Integer and p.base.has(var_sym)]
+    if len(radical_pows) >= 2:
+        return None
+
+    # Guard 2: skip equations with >= 3 variable-exponent powers/exponentials or any
+    # variable exponent that is not a polynomial of degree <= 2 in `var_sym`.
+    var_exps = [p.exp for p in pows if p.exp.has(var_sym)] + [
+        e.args[0] for e in diff_eq.atoms(sp.exp) if e.args[0].has(var_sym)
+    ]
+    if len(var_exps) >= 3:
+        return None
+    for exp_expr in var_exps:
+        try:
+            exp_poly = sp.Poly(exp_expr, var_sym)
+            if exp_poly.degree() > 2:
+                return None
+        except Exception:
+            return None
+
     try:
         poly = sp.Poly(sp.together(diff_eq).as_numer_denom()[0], var_sym)
         if poly.degree() > 4:
@@ -1945,7 +1968,7 @@ def _solve_single_var_equation_real(prompt: str) -> list[sp.Expr] | None:
             return None
 
     try:
-        sols = sp.solve(sp.Eq(sym_l, sym_r), var_sym)
+        sols = sp.solve(sp.Eq(sym_l, sym_r), var_sym, rational=False)
     except Exception:
         return None
 
@@ -2009,23 +2032,50 @@ def verify_candidate_with_sympy(
                     if ok_l and ok_r and len(ivars) == 1:
                         sl = safe_sympy_parse(norm_l, ivars)
                         sr = safe_sympy_parse(norm_r, ivars)
-                        if sl is not None and sr is not None and not (sl - sr).has(sp.sin, sp.cos, sp.tan, sp.cot, sp.log, sp.exp, sp.Abs):
+                        if sl is not None and sr is not None:
                             vsym = sp.Symbol(ivars[0], real=True)
-                            try:
-                                rel_obj = {"<": sp.Lt, ">": sp.Gt, "<=": sp.Le, ">=": sp.Ge}[op_s](sl, sr)
-                                sol_set = sp.solveset(rel_obj, vsym, domain=sp.S.Reals)
-                                comp_segs = _sympy_set_to_intervals(sol_set)
-                                if comp_segs is not None:
-                                    comp_latex = format_interval_latex(comp_segs)
-                                    if _intervals_equal(comp_segs, expected_segs):
-                                        return "verified", None, comp_latex
-                                    return (
-                                        "mismatch",
-                                        f"Inequality solution {comp_latex} != answer {normalized_answer}",
-                                        comp_latex,
-                                    )
-                            except Exception:
-                                pass
+                            diff_ineq = sl - sr
+                            bad_funcs = (
+                                sp.sin,
+                                sp.cos,
+                                sp.tan,
+                                sp.cot,
+                                sp.asin,
+                                sp.acos,
+                                sp.atan,
+                                sp.log,
+                                sp.exp,
+                                sp.Abs,
+                            )
+                            ineq_pows = diff_ineq.atoms(sp.Pow) | sl.atoms(sp.Pow) | sr.atoms(sp.Pow)
+                            has_bad_pow = any(
+                                p.exp.has(vsym) or not p.exp.is_Integer for p in ineq_pows
+                            )
+                            if (
+                                not diff_ineq.has(*bad_funcs)
+                                and not sl.has(*bad_funcs)
+                                and not sr.has(*bad_funcs)
+                                and not has_bad_pow
+                            ):
+                                try:
+                                    num, den = sp.together(diff_ineq).as_numer_denom()
+                                    num_poly = sp.Poly(num, vsym)
+                                    den_poly = sp.Poly(den, vsym)
+                                    if num_poly.degree() <= 4 and den_poly.degree() <= 4:
+                                        rel_obj = {"<": sp.Lt, ">": sp.Gt, "<=": sp.Le, ">=": sp.Ge}[op_s](sl, sr)
+                                        sol_set = sp.solveset(rel_obj, vsym, domain=sp.S.Reals)
+                                        comp_segs = _sympy_set_to_intervals(sol_set)
+                                        if comp_segs is not None:
+                                            comp_latex = format_interval_latex(comp_segs)
+                                            if _intervals_equal(comp_segs, expected_segs):
+                                                return "verified", None, comp_latex
+                                            return (
+                                                "mismatch",
+                                                f"Inequality solution {comp_latex} != answer {normalized_answer}",
+                                                comp_latex,
+                                            )
+                                except Exception:
+                                    pass
         return default_status, None, None
 
     # 2. Multi-root `number_set` equation verification

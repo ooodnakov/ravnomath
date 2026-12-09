@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -680,6 +681,116 @@ class TestVerifySympy(unittest.TestCase):
         )
         self.assertEqual(r7["inferred_type"], "open")
         self.assertEqual(r7["sympy_status"], "skipped")
+
+    def test_sympy_guard_multi_radical_equation_skips_fast(self) -> None:
+        # Guard 1: >= 2 variable-bearing radicals (tb-nikolsky-9-366-g) must skip `sp.solve`
+        # instead of exploding RAM inside SymPy `unrad()`, falling back cleanly to `"parsed"`.
+        t0 = time.monotonic()
+        rec = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение: $\frac{1}{\sqrt{x^2 - 6x + 10}} + \frac{2}{\sqrt{x^2 - 6x + 13}} = 2$.",
+                "raw_answer": "-3",
+                "options": None,
+            }
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(rec["inferred_type"], "number")
+        self.assertEqual(rec["normalized_answer"], -3)
+        self.assertEqual(rec["sympy_status"], "parsed")
+
+        # Single-radical equation remains verified
+        single_rad = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение: $\sqrt{15 - 2x} = 3$.",
+                "raw_answer": "3",
+                "options": None,
+            }
+        )
+        self.assertEqual(single_rad["sympy_status"], "verified")
+
+    def test_sympy_guard_decimal_exponent_equation_verifies_fast(self) -> None:
+        # Guard 2: decimal-exponent equation (sdamgia-ege-509413) must solve & verify quickly
+        # with `rational=False` (avoiding degree-37 rational conversion blowup).
+        t0 = time.monotonic()
+        rec = vs.verify_record(
+            {
+                "prompt": r"Найдите корень уравнения $7^{18,5x + 0,7} = \frac{1}{343}$.",
+                "raw_answer": "-0,2",
+                "options": None,
+            }
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(rec["inferred_type"], "number")
+        self.assertEqual(rec["normalized_answer"], -0.2)
+        self.assertEqual(rec["sympy_status"], "verified")
+
+        # Non-polynomial / high-degree / >= 3 variable-exponent equations skip cleanly to `"parsed"`
+        non_poly_exp = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение: $2^{\frac{x^2 + 1}{x + 1}} = 4$.",
+                "raw_answer": "1",
+                "options": None,
+            }
+        )
+        self.assertEqual(non_poly_exp["sympy_status"], "parsed")
+
+        three_exp = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение: $2^x + 3^x + 5^x = 10$.",
+                "raw_answer": "1",
+                "options": None,
+            }
+        )
+        self.assertEqual(three_exp["sympy_status"], "parsed")
+
+    def test_sympy_guard_exponential_radical_and_high_degree_inequality_skips_fast(self) -> None:
+        # Guard 3: exponential / radical / degree>4 inequalities must skip `sp.solveset`
+        # cleanly into `"parsed"` (e.g. sdamgia-ege-526592).
+        t0 = time.monotonic()
+        exp_ineq = vs.verify_record(
+            {
+                "prompt": r"Решите неравенство $(\frac{5}{3})^{\frac{x^{2} + x - 3}{x + 1}} \le \frac{2}{3} \cdot 2,5^{x - \frac{3}{x + 1}}$.",
+                "raw_answer": r"$[ -2; -1) \cup [2; +\infty)$",
+                "options": None,
+            }
+        )
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(exp_ineq["inferred_type"], "interval")
+        self.assertEqual(exp_ineq["sympy_status"], "parsed")
+
+        rad_ineq = vs.verify_record(
+            {
+                "prompt": r"Решите неравенство: $\sqrt{x + 1} < 2$.",
+                "raw_answer": r"$[-1; 3)$",
+                "options": None,
+            }
+        )
+        self.assertEqual(rad_ineq["inferred_type"], "interval")
+        self.assertEqual(rad_ineq["sympy_status"], "parsed")
+
+        hi_deg_ineq = vs.verify_record(
+            {
+                "prompt": r"Решите неравенство: $x^5 - x < 0$.",
+                "raw_answer": r"$(-\infty; -1) \cup (0; 1)$",
+                "options": None,
+            }
+        )
+        self.assertEqual(hi_deg_ineq["inferred_type"], "interval")
+        self.assertEqual(hi_deg_ineq["sympy_status"], "parsed")
+
+        # Rational inequality with degree <= 4 numerator/denominator still verifies cleanly
+        rat_ineq = vs.verify_record(
+            {
+                "prompt": r"Решите неравенство: $\frac{x - 1}{x + 2} < 0$.",
+                "raw_answer": "(-2; 1)",
+                "options": None,
+            }
+        )
+        self.assertEqual(rat_ineq["inferred_type"], "interval")
+        self.assertEqual(rat_ineq["sympy_status"], "verified")
 
     def test_build_stats_keys(self) -> None:
         stats = vs.build_stats(
