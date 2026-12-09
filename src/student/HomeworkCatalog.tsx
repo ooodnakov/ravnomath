@@ -3,7 +3,11 @@ import { ChevronRight } from 'lucide-react';
 import { AppHeader } from '../components/AppHeader';
 import { formatDate, questionCountLabel } from '../format';
 import { isPlainLeftClick } from '../navigation';
-import { countGradableQuestions } from '../questions';
+import {
+  HOMEWORK_FORMAT_LABELS,
+  countGradableQuestions,
+  resolveHomeworkFormat,
+} from '../questions';
 import type { Homework } from '../types';
 
 export interface HomeworkCatalogProps {
@@ -71,6 +75,11 @@ export function HomeworkCatalog({
           {homeworks.map((homework) => {
             const date = formatDate(homework.createdAt);
             const hasDraft = draftIds ? draftIds.has(homework.id) : false;
+            const format = resolveHomeworkFormat({
+              gradingMode: homework.gradingMode,
+              allowAttachments: homework.allowAttachments,
+              questions: homework.questions,
+            });
             return (
               <a
                 key={homework.id}
@@ -81,6 +90,11 @@ export function HomeworkCatalog({
                 <span className="hw-row__body">
                   <span className="hw-row__title">{homework.title}</span>
                   <span className="hw-row__meta meta num">
+                    <span
+                      className={`hw-format-tag${format === 'test' ? ' hw-format-tag--test' : ''}`}
+                    >
+                      {HOMEWORK_FORMAT_LABELS[format]}
+                    </span>
                     <span>
                       {questionCountLabel(countGradableQuestions(homework.questions))}
                       {date ? `, ${date}` : ''}

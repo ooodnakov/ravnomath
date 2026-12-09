@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, Sigma } from 'lucide-react';
+import { Check, ChevronDown, Flag, Sigma } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
 import { Radio } from '@base-ui/react/radio';
@@ -68,6 +68,9 @@ export interface QuestionCardProps {
   onSelfCheckChange: (questionId: string, check: SelfCheck) => void;
   onHintOpen: (questionId: string) => void;
   onToggleSkip: (questionId: string) => void;
+  offTopicFlagged?: boolean;
+  offTopicBusy?: boolean;
+  onReportOffTopic?: (questionId: string) => void;
   registerControl: (element: HTMLElement | null) => void;
 }
 
@@ -90,6 +93,9 @@ export function QuestionCard({
   onSelfCheckChange,
   onHintOpen,
   onToggleSkip,
+  offTopicFlagged = false,
+  offTopicBusy = false,
+  onReportOffTopic,
   registerControl,
 }: QuestionCardProps) {
   const invalid = Boolean(error) && !skipped;
@@ -720,6 +726,28 @@ export function QuestionCard({
                   Подсказка
                   <ChevronDown className="question__hint-icon" size={16} aria-hidden="true" />
                 </Collapsible.Trigger>
+                {onReportOffTopic ? (
+                  <button
+                    type="button"
+                    className={`question__offtopic${offTopicFlagged ? ' question__offtopic--flagged' : ''}`}
+                    aria-pressed={offTopicFlagged}
+                    disabled={offTopicFlagged || offTopicBusy}
+                    onClick={() => onReportOffTopic(question.id)}
+                  >
+                    {offTopicFlagged ? (
+                      <Check size={14} aria-hidden="true" />
+                    ) : (
+                      <Flag size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {offTopicBusy
+                        ? 'Отправляем…'
+                        : offTopicFlagged
+                          ? 'Отмечено: не по теме'
+                          : 'Не по теме'}
+                    </span>
+                  </button>
+                ) : null}
               </div>
               <Collapsible.Panel className="question__hint-panel">
                 <p className="question__hint-text">
@@ -727,6 +755,31 @@ export function QuestionCard({
                 </p>
               </Collapsible.Panel>
             </Collapsible.Root>
+          ) : onReportOffTopic ? (
+            <div className="question__footer">
+              <div className="question__controls">
+                <button
+                  type="button"
+                  className={`question__offtopic${offTopicFlagged ? ' question__offtopic--flagged' : ''}`}
+                  aria-pressed={offTopicFlagged}
+                  disabled={offTopicFlagged || offTopicBusy}
+                  onClick={() => onReportOffTopic(question.id)}
+                >
+                  {offTopicFlagged ? (
+                    <Check size={14} aria-hidden="true" />
+                  ) : (
+                    <Flag size={14} aria-hidden="true" />
+                  )}
+                  <span>
+                    {offTopicBusy
+                      ? 'Отправляем…'
+                      : offTopicFlagged
+                        ? 'Отмечено: не по теме'
+                        : 'Не по теме'}
+                  </span>
+                </button>
+              </div>
+            </div>
           ) : null}
           {question.solution ? <QuestionSolutionBlock solution={question.solution} /> : null}
         </div>

@@ -1,7 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { flattenQuestions, grade, knownHintIds, sanitizeHomework, type HomeworkData } from '../../lib.ts';
+import {
+  flattenQuestions,
+  grade,
+  homeworkHasOpenQuestions,
+  knownHintIds,
+  sanitizeHomework,
+  shouldAutoFinalizeSubmission,
+  type HomeworkData,
+  type QuestionResult,
+} from '../../lib.ts';
 import { readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
 import type { AppDeps, AppEnv, DbRow } from '../types.ts';
 import { canAccessStudent } from './auth.ts';
@@ -28,13 +37,22 @@ type SubmitTxResult =
   | {
       error?: undefined;
       assignment: DbRow;
+      autoFinalized: boolean;
+      attachedCount: number;
       submission: {
         id: string;
         assignmentId: string;
         homeworkId: string;
         attemptNo: number;
         status: string;
+        autoGraded: boolean;
+        autoScore: number | null;
+        manualScore: number | null;
+        maxScore: number;
+        answersVisible: boolean;
+        results?: Record<string, QuestionResult>;
         createdAt: string | Date;
+        reviewedAt: string | Date | null;
       };
     };
 
@@ -139,13 +157,19 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
 
       const submissionId = randomUUID();
       const attemptNo = Math.max(attemptsUsed, maxAttempt) + 1;
-      const status = 'submitted';
+      const autoFinalized = shouldAutoFinalizeSubmission({
+        hw,
+        gradingMode: typeof assignment.grading_mode === 'string' ? assignment.grading_mode : null,
+        attachmentCount: verifiedAttachments.length,
+      });
+      const status = autoFinalized ? 'reviewed' : 'submitted';
+      const manualScore = autoFinalized ? autoScore : null;
 
-      const inserted = await txSql<{ id: string; created_at: string | Date }>`
+      const inserted = await txSql<{ id: string; created_at: string | Date; reviewed_at: string | Date | null }>`
         INSERT INTO submissions (
           id, homework_id, student_id, assignment_id, attempt_no, status,
           answers, results, skipped, self_checks, hints_opened,
-          auto_score, max_score
+          auto_score, manual_score, max_score, reviewed_at
         )
         VALUES (
           ${submissionId},
@@ -160,9 +184,11 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
           ${JSON.stringify(selfChecks)}::jsonb,
           ${JSON.stringify(hintsOpened)}::jsonb,
           ${autoScore},
-          ${maxScore}
+          ${manualScore},
+          ${maxScore},
+          CASE WHEN ${autoFinalized} THEN now() ELSE NULL END
         )
-        RETURNING id, created_at
+        RETURNING id, created_at, reviewed_at
       `;
 
       for (const att of verifiedAttachments) {
@@ -174,8 +200,8 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
       }
 
       await txSql`DELETE FROM drafts WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}`;
-      await txSql`UPDATE assignments SET status = 'submitted' WHERE id = ${assignmentId}`;
-      await txSql`UPDATE plan_items SET status = 'submitted' WHERE assignment_id = ${assignmentId}`;
+      await txSql`UPDATE assignments SET status = ${status} WHERE id = ${assignmentId}`;
+      await txSql`UPDATE plan_items SET status = ${status} WHERE assignment_id = ${assignmentId}`;
 
       const masteryOutcomes: MasteryOutcome[] = [];
       for (const q of questions) {
@@ -188,47 +214,72 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         await updateTopicMastery({ sql: txSql, studentId: user.id, outcomes: masteryOutcomes });
       }
 
+      const showAnswersToStudent = autoFinalized && assignment.show_answers_after_review !== false;
+
       return {
         assignment,
+        autoFinalized,
+        attachedCount: verifiedAttachments.length,
         submission: {
           id: inserted[0].id,
           assignmentId,
           homeworkId: assignment.homework_id,
           attemptNo,
           status,
+          autoGraded: autoFinalized,
+          autoScore: autoFinalized ? autoScore : null,
+          manualScore: autoFinalized ? autoScore : null,
+          maxScore,
+          answersVisible: showAnswersToStudent,
+          ...(showAnswersToStudent ? { results: graded.results } : {}),
           createdAt: inserted[0].created_at,
+          reviewedAt: inserted[0].reviewed_at,
         },
       };
     });
 
     if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
 
-    const { assignment, submission } = txResult;
-    await enqueueSubmissionOcr({ sql, jobs, submissionId: submission.id });
-    const notifyTeachers = new Set<string>();
-    if (assignment.teacher_id) notifyTeachers.add(assignment.teacher_id);
-    if (notifyTeachers.size === 0) {
-      const linked = await sql<{ teacher_id: string }>`SELECT teacher_id FROM teacher_students WHERE student_id = ${user.id}`;
-      for (const row of linked) notifyTeachers.add(row.teacher_id);
+    const { assignment, submission, autoFinalized, attachedCount } = txResult;
+    if (!autoFinalized || attachedCount > 0) {
+      await enqueueSubmissionOcr({ sql, jobs, submissionId: submission.id });
     }
-    const title = assignment.title_override || assignment.homework_title;
-    const isResubmission = submission.attemptNo > 1;
-    const notifKind = isResubmission ? 'submission_resubmitted' : 'submission_created';
-    const notifTitle = isResubmission
-      ? 'Работа отправлена на повторную проверку'
-      : 'Новая работа на проверку';
-    for (const teacherId of notifyTeachers) {
-      await createNotification({
-        sql,
-        jobs,
-        userId: teacherId,
-        kind: notifKind,
-        title: notifTitle,
-        body: `${user.full_name}: «${title}» (попытка ${submission.attemptNo})`,
-        link: `/teacher/submissions/${submission.id}`,
-        payload: { submissionId: submission.id, assignmentId, studentId: user.id, attemptNo: submission.attemptNo },
-        enqueueTelegram: true,
-      });
+    const shouldNotifyTeachers = !autoFinalized || assignment.source_kind !== 'fsrs_practice';
+    if (shouldNotifyTeachers) {
+      const notifyTeachers = new Set<string>();
+      if (assignment.teacher_id) notifyTeachers.add(assignment.teacher_id);
+      if (notifyTeachers.size === 0) {
+        const linked = await sql<{ teacher_id: string }>`SELECT teacher_id FROM teacher_students WHERE student_id = ${user.id}`;
+        for (const row of linked) notifyTeachers.add(row.teacher_id);
+      }
+      const title = assignment.title_override || assignment.homework_title;
+      const isResubmission = submission.attemptNo > 1;
+      const notifKind = autoFinalized
+        ? 'test_completed'
+        : isResubmission
+          ? 'submission_resubmitted'
+          : 'submission_created';
+      const notifTitle = autoFinalized
+        ? 'Тест выполнен'
+        : isResubmission
+          ? 'Работа отправлена на повторную проверку'
+          : 'Новая работа на проверку';
+      const notifBody = autoFinalized
+        ? `${user.full_name}: «${title}» — ${submission.autoScore ?? 0} из ${submission.maxScore}`
+        : `${user.full_name}: «${title}» (попытка ${submission.attemptNo})`;
+      for (const teacherId of notifyTeachers) {
+        await createNotification({
+          sql,
+          jobs,
+          userId: teacherId,
+          kind: notifKind,
+          title: notifTitle,
+          body: notifBody,
+          link: `/teacher/submissions/${submission.id}`,
+          payload: { submissionId: submission.id, assignmentId, studentId: user.id, attemptNo: submission.attemptNo },
+          enqueueTelegram: !autoFinalized,
+        });
+      }
     }
 
     return c.json({ ok: true, submission }, 201);
@@ -280,7 +331,7 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
 
     const rows = await sql`
       SELECT s.*,
-             h.title AS homework_title, h.data AS homework_data,
+             h.title AS homework_title, h.data AS homework_data, h.grading_mode,
              a.title_override, a.show_answers_after_review
       FROM submissions s
       JOIN homework h ON h.id = s.homework_id
@@ -344,6 +395,12 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     const canSeeAnswers = isStaff || showAnswersToStudent;
 
     const hwData: HomeworkData = sub.homework_data || { title: sub.homework_title, questions: [] };
+    const autoGraded =
+      isReviewed &&
+      reviews.length === 0 &&
+      attachments.length === 0 &&
+      !homeworkHasOpenQuestions(hwData) &&
+      sub.grading_mode !== 'manual';
     let homeworkPayload: Record<string, unknown>;
     if (isStaff) {
       homeworkPayload = { ...hwData, id: sub.homework_id };
@@ -365,13 +422,14 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         title: sub.title_override || sub.homework_title,
         attemptNo: sub.attempt_no,
         status: sub.status,
+        autoGraded,
         answers: sub.answers,
         results: canSeeAnswers ? sub.results : null,
         skipped: sub.skipped || [],
         selfChecks: sub.self_checks || {},
         hintsOpened: sub.hints_opened || [],
         comments: canSeeFeedback ? sub.comments || {} : {},
-        autoScore: canSeeAnswers && sub.auto_score !== null ? Number(sub.auto_score) : null,
+        autoScore: (isStaff || isReviewed) && sub.auto_score !== null ? Number(sub.auto_score) : null,
         manualScore: canSeeFeedback ? (sub.manual_score !== null ? Number(sub.manual_score) : null) : null,
         maxScore: sub.max_score !== null ? Number(sub.max_score) : null,
         summaryComment: canSeeFeedback ? sub.summary_comment || '' : '',

@@ -2,6 +2,7 @@ import type { MouseEvent } from 'react';
 
 export type StudentRoute =
   | { view: 'plan' }
+  | { view: 'courses' }
   | { view: 'profile' }
   | { view: 'homeworks' }
   | { view: 'homework'; id: string }
@@ -22,6 +23,10 @@ export function decodeRouteSegment(segment: string): string {
 export function parseStudentRoute(pathname: string): StudentRoute {
   if (pathname === '/plan' || pathname === '/plan/') {
     return { view: 'plan' };
+  }
+
+  if (pathname === '/courses' || pathname === '/courses/') {
+    return { view: 'courses' };
   }
 
   if (pathname === '/profile' || pathname === '/profile/') {
@@ -63,6 +68,8 @@ export function studentRoutePath(route: StudentRoute): string {
   switch (route.view) {
     case 'plan':
       return '/plan';
+    case 'courses':
+      return '/courses';
     case 'profile':
       return '/profile';
     case 'mastery':

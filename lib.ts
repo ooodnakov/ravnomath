@@ -13,6 +13,8 @@ export type QuestionType =
   | 'matching'
   | 'open';
 
+export type QuestionResult = boolean | null;
+
 export interface FractionAnswer {
   numerator: number;
   denominator: number;
@@ -1003,4 +1005,25 @@ export function normalizeNote(n: NoteInput): NormalizedNote {
     ...(normalizedSubject !== undefined ? { subject: normalizedSubject } : {}),
     ...(normalizedTextbooks !== undefined ? { textbooks: normalizedTextbooks } : {}),
   };
+}
+
+export function homeworkHasOpenQuestions(hw: HomeworkLike): boolean {
+  return flattenQuestions(hw).some((q) => q.type === 'open');
+}
+
+export function isAutoGradableHomework(hw: HomeworkLike): boolean {
+  const flat = flattenQuestions(hw);
+  return flat.length > 0 && !flat.some((q) => q.type === 'open');
+}
+
+export function shouldAutoFinalizeSubmission(params: {
+  hw: HomeworkLike;
+  gradingMode?: string | null;
+  attachmentCount: number;
+}): boolean {
+  return (
+    params.attachmentCount === 0 &&
+    params.gradingMode !== 'manual' &&
+    isAutoGradableHomework(params.hw)
+  );
 }

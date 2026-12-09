@@ -2190,3 +2190,232 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Student courses catalog & self-enrollment */
+
+.scourse-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.scourse-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.scourse-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 24px;
+}
+
+.scourse-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px 18px;
+}
+
+.scourse-card__info {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.scourse-card__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.scourse-card__title {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+
+.scourse-card__desc {
+  line-height: 1.5;
+}
+
+.scourse-card__meta {
+  font-size: var(--text-sm);
+}
+
+.scourse-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.scourse-program {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.scourse-program__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 6px 10px 6px 2px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .scourse-program__toggle:hover {
+    color: var(--ink);
+  }
+}
+
+.scourse-modules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scourse-module {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.scourse-module__toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.scourse-module__chevron {
+  flex: 0 0 auto;
+  color: var(--ink-3);
+}
+
+.scourse-module__title {
+  flex: 1 1 auto;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.scourse-module__count {
+  flex: 0 0 auto;
+  font-size: 13px;
+}
+
+.scourse-module__empty {
+  padding: 0 14px 12px 36px;
+  font-size: var(--text-sm);
+}
+
+.scourse-lessons {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.scourse-lesson {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+.scourse-lesson + .scourse-lesson {
+  border-top: 1px solid var(--line);
+}
+
+.scourse-lesson__marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--ink-3);
+  font-size: 12px;
+}
+
+.scourse-lesson__marker--done {
+  border-color: rgba(21, 128, 61, 0.35);
+  background: var(--success-soft, rgba(21, 128, 61, 0.1));
+  color: var(--success, #15803d);
+}
+
+.scourse-lesson__link,
+.scourse-lesson__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.scourse-lesson__link {
+  font-weight: 500;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .scourse-lesson__link:hover {
+    color: var(--accent-strong);
+    text-decoration: underline;
+  }
+}
+
+@media (max-width: 600px) {
+  .scourse-card {
+    padding: 16px;
+  }
+
+  .scourse-card__actions {
+    width: 100%;
+  }
+
+  .scourse-card__actions > .btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+}

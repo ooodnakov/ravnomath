@@ -15,6 +15,7 @@ import {
 import { ApiError } from '../api';
 import { plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
+import type { HomeworkFormat } from '../questions';
 import {
   BANK_GRADES,
   BANK_SUBJECT_SUGGESTIONS,
@@ -38,31 +39,7 @@ import type {
   TeacherQuestion,
 } from './teacherTypes';
 
-type BuilderGradingMode = 'auto' | 'hybrid' | 'manual';
-
 const PICKER_PAGE_SIZE = 30;
-
-const GRADING_MODE_OPTIONS: ReadonlyArray<{
-  value: BuilderGradingMode;
-  label: string;
-  hint: string;
-}> = [
-  {
-    value: 'auto',
-    label: 'Автоматическая',
-    hint: 'Ответы проверяются автоматически',
-  },
-  {
-    value: 'hybrid',
-    label: 'Смешанная',
-    hint: 'Автопроверка и ручная проверка открытых задач',
-  },
-  {
-    value: 'manual',
-    label: 'Ручная',
-    hint: 'Все задания проверяет преподаватель',
-  },
-];
 
 function itemHasOpenQuestion(item: QuestionBankItem): boolean {
   const q = item.question;
@@ -73,12 +50,8 @@ function itemHasOpenQuestion(item: QuestionBankItem): boolean {
   return false;
 }
 
-function defaultGradingMode(items: QuestionBankItem[]): BuilderGradingMode {
-  return items.some(itemHasOpenQuestion) ? 'hybrid' : 'auto';
-}
-
-function toServerGradingMode(mode: BuilderGradingMode): 'auto' | 'mixed' | 'manual' {
-  return mode === 'hybrid' ? 'mixed' : mode;
+function defaultHomeworkFormat(items: QuestionBankItem[]): HomeworkFormat {
+  return items.some(itemHasOpenQuestion) ? 'solution' : 'test';
 }
 
 function toEndOfDayIso(dateStr: string): string | null {
@@ -346,9 +319,9 @@ export function HomeworkFromBankDialog({
   const [customNumbers, setCustomNumbers] = useState<Record<string, string>>({});
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [gradingMode, setGradingMode] = useState<BuilderGradingMode>('auto');
-  const [gradingModeTouched, setGradingModeTouched] = useState(false);
-  const [allowAttachments, setAllowAttachments] = useState(true);
+  const [homeworkFormat, setHomeworkFormat] = useState<HomeworkFormat>('test');
+  const [formatTouched, setFormatTouched] = useState(false);
+  const [alwaysManualReview, setAlwaysManualReview] = useState(false);
 
   // Server-filtered, paginated bank picker state
   const [showBankPicker, setShowBankPicker] = useState(false);
@@ -412,9 +385,9 @@ export function HomeworkFromBankDialog({
     setCustomNumbers({});
     setTitle('');
     setDescription('');
-    setGradingMode(defaultGradingMode(initial));
-    setGradingModeTouched(false);
-    setAllowAttachments(true);
+    setHomeworkFormat(defaultHomeworkFormat(initial));
+    setFormatTouched(false);
+    setAlwaysManualReview(false);
     setShowBankPicker(initial.length === 0);
     setBankSearch('');
     setDebouncedBankSearch('');
@@ -436,11 +409,17 @@ export function HomeworkFromBankDialog({
     setCreatedHomeworkId(null);
   }, [open, initialItems, targetStudentId, activePlan]);
 
-  // Auto-update grading mode when selected questions change unless teacher picked explicitly
+  const selectedHasOpen = useMemo(
+    () => selectedItems.some(itemHasOpenQuestion),
+    [selectedItems],
+  );
+  const effectiveFormat: HomeworkFormat = selectedHasOpen ? 'solution' : homeworkFormat;
+
+  // Auto-update homework format when selected questions change unless teacher picked explicitly
   useEffect(() => {
-    if (!open || gradingModeTouched) return;
-    setGradingMode(defaultGradingMode(selectedItems));
-  }, [open, selectedItems, gradingModeTouched]);
+    if (!open || formatTouched) return;
+    setHomeworkFormat(defaultHomeworkFormat(selectedItems));
+  }, [open, selectedItems, formatTouched]);
 
   // Load students when dialog opens
   useEffect(() => {
@@ -689,12 +668,23 @@ export function HomeworkFromBankDialog({
           buildHomeworkQuestion(item, idx, customNumbers[item.id]),
         );
         const trimmedDescription = description.trim();
+        const isTest = effectiveFormat === 'test' && !selectedHasOpen;
+        const hasAutoItems = selectedItems.some((item) => !itemHasOpenQuestion(item));
+        const resolvedGradingMode: 'auto' | 'mixed' | 'manual' = isTest
+          ? 'auto'
+          : alwaysManualReview
+            ? 'manual'
+            : selectedHasOpen && hasAutoItems
+              ? 'mixed'
+              : selectedHasOpen
+                ? 'manual'
+                : 'mixed';
         const created = await createTeacherHomework({
           title: trimmedTitle,
           ...(trimmedDescription ? { description: trimmedDescription } : {}),
           questions,
-          gradingMode: toServerGradingMode(gradingMode),
-          allowAttachments,
+          gradingMode: resolvedGradingMode,
+          allowAttachments: !isTest,
         });
         homeworkId = created.id;
         setCreatedHomeworkId(homeworkId);
@@ -876,43 +866,58 @@ export function HomeworkFromBankDialog({
                 />
               </div>
 
-              <div className="hw-builder__settings-grid">
-                <div className="field">
-                  <label className="field__label" htmlFor={`${uid}-grading-mode`}>
-                    Режим проверки
-                  </label>
-                  <select
-                    id={`${uid}-grading-mode`}
-                    className="input teacher-select"
-                    disabled={submitting || createdHomeworkId !== null}
-                    value={gradingMode}
-                    onChange={(event) => {
-                      setGradingMode(event.target.value as BuilderGradingMode);
-                      setGradingModeTouched(true);
+              <div className="field">
+                <span className="field__label">Формат работы</span>
+                <div className="hw-format-picker" role="group" aria-label="Формат домашней работы">
+                  <button
+                    type="button"
+                    className={`hw-format-option${effectiveFormat === 'test' ? ' hw-format-option--active' : ''}`}
+                    aria-pressed={effectiveFormat === 'test'}
+                    disabled={submitting || createdHomeworkId !== null || selectedHasOpen}
+                    onClick={() => {
+                      setHomeworkFormat('test');
+                      setFormatTouched(true);
+                      setAlwaysManualReview(false);
                     }}
                   >
-                    {GRADING_MODE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                  <span className="meta hw-builder__field-hint">
-                    {GRADING_MODE_OPTIONS.find((opt) => opt.value === gradingMode)?.hint}
-                  </span>
+                    <span className="hw-format-option__title">Тест</span>
+                    <span className="hw-format-option__desc">
+                      Автопроверка без фото, ученик сразу видит результат
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`hw-format-option${effectiveFormat === 'solution' ? ' hw-format-option--active' : ''}`}
+                    aria-pressed={effectiveFormat === 'solution'}
+                    disabled={submitting || createdHomeworkId !== null}
+                    onClick={() => {
+                      setHomeworkFormat('solution');
+                      setFormatTouched(true);
+                    }}
+                  >
+                    <span className="hw-format-option__title">С решением</span>
+                    <span className="hw-format-option__desc">
+                      Можно прикреплять фото, PDF и развёрнутые ответы
+                    </span>
+                  </button>
                 </div>
-
-                <div className="hw-builder__toggle-col">
-                  <label className="teacher-checkbox">
+                {selectedHasOpen ? (
+                  <span className="meta hw-builder__field-hint">
+                    Среди выбранных задач есть развёрнутый ответ — для него нужен формат «С решением».
+                  </span>
+                ) : effectiveFormat === 'solution' ? (
+                  <label className="teacher-checkbox hw-builder__manual-check">
                     <input
                       type="checkbox"
-                      checked={allowAttachments}
+                      checked={alwaysManualReview}
                       disabled={submitting || createdHomeworkId !== null}
-                      onChange={(event) => setAllowAttachments(event.target.checked)}
+                      onChange={(event) => setAlwaysManualReview(event.target.checked)}
                     />
-                    <span>Разрешить фото и PDF решений</span>
+                    <span>
+                      Всегда отправлять на ручную проверку, даже если ученик не прикрепил фото
+                    </span>
                   </label>
-                </div>
+                ) : null}
               </div>
             </div>
 

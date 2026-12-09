@@ -8,6 +8,7 @@ import { flattenQuestions } from '../questions';
 import { NoteReader, NotesCatalog, groupNotesByTopic } from '../notes/NotesApp';
 import { MasteryView } from '../platform/MasteryView';
 import { ProfileView } from '../platform/ProfileView';
+import { StudentCoursesView } from '../platform/StudentCoursesView';
 import { StudyPlanView } from '../platform/StudyPlanView';
 import { SubmissionReviewView } from '../platform/SubmissionReviewView';
 import {
@@ -73,7 +74,11 @@ interface AssignmentPaneProps {
   revisionContext: RevisionDraftContext | null;
   onBack: () => void;
   onOpenSubmission: (submissionId: string) => void;
-  onSubmitted: (assignmentId: string, submissionId: string) => void;
+  onSubmitted: (
+    assignmentId: string,
+    submissionId: string,
+    meta?: { autoGraded?: boolean; isSecondaryPane?: boolean },
+  ) => void;
   isSecondaryPane?: boolean;
 }
 
@@ -160,7 +165,12 @@ function AssignmentPane({
       revisionContext={revisionContext}
       onBack={onBack}
       onOpenSubmission={onOpenSubmission}
-      onSubmittedSubmission={(subId) => onSubmitted(detail.assignment.id, subId)}
+      onSubmittedSubmission={(subId, meta) =>
+        onSubmitted(detail.assignment.id, subId, {
+          autoGraded: meta?.autoGraded,
+          isSecondaryPane,
+        })
+      }
       embedded
       isSecondaryPane={isSecondaryPane}
     />
@@ -553,6 +563,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   useEffect(() => {
     if (route.view === 'plan') {
       document.title = `Мой план — ${BASE_TITLE}`;
+    } else if (route.view === 'courses') {
+      document.title = `Курсы — ${BASE_TITLE}`;
     } else if (route.view === 'profile') {
       document.title = `Профиль — ${BASE_TITLE}`;
     } else if (route.view === 'mastery') {
@@ -647,15 +659,29 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     [openItem],
   );
 
-  const handleAssignmentSubmitted = useCallback((assignmentId: string, _submissionId: string) => {
-    setRevisionByAssignment((prev) => {
-      if (!(assignmentId in prev)) return prev;
-      const next = { ...prev };
-      delete next[assignmentId];
-      return next;
-    });
-    setAssignmentsReloadToken((t) => t + 1);
-  }, []);
+  const handleAssignmentSubmitted = useCallback(
+    (
+      assignmentId: string,
+      submissionId: string,
+      meta?: { autoGraded?: boolean; isSecondaryPane?: boolean },
+    ) => {
+      setRevisionByAssignment((prev) => {
+        if (!(assignmentId in prev)) return prev;
+        const next = { ...prev };
+        delete next[assignmentId];
+        return next;
+      });
+      setAssignmentsReloadToken((t) => t + 1);
+      if (meta?.autoGraded) {
+        if (meta.isSecondaryPane) {
+          setSplitKey(makeItemKey('submission', submissionId));
+        } else {
+          openItem('submission', submissionId);
+        }
+      }
+    },
+    [openItem],
+  );
 
   const handleLessonStatusChange = useCallback(
     (lessonId: string, status: 'reading' | 'completed') => {
@@ -921,6 +947,19 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       );
     }
 
+    if (route.view === 'courses') {
+      return (
+        <StudentCoursesView
+          user={user}
+          completedLessonIds={completedLessonIds}
+          onOpenNote={(id) => openItem('note', id)}
+          onNavigate={navigateWorkbench}
+          onEnrollmentChanged={() => setNotesReloadToken((token) => token + 1)}
+          onHydrateCompletedLessons={handleHydrateCompletedLessons}
+        />
+      );
+    }
+
     if (route.view === 'profile') {
       return (
         <ProfileView
@@ -1020,6 +1059,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           isAuthenticated={Boolean(user)}
           lessonCompleted={resolved.note ? completedLessonIds.has(resolved.note.id) : false}
           onLessonStatusChange={handleLessonStatusChange}
+          onOpenAssignment={(assignmentId) => {
+            setAssignmentsReloadToken((t) => t + 1);
+            openItem('assignment', assignmentId);
+          }}
           embedded
         />
       );
@@ -1109,6 +1152,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           isAuthenticated={Boolean(user)}
           lessonCompleted={resolved.note ? completedLessonIds.has(resolved.note.id) : false}
           onLessonStatusChange={handleLessonStatusChange}
+          onOpenAssignment={(assignmentId) => {
+            setAssignmentsReloadToken((t) => t + 1);
+            openItem('assignment', assignmentId);
+          }}
           embedded
           isSecondaryPane
         />

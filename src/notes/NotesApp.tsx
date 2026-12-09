@@ -1,12 +1,22 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
-import { ArrowLeft, BookMarked, BookOpen, Check, ChevronRight, ExternalLink, NotebookPen } from 'lucide-react';
+import {
+  ArrowLeft,
+  BookMarked,
+  BookOpen,
+  Check,
+  ChevronRight,
+  ClipboardCheck,
+  ExternalLink,
+  NotebookPen,
+} from 'lucide-react';
 import { ApiError, fetchNoteById, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
+import { generatePractice } from '../platform/practiceApi';
 import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
 import type { Note } from '../types';
 import {
@@ -93,6 +103,7 @@ export interface NoteReaderProps {
   isAuthenticated?: boolean;
   lessonCompleted?: boolean;
   onLessonStatusChange?: (lessonId: string, status: 'reading' | 'completed') => void;
+  onOpenAssignment?: (assignmentId: string) => void;
   embedded?: boolean;
   isSecondaryPane?: boolean;
 }
@@ -109,6 +120,7 @@ export function NoteReader({
   isAuthenticated = false,
   lessonCompleted,
   onLessonStatusChange,
+  onOpenAssignment,
   embedded = false,
   isSecondaryPane = false,
 }: NoteReaderProps) {
@@ -125,6 +137,9 @@ export function NoteReader({
   const [completed, setCompleted] = useState(Boolean(lessonCompleted));
   const [progressSaving, setProgressSaving] = useState(false);
   const [progressError, setProgressError] = useState<string | null>(null);
+  const [justCompleted, setJustCompleted] = useState(false);
+  const [quizLoading, setQuizLoading] = useState(false);
+  const [quizError, setQuizError] = useState<string | null>(null);
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
   const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
 
@@ -137,6 +152,8 @@ export function NoteReader({
   useEffect(() => {
     setCompleted(Boolean(lessonCompleted));
     setProgressError(null);
+    setJustCompleted(false);
+    setQuizError(null);
   }, [lessonCompleted, note?.id]);
 
   useEffect(() => {
@@ -169,7 +186,10 @@ export function NoteReader({
         status: nextStatus,
         scrollPct: nextStatus === 'completed' ? 100 : 50,
       });
-      setCompleted(nextStatus === 'completed');
+      const nowDone = nextStatus === 'completed';
+      setCompleted(nowDone);
+      setJustCompleted(nowDone);
+      setQuizError(null);
       onLessonStatusChange?.(note.id, nextStatus);
     } catch (err: unknown) {
       setProgressError(
@@ -179,6 +199,32 @@ export function NoteReader({
       );
     } finally {
       setProgressSaving(false);
+    }
+  };
+
+  const handleStartLessonQuiz = async () => {
+    if (!isAuthenticated || !note || quizLoading) return;
+    setQuizLoading(true);
+    setQuizError(null);
+    try {
+      const res = await generatePractice({
+        lessonId: note.id,
+        count: 4,
+        autoOnly: true,
+      });
+      if (onOpenAssignment) {
+        onOpenAssignment(res.assignmentId);
+      } else {
+        navigate(`/assignment/${encodeURIComponent(res.assignmentId)}`);
+      }
+    } catch (err: unknown) {
+      setQuizError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось собрать мини-тест по этой теме. Попробуйте ещё раз.',
+      );
+    } finally {
+      setQuizLoading(false);
     }
   };
 
@@ -399,6 +445,30 @@ export function NoteReader({
                   {progressError}
                 </p>
               ) : null}
+              {isAuthenticated && justCompleted ? (
+                <div className="note-quiz-banner" role="status">
+                  <div className="note-quiz-banner__copy">
+                    <p className="note-quiz-banner__title">Урок отмечен пройденным</p>
+                    <p className="meta">
+                      Закрепите тему коротким тестом из 4 заданий с мгновенной автопроверкой.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={quizLoading}
+                    onClick={() => void handleStartLessonQuiz()}
+                  >
+                    <ClipboardCheck size={16} aria-hidden="true" />
+                    <span>{quizLoading ? 'Подбираем задания…' : 'Пройти мини-тест'}</span>
+                  </button>
+                </div>
+              ) : null}
+              {quizError ? (
+                <p className="field__error" role="alert" aria-live="polite">
+                  {quizError}
+                </p>
+              ) : null}
             </header>
 
             <hr className="divider note-head__rule" />
@@ -531,6 +601,61 @@ export function NoteReader({
                   );
                 })}
               </ul>
+            </section>
+          ) : null}
+
+          {isAuthenticated ? (
+            <section
+              className={`sheet note-finish-card${completed ? ' note-finish-card--done' : ''}`}
+              aria-label="Завершение урока и проверка знаний"
+            >
+              <div className="note-finish-card__copy">
+                <h2 className="note-finish-card__title">
+                  {completed ? 'Урок пройден' : 'Закончили изучать урок?'}
+                </h2>
+                <p className="meta">
+                  {completed
+                    ? 'Проверьте себя на мини-тесте из 4 заданий — результат и разбор откроются сразу.'
+                    : 'Отметьте урок пройденным, чтобы сохранить прогресс, и при желании проверьте тему на коротком тесте с автопроверкой.'}
+                </p>
+              </div>
+              <div className="note-finish-card__actions">
+                {!completed ? (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={progressSaving}
+                    onClick={() => void handleToggleCompleted()}
+                  >
+                    <Check size={16} aria-hidden="true" />
+                    <span>{progressSaving ? 'Сохраняем…' : 'Отметить урок пройденным'}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className={completed ? 'btn' : 'btn btn--secondary'}
+                  disabled={quizLoading}
+                  onClick={() => void handleStartLessonQuiz()}
+                >
+                  <ClipboardCheck size={16} aria-hidden="true" />
+                  <span>{quizLoading ? 'Подбираем задания…' : 'Мини-тест по теме'}</span>
+                </button>
+                {completed ? (
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    disabled={progressSaving}
+                    onClick={() => void handleToggleCompleted()}
+                  >
+                    Снять отметку
+                  </button>
+                ) : null}
+              </div>
+              {quizError ? (
+                <p className="field__error" role="alert" aria-live="polite">
+                  {quizError}
+                </p>
+              ) : null}
             </section>
           ) : null}
 

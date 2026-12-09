@@ -32,6 +32,7 @@ export const CourseModuleSchema = z
     topic: z.string(),
     sortOrder: z.number().int(),
     createdAt: z.string(),
+    notes: z.array(CourseModuleNoteSchema).optional(),
   })
   .openapi('CourseModule');
 

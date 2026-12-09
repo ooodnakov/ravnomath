@@ -6,7 +6,13 @@ import { ApiError, deleteHomework } from '../api';
 import type { ContentApiMode } from '../api';
 import { TOPIC_FALLBACK, formatDate, plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
-import { countGradableQuestions, flattenQuestions } from '../questions';
+import {
+  HOMEWORK_FORMAT_LABELS,
+  countGradableQuestions,
+  flattenQuestions,
+  resolveHomeworkFormat,
+} from '../questions';
+import type { HomeworkFormat } from '../questions';
 import type { AdminHomeworkRow } from '../types';
 import { HomeworkEditor } from './HomeworkEditor';
 import './admin-dialog.css';
@@ -35,11 +41,12 @@ function extractHomeworkTopics(hw: AdminHomeworkRow): string[] {
   return Array.from(seen).sort((a, b) => a.localeCompare(b, 'ru'));
 }
 
-function gradingModeLabel(hw: AdminHomeworkRow): string | null {
-  const mode = hw.grading_mode ?? hw.data.gradingMode;
-  if (mode === 'manual') return 'Ручная проверка';
-  if (mode === 'mixed') return 'Смешанная проверка';
-  return null;
+function homeworkFormatOf(hw: AdminHomeworkRow): HomeworkFormat {
+  return resolveHomeworkFormat({
+    gradingMode: hw.grading_mode ?? hw.data.gradingMode,
+    allowAttachments: hw.allow_attachments ?? hw.data.allowAttachments,
+    questions: hw.data.questions,
+  });
 }
 
 function deleteWarningText(hw: AdminHomeworkRow): string {
@@ -75,6 +82,7 @@ export function HomeworksManager({
   const [deleting, setDeleting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTopic, setSelectedTopic] = useState<string>(ALL_TOPICS);
+  const [selectedFormat, setSelectedFormat] = useState<'all' | HomeworkFormat>('all');
 
   const topicsByHwId = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -112,10 +120,24 @@ export function HomeworksManager({
   }, [selectedTopic, topicStats]);
 
   const normalizedQuery = searchQuery.trim().toLocaleLowerCase('ru');
-  const isFiltered = selectedTopic !== ALL_TOPICS || normalizedQuery.length > 0;
+  const isFiltered =
+    selectedTopic !== ALL_TOPICS || selectedFormat !== 'all' || normalizedQuery.length > 0;
+
+  const formatCounts = useMemo(() => {
+    let test = 0;
+    let solution = 0;
+    for (const hw of homeworks) {
+      if (homeworkFormatOf(hw) === 'test') test += 1;
+      else solution += 1;
+    }
+    return { test, solution };
+  }, [homeworks]);
 
   const visibleHomeworks = useMemo(() => {
     return homeworks.filter((hw) => {
+      if (selectedFormat !== 'all' && homeworkFormatOf(hw) !== selectedFormat) {
+        return false;
+      }
       const hwTopics = topicsByHwId.get(hw.id) ?? [];
       if (selectedTopic !== ALL_TOPICS) {
         const matchesTopic =
@@ -134,7 +156,7 @@ export function HomeworksManager({
 
       return true;
     });
-  }, [homeworks, topicsByHwId, selectedTopic, normalizedQuery]);
+  }, [homeworks, topicsByHwId, selectedTopic, selectedFormat, normalizedQuery]);
 
   const handleConfirmDelete = async () => {
     if (!pendingDelete || deleting) return;
@@ -213,6 +235,38 @@ export function HomeworksManager({
         </div>
       </div>
 
+      {homeworks.length > 0 ? (
+        <div className="admin-hw__format-filters" role="group" aria-label="Фильтр по формату">
+          <button
+            type="button"
+            className={`admin-hw__pill${selectedFormat === 'all' ? ' admin-hw__pill--active' : ''}`}
+            aria-pressed={selectedFormat === 'all'}
+            onClick={() => setSelectedFormat('all')}
+          >
+            <span>Все форматы</span>
+            <span className="admin-hw__pill-count num">{homeworks.length}</span>
+          </button>
+          <button
+            type="button"
+            className={`admin-hw__pill${selectedFormat === 'test' ? ' admin-hw__pill--active' : ''}`}
+            aria-pressed={selectedFormat === 'test'}
+            onClick={() => setSelectedFormat('test')}
+          >
+            <span>Тесты</span>
+            <span className="admin-hw__pill-count num">{formatCounts.test}</span>
+          </button>
+          <button
+            type="button"
+            className={`admin-hw__pill${selectedFormat === 'solution' ? ' admin-hw__pill--active' : ''}`}
+            aria-pressed={selectedFormat === 'solution'}
+            onClick={() => setSelectedFormat('solution')}
+          >
+            <span>С решением</span>
+            <span className="admin-hw__pill-count num">{formatCounts.solution}</span>
+          </button>
+        </div>
+      ) : null}
+
       {topicStats.length > 1 ? (
         <>
           <select
@@ -281,6 +335,7 @@ export function HomeworksManager({
             onClick={() => {
               setSearchQuery('');
               setSelectedTopic(ALL_TOPICS);
+              setSelectedFormat('all');
             }}
           >
             Сбросить фильтры
@@ -293,7 +348,8 @@ export function HomeworksManager({
               const hwTopics = topicsByHwId.get(hw.id) ?? [];
               const shownTopics = hwTopics.slice(0, MAX_VISIBLE_TOPICS);
               const extraTopics = Math.max(0, hwTopics.length - MAX_VISIBLE_TOPICS);
-              const modeLabel = gradingModeLabel(hw);
+              const format = homeworkFormatOf(hw);
+              const formatLabel = HOMEWORK_FORMAT_LABELS[format];
               const gradableCount = countGradableQuestions(hw.data.questions);
               const submissionCount = hw.submission_count ?? 0;
               const assignmentCount = hw.assignment_count ?? 0;
@@ -320,21 +376,21 @@ export function HomeworksManager({
                   <div className="admin-hw__main">
                     <p className="admin-hw__title">{hw.title}</p>
 
-                    {shownTopics.length > 0 || modeLabel ? (
-                      <div className="admin-hw__head">
-                        {shownTopics.map((topic) => (
-                          <span className="topic-tag" key={topic}>
-                            {topic}
-                          </span>
-                        ))}
-                        {extraTopics > 0 ? (
-                          <span className="admin-hw__badge num">+{extraTopics}</span>
-                        ) : null}
-                        {modeLabel ? (
-                          <span className="admin-hw__badge">{modeLabel}</span>
-                        ) : null}
-                      </div>
-                    ) : null}
+                    <div className="admin-hw__head">
+                      <span
+                        className={`admin-hw__badge${format === 'test' ? ' admin-hw__badge--test' : ''}`}
+                      >
+                        {formatLabel}
+                      </span>
+                      {shownTopics.map((topic) => (
+                        <span className="topic-tag" key={topic}>
+                          {topic}
+                        </span>
+                      ))}
+                      {extraTopics > 0 ? (
+                        <span className="admin-hw__badge num">+{extraTopics}</span>
+                      ) : null}
+                    </div>
 
                     {hw.data.description?.trim() ? (
                       <p className="admin-hw__description">

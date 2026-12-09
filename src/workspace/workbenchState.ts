@@ -22,6 +22,7 @@ export type ItemKind = 'homework' | 'note' | 'assignment' | 'submission';
 export type ItemKey = `${ItemKind}:${string}`;
 export type ActiveKey =
   | 'overview:plan'
+  | 'overview:courses'
   | 'overview:profile'
   | 'overview:mastery'
   | 'overview:homeworks'
@@ -74,6 +75,8 @@ export function routeToActiveKey(route: StudentRoute): ActiveKey {
   switch (route.view) {
     case 'plan':
       return 'overview:plan';
+    case 'courses':
+      return 'overview:courses';
     case 'profile':
       return 'overview:profile';
     case 'mastery':

@@ -11,6 +11,7 @@ import {
 import { ApiError } from '../api';
 import { formatDate, plural, questionCountLabel } from '../format';
 import { isPlainLeftClick } from '../navigation';
+import { HOMEWORK_FORMAT_LABELS, resolveHomeworkFormat } from '../questions';
 import { fetchMyPlan } from './studentApi';
 import type {
   AssignmentStatus,
@@ -350,6 +351,27 @@ export function StudyPlanView({
                 <span className="plan-row__body">
                   <span className="plan-row__title">{titleText}</span>
                   <span className="plan-row__meta meta num">
+                    {linkedAssignment ? (
+                      <span
+                        className={`hw-format-tag${
+                          resolveHomeworkFormat({
+                            gradingMode: linkedAssignment.gradingMode,
+                            allowAttachments: linkedAssignment.allowAttachments,
+                          }) === 'test'
+                            ? ' hw-format-tag--test'
+                            : ''
+                        }`}
+                      >
+                        {
+                          HOMEWORK_FORMAT_LABELS[
+                            resolveHomeworkFormat({
+                              gradingMode: linkedAssignment.gradingMode,
+                              allowAttachments: linkedAssignment.allowAttachments,
+                            })
+                          ]
+                        }
+                      </span>
+                    ) : null}
                     {item.lessonTopic ? <span>{item.lessonTopic}</span> : null}
                     {dueText ? (
                       <span className={overdue ? 'plan-due--overdue' : undefined}>
@@ -521,6 +543,25 @@ export function StudyPlanView({
                     <span className="plan-row__body">
                       <span className="plan-row__title">{assignment.title}</span>
                       <span className="plan-row__meta meta num">
+                        <span
+                          className={`hw-format-tag${
+                            resolveHomeworkFormat({
+                              gradingMode: assignment.gradingMode,
+                              allowAttachments: assignment.allowAttachments,
+                            }) === 'test'
+                              ? ' hw-format-tag--test'
+                              : ''
+                          }`}
+                        >
+                          {
+                            HOMEWORK_FORMAT_LABELS[
+                              resolveHomeworkFormat({
+                                gradingMode: assignment.gradingMode,
+                                allowAttachments: assignment.allowAttachments,
+                              })
+                            ]
+                          }
+                        </span>
                         {assignment.questionCount > 0 ? (
                           <span>{questionCountLabel(assignment.questionCount)}</span>
                         ) : null}

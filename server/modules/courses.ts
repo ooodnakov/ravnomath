@@ -182,11 +182,41 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
       if (!courses.length) return c.json({ courses: [] as Course[] }, 200);
 
-      const allModules = await sql`SELECT * FROM modules ORDER BY sort_order ASC, created_at ASC`;
+      const courseIds = courses.map((course) => String(course.id));
+      const allModules = await sql`
+        SELECT * FROM modules
+        WHERE course_id = ANY(${courseIds}::text[])
+        ORDER BY sort_order ASC, created_at ASC
+      `;
+      const moduleIds = allModules.map((mod) => String(mod.id));
+      const notesByModule = new Map<string, CourseModuleNote[]>();
+      if (moduleIds.length) {
+        const noteRows = await sql`
+          SELECT id, title, topic, summary, module_id, sort_order
+          FROM notes
+          WHERE module_id = ANY(${moduleIds}::text[])
+          ORDER BY sort_order ASC, created_at ASC
+        `;
+        for (const n of noteRows) {
+          const mid = String(n.module_id);
+          const list = notesByModule.get(mid) || [];
+          list.push({
+            id: String(n.id),
+            title: String(n.title),
+            topic: typeof n.topic === 'string' ? n.topic : '',
+            summary: typeof n.summary === 'string' ? n.summary : '',
+            order: Number(n.sort_order ?? 1000),
+          });
+          notesByModule.set(mid, list);
+        }
+      }
       const byCourse = new Map<string, CourseModule[]>();
       for (const mod of allModules) {
         const list = byCourse.get(mod.course_id) || [];
-        list.push(formatModule(mod));
+        list.push({
+          ...formatModule(mod),
+          notes: notesByModule.get(String(mod.id)) || [],
+        });
         byCourse.set(mod.course_id, list);
       }
 
@@ -381,6 +411,142 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     ExtractHonoSchema<CoursesRpcApp>
   > = true;
   void _verifyCoursesContract;
+
+  // Student-facing active course catalog & self-enrollment (registered before /api/courses/:id)
+  app.get('/api/courses/catalog', requireUser, async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
+    const isStaff = user.role === 'admin' || user.role === 'teacher';
+
+    const courses = await sql`
+      SELECT * FROM courses
+      WHERE status = 'active'
+      ORDER BY created_at DESC
+      LIMIT 100
+    `;
+    if (!courses.length) return c.json({ courses: [] });
+
+    const courseIds = courses.map((course) => String(course.id));
+    const [allModules, enrollments, completedRows] = await Promise.all([
+      sql`
+        SELECT * FROM modules
+        WHERE course_id = ANY(${courseIds}::text[])
+        ORDER BY sort_order ASC, created_at ASC
+      `,
+      sql<{ course_id: string }>`
+        SELECT course_id FROM enrollments
+        WHERE user_id = ${user.id} AND status = 'active'
+      `,
+      sql<{ lesson_id: string }>`
+        SELECT lesson_id FROM lesson_progress
+        WHERE user_id = ${user.id} AND status = 'completed'
+      `,
+    ]);
+
+    const enrolledSet = new Set(enrollments.map((row) => String(row.course_id)));
+    const completedSet = new Set(completedRows.map((row) => String(row.lesson_id)));
+    const moduleIds = allModules.map((mod) => String(mod.id));
+
+    const notesByModule = new Map<
+      string,
+      Array<CourseModuleNote & { completed: boolean }>
+    >();
+    if (moduleIds.length) {
+      const noteRows = await sql`
+        SELECT id, title, topic, summary, module_id, sort_order
+        FROM notes
+        WHERE module_id = ANY(${moduleIds}::text[])
+        ORDER BY sort_order ASC, created_at ASC
+      `;
+      for (const n of noteRows) {
+        const mid = String(n.module_id);
+        const list = notesByModule.get(mid) || [];
+        const noteId = String(n.id);
+        list.push({
+          id: noteId,
+          title: String(n.title),
+          topic: typeof n.topic === 'string' ? n.topic : '',
+          summary: typeof n.summary === 'string' ? n.summary : '',
+          order: Number(n.sort_order ?? 1000),
+          completed: completedSet.has(noteId),
+        });
+        notesByModule.set(mid, list);
+      }
+    }
+
+    const modulesByCourse = new Map<
+      string,
+      Array<CourseModule & { notes: Array<CourseModuleNote & { completed: boolean }> }>
+    >();
+    for (const mod of allModules) {
+      const cid = String(mod.course_id);
+      const list = modulesByCourse.get(cid) || [];
+      list.push({
+        ...formatModule(mod),
+        notes: notesByModule.get(String(mod.id)) || [],
+      });
+      modulesByCourse.set(cid, list);
+    }
+
+    return c.json({
+      courses: courses.map((course) => {
+        const cid = String(course.id);
+        const mods = modulesByCourse.get(cid) || [];
+        let totalLessonCount = 0;
+        let completedLessonCount = 0;
+        for (const m of mods) {
+          totalLessonCount += m.notes.length;
+          for (const n of m.notes) {
+            if (n.completed) completedLessonCount += 1;
+          }
+        }
+        const selfEnrolled = enrolledSet.has(cid);
+        return {
+          ...formatCourse(course, mods),
+          enrolled: isStaff || selfEnrolled,
+          selfEnrolled,
+          totalLessonCount,
+          completedLessonCount,
+        };
+      }),
+    });
+  });
+
+  app.post('/api/courses/:id/enroll', requireUser, async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
+    const courseId = (c.req.param('id') || '').trim();
+    if (!courseId) return c.json({ error: 'Курс не найден' }, 404);
+
+    const rows = await sql<{ id: string; status: string }>`
+      SELECT id, status FROM courses WHERE id = ${courseId} LIMIT 1
+    `;
+    if (!rows.length) return c.json({ error: 'Курс не найден' }, 404);
+    if (rows[0].status !== 'active') {
+      return c.json({ error: 'Запись на этот курс сейчас закрыта' }, 400);
+    }
+
+    await sql`
+      INSERT INTO enrollments (id, user_id, course_id, teacher_id, status)
+      VALUES (${randomUUID()}, ${user.id}, ${courseId}, NULL, 'active')
+      ON CONFLICT (user_id, course_id)
+      DO UPDATE SET status = 'active'
+    `;
+    return c.json({ ok: true, enrolled: true, courseId }, 201);
+  });
+
+  app.delete('/api/courses/:id/enroll', requireUser, async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
+    const courseId = (c.req.param('id') || '').trim();
+    if (!courseId) return c.json({ error: 'Курс не найден' }, 404);
+
+    await sql`
+      DELETE FROM enrollments
+      WHERE user_id = ${user.id} AND course_id = ${courseId}
+    `;
+    return c.json({ ok: true, enrolled: false, courseId }, 200);
+  });
 
   app.route('/', coursesRouter);
 

@@ -5,31 +5,43 @@ import { Collapsible } from '@base-ui/react/collapsible';
 import { Progress } from '@base-ui/react/progress';
 import { ApiError, fetchHomeworks, submitHomework } from '../api';
 import { AppHeader } from '../components/AppHeader';
-import { formatDate, plural } from '../format';
+import { formatDate, plural, topicOf } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
+  HOMEWORK_FORMAT_LABELS,
   collectQuestionHintIds,
   defaultSubNumber,
   flattenQuestions,
   formatFullQuestionNumber,
   isQuestionGroup,
+  resolveHomeworkFormat,
 } from '../questions';
 import { SolutionUploader } from '../platform/SolutionUploader';
+import { renderTypedAnswer } from '../platform/SubmissionReviewView';
 import { fetchDraftAttachments } from '../platform/mediaApi';
+import { reportPracticeQuestionFeedback } from '../platform/practiceApi';
 import { saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
 import type {
   AssignmentSubmissionSummary,
   DraftPayload,
   PlatformHomework,
+  PlatformLeafQuestion,
   RevisionDraftContext,
   StudentAssignment,
   SubmissionAttachment,
   SubmissionStatus,
 } from '../platform/studentTypes';
-import type { GrammaticalGender, Homework, SelfCheck } from '../types';
+import type {
+  AdminQuestion,
+  Answers,
+  GrammaticalGender,
+  Homework,
+  QuestionResult,
+  SelfCheck,
+} from '../types';
 import { HomeworkCatalog } from './HomeworkCatalog';
 import { QuestionCard } from './QuestionCard';
 import {
@@ -97,7 +109,7 @@ export interface ExerciseSheetProps {
   initialAttachments?: SubmissionAttachment[];
   submissions?: AssignmentSubmissionSummary[];
   revisionContext?: RevisionDraftContext | null;
-  onSubmittedSubmission?: (submissionId: string) => void;
+  onSubmittedSubmission?: (submissionId: string, meta?: { autoGraded?: boolean }) => void;
   onOpenSubmission?: (submissionId: string) => void;
 }
 
@@ -181,6 +193,21 @@ export function ExerciseSheet({
   const [submitted, setSubmitted] = useState(false);
   const [submittedId, setSubmittedId] = useState<string | null>(null);
   const [submittedAttachedCount, setSubmittedAttachedCount] = useState(0);
+  const [submittedAutoResult, setSubmittedAutoResult] = useState<{
+    autoScore: number;
+    maxScore: number;
+    answersVisible: boolean;
+  } | null>(null);
+  const [standaloneTestResult, setStandaloneTestResult] = useState<{
+    autoScore: number;
+    maxScore: number;
+    results: Record<string, QuestionResult | undefined>;
+    answers: Answers;
+    skipped: string[];
+    questions: AdminQuestion[];
+  } | null>(null);
+  const [offTopicIds, setOffTopicIds] = useState<Set<string>>(() => new Set());
+  const [offTopicBusyId, setOffTopicBusyId] = useState<string | null>(null);
 
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
   const lastSerializedRef = useRef<string | null>(
@@ -200,6 +227,46 @@ export function ExerciseSheet({
     () => flattenQuestions(homework.questions),
     [homework.questions],
   );
+
+  const isPracticeHomework = homework.id.startsWith('prac-');
+  const effectiveGradingMode = assignment?.gradingMode ?? (homework as Homework).gradingMode;
+  const homeworkFormat = useMemo(
+    () =>
+      resolveHomeworkFormat({
+        gradingMode: effectiveGradingMode,
+        allowAttachments: hwAllowsAttachments,
+        questions: homework.questions,
+      }),
+    [effectiveGradingMode, hwAllowsAttachments, homework.questions],
+  );
+  const hasOpenQuestion = useMemo(
+    () => flatQuestions.some((q) => q.type === 'open'),
+    [flatQuestions],
+  );
+  const willAutoGradeOnSubmit =
+    !hasOpenQuestion && effectiveGradingMode !== 'manual' && attachments.length === 0;
+
+  const handleReportOffTopic = async (questionId: string) => {
+    if (!isPracticeHomework || !signedIn || offTopicBusyId || offTopicIds.has(questionId)) return;
+    setOffTopicBusyId(questionId);
+    try {
+      await reportPracticeQuestionFeedback({
+        homeworkId: homework.id,
+        assignmentId,
+        questionId,
+        reason: 'off_topic',
+      });
+      setOffTopicIds((prev) => {
+        const next = new Set(prev);
+        next.add(questionId);
+        return next;
+      });
+    } catch {
+      // Non-blocking feedback action.
+    } finally {
+      setOffTopicBusyId(null);
+    }
+  };
 
   const wholeWorkAttachmentCount = useMemo(
     () => attachments.filter((att) => !att.questionId).length,
@@ -511,9 +578,20 @@ export function ExerciseSheet({
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(attachedNow);
+        setSubmittedAutoResult(
+          res.submission.autoGraded
+            ? {
+                autoScore: res.submission.autoScore ?? 0,
+                maxScore: res.submission.maxScore ?? 0,
+                answersVisible: res.submission.answersVisible !== false,
+              }
+            : null,
+        );
         setSubmitted(true);
         setSubmittedId(res.submission.id);
-        onSubmittedSubmission?.(res.submission.id);
+        onSubmittedSubmission?.(res.submission.id, {
+          autoGraded: Boolean(res.submission.autoGraded),
+        });
       } else {
         const res = await submitHomework({
           homeworkId: homework.id,
@@ -531,6 +609,18 @@ export function ExerciseSheet({
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(res.attachedCount ?? 0);
+        if (res.autoGraded && res.results && res.homework) {
+          setStandaloneTestResult({
+            autoScore: res.autoScore ?? 0,
+            maxScore: res.maxScore ?? 0,
+            results: res.results,
+            answers: res.answers ?? result.answers,
+            skipped: res.skipped ?? skipped,
+            questions: res.homework.questions,
+          });
+        } else {
+          setStandaloneTestResult(null);
+        }
         setSubmitted(true);
         onSubmitted?.(homework.id);
       }
@@ -545,14 +635,228 @@ export function ExerciseSheet({
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
 
   if (submitted) {
+    if (standaloneTestResult) {
+      const { autoScore, maxScore, results, answers: gradedAnswers, skipped: gradedSkipped, questions: gradedQuestions } =
+        standaloneTestResult;
+      const flatGraded = flattenQuestions(gradedQuestions as PlatformHomework['questions']);
+      const skipSet = new Set(gradedSkipped);
+      let correctCount = 0;
+      let wrongCount = 0;
+      for (const q of flatGraded) {
+        if (skipSet.has(q.id)) continue;
+        if (results[q.id] === true) correctCount += 1;
+        else if (results[q.id] === false) wrongCount += 1;
+      }
+      const pct = maxScore > 0 ? Math.round((autoScore / maxScore) * 100) : 0;
+      const scoreWord = plural(Math.round(maxScore), ['балл', 'балла', 'баллов']);
+
+      const renderStandaloneLeaf = (
+        question: PlatformLeafQuestion,
+        gutterLabel: string,
+        isSub: boolean,
+        inheritedTopic?: string,
+      ) => {
+        const isSkipped = skipSet.has(question.id);
+        const verdict = results[question.id];
+        const studentAnswer = gradedAnswers[question.id];
+        const effectiveTopic = question.topic?.trim() || inheritedTopic || '';
+        const promptHasDiagram = /```(?:plot|geometry)\b/i.test(question.prompt);
+        const badge = isSkipped
+          ? { label: 'Пропущено', tone: 'neutral' as const }
+          : verdict === true
+            ? { label: 'Верно', tone: 'success' as const }
+            : { label: 'Неверно', tone: 'danger' as const };
+
+        return (
+          <div key={question.id} className={isSub ? 'question question--sub' : 'question'}>
+            <div className="question__gutter num" aria-hidden="true">
+              {isSub ? <span className="question__sub-num">{gutterLabel}</span> : gutterLabel}
+            </div>
+            <div className="question__content">
+              <div className="review-q__top">
+                <div className="review-q__prompt-wrap">
+                  {!isSub && effectiveTopic ? (
+                    <span className="topic-tag">{topicOf({ topic: effectiveTopic })}</span>
+                  ) : isSub && question.topic?.trim() ? (
+                    <span className="topic-tag">{topicOf(question)}</span>
+                  ) : null}
+                  {promptHasDiagram ? (
+                    <div className="question__prompt">
+                      <MathMarkdown content={question.prompt} className="question__prompt-md" />
+                    </div>
+                  ) : (
+                    <p className="question__prompt">
+                      <MathText text={question.prompt} />
+                    </p>
+                  )}
+                </div>
+                <div className="review-q__badges">
+                  <span className={`status-pill status-pill--${badge.tone}`}>{badge.label}</span>
+                </div>
+              </div>
+
+              {question.visual ? <QuestionVisualBlock visual={question.visual} /> : null}
+
+              <div className="review-q__answers">
+                <div className="review-answer-box">
+                  <span className="review-answer-box__label meta">Ваш ответ</span>
+                  <div className="review-answer-box__val">
+                    {isSkipped ? (
+                      <span className="meta">Пропущено</span>
+                    ) : (
+                      renderTypedAnswer(question.type, studentAnswer)
+                    )}
+                  </div>
+                </div>
+                {question.answer !== undefined ? (
+                  <div className="review-answer-box review-answer-box--ref">
+                    <span className="review-answer-box__label meta">Эталонный ответ</span>
+                    <div className="review-answer-box__val">
+                      {renderTypedAnswer(question.type, question.answer)}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {question.solution ? <QuestionSolutionBlock solution={question.solution} /> : null}
+            </div>
+          </div>
+        );
+      };
+
+      const testResultBody = (
+        <div className="wrap">
+          <div className="review-view" role="status">
+            <header className="review-head">
+              <div className="review-head__top">
+                <HeadingTag className="student-head__title">{homework.title}</HeadingTag>
+                <span className="status-pill status-pill--success">Тест проверен</span>
+              </div>
+              <div className="review-score-strip">
+                <span className="review-score-value num">
+                  {autoScore} из {maxScore} {scoreWord}
+                </span>
+                <span className="review-score-pct num">{pct}%</span>
+                <span className="review-score-breakdown meta num">
+                  Верно: {correctCount} · Ошибок: {wrongCount}
+                  {gradedSkipped.length > 0 ? ` · Пропущено: ${gradedSkipped.length}` : ''}
+                </span>
+              </div>
+              <div className="student-success__actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    submittingRef.current = false;
+                    setStandaloneTestResult(null);
+                    setSubmitted(false);
+                  }}
+                >
+                  Пройти ещё раз
+                </button>
+                {!isSecondaryPane ? (
+                  <button type="button" className="btn btn--secondary" onClick={onBack}>
+                    К домашним работам
+                  </button>
+                ) : null}
+              </div>
+            </header>
+
+            <div className="sheet question-sheet">
+              {(gradedQuestions as PlatformHomework['questions']).map((item, index) => {
+                const topNumber = item.number?.trim() || String(index + 1);
+                if (isQuestionGroup(item)) {
+                  const groupHasDiagram = /```(?:plot|geometry)\b/i.test(item.prompt);
+                  return (
+                    <section key={item.id} className="question-group">
+                      <div className="question-group__head">
+                        <div className="question__gutter question-group__gutter num" aria-hidden="true">
+                          {topNumber}
+                        </div>
+                        <div className="question-group__stem">
+                          {item.topic?.trim() ? (
+                            <span className="topic-tag question-group__topic">
+                              {item.topic.trim()}
+                            </span>
+                          ) : null}
+                          {groupHasDiagram ? (
+                            <div className="question__prompt question-group__prompt">
+                              <MathMarkdown
+                                content={item.prompt}
+                                className="question__prompt-md"
+                              />
+                            </div>
+                          ) : (
+                            <p className="question__prompt question-group__prompt">
+                              <MathText text={item.prompt} />
+                            </p>
+                          )}
+                          {item.visual ? <QuestionVisualBlock visual={item.visual} /> : null}
+                          {item.solution ? <QuestionSolutionBlock solution={item.solution} /> : null}
+                        </div>
+                      </div>
+                      <div className="question-group__items">
+                        {item.subquestions.map((sub, subIdx) =>
+                          renderStandaloneLeaf(
+                            sub,
+                            sub.number?.trim() || defaultSubNumber(subIdx),
+                            true,
+                            item.topic?.trim(),
+                          ),
+                        )}
+                      </div>
+                    </section>
+                  );
+                }
+                return renderStandaloneLeaf(item, topNumber, false);
+              })}
+            </div>
+          </div>
+        </div>
+      );
+
+      if (embedded) {
+        return <div className="page page-enter student-success-page--embedded">{testResultBody}</div>;
+      }
+
+      return (
+        <div className="student-app">
+          <AppHeader activeSection="homeworks" onBrandClick={onBack} />
+          <main className="page page-enter">{testResultBody}</main>
+        </div>
+      );
+    }
+
     const successBody = (
       <div className="wrap">
         <div className="sheet student-success" role="status">
-          <HeadingTag className="student-head__title">Ответы отправлены</HeadingTag>
+          <HeadingTag className="student-head__title">
+            {submittedAutoResult ? 'Тест проверен' : 'Ответы отправлены'}
+          </HeadingTag>
+          {submittedAutoResult ? (
+            <div className="review-score-strip">
+              <span className="review-score-value num">
+                {submittedAutoResult.autoScore} из {submittedAutoResult.maxScore}{' '}
+                {plural(Math.round(submittedAutoResult.maxScore), ['балл', 'балла', 'баллов'])}
+              </span>
+              {submittedAutoResult.maxScore > 0 ? (
+                <span className="review-score-pct num">
+                  {Math.round(
+                    (submittedAutoResult.autoScore / submittedAutoResult.maxScore) * 100,
+                  )}
+                  %
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           <p className="student-success__text">
-            {assignmentId
-              ? 'Спасибо. Решение передано преподавателю на проверку.'
-              : 'Спасибо. Работа у преподавателя.'}
+            {submittedAutoResult
+              ? submittedAutoResult.answersVisible
+                ? 'Результат готов. Откройте разбор, чтобы посмотреть верные ответы и решения.'
+                : 'Результат подсчитан автоматически. Правильные ответы скрыты настройками преподавателя.'
+              : assignmentId
+                ? 'Спасибо. Решение передано преподавателю на проверку.'
+                : 'Спасибо. Работа у преподавателя.'}
             {submittedAttachedCount > 0
               ? ` Прикреплено файлов: ${submittedAttachedCount}.`
               : ''}
@@ -564,14 +868,17 @@ export function ExerciseSheet({
                 className="btn"
                 onClick={() => onOpenSubmission(submittedId)}
               >
-                Открыть отправленную работу
+                {submittedAutoResult ? 'Открыть подробный разбор' : 'Открыть отправленную работу'}
               </button>
             ) : null}
             {isSecondaryPane ? (
               <button
                 type="button"
                 className="btn btn--secondary"
-                onClick={() => setSubmitted(false)}
+                onClick={() => {
+                  submittingRef.current = false;
+                  setSubmitted(false);
+                }}
               >
                 Открыть задания снова
               </button>
@@ -610,7 +917,16 @@ export function ExerciseSheet({
         ) : null}
 
         <header className="student-head">
-          <HeadingTag className="student-head__title">{homework.title}</HeadingTag>
+          <div className="student-head__top">
+            <HeadingTag className="student-head__title">{homework.title}</HeadingTag>
+            <span
+              className={`hw-format-tag${homeworkFormat === 'test' ? ' hw-format-tag--test' : ''}`}
+            >
+              {homeworkFormat === 'test'
+                ? 'Тест · автопроверка'
+                : HOMEWORK_FORMAT_LABELS[homeworkFormat]}
+            </span>
+          </div>
           {homework.description ? (
             <p className="student-desc">
               <MathText text={homework.description} />
@@ -767,6 +1083,13 @@ export function ExerciseSheet({
                           onSelfCheckChange={handleSelfCheckChange}
                           onHintOpen={handleHintOpen}
                           onToggleSkip={handleToggleSkip}
+                          offTopicFlagged={offTopicIds.has(sub.id)}
+                          offTopicBusy={offTopicBusyId === sub.id}
+                          onReportOffTopic={
+                            isPracticeHomework && signedIn
+                              ? (qId) => void handleReportOffTopic(qId)
+                              : undefined
+                          }
                           registerControl={(element) => {
                             controlRefs.current[sub.id] = element;
                           }}
@@ -797,6 +1120,13 @@ export function ExerciseSheet({
                 onSelfCheckChange={handleSelfCheckChange}
                 onHintOpen={handleHintOpen}
                 onToggleSkip={handleToggleSkip}
+                offTopicFlagged={offTopicIds.has(question.id)}
+                offTopicBusy={offTopicBusyId === question.id}
+                onReportOffTopic={
+                  isPracticeHomework && signedIn
+                    ? (qId) => void handleReportOffTopic(qId)
+                    : undefined
+                }
                 registerControl={(element) => {
                   controlRefs.current[question.id] = element;
                 }}
@@ -928,7 +1258,13 @@ export function ExerciseSheet({
             className="btn"
             disabled={sending || attemptsExhausted}
           >
-            {sending ? 'Отправляем…' : 'Отправить ответы'}
+            {sending
+              ? willAutoGradeOnSubmit
+                ? 'Проверяем…'
+                : 'Отправляем…'
+              : willAutoGradeOnSubmit
+                ? 'Проверить ответы'
+                : 'Отправить ответы'}
           </button>
         </div>
       </div>

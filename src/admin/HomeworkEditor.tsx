@@ -25,7 +25,9 @@ import {
   formatNumberSetValue,
   isQuestionGroup,
   parseNumberSetInput,
+  resolveHomeworkFormat,
 } from '../questions';
+import type { HomeworkFormat } from '../questions';
 import type {
   AdminHomeworkRow,
   AdminLeafQuestion,
@@ -1295,6 +1297,21 @@ export function HomeworkEditor({
   const [drafts, setDrafts] = useState<QuestionDraft[]>(() =>
     initialHomework ? homeworkToDrafts(initialHomework.data) : [createQuestion()],
   );
+  const [homeworkFormat, setHomeworkFormat] = useState<HomeworkFormat>(() =>
+    initialHomework
+      ? resolveHomeworkFormat({
+          gradingMode: initialHomework.grading_mode ?? initialHomework.data.gradingMode,
+          allowAttachments:
+            initialHomework.data.allowAttachments ?? initialHomework.allow_attachments,
+          questions: initialHomework.data.questions,
+        })
+      : 'test',
+  );
+  const [alwaysManualReview, setAlwaysManualReview] = useState<boolean>(() =>
+    initialHomework
+      ? (initialHomework.grading_mode ?? initialHomework.data.gradingMode) === 'manual'
+      : false,
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
@@ -1476,9 +1493,18 @@ export function HomeworkEditor({
     setTitle('');
     setDescription('');
     setDrafts([createQuestion()]);
+    setHomeworkFormat('test');
+    setAlwaysManualReview(false);
     setErrors({});
     setFormError(null);
   };
+
+  const draftsHaveOpen = drafts.some((draft) =>
+    draft.type === 'group'
+      ? draft.subquestions.some((sub) => sub.type === 'open')
+      : draft.type === 'open',
+  );
+  const effectiveFormat: HomeworkFormat = draftsHaveOpen ? 'solution' : homeworkFormat;
 
   const buildPayload = (): PublishBody | null => {
     const nextErrors: Record<string, string> = {};
@@ -1589,10 +1615,17 @@ export function HomeworkEditor({
         hasAuto = true;
       }
     }
-    const gradingMode: GradingMode =
-      hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
-    const initialAllowAttachments =
-      initialHomework?.data.allowAttachments ?? initialHomework?.allow_attachments;
+    const isTest = effectiveFormat === 'test' && !hasOpen;
+    const gradingMode: GradingMode = isTest
+      ? 'auto'
+      : alwaysManualReview
+        ? 'manual'
+        : hasOpen && hasAuto
+          ? 'mixed'
+          : hasOpen
+            ? 'manual'
+            : 'mixed';
+    const allowAttachments = !isTest;
     const initialModuleId =
       initialHomework?.data.moduleId !== undefined
         ? initialHomework.data.moduleId
@@ -1603,9 +1636,7 @@ export function HomeworkEditor({
       description: description.trim(),
       questions,
       gradingMode,
-      ...(typeof initialAllowAttachments === 'boolean'
-        ? { allowAttachments: initialAllowAttachments }
-        : {}),
+      allowAttachments,
       ...(initialModuleId !== undefined && initialModuleId !== null
         ? { moduleId: initialModuleId }
         : {}),
@@ -1787,6 +1818,54 @@ export function HomeworkEditor({
             />
             <p className="field__hint">Необязательно. Видно перед началом работы.</p>
           </Field.Root>
+
+          <div className="field">
+            <span className="field__label">Формат работы</span>
+            <div className="hw-format-picker" role="group" aria-label="Формат домашней работы">
+              <button
+                type="button"
+                className={`hw-format-option${effectiveFormat === 'test' ? ' hw-format-option--active' : ''}`}
+                aria-pressed={effectiveFormat === 'test'}
+                disabled={draftsHaveOpen}
+                onClick={() => {
+                  setHomeworkFormat('test');
+                  setAlwaysManualReview(false);
+                }}
+              >
+                <span className="hw-format-option__title">Тест</span>
+                <span className="hw-format-option__desc">
+                  Автопроверка без фото, ученик сразу видит результат
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`hw-format-option${effectiveFormat === 'solution' ? ' hw-format-option--active' : ''}`}
+                aria-pressed={effectiveFormat === 'solution'}
+                onClick={() => setHomeworkFormat('solution')}
+              >
+                <span className="hw-format-option__title">С решением</span>
+                <span className="hw-format-option__desc">
+                  Можно прикреплять фото, PDF и развёрнутые ответы
+                </span>
+              </button>
+            </div>
+            {draftsHaveOpen ? (
+              <p className="field__hint">
+                В работе есть задание с развёрнутым ответом — формат «Тест» недоступен.
+              </p>
+            ) : effectiveFormat === 'solution' ? (
+              <label className="editor-manual-check">
+                <input
+                  type="checkbox"
+                  checked={alwaysManualReview}
+                  onChange={(event) => setAlwaysManualReview(event.target.checked)}
+                />
+                <span>
+                  Всегда отправлять на ручную проверку, даже если ученик не прикрепил фото
+                </span>
+              </label>
+            ) : null}
+          </div>
         </div>
 
         <hr className="editor-rule" />

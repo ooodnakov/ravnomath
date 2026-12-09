@@ -1787,19 +1787,33 @@ test('teacher and admin screens (/queue, /students, /ocr) enforce strict teacher
     await env.sql`UPDATE users SET telegram_id = '666001' WHERE id = ${teacher.json.user.id}`;
     await env.sql`UPDATE users SET telegram_id = '666000' WHERE id = ${admin.json.user.id}`;
 
-    // Create submissions for studentA and studentB
+    // Create manual-review homework & submissions for studentA and studentB
+    const manualHw = await env.req('POST', '/api/teacher/homework', {
+      cookie: admin.cookie,
+      body: {
+        title: 'Контрольная с решением',
+        gradingMode: 'manual',
+        allowAttachments: true,
+        questions: [
+          { id: 'q1', type: 'open', topic: 'Дроби', prompt: 'Объясните решение $\\frac{3}{4}$', maxPoints: 2 },
+        ],
+      },
+    });
+    assert.equal(manualHw.status, 201);
+    const manualHwId: string = manualHw.json.id;
+
     const aA = await env.req('POST', '/api/teacher/assignments', {
       cookie: teacher.cookie,
-      body: { studentId, homeworkId: 'initial-homework-01', titleOverride: 'Работа Софьи' },
+      body: { studentId, homeworkId: manualHwId, titleOverride: 'Работа Софьи' },
     });
     const aB = await env.req('POST', '/api/teacher/assignments', {
       cookie: teacher2.cookie,
-      body: { studentId: studentBId, homeworkId: 'initial-homework-01', titleOverride: 'Работа Скрытого' },
+      body: { studentId: studentBId, homeworkId: manualHwId, titleOverride: 'Работа Скрытого' },
     });
     const subA = await env.req('POST', `/api/assignments/${aA.json.assignment.id}/submit`, {
       cookie: student.cookie,
       body: {
-        answers: { q1: '$\\frac{3}{4}$', q2: 3, q3: { numerator: 2, denominator: 3 } },
+        answers: { q1: 'Развёрнутое решение Софьи' },
         skipped: [],
         selfChecks: {},
         hintsOpened: [],
@@ -1808,7 +1822,7 @@ test('teacher and admin screens (/queue, /students, /ocr) enforce strict teacher
     const subB = await env.req('POST', `/api/assignments/${aB.json.assignment.id}/submit`, {
       cookie: studentB.cookie,
       body: {
-        answers: { q1: '$\\frac{3}{4}$', q2: 3, q3: { numerator: 2, denominator: 3 } },
+        answers: { q1: 'Развёрнутое решение Скрытого' },
         skipped: [],
         selfChecks: {},
         hintsOpened: [],

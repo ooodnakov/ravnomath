@@ -251,3 +251,26 @@ export function collectQuestionHintIds<TLeaf extends QuestionBase>(
   }
   return ids;
 }
+
+export type HomeworkFormat = 'test' | 'solution';
+
+export const HOMEWORK_FORMAT_LABELS: Record<HomeworkFormat, string> = {
+  test: 'Тест',
+  solution: 'С решением',
+};
+
+export function resolveHomeworkFormat(input: {
+  gradingMode?: string | null;
+  allowAttachments?: boolean | null;
+  questions?: ReadonlyArray<{ type?: string; subquestions?: ReadonlyArray<{ type?: string }> }> | null;
+}): HomeworkFormat {
+  if (Array.isArray(input.questions)) {
+    const flat = flattenQuestions(
+      input.questions as ReadonlyArray<QuestionBase & { type?: string }>,
+    );
+    if (flat.some((q) => q.type === 'open')) return 'solution';
+  }
+  if (input.gradingMode === 'manual') return 'solution';
+  if (input.allowAttachments === false) return 'test';
+  return 'solution';
+}

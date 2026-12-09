@@ -332,6 +332,14 @@ export function WorkbenchTabBar({
               План
             </a>
             <a
+              href="/courses"
+              className="wb-overview-link"
+              aria-current={route.view === 'courses' ? 'page' : undefined}
+              onClick={handleNavLinkClick('/courses')}
+            >
+              Курсы
+            </a>
+            <a
               href="/mastery"
               className="wb-overview-link"
               aria-current={route.view === 'mastery' ? 'page' : undefined}

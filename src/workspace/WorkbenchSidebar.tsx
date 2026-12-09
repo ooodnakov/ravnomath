@@ -488,6 +488,16 @@ export function WorkbenchSidebar({
                   <span className="wb-nav-label">Мой план</span>
                 </a>
                 <a
+                  href="/courses"
+                  className="wb-nav-link"
+                  data-active={route.view === 'courses' || undefined}
+                  aria-current={route.view === 'courses' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/courses')}
+                >
+                  <GraduationCap size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Курсы</span>
+                </a>
+                <a
                   href="/mastery"
                   className="wb-nav-link"
                   data-active={route.view === 'mastery' || undefined}

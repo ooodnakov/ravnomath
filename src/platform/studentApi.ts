@@ -36,6 +36,7 @@ import type {
   QuestionReview,
   ServerDraft,
   StudentAssignment,
+  StudentCourseCatalogItem,
   StudentSubmissionSummary,
   StudyPlan,
   SubmissionAttachment,
@@ -929,6 +930,7 @@ export async function fetchSubmissionDetail(
     homeworkTitle: asString(sub.homeworkTitle ?? sub.title ?? hw.title, 'Работа'),
     attemptNo: asNumber(sub.attemptNo, 1),
     status: asString(sub.status, 'submitted') as SubmissionStatus,
+    autoGraded: Boolean(sub.autoGraded),
     answers: asRecord(sub.answers) as Answers,
     results:
       sub.results && typeof sub.results === 'object' && !Array.isArray(sub.results)
@@ -1101,4 +1103,36 @@ export async function markNotificationsRead(input: {
     method: 'POST',
     body: input,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Student Courses Catalog & Self-Enrollment
+// ---------------------------------------------------------------------------
+
+export async function fetchStudentCoursesCatalog(
+  signal?: AbortSignal,
+): Promise<{ courses: StudentCourseCatalogItem[] }> {
+  const data = await platformRequest<{ courses?: StudentCourseCatalogItem[] }>(
+    '/api/courses/catalog',
+    { signal },
+  );
+  return { courses: Array.isArray(data.courses) ? data.courses : [] };
+}
+
+export function enrollInCourse(
+  courseId: string,
+): Promise<{ ok: true; enrolled: boolean; courseId: string }> {
+  return platformRequest<{ ok: true; enrolled: boolean; courseId: string }>(
+    `/api/courses/${encodeURIComponent(courseId)}/enroll`,
+    { method: 'POST' },
+  );
+}
+
+export function unenrollFromCourse(
+  courseId: string,
+): Promise<{ ok: true; enrolled: boolean; courseId: string }> {
+  return platformRequest<{ ok: true; enrolled: boolean; courseId: string }>(
+    `/api/courses/${encodeURIComponent(courseId)}/enroll`,
+    { method: 'DELETE' },
+  );
 }

@@ -182,6 +182,18 @@ export interface SubmitResponse {
   ok: true;
   submissionId?: string;
   attachedCount?: number;
+  status?: 'submitted' | 'reviewed';
+  autoGraded?: boolean;
+  autoScore?: number;
+  maxScore?: number;
+  results?: Record<string, QuestionResult | undefined>;
+  answers?: Answers;
+  skipped?: string[];
+  homework?: {
+    title: string;
+    description?: string;
+    questions: AdminQuestion[];
+  };
 }
 
 export interface AdminSubmissionAttachment {

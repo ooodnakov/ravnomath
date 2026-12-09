@@ -71,6 +71,18 @@
   gap: 8px;
 }
 
+.admin-hw__format-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-hw__badge--test {
+  border-color: rgba(31, 79, 216, 0.24);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
 .admin-hw__pill {
   display: inline-flex;
   align-items: center;

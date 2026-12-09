@@ -302,7 +302,14 @@ export interface AssignmentSubmitResponse {
     homeworkId: string;
     attemptNo: number;
     status: SubmissionStatus;
+    autoGraded?: boolean;
+    autoScore?: number | null;
+    manualScore?: number | null;
+    maxScore?: number | null;
+    answersVisible?: boolean;
+    results?: Record<string, QuestionResult | undefined>;
     createdAt: string;
+    reviewedAt?: string | null;
   };
 }
 
@@ -328,6 +335,7 @@ export interface SubmissionDetail {
   homeworkTitle: string;
   attemptNo: number;
   status: SubmissionStatus;
+  autoGraded?: boolean;
   answers: Answers;
   results: Record<string, QuestionResult | undefined> | null;
   skipped: string[];
@@ -406,4 +414,38 @@ export interface RevisionDraftContext {
   attemptNo: number;
   previousAnswers: Answers;
   revisionQuestionIds: string[];
+}
+
+export interface StudentCourseCatalogNote {
+  id: string;
+  title: string;
+  topic: string;
+  summary: string;
+  order: number;
+  completed: boolean;
+}
+
+export interface StudentCourseCatalogModule {
+  id: string;
+  courseId: string;
+  title: string;
+  topic: string;
+  sortOrder: number;
+  createdAt: string;
+  notes: StudentCourseCatalogNote[];
+}
+
+export interface StudentCourseCatalogItem {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  gradeRange: string;
+  status: 'active' | 'draft' | 'archived';
+  createdAt: string;
+  enrolled: boolean;
+  selfEnrolled: boolean;
+  totalLessonCount: number;
+  completedLessonCount: number;
+  modules: StudentCourseCatalogModule[];
 }

@@ -63,6 +63,8 @@ export interface UpdateTopicMasteryInput {
 interface BankPracticeRow {
   id: string;
   topic: string | null;
+  grade?: number | null;
+  subject?: string | null;
   difficulty: number;
   question: DbRow;
 }
@@ -388,15 +390,18 @@ function selectPracticeRows(
   targetTopics: ReadonlyArray<string>,
   count: number,
   isDiagnostic: boolean,
+  options: { autoOnly?: boolean; targetGrade?: number | null } = {},
 ): BankPracticeRow[] {
+  const autoOnly = Boolean(options.autoOnly);
+  const targetGrade = typeof options.targetGrade === 'number' ? options.targetGrade : null;
   const selectedIds = new Set<string>();
   const picked: BankPracticeRow[] = [];
 
   if (isDiagnostic || targetTopics.length === 0) {
     const autoPool = bankRows.filter(isAutoGradable);
-    const openPool = bankRows.filter((row) => !isAutoGradable(row));
+    const openPool = autoOnly ? [] : bankRows.filter((row) => !isAutoGradable(row));
     picked.push(...pickRoundRobin(autoPool, count, selectedIds));
-    if (picked.length < count) {
+    if (picked.length < count && openPool.length > 0) {
       picked.push(...pickRoundRobin(openPool, count - picked.length, selectedIds));
     }
     return picked;
@@ -404,9 +409,18 @@ function selectPracticeRows(
 
   const targetLowers = targetTopics.map((t) => t.toLowerCase());
   const targetSet = new Set(targetLowers);
+  const targetKeywords = [
+    ...new Set(
+      targetLowers
+        .flatMap((t) => t.split(/[^a-z0-9а-яё]+/i))
+        .map((w) => w.trim())
+        .filter((w) => w.length >= 5),
+    ),
+  ];
 
   const exactMatches: BankPracticeRow[] = [];
   const softMatches: BankPracticeRow[] = [];
+  const gradeMatches: BankPracticeRow[] = [];
   const otherRows: BankPracticeRow[] = [];
 
   for (const row of bankRows) {
@@ -419,9 +433,12 @@ function selectPracticeRows(
           target.length >= 4 &&
           rowTopic.length >= 4 &&
           (rowTopic.includes(target) || target.includes(rowTopic)),
-      )
+      ) ||
+      (targetKeywords.length > 0 && targetKeywords.some((kw) => rowTopic.includes(kw)))
     ) {
       softMatches.push(row);
+    } else if (targetGrade !== null && row.grade === targetGrade) {
+      gradeMatches.push(row);
     } else {
       otherRows.push(row);
     }
@@ -436,12 +453,17 @@ function selectPracticeRows(
       ...pickRoundRobin(softMatches.filter(isAutoGradable), count - picked.length, selectedIds, targetTopics),
     );
   }
-  if (picked.length < count) {
+  if (picked.length < count && gradeMatches.length > 0) {
+    picked.push(
+      ...pickRoundRobin(gradeMatches.filter(isAutoGradable), count - picked.length, selectedIds),
+    );
+  }
+  if (!autoOnly && picked.length < count) {
     picked.push(
       ...pickRoundRobin(exactMatches.filter((r) => !isAutoGradable(r)), count - picked.length, selectedIds, targetTopics),
     );
   }
-  if (picked.length < count) {
+  if (!autoOnly && picked.length < count) {
     picked.push(
       ...pickRoundRobin(softMatches.filter((r) => !isAutoGradable(r)), count - picked.length, selectedIds, targetTopics),
     );
@@ -453,7 +475,7 @@ function selectPracticeRows(
     picked.push(
       ...pickRoundRobin(otherRows.filter(isAutoGradable), count - picked.length, selectedIds),
     );
-    if (picked.length < count) {
+    if (!autoOnly && picked.length < count) {
       picked.push(
         ...pickRoundRobin(otherRows.filter((r) => !isAutoGradable(r)), count - picked.length, selectedIds),
       );
@@ -487,6 +509,10 @@ async function readOptionalJsonObject(c: AppContext): Promise<OptionalJsonResult
 export interface GeneratePracticeWorkoutInput {
   count?: unknown;
   topics?: unknown;
+  lessonId?: string;
+  lessonTitle?: string;
+  grade?: number | null;
+  autoOnly?: boolean;
   starterBankPath?: string;
 }
 
@@ -513,9 +539,17 @@ export type GeneratePracticeWorkoutResult =
 export async function generatePracticeWorkoutForUser(
   sql: SqlClient,
   userId: string,
-  { count: rawCount, topics: rawTopics, starterBankPath }: GeneratePracticeWorkoutInput = {},
+  {
+    count: rawCount,
+    topics: rawTopics,
+    lessonId,
+    lessonTitle,
+    grade: targetGrade = null,
+    autoOnly = false,
+    starterBankPath,
+  }: GeneratePracticeWorkoutInput = {},
 ): Promise<GeneratePracticeWorkoutResult> {
-  let count = 5;
+  let count = lessonTitle ? 4 : 5;
   if (rawCount !== undefined && rawCount !== null) {
     const num = Number(rawCount);
     if (!Number.isFinite(num)) {
@@ -547,20 +581,10 @@ export async function generatePracticeWorkoutForUser(
     starterBankPath !== undefined ? { bankPath: starterBankPath } : {},
   );
 
-  const bankRows = await sql<BankPracticeRow>`
-    SELECT id, topic, difficulty, question
-    FROM question_bank
-    ORDER BY difficulty ASC, id ASC
-    LIMIT 500
-  `;
-  if (!bankRows.length) {
-    return { ok: false, status: 404, error: 'В банке заданий пока нет подходящих задач' };
-  }
-
   let targetTopics = requestedTopics;
   let isDiagnostic = false;
 
-  if (targetTopics.length === 0) {
+  if (targetTopics.length === 0 && !lessonTitle) {
     const masteryRows = await sql`
       SELECT * FROM topic_mastery
       WHERE user_id = ${userId}
@@ -583,15 +607,86 @@ export async function generatePracticeWorkoutForUser(
     }
   }
 
-  const chosenRows = selectPracticeRows(bankRows, targetTopics, count, isDiagnostic);
+  const bankById = new Map<string, BankPracticeRow>();
+  const addCandidates = (rows: ReadonlyArray<BankPracticeRow>) => {
+    for (const row of rows) {
+      if (!bankById.has(row.id)) bankById.set(row.id, row);
+    }
+  };
+
+  if (targetTopics.length > 0) {
+    const lowerTargets = targetTopics.map((t) => t.toLowerCase());
+    const keywordPatterns = [
+      ...new Set(
+        lowerTargets
+          .flatMap((t) => [t, ...t.split(/[^a-z0-9а-яё]+/i)])
+          .map((token) => token.trim())
+          .filter((token) => token.length >= 4)
+          .slice(0, 8),
+      ),
+    ].map((token) => `%${token}%`);
+
+    const exactRows = await sql<BankPracticeRow>`
+      SELECT id, topic, grade, subject, difficulty, question
+      FROM question_bank
+      WHERE LOWER(topic) = ANY(${lowerTargets}::text[])
+      ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
+      LIMIT 300
+    `;
+    addCandidates(exactRows);
+
+    if (bankById.size < count * 3 && keywordPatterns.length > 0) {
+      const softRows = await sql<BankPracticeRow>`
+        SELECT id, topic, grade, subject, difficulty, question
+        FROM question_bank
+        WHERE LOWER(topic) LIKE ANY(${keywordPatterns}::text[])
+        ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
+        LIMIT 250
+      `;
+      addCandidates(softRows);
+    }
+  }
+
+  if (targetGrade !== null && bankById.size < count * 3) {
+    const gradeRows = await sql<BankPracticeRow>`
+      SELECT id, topic, grade, subject, difficulty, question
+      FROM question_bank
+      WHERE grade = ${targetGrade}
+      ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
+      LIMIT 200
+    `;
+    addCandidates(gradeRows);
+  }
+
+  if (bankById.size < Math.max(count * 3, 20)) {
+    const fallbackRows = await sql<BankPracticeRow>`
+      SELECT id, topic, grade, subject, difficulty, question
+      FROM question_bank
+      ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
+      LIMIT 500
+    `;
+    addCandidates(fallbackRows);
+  }
+
+  const bankRows = [...bankById.values()];
+  if (!bankRows.length) {
+    return { ok: false, status: 404, error: 'В банке заданий пока нет подходящих задач' };
+  }
+
+  const chosenRows = selectPracticeRows(bankRows, targetTopics, count, isDiagnostic, {
+    autoOnly,
+    targetGrade,
+  });
   if (!chosenRows.length) {
     return { ok: false, status: 404, error: 'Не удалось подобрать задания для тренировки' };
   }
 
+  const bankItemIds: Record<string, string> = {};
   const questions: HomeworkQuestion[] = chosenRows.map((row, index) => {
     const q: DbRow = row.question || {};
     const topic = normalizeTopic(row.topic || q.topic);
     const qId = `q${index + 1}`;
+    bankItemIds[qId] = row.id;
     if (isQuestionGroup(q)) {
       const rawSubs = Array.isArray(q.subquestions) ? q.subquestions : [];
       return {
@@ -602,21 +697,38 @@ export async function generatePracticeWorkoutForUser(
         ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
         ...(q.visual && typeof q.visual === 'object' && !Array.isArray(q.visual) ? { visual: q.visual } : {}),
         ...(typeof q.solution === 'string' && q.solution.trim() ? { solution: q.solution } : {}),
-        subquestions: rawSubs.map((sub: DbRow, subIdx: number) =>
-          copyLeafForPractice(sub || {}, `${qId}_${subIdx + 1}`, topic),
-        ),
+        subquestions: rawSubs.map((sub: DbRow, subIdx: number) => {
+          const subId = `${qId}_${subIdx + 1}`;
+          bankItemIds[subId] = row.id;
+          return copyLeafForPractice(sub || {}, subId, topic);
+        }),
       };
     }
     return copyLeafForPractice(q, qId, topic);
   });
 
   const selectedTopics = [...new Set(questions.map((q) => normalizeTopic(q.topic)))];
-  const title = buildPracticeTitle(selectedTopics, isDiagnostic);
-  const description = isDiagnostic
-    ? 'Подборка заданий из разных тем для первичной оценки уровня.'
-    : `Персональная тренировка по темам: ${selectedTopics.join(', ')}.`;
+  const cleanLessonTitle = typeof lessonTitle === 'string' ? lessonTitle.trim() : '';
+  const title = cleanLessonTitle
+    ? `Мини-тест: ${cleanLessonTitle}`.slice(0, 160)
+    : buildPracticeTitle(selectedTopics, isDiagnostic);
+  const description = cleanLessonTitle
+    ? `Короткий тест с автопроверкой по уроку «${cleanLessonTitle}».`
+    : isDiagnostic
+      ? 'Подборка заданий из разных тем для первичной оценки уровня.'
+      : `Персональная тренировка по темам: ${selectedTopics.join(', ')}.`;
 
-  const hwData = { title, description, questions };
+  const hwData = {
+    title,
+    description,
+    questions,
+    practiceMeta: {
+      lessonId: typeof lessonId === 'string' && lessonId.trim() ? lessonId.trim() : null,
+      lessonTitle: cleanLessonTitle || null,
+      requestedTopics: targetTopics,
+      bankItemIds,
+    },
+  };
   const validationError = validateHomework(hwData);
   if (validationError) {
     return { ok: false, status: 500, error: validationError };
@@ -633,7 +745,7 @@ export async function generatePracticeWorkoutForUser(
   await runInTx(sql, async (txSql) => {
     await txSql`
       INSERT INTO homework (id, title, data, grading_mode, allow_attachments, created_by)
-      VALUES (${homeworkId}, ${title}, ${JSON.stringify(hwData)}::jsonb, ${gradingMode}, true, ${userId})
+      VALUES (${homeworkId}, ${title}, ${JSON.stringify(hwData)}::jsonb, ${gradingMode}, ${hasOpen}, ${userId})
     `;
     await txSql`
       INSERT INTO assignments (
@@ -666,7 +778,7 @@ export async function generatePracticeWorkoutForUser(
 }
 
 export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, auth } = deps;
+  const { sql, auth, checkAccess } = deps;
   const { requireUser, requireRole } = auth;
   const practiceLimiter = rateLimit({ windowMs: 5 * 60_000, max: 30 });
 
@@ -696,9 +808,41 @@ export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
     const body = parsedBody.body;
 
+    let lessonId: string | undefined;
+    let lessonTitle: string | undefined;
+    let lessonGrade: number | null = null;
+    let resolvedTopics = body.topics;
+    const autoOnly = Boolean(body.autoOnly);
+
+    if (typeof body.lessonId === 'string' && body.lessonId.trim()) {
+      lessonId = body.lessonId.trim();
+      const allowed = await checkAccess({ sql, user, scopeType: 'lesson', scopeId: lessonId });
+      if (!allowed) {
+        return c.json({ error: 'Нет доступа к этому уроку' }, 403);
+      }
+      const noteRows = await sql<{ id: string; title: string; topic: string; grade: number | null }>`
+        SELECT id, title, topic, grade FROM notes WHERE id = ${lessonId} LIMIT 1
+      `;
+      if (!noteRows.length) {
+        return c.json({ error: 'Урок не найден' }, 404);
+      }
+      lessonTitle = noteRows[0].title;
+      lessonGrade = typeof noteRows[0].grade === 'number' ? noteRows[0].grade : null;
+      if (resolvedTopics === undefined || resolvedTopics === null) {
+        const derivedTopics = [noteRows[0].topic, noteRows[0].title]
+          .map((t) => (typeof t === 'string' ? t.trim() : ''))
+          .filter(Boolean);
+        resolvedTopics = derivedTopics;
+      }
+    }
+
     const result = await generatePracticeWorkoutForUser(sql, user.id, {
       count: body.count,
-      topics: body.topics,
+      topics: resolvedTopics,
+      lessonId,
+      lessonTitle,
+      grade: lessonGrade,
+      autoOnly: autoOnly || Boolean(lessonTitle),
       starterBankPath: deps.starterBankPath,
     });
     if (!result.ok) {
@@ -716,6 +860,159 @@ export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       },
       201,
     );
+  });
+
+  // POST /api/me/practice/feedback — student flags an off-topic question in an auto-generated test
+  app.post('/api/me/practice/feedback', practiceLimiter, requireUser, async (c) => {
+    const user = c.get('user');
+    if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
+
+    const parsedBody = await readOptionalJsonObject(c);
+    if (!parsedBody.ok) return c.json({ error: 'Некорректные данные' }, 400);
+    const body = parsedBody.body;
+
+    const homeworkId = typeof body.homeworkId === 'string' ? body.homeworkId.trim() : '';
+    const questionId = typeof body.questionId === 'string' ? body.questionId.trim() : '';
+    const assignmentId =
+      typeof body.assignmentId === 'string' && body.assignmentId.trim()
+        ? body.assignmentId.trim()
+        : null;
+    const submissionId =
+      typeof body.submissionId === 'string' && body.submissionId.trim()
+        ? body.submissionId.trim()
+        : null;
+    const rawReason = typeof body.reason === 'string' ? body.reason.trim() : 'off_topic';
+    const reason = rawReason === 'bad_question' ? 'bad_question' : 'off_topic';
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 500) : '';
+
+    if (!homeworkId || !questionId || !homeworkId.startsWith('prac-')) {
+      return c.json({ error: 'Можно отмечать только задания из автосгенерированных тестов' }, 400);
+    }
+
+    const hwRows = await sql<{ id: string; title: string; data: DbRow; created_by: string | null }>`
+      SELECT id, title, data, created_by
+      FROM homework
+      WHERE id = ${homeworkId}
+      LIMIT 1
+    `;
+    if (!hwRows.length) return c.json({ error: 'Тест не найден' }, 404);
+    const hwRow = hwRows[0];
+
+    const isStaff = user.role === 'admin' || user.role === 'teacher';
+    if (!isStaff && hwRow.created_by !== user.id) {
+      const assigned = await sql<{ id: string }>`
+        SELECT id FROM assignments
+        WHERE homework_id = ${homeworkId} AND student_id = ${user.id}
+        LIMIT 1
+      `;
+      if (!assigned.length) {
+        return c.json({ error: 'Нет доступа к этому тесту' }, 403);
+      }
+    }
+
+    const hwData = hwRow.data || {};
+    const flatQuestions = flattenQuestions(hwData);
+    const matchedQuestion = flatQuestions.find((q) => q.id === questionId);
+    if (!matchedQuestion) {
+      return c.json({ error: 'Задание не найдено в этом тесте' }, 404);
+    }
+
+    const practiceMeta =
+      hwData.practiceMeta && typeof hwData.practiceMeta === 'object' && !Array.isArray(hwData.practiceMeta)
+        ? (hwData.practiceMeta as Record<string, unknown>)
+        : {};
+    const bankItemIds =
+      practiceMeta.bankItemIds &&
+      typeof practiceMeta.bankItemIds === 'object' &&
+      !Array.isArray(practiceMeta.bankItemIds)
+        ? (practiceMeta.bankItemIds as Record<string, unknown>)
+        : {};
+    const bankItemId =
+      typeof bankItemIds[questionId] === 'string' ? String(bankItemIds[questionId]) : null;
+    const lessonId =
+      typeof practiceMeta.lessonId === 'string' && practiceMeta.lessonId.trim()
+        ? practiceMeta.lessonId.trim()
+        : null;
+    const lessonTitle =
+      typeof practiceMeta.lessonTitle === 'string' && practiceMeta.lessonTitle.trim()
+        ? practiceMeta.lessonTitle.trim()
+        : hwRow.title;
+    const requestedTopics = Array.isArray(practiceMeta.requestedTopics)
+      ? practiceMeta.requestedTopics
+          .filter((t): t is string => typeof t === 'string' && Boolean(t.trim()))
+          .join(', ')
+          .slice(0, 200)
+      : '';
+    const questionTopic =
+      typeof matchedQuestion.topic === 'string' ? matchedQuestion.topic.slice(0, 120) : '';
+    const questionPrompt =
+      typeof matchedQuestion.prompt === 'string' ? matchedQuestion.prompt.slice(0, 600) : '';
+
+    const id = randomUUID();
+    const inserted = await sql<{ id: string }>`
+      INSERT INTO practice_question_feedback (
+        id, user_id, homework_id, assignment_id, submission_id, question_id,
+        bank_item_id, lesson_id, lesson_title, expected_topic,
+        question_topic, question_prompt, reason, note
+      )
+      VALUES (
+        ${id},
+        ${user.id},
+        ${homeworkId},
+        ${assignmentId},
+        ${submissionId},
+        ${questionId},
+        ${bankItemId},
+        ${lessonId},
+        ${lessonTitle},
+        ${requestedTopics},
+        ${questionTopic},
+        ${questionPrompt},
+        ${reason},
+        ${note}
+      )
+      ON CONFLICT (user_id, homework_id, question_id)
+      WHERE user_id IS NOT NULL
+      DO UPDATE SET
+        reason = EXCLUDED.reason,
+        note = EXCLUDED.note,
+        submission_id = COALESCE(EXCLUDED.submission_id, practice_question_feedback.submission_id),
+        created_at = now()
+      RETURNING id
+    `;
+
+    return c.json({ ok: true, id: inserted[0]?.id ?? id, recorded: true }, 201);
+  });
+
+  // GET /api/teacher/practice-feedback — staff inspection of off-topic flags
+  app.get('/api/teacher/practice-feedback', requireRole('teacher', 'admin'), async (c) => {
+    const rows = await sql`
+      SELECT f.*, u.full_name AS student_name
+      FROM practice_question_feedback f
+      LEFT JOIN users u ON u.id = f.user_id
+      ORDER BY f.created_at DESC
+      LIMIT 100
+    `;
+    return c.json({
+      items: rows.map((row) => ({
+        id: String(row.id),
+        userId: row.user_id ? String(row.user_id) : null,
+        studentName: typeof row.student_name === 'string' ? row.student_name : '',
+        homeworkId: String(row.homework_id),
+        assignmentId: row.assignment_id ? String(row.assignment_id) : null,
+        submissionId: row.submission_id ? String(row.submission_id) : null,
+        questionId: String(row.question_id),
+        bankItemId: row.bank_item_id ? String(row.bank_item_id) : null,
+        lessonId: row.lesson_id ? String(row.lesson_id) : null,
+        lessonTitle: typeof row.lesson_title === 'string' ? row.lesson_title : '',
+        expectedTopic: typeof row.expected_topic === 'string' ? row.expected_topic : '',
+        questionTopic: typeof row.question_topic === 'string' ? row.question_topic : '',
+        questionPrompt: typeof row.question_prompt === 'string' ? row.question_prompt : '',
+        reason: typeof row.reason === 'string' ? row.reason : 'off_topic',
+        note: typeof row.note === 'string' ? row.note : '',
+        createdAt: row.created_at,
+      })),
+    });
   });
 
   // GET /api/teacher/students/:id/mastery

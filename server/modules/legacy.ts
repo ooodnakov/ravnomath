@@ -10,11 +10,15 @@ import {
   knownQuestionIds,
   normalizeNote,
   sanitizeHomework,
+  shouldAutoFinalizeSubmission,
   validateHomework,
   validateNote,
+  type AnswerValue,
   type HomeworkData,
   type HomeworkLike,
   type NoteInput,
+  type QuestionResult,
+  type SanitizedHomeworkData,
 } from '../../lib.ts';
 import {
   toIso,
@@ -107,7 +111,20 @@ export function loadInitialHomework(
 
 type PublicSubmitTxResult =
   | { error: string; status: ContentfulStatusCode }
-  | { error?: undefined; ok: true; submissionId: string; attachedCount: number };
+  | {
+      error?: undefined;
+      ok: true;
+      submissionId: string;
+      attachedCount: number;
+      status: 'submitted' | 'reviewed';
+      autoGraded: boolean;
+      autoScore?: number;
+      maxScore?: number;
+      results?: Record<string, QuestionResult>;
+      answers?: Record<string, AnswerValue>;
+      skipped?: string[];
+      homework?: SanitizedHomeworkData;
+    };
 
 type PublishHomeworkResult =
   | { ok: false; status: 400; error: string }
@@ -205,13 +222,12 @@ function resolveGradingMode(hw: DbRow): GradingMode {
   const flatQuestions = flattenQuestions(hw as HomeworkLike);
   const hasOpen = flatQuestions.some((q) => q.type === 'open');
   const hasAuto = flatQuestions.some((q) => q.type !== 'open');
-  return hw.gradingMode === 'auto' || hw.gradingMode === 'mixed' || hw.gradingMode === 'manual'
-    ? hw.gradingMode
-    : hasOpen && hasAuto
-      ? 'mixed'
-      : hasOpen
-        ? 'manual'
-        : 'auto';
+  if (hw.gradingMode === 'manual') return 'manual';
+  if (hw.gradingMode === 'mixed') return hasOpen || hasAuto ? 'mixed' : 'auto';
+  if (hw.gradingMode === 'auto') {
+    return hasOpen ? (hasAuto ? 'mixed' : 'manual') : 'auto';
+  }
+  return hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
 }
 
 export async function seedTopicBackfill(
@@ -877,13 +893,14 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     const txResult = await runInTx<PublicSubmitTxResult>(sql, async (txSql) => {
       const rows = await txSql`
-        SELECT data FROM homework
+        SELECT data, grading_mode, allow_attachments FROM homework
         WHERE id = ${homeworkId}
           AND id NOT LIKE 'prac-%'
         LIMIT 1
       `;
       if (!rows.length) return { error: 'Задание не найдено', status: 404 };
       const hw = rows[0].data as HomeworkLike;
+      const hwGradingMode = typeof rows[0].grading_mode === 'string' ? rows[0].grading_mode : null;
       const questions = flattenQuestions(hw);
       const ids = knownIds(hw);
       const hintIds = knownHintIds(hw);
@@ -939,22 +956,32 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
       const id = randomUUID();
       const studentId = user ? user.id : null;
+      const autoFinalized = shouldAutoFinalizeSubmission({
+        hw,
+        gradingMode: hwGradingMode,
+        attachmentCount: verifiedAttachments.length,
+      });
+      const status: 'submitted' | 'reviewed' = autoFinalized ? 'reviewed' : 'submitted';
+      const manualScore = autoFinalized ? autoScore : null;
       await txSql`
         INSERT INTO submissions (
-          id, homework_id, student_id, answers, results, skipped, self_checks, hints_opened,
-          auto_score, max_score
+          id, homework_id, student_id, status, answers, results, skipped, self_checks, hints_opened,
+          auto_score, manual_score, max_score, reviewed_at
         )
         VALUES (
           ${id},
           ${homeworkId},
           ${studentId},
+          ${status},
           ${JSON.stringify(result.answers)}::jsonb,
           ${JSON.stringify(result.results)}::jsonb,
           ${JSON.stringify(result.skipped)}::jsonb,
           ${JSON.stringify(selfChecks)}::jsonb,
           ${JSON.stringify(hintsOpened)}::jsonb,
           ${autoScore},
-          ${maxScore}
+          ${manualScore},
+          ${maxScore},
+          CASE WHEN ${autoFinalized} THEN now() ELSE NULL END
         )
       `;
 
@@ -975,7 +1002,23 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         }
       }
 
-      return { ok: true, submissionId: id, attachedCount };
+      if (autoFinalized) {
+        return {
+          ok: true,
+          submissionId: id,
+          attachedCount,
+          status,
+          autoGraded: true,
+          autoScore,
+          maxScore,
+          results: result.results,
+          answers: result.answers,
+          skipped: result.skipped,
+          homework: sanitizeHomework(hw as HomeworkData, { includeAnswers: true }),
+        };
+      }
+
+      return { ok: true, submissionId: id, attachedCount, status, autoGraded: false };
     });
 
     if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);

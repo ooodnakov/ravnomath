@@ -3,6 +3,8 @@ import { ApiError } from '../api';
 export interface GeneratePracticeOptions {
   topics?: string[];
   count?: number;
+  lessonId?: string;
+  autoOnly?: boolean;
   signal?: AbortSignal;
 }
 
@@ -32,12 +34,23 @@ function extractError(data: unknown, status: number): string {
 export async function generatePractice(
   options: GeneratePracticeOptions = {},
 ): Promise<GeneratePracticeResponse> {
-  const payload: { topics?: string[]; count?: number } = {};
+  const payload: {
+    topics?: string[];
+    count?: number;
+    lessonId?: string;
+    autoOnly?: boolean;
+  } = {};
   if (Array.isArray(options.topics) && options.topics.length > 0) {
     payload.topics = options.topics;
   }
   if (typeof options.count === 'number' && Number.isFinite(options.count)) {
     payload.count = options.count;
+  }
+  if (typeof options.lessonId === 'string' && options.lessonId.trim()) {
+    payload.lessonId = options.lessonId.trim();
+  }
+  if (options.autoOnly) {
+    payload.autoOnly = true;
   }
 
   let response: Response;
@@ -90,5 +103,56 @@ export async function generatePractice(
       ? obj.topics.filter((t): t is string => typeof t === 'string')
       : [],
     questionCount: Number(obj.questionCount ?? 0),
+  };
+}
+
+export interface PracticeFeedbackInput {
+  homeworkId: string;
+  questionId: string;
+  assignmentId?: string | null;
+  submissionId?: string | null;
+  reason?: 'off_topic' | 'bad_question';
+  note?: string;
+}
+
+export async function reportPracticeQuestionFeedback(
+  input: PracticeFeedbackInput,
+): Promise<{ ok: true; id: string; recorded: boolean }> {
+  let response: Response;
+  try {
+    response = await fetch('/api/me/practice/feedback', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        homeworkId: input.homeworkId,
+        questionId: input.questionId,
+        ...(input.assignmentId ? { assignmentId: input.assignmentId } : {}),
+        ...(input.submissionId ? { submissionId: input.submissionId } : {}),
+        reason: input.reason ?? 'off_topic',
+        ...(input.note ? { note: input.note } : {}),
+      }),
+    });
+  } catch {
+    throw new ApiError(NETWORK_ERROR, 0);
+  }
+
+  const raw = await response.text();
+  let data: unknown = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = null;
+    }
+  }
+  if (!response.ok) {
+    throw new ApiError(extractError(data, response.status), response.status);
+  }
+  const obj = data && typeof data === 'object' ? (data as Record<string, unknown>) : {};
+  return {
+    ok: true,
+    id: typeof obj.id === 'string' ? obj.id : '',
+    recorded: Boolean(obj.recorded ?? true),
   };
 }

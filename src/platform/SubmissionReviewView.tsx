@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   FileText,
+  Flag,
   RotateCcw,
   X,
   ZoomIn,
@@ -19,6 +21,7 @@ import {
   isQuestionGroup,
 } from '../questions';
 import type { AnswerValue } from '../types';
+import { reportPracticeQuestionFeedback } from './practiceApi';
 import { formatFileSize, isImageMime } from './SolutionUploader';
 import { fetchSubmissionDetail } from './studentApi';
 import type {
@@ -340,7 +343,10 @@ function AnnotatedAttachmentBlock({ attachment }: { attachment: SubmissionAttach
   );
 }
 
-function renderTypedAnswer(type: PlatformLeafQuestion['type'], value: AnswerValue | undefined) {
+export function renderTypedAnswer(
+  type: PlatformLeafQuestion['type'],
+  value: AnswerValue | undefined,
+) {
   if (type === 'interval' && typeof value === 'string' && value.trim()) {
     const parsed = parseIntervalSet(value);
     if (parsed.ok) {
@@ -370,6 +376,13 @@ export function SubmissionReviewView({
   const [submission, setSubmission] = useState<SubmissionDetail | null>(null);
   const [error, setError] = useState('');
   const [reloadToken, setReloadToken] = useState(0);
+  const [offTopicIds, setOffTopicIds] = useState<Set<string>>(() => new Set());
+  const [offTopicBusyId, setOffTopicBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOffTopicIds(new Set());
+    setOffTopicBusyId(null);
+  }, [submissionId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -423,6 +436,49 @@ export function SubmissionReviewView({
       map.set(att.questionId, list);
     }
     return { attachmentsByQuestion: map, wholeWorkAttachments: wholeWork };
+  }, [submission, flatQuestions]);
+
+  const isPracticeSubmission = Boolean(submission?.homeworkId.startsWith('prac-'));
+
+  const handleReportOffTopic = async (questionId: string) => {
+    if (!submission || !isPracticeSubmission || offTopicBusyId || offTopicIds.has(questionId)) return;
+    setOffTopicBusyId(questionId);
+    try {
+      await reportPracticeQuestionFeedback({
+        homeworkId: submission.homeworkId,
+        assignmentId: submission.assignmentId,
+        submissionId: submission.id,
+        questionId,
+        reason: 'off_topic',
+      });
+      setOffTopicIds((prev) => {
+        const next = new Set(prev);
+        next.add(questionId);
+        return next;
+      });
+    } catch {
+      // Non-blocking feedback action.
+    } finally {
+      setOffTopicBusyId(null);
+    }
+  };
+
+  const testBreakdown = useMemo(() => {
+    if (!submission || !submission.results) return null;
+    let correct = 0;
+    let wrong = 0;
+    let skipped = 0;
+    const skipSet = new Set(submission.skipped);
+    for (const q of flatQuestions) {
+      if (skipSet.has(q.id)) {
+        skipped += 1;
+      } else if (submission.results[q.id] === true) {
+        correct += 1;
+      } else if (submission.results[q.id] === false) {
+        wrong += 1;
+      }
+    }
+    return { correct, wrong, skipped };
   }, [submission, flatQuestions]);
 
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
@@ -482,16 +538,22 @@ export function SubmissionReviewView({
                 <span
                   className={`status-pill status-pill--${SUBMISSION_STATUS_META[submission.status].tone}`}
                 >
-                  {SUBMISSION_STATUS_META[submission.status].label}
+                  {submission.autoGraded
+                    ? 'Тест проверен'
+                    : SUBMISSION_STATUS_META[submission.status].label}
                 </span>
               </div>
 
               <div className="review-head__meta meta num">
-                <span>Попытка {submission.attemptNo}</span>
+                {submission.autoGraded ? (
+                  <span>Автопроверка</span>
+                ) : (
+                  <span>Попытка {submission.attemptNo}</span>
+                )}
                 {submission.submittedAt ? (
                   <span>Отправлено {formatDateTime(submission.submittedAt)}</span>
                 ) : null}
-                {submission.reviewedAt ? (
+                {submission.reviewedAt && !submission.autoGraded ? (
                   <span>Проверено {formatDateTime(submission.reviewedAt)}</span>
                 ) : null}
               </div>
@@ -505,7 +567,29 @@ export function SubmissionReviewView({
                       submission.maxScore,
                     )}
                   </span>
+                  {submission.maxScore > 0 ? (
+                    <span className="review-score-pct num">
+                      {Math.round(
+                        ((submission.manualScore ?? submission.autoScore ?? 0) /
+                          submission.maxScore) *
+                          100,
+                      )}
+                      %
+                    </span>
+                  ) : null}
+                  {submission.autoGraded && testBreakdown ? (
+                    <span className="review-score-breakdown meta num">
+                      Верно: {testBreakdown.correct} · Ошибок: {testBreakdown.wrong}
+                      {testBreakdown.skipped > 0 ? ` · Пропущено: ${testBreakdown.skipped}` : ''}
+                    </span>
+                  ) : null}
                 </div>
+              ) : null}
+
+              {submission.autoGraded && !submission.answersVisible ? (
+                <p className="meta">
+                  Правильные ответы и подробный разбор скрыты настройками преподавателя.
+                </p>
               ) : null}
 
               {submission.status === 'needs_revision' &&
@@ -688,6 +772,33 @@ export function SubmissionReviewView({
                             {qAttachments.map((att) => (
                               <AnnotatedAttachmentBlock key={att.id} attachment={att} />
                             ))}
+                          </div>
+                        ) : null}
+
+                        {isPracticeSubmission ? (
+                          <div className="review-q__feedback-row">
+                            <button
+                              type="button"
+                              className={`question__offtopic${offTopicIds.has(question.id) ? ' question__offtopic--flagged' : ''}`}
+                              aria-pressed={offTopicIds.has(question.id)}
+                              disabled={
+                                offTopicIds.has(question.id) || offTopicBusyId === question.id
+                              }
+                              onClick={() => void handleReportOffTopic(question.id)}
+                            >
+                              {offTopicIds.has(question.id) ? (
+                                <Check size={14} aria-hidden="true" />
+                              ) : (
+                                <Flag size={14} aria-hidden="true" />
+                              )}
+                              <span>
+                                {offTopicBusyId === question.id
+                                  ? 'Отправляем…'
+                                  : offTopicIds.has(question.id)
+                                    ? 'Отмечено: не по теме'
+                                    : 'Не по теме'}
+                              </span>
+                            </button>
                           </div>
                         ) : null}
                       </div>

@@ -1,8 +1,19 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { Check, Pencil, Plus, Trash2, X } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { ApiError } from '../api';
+import { plural } from '../format';
 import {
   createCourse,
   createCourseModule,
@@ -16,6 +27,16 @@ const COURSE_STATUS_LABELS: Record<CourseStatus, string> = {
   draft: 'Черновик',
   archived: 'Архив',
 };
+
+function formatGradeRange(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return /кл(?:асс|\.)/i.test(trimmed) ? trimmed : `${trimmed} кл.`;
+}
+
+function lessonsCountLabel(count: number): string {
+  return `${count} ${plural(count, ['урок', 'урока', 'уроков'])}`;
+}
 
 export interface CoursesPanelProps {
   uid: string;
@@ -51,6 +72,21 @@ export function CoursesPanel({
     sortOrder: string;
   } | null>(null);
   const [busyModuleCourse, setBusyModuleCourse] = useState<string | null>(null);
+  const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
+
+  const toggleModuleExpanded = (moduleId: string) => {
+    setExpandedModules((prev) => ({ ...prev, [moduleId]: !prev[moduleId] }));
+  };
+
+  const toggleAllCourseModules = (course: Course, expand: boolean) => {
+    setExpandedModules((prev) => {
+      const next = { ...prev };
+      for (const mod of course.modules) {
+        next[mod.id] = expand;
+      }
+      return next;
+    });
+  };
 
   const handleCreateCourse = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -156,7 +192,7 @@ export function CoursesPanel({
         courses.map((c) => {
           if (c.id !== courseId) return c;
           const nextModules = c.modules
-            .map((m) => (m.id === moduleId ? updated : m))
+            .map((m) => (m.id === moduleId ? { ...updated, notes: m.notes } : m))
             .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
           return { ...c, modules: nextModules };
         }),
@@ -293,15 +329,21 @@ export function CoursesPanel({
         <ul className="course-list">
           {courses.map((course) => {
             const modDraft = moduleDrafts[course.id] ?? { title: '', topic: '' };
+            const totalLessons = course.modules.reduce(
+              (sum, mod) => sum + (mod.notes?.length ?? 0),
+              0,
+            );
+            const allExpanded =
+              course.modules.length > 0 &&
+              course.modules.every((mod) => Boolean(expandedModules[mod.id]));
+            const gradeBadge = formatGradeRange(course.gradeRange);
             return (
               <li key={course.id} className="sheet course-card">
                 <div className="course-card__head">
                   <div>
                     <div className="course-card__title-row">
                       <h2>{course.title}</h2>
-                      {course.gradeRange ? (
-                        <span className="meta">{course.gradeRange} кл.</span>
-                      ) : null}
+                      {gradeBadge ? <span className="meta">{gradeBadge}</span> : null}
                       <span className="teacher-pill">
                         {COURSE_STATUS_LABELS[course.status] ?? course.status}
                       </span>
@@ -322,7 +364,21 @@ export function CoursesPanel({
                 </div>
 
                 <div className="course-modules">
-                  <h3 className="teacher-sublist__title">Модули ({course.modules.length})</h3>
+                  <div className="course-modules__head">
+                    <h3 className="teacher-sublist__title num">
+                      Модули ({course.modules.length})
+                      {totalLessons > 0 ? ` · ${lessonsCountLabel(totalLessons)}` : ''}
+                    </h3>
+                    {totalLessons > 0 ? (
+                      <button
+                        type="button"
+                        className="btn btn--quiet teacher-btn-sm"
+                        onClick={() => toggleAllCourseModules(course, !allExpanded)}
+                      >
+                        {allExpanded ? 'Свернуть уроки' : 'Показать все уроки'}
+                      </button>
+                    ) : null}
+                  </div>
                   {course.modules.length === 0 ? (
                     <p className="meta">Модулей пока нет.</p>
                   ) : (
@@ -331,8 +387,13 @@ export function CoursesPanel({
                         const isEditing =
                           editingModule?.courseId === course.id &&
                           editingModule.moduleId === mod.id;
+                        const modNotes = mod.notes ?? [];
+                        const isExpanded = Boolean(expandedModules[mod.id]);
+                        const showTopicTag =
+                          Boolean(mod.topic.trim()) &&
+                          mod.topic.trim().toLowerCase() !== mod.title.trim().toLowerCase();
                         return (
-                          <li key={mod.id} className="teacher-flat-row course-module-row">
+                          <li key={mod.id} className="teacher-flat-row course-module-row course-module-row--stacked">
                             {isEditing && editingModule ? (
                               <form
                                 className="module-edit-form"
@@ -439,37 +500,97 @@ export function CoursesPanel({
                               </form>
                             ) : (
                               <>
-                                <div className="teacher-flat-row__main">
-                                  <div className="course-module-title">
+                                <div className="course-module-row__top">
+                                  <button
+                                    type="button"
+                                    className="course-module-toggle"
+                                    aria-expanded={isExpanded}
+                                    onClick={() => toggleModuleExpanded(mod.id)}
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronDown size={16} className="course-module-toggle__icon" aria-hidden="true" />
+                                    ) : (
+                                      <ChevronRight size={16} className="course-module-toggle__icon" aria-hidden="true" />
+                                    )}
                                     <span className="meta num">{idx + 1}.</span>
                                     <span className="teacher-flat-row__title">{mod.title}</span>
-                                    {mod.topic ? (
+                                    {showTopicTag ? (
                                       <span className="topic-tag">{mod.topic}</span>
                                     ) : null}
-                                    <span className="meta num">Порядок {mod.sortOrder}</span>
+                                    <span className="course-module-count meta num">
+                                      {modNotes.length > 0 ? lessonsCountLabel(modNotes.length) : 'Нет уроков'}
+                                    </span>
+                                  </button>
+                                  <div className="course-module-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn--quiet teacher-btn-sm"
+                                      aria-label={`Изменить модуль ${mod.title}`}
+                                      disabled={busyModuleCourse === course.id}
+                                      onClick={() => startEditModule(course.id, mod)}
+                                    >
+                                      <Pencil size={15} aria-hidden="true" />
+                                      <span>Изменить</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="annotator-item__delete"
+                                      aria-label={`Удалить модуль ${mod.title}`}
+                                      disabled={busyModuleCourse === course.id}
+                                      onClick={() => void handleDeleteModule(course.id, mod.id)}
+                                    >
+                                      <Trash2 size={15} aria-hidden="true" />
+                                    </button>
                                   </div>
                                 </div>
-                                <div className="course-module-actions">
-                                  <button
-                                    type="button"
-                                    className="btn btn--quiet teacher-btn-sm"
-                                    aria-label={`Изменить модуль ${mod.title}`}
-                                    disabled={busyModuleCourse === course.id}
-                                    onClick={() => startEditModule(course.id, mod)}
-                                  >
-                                    <Pencil size={15} aria-hidden="true" />
-                                    <span>Изменить</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="annotator-item__delete"
-                                    aria-label={`Удалить модуль ${mod.title}`}
-                                    disabled={busyModuleCourse === course.id}
-                                    onClick={() => void handleDeleteModule(course.id, mod.id)}
-                                  >
-                                    <Trash2 size={15} aria-hidden="true" />
-                                  </button>
-                                </div>
+
+                                {isExpanded ? (
+                                  <div className="course-module-lessons">
+                                    {modNotes.length === 0 ? (
+                                      <p className="meta course-module-lessons__empty">
+                                        К этому модулю пока не привязаны уроки.
+                                      </p>
+                                    ) : (
+                                      <ol className="course-module-lessons__list">
+                                        {modNotes.map((lesson, lessonIdx) => (
+                                          <li key={lesson.id} className="course-module-lesson">
+                                            <BookOpen
+                                              size={15}
+                                              className="course-module-lesson__icon"
+                                              aria-hidden="true"
+                                            />
+                                            <div className="course-module-lesson__body">
+                                              <a
+                                                href={`/notes/${encodeURIComponent(lesson.id)}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="course-module-lesson__link"
+                                              >
+                                                <span className="meta num">{lessonIdx + 1}.</span>{' '}
+                                                <span>{lesson.title}</span>
+                                              </a>
+                                              {lesson.summary ? (
+                                                <p className="meta course-module-lesson__summary">
+                                                  {lesson.summary}
+                                                </p>
+                                              ) : null}
+                                            </div>
+                                            <a
+                                              href={`/notes/${encodeURIComponent(lesson.id)}`}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="btn btn--quiet teacher-btn-sm course-module-lesson__open"
+                                              aria-label={`Открыть урок «${lesson.title}»`}
+                                            >
+                                              <ExternalLink size={14} aria-hidden="true" />
+                                              <span>Открыть</span>
+                                            </a>
+                                          </li>
+                                        ))}
+                                      </ol>
+                                    )}
+                                  </div>
+                                ) : null}
                               </>
                             )}
                           </li>
