@@ -29,11 +29,13 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -42,27 +44,54 @@ from typing import Any
 import pymupdf
 
 ROOT = Path(__file__).resolve().parents[2]
-DEST = ROOT / "library" / "01-uchebniki"
+
+
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+_configure_utf8_stdio()
+
+
+def resolve_library_dir(cli_dir: str | Path | None = None) -> Path:
+    """Определяет каталог библиотеки: --library-dir -> ANYMATH_LIBRARY_DIR -> ROOT/library."""
+    if cli_dir:
+        return Path(cli_dir).expanduser().resolve()
+    env_dir = os.environ.get("ANYMATH_LIBRARY_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    return ROOT / "library"
+
+
+DEST = resolve_library_dir() / "01-uchebniki"
 OLLAMA_HOST = "http://127.0.0.1:11434"
 DPI = 200
+DEFAULT_CACHE_REUSE = 256
+DEFAULT_SLOT_PROMPT_SIMILARITY = 0.05
+MIN_CTX_PER_SLOT = 6144
 PROMPT = (
     "Extract all text from the image. Preserve formulas as LaTeX. "
     "Follow the reading order and output everything."
 )
 OPENAI_SYSTEM_PROMPT = (
     "Ты детерминированный OCR-движок для личной локальной индексации учебных материалов по математике. "
-    "Твоя единственная задача — дословно распознать видимый текст и формулы с изображения в чистый Markdown с LaTeX. "
-    "Не пересказывай страницу, не пиши вступлений, резюме или комментариев. Выводи только текст со страницы."
-)
-OPENAI_USER_PROMPT = (
-    "Распознай весь текст и формулы с изображения в Markdown в порядке чтения:\n"
+    "Твоя единственная задача — дословно распознать видимый текст и формулы с изображения в чистый Markdown с LaTeX "
+    "в порядке чтения. Не пересказывай страницу, не пиши вступлений, резюме или комментариев. "
+    "Выводи только текст со страницы:\n"
     "- строчные формулы оформляй как $...$, выключные формулы и системы (\\begin{cases}...\\end{cases}) — строго внутри $$...$$;\n"
     "- склеивай переносы слов на стыке строк («выра-\\nжения» → «выражения»);\n"
     "- сохраняй номера заданий и русские буквенные пункты («а)», «б)», «в)», «г)», «д)», «е)»);\n"
     "- таблицы оформляй как обычные Markdown-таблицы (без \\begin{tabular});\n"
-    "- пропускай водяные знаки вроде «Скачан с vk.com/...».\n"
-    "Выведи только готовый Markdown."
+    "- многоточия в системах уравнений и прогрессиях оформляй одним \\ldots без повторов;\n"
+    "- пропускай водяные знаки вроде «Скачан с vk.com/...»."
 )
+OPENAI_USER_PROMPT = "Распознай весь текст и формулы с изображения. Выведи только готовый Markdown."
 OPENAI_RETRY_USER_PROMPT = (
     "Выполни построчное оптическое распознавание символов (OCR) всех текстовых блоков и математических "
     "выражений на этом изображении. Формулы запиши в LaTeX ($...$ / $$...$$), таблицы в Markdown. "
@@ -76,6 +105,12 @@ REFUSAL_RE = re.compile(
 )
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 REPEAT_LOOP_RE = re.compile(r"(.{8,40})\1{4,}")
+MD_TABLE_SEP_LINE_RE = re.compile(r"^[ \t]*\|(?:[ \t]*:?-{2,}:?[ \t]*\|){1,20}[ \t]*$", re.M)
+MATH_CDOT_RUN_RE = re.compile(
+    r"(?:[0-9A-Za-z]+|\\frac\{[^{}]+\}\{[^{}]+\})"
+    r"(?:[ \t]*\\cdot[ \t]*(?:[0-9A-Za-z]+|\\frac\{[^{}]+\}\{[^{}]+\})){3,15}"
+)
+LATEX_DOTS_RUN_RE = re.compile(r"\\l?dots(?:[ \t]*\\l?dots){3,}")
 PAGE_HEADER_RE = re.compile(r"(?m)^## Страница (\d+)\s*$")
 
 # Оглавления с точечными выносками валят модель на длинной генерации:
@@ -98,7 +133,60 @@ def _post_json(url: str, body: dict[str, Any], timeout: float = 1800.0) -> dict[
         return json.loads(raw) if raw.strip() else {}
 
 
-def _ocr_page_ollama(image_bytes: bytes, model: str, host: str) -> tuple[str, str | None]:
+@dataclass(frozen=True)
+class OcrTimings:
+    cache_n: int = 0
+    prompt_n: int = 0
+    predicted_n: int = 0
+    predicted_per_second: float = 0.0
+    prompt_per_second: float = 0.0
+
+
+def parse_openai_timings(data: dict[str, Any]) -> OcrTimings | None:
+    """Извлекает статистику KV-кэша и скорости генерации из ответа llama-server."""
+    if not isinstance(data, dict):
+        return None
+    raw_timings = data.get("timings")
+    raw_usage = data.get("usage")
+    if not isinstance(raw_timings, dict) and not isinstance(raw_usage, dict):
+        return None
+
+    timings = raw_timings if isinstance(raw_timings, dict) else {}
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
+
+    cache_n = timings.get("cache_n")
+    if cache_n is None:
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            cache_n = details.get("cached_tokens")
+    prompt_n = timings.get("prompt_n")
+    if prompt_n is None:
+        prompt_n = usage.get("prompt_tokens")
+    predicted_n = timings.get("predicted_n")
+    if predicted_n is None:
+        predicted_n = usage.get("completion_tokens")
+
+    return OcrTimings(
+        cache_n=int(cache_n or 0),
+        prompt_n=int(prompt_n or 0),
+        predicted_n=int(predicted_n or 0),
+        predicted_per_second=float(timings.get("predicted_per_second") or 0.0),
+        prompt_per_second=float(timings.get("prompt_per_second") or 0.0),
+    )
+
+
+def format_timings(timings: OcrTimings | None) -> str:
+    if timings is None:
+        return ""
+    parts: list[str] = [f"cache_n={timings.cache_n}"]
+    if timings.prompt_n > 0:
+        parts.append(f"prompt_n={timings.prompt_n}")
+    if timings.predicted_per_second > 0:
+        parts.append(f"{timings.predicted_per_second:.1f} tok/s")
+    return "  " + " ".join(parts)
+
+
+def _ocr_page_ollama(image_bytes: bytes, model: str, host: str) -> tuple[str, str | None, OcrTimings | None]:
     last: Exception | None = None
     b64 = base64.b64encode(image_bytes).decode("ascii")
     url = f"{host.rstrip('/')}/api/generate"
@@ -120,11 +208,11 @@ def _ocr_page_ollama(image_bytes: bytes, model: str, host: str) -> tuple[str, st
         for attempt in range(2):
             try:
                 data = _post_json(url, body, timeout=1800.0)
-                return str(data.get("response") or ""), None
+                return str(data.get("response") or ""), None, None
             except Exception as exc:
                 last = exc
                 time.sleep(2 * (attempt + 1))
-    return "", f"{type(last).__name__}: {last}"
+    return "", f"{type(last).__name__}: {last}", None
 
 
 def _looks_like_refusal(text: str) -> bool:
@@ -137,7 +225,9 @@ def _ocr_page_openai(
     mime_type: str,
     model: str,
     host: str,
-) -> tuple[str, str | None]:
+    *,
+    cache_prompt: bool = True,
+) -> tuple[str, str | None, OcrTimings | None]:
     last: Exception | None = None
     b64 = base64.b64encode(image_bytes).decode("ascii")
     base = host.rstrip("/")
@@ -153,6 +243,7 @@ def _ocr_page_openai(
                 "temperature": temp,
                 "max_tokens": budget,
                 "repeat_penalty": 1.05,
+                "cache_prompt": cache_prompt,
                 "messages": [
                     {"role": "system", "content": OPENAI_SYSTEM_PROMPT},
                     {
@@ -174,11 +265,11 @@ def _ocr_page_openai(
                 if _looks_like_refusal(content):
                     last = RuntimeError("модель вернула отказ/пересказ вместо OCR")
                     continue
-                return content, None
+                return content, None, parse_openai_timings(data)
             except Exception as exc:
                 last = exc
                 time.sleep(2 * (attempt + 1))
-    return "", f"{type(last).__name__}: {last}"
+    return "", f"{type(last).__name__}: {last}", None
 
 
 def ocr_page(
@@ -188,16 +279,18 @@ def ocr_page(
     *,
     backend: str = "ollama",
     mime_type: str = "image/jpeg",
-) -> tuple[str, str | None]:
-    """Возвращает (текст, ошибка). Ошибка не пустая, если страница не далась."""
+    cache_prompt: bool = True,
+) -> tuple[str, str | None, OcrTimings | None]:
+    """Возвращает (текст, ошибка, timings). Ошибка не пустая, если страница не далась."""
     if backend == "openai":
-        return _ocr_page_openai(image_bytes, mime_type, model, host)
+        return _ocr_page_openai(image_bytes, mime_type, model, host, cache_prompt=cache_prompt)
     return _ocr_page_ollama(image_bytes, model, host)
 
 
 def tidy(text: str) -> str:
     """Чистит точечные выноски, водяные знаки и мелкие артефакты LaTeX."""
     text = re.sub(r"(?:\.[ \t]*){5,}", " … ", text)
+    text = LATEX_DOTS_RUN_RE.sub(r"\\ldots", text)
     text = re.sub(r"(?im)^\s*Скачан\s+с\s+vk\.com/\S+\s*$\n?", "", text)
     if "\\begin{gathered}" in text and "\\end{gather}" in text:
         text = text.replace("\\end{gather}", "\\end{gathered}")
@@ -257,7 +350,9 @@ def dirty_reasons(body: str) -> list[str]:
         reasons.append("empty")
     if CJK_RE.search(stripped):
         reasons.append("cjk")
-    if REPEAT_LOOP_RE.search(stripped):
+    scrubbed = MD_TABLE_SEP_LINE_RE.sub("", stripped)
+    scrubbed = MATH_CDOT_RUN_RE.sub("", scrubbed)
+    if REPEAT_LOOP_RE.search(scrubbed) or LATEX_DOTS_RUN_RE.search(stripped):
         reasons.append("repeat")
     return reasons
 
@@ -274,6 +369,19 @@ def find_dirty_pages(path: Path) -> dict[int, list[str]]:
     return dirty
 
 
+def default_moe_cache_cap_mib(workers: int) -> int:
+    """Безопасный потолок MoE-кэша для 16 ГБ GPU с открытым рабочим столом.
+
+    Оставляет запас VRAM под мультимодальные буферы и параллельные слоты,
+    чтобы llama-server не уходил в медленную Shared GPU Memory.
+    """
+    if workers <= 1:
+        return 7168
+    if workers == 2:
+        return 6144
+    return 5120
+
+
 def load_worker_env(args: argparse.Namespace, env_path: Path) -> None:
     if not env_path.is_file():
         raise SystemExit(f"не найден файл настроек воркера: {env_path}")
@@ -285,6 +393,8 @@ def load_worker_env(args: argparse.Namespace, env_path: Path) -> None:
         key, val = line.split("=", 1)
         values[key.strip()] = val.strip().strip('"').strip("'")
 
+    if args.workers == 0:
+        args.workers = 1
     if not args.llama_bin and values.get("LLAMA_SERVER_BIN"):
         args.llama_bin = values["LLAMA_SERVER_BIN"]
     if not args.gguf and values.get("OCR_MODEL_PATH"):
@@ -296,19 +406,18 @@ def load_worker_env(args: argparse.Namespace, env_path: Path) -> None:
     if args.n_cpu_moe == 0 and values.get("OCR_N_CPU_MOE"):
         args.n_cpu_moe = int(values["OCR_N_CPU_MOE"])
     if args.moe_cache_mib == 0 and values.get("OCR_MOE_CACHE_MIB"):
-        # На 16 ГБ GPU с открытым рабочим столом ограничиваем кэш 7168 MiB по умолчанию,
-        # чтобы избежать вылета в Shared GPU Memory (можно переопределить --moe-cache-mib).
-        args.moe_cache_mib = min(int(values["OCR_MOE_CACHE_MIB"]), 7168)
+        cap = default_moe_cache_cap_mib(args.workers)
+        args.moe_cache_mib = min(int(values["OCR_MOE_CACHE_MIB"]), cap)
     if args.moe_cache_cpu_share is None and values.get("OCR_MOE_CACHE_CPU_SHARE"):
         args.moe_cache_cpu_share = float(values["OCR_MOE_CACHE_CPU_SHARE"])
     if not args.lazy_mode and values.get("OCR_LAZY_MODE"):
         args.lazy_mode = values["OCR_LAZY_MODE"]
     if args.threads == 0 and values.get("OCR_THREADS"):
         args.threads = int(values["OCR_THREADS"])
-    if args.mtp_draft_max == 0 and values.get("OCR_MTP_DRAFT_MAX"):
+    if getattr(args, "no_mtp", False):
+        args.mtp_draft_max = 0
+    elif args.mtp_draft_max == 0 and values.get("OCR_MTP_DRAFT_MAX"):
         args.mtp_draft_max = int(values["OCR_MTP_DRAFT_MAX"])
-    if args.workers == 0:
-        args.workers = 1
 
 
 def render_page_bytes(doc: pymupdf.Document, page_number: int, dpi: int, fmt: str) -> tuple[bytes, str]:
@@ -336,15 +445,23 @@ class ManagedLlamaServer:
                 return found
         raise RuntimeError("Не найден llama-server: укажите --llama-bin или добавьте его в PATH.")
 
-    def __enter__(self) -> str:
-        binary = self._resolve_bin()
-        if not Path(self.args.gguf).is_file():
-            raise RuntimeError(f"GGUF-модель не найдена: {self.args.gguf}")
-        if not self.args.mmproj or not Path(self.args.mmproj).is_file():
-            raise RuntimeError(f"mmproj-файл не найден: {self.args.mmproj}")
+    def effective_ctx_size(self) -> int:
+        return max(int(self.args.ctx_size), self.workers * MIN_CTX_PER_SLOT)
+
+    def effective_mtp_draft_max(self) -> int:
+        if getattr(self.args, "no_mtp", False) or self.workers > 1:
+            return 0
+        return max(0, int(getattr(self.args, "mtp_draft_max", 0) or 0))
+
+    def build_command(self, binary: str | None = None) -> list[str]:
+        bin_path = binary or self._resolve_bin()
+        ctx_size = self.effective_ctx_size()
+        cache_prompt = not getattr(self.args, "no_cache_prompt", False)
+        cache_reuse = int(getattr(self.args, "cache_reuse", DEFAULT_CACHE_REUSE) or 0)
+        slot_sim = getattr(self.args, "slot_prompt_similarity", DEFAULT_SLOT_PROMPT_SIMILARITY)
 
         cmd = [
-            binary,
+            bin_path,
             "-m",
             self.args.gguf,
             "-mm",
@@ -356,7 +473,7 @@ class ManagedLlamaServer:
             "-np",
             str(self.workers),
             "-c",
-            str(self.args.ctx_size),
+            str(ctx_size),
             "-fa",
             "on",
             "-ctk",
@@ -370,6 +487,17 @@ class ManagedLlamaServer:
             "--reasoning",
             "off",
         ]
+        if self.workers > 1:
+            cmd.append("--cont-batching")
+        if cache_prompt:
+            cmd.append("--cache-prompt")
+            if cache_reuse > 0:
+                cmd.extend(["--cache-reuse", str(cache_reuse)])
+            if slot_sim is not None and float(slot_sim) > 0:
+                cmd.extend(["--slot-prompt-similarity", f"{float(slot_sim):g}"])
+        else:
+            cmd.append("--no-cache-prompt")
+
         if self.args.n_cpu_moe > 0:
             cmd.extend(["-ngl", "99", "-ncmoe", str(self.args.n_cpu_moe)])
         else:
@@ -382,11 +510,24 @@ class ManagedLlamaServer:
             cmd.extend(["--lazy-mode", self.args.lazy_mode])
         if self.args.threads > 0:
             cmd.extend(["-t", str(self.args.threads), "-tb", str(self.args.threads)])
-        if self.args.mtp_draft_max > 0:
-            cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(self.args.mtp_draft_max)])
+        mtp_max = self.effective_mtp_draft_max()
+        if mtp_max > 0:
+            cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(mtp_max)])
+        return cmd
 
+    def __enter__(self) -> str:
+        binary = self._resolve_bin()
+        if not Path(self.args.gguf).is_file():
+            raise RuntimeError(f"GGUF-модель не найдена: {self.args.gguf}")
+        if not self.args.mmproj or not Path(self.args.mmproj).is_file():
+            raise RuntimeError(f"mmproj-файл не найден: {self.args.mmproj}")
+
+        cmd = self.build_command(binary)
+        ctx_size = self.effective_ctx_size()
+        mtp_max = self.effective_mtp_draft_max()
         print(
-            f"Запуск llama-server на :{self.args.port} (-np {self.workers}, "
+            f"Запуск llama-server на :{self.args.port} (-np {self.workers}, -c {ctx_size}, "
+            f"moe_cache={self.args.moe_cache_mib} MiB, mtp={mtp_max}, "
             f"{Path(self.args.gguf).name})...",
             flush=True,
         )
@@ -452,6 +593,7 @@ def resolve_backend(args: argparse.Namespace) -> tuple[str, int]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", action="append", default=[], help="имя PDF в library/01-uchebniki или путь к PDF")
+    parser.add_argument("--library-dir", default="", help="каталог library/ (по умолчанию ANYMATH_LIBRARY_DIR или ROOT/library)")
     parser.add_argument("--all", action="store_true", help="все PDF без текстового слоя и без готового OCR (или все с битыми страницами при --fix-dirty)")
     parser.add_argument("--pages", default="", help="1-40 или 20,60")
     parser.add_argument("--out", default="", help="явный путь выходного .md (только для одного --pdf)")
@@ -479,17 +621,36 @@ def main() -> None:
     parser.add_argument("--lazy-mode", default="")
     parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--mtp-draft-max", type=int, default=0)
+    parser.add_argument("--no-mtp", action="store_true", help="отключить спекулятивное декодирование draft-mtp")
+    parser.add_argument(
+        "--cache-reuse",
+        type=int,
+        default=DEFAULT_CACHE_REUSE,
+        help="минимальный чанк KV-сдвига --cache-reuse для llama-server (0 = выкл)",
+    )
+    parser.add_argument(
+        "--slot-prompt-similarity",
+        type=float,
+        default=DEFAULT_SLOT_PROMPT_SIMILARITY,
+        help="порог совпадения префикса промпта для слота llama-server (0 = выкл)",
+    )
+    parser.add_argument(
+        "--no-cache-prompt",
+        action="store_true",
+        help="отключить кэширование префикса промпта (cache_prompt)",
+    )
     args = parser.parse_args()
     if args.from_worker_env:
         load_worker_env(args, Path(args.worker_env_path))
+    dest = resolve_library_dir(args.library_dir or None) / "01-uchebniki"
 
     names = list(args.pdf)
     if args.all:
         names = []
-        for pdf in sorted(DEST.glob("*.pdf")):
+        for pdf in sorted(dest.glob("*.pdf")):
             if pdf.with_suffix(".md").exists():
                 continue
-            out = DEST / f"{pdf.stem}-gpu-ocr.md"
+            out = dest / f"{pdf.stem}-gpu-ocr.md"
             if args.fix_dirty:
                 if out.exists() and find_dirty_pages(out):
                     names.append(pdf.name)
@@ -512,7 +673,7 @@ def main() -> None:
     pdf_paths: list[Path] = []
     for name in names:
         cand = Path(name)
-        pdf = cand if cand.is_file() else (DEST / name)
+        pdf = cand if cand.is_file() else (dest / name)
         if not pdf.exists():
             raise SystemExit(f"нет файла {pdf}")
         pdf_paths.append(pdf)
@@ -520,7 +681,7 @@ def main() -> None:
     if args.dry_run:
         total_pages_todo = 0
         for pdf in pdf_paths:
-            out = Path(args.out) if args.out else (DEST / f"{pdf.stem}-gpu-ocr.md")
+            out = Path(args.out) if args.out else (dest / f"{pdf.stem}-gpu-ocr.md")
             if args.fix_dirty:
                 dirty = find_dirty_pages(out)
                 if args.pages:
@@ -559,10 +720,18 @@ def main() -> None:
         model_name = Path(args.gguf).stem if args.model == "glm-ocr" else args.model
         with ManagedLlamaServer(args, workers) as managed_url:
             for pdf in pdf_paths:
-                runner(pdf, args, backend="openai", host=managed_url, model=model_name, workers=workers)
+                runner(
+                    pdf,
+                    args,
+                    backend="openai",
+                    host=managed_url,
+                    model=model_name,
+                    workers=workers,
+                    dest=dest,
+                )
     else:
         for pdf in pdf_paths:
-            runner(pdf, args, backend=backend, host=args.host, model=args.model, workers=workers)
+            runner(pdf, args, backend=backend, host=args.host, model=args.model, workers=workers, dest=dest)
 
 
 def fix_dirty_book(
@@ -573,13 +742,15 @@ def fix_dirty_book(
     host: str,
     model: str,
     workers: int,
+    dest: Path = DEST,
 ) -> None:
     slug = pdf.stem
-    out = Path(args.out) if args.out else (DEST / f"{slug}-gpu-ocr.md")
+    out = Path(args.out) if args.out else (dest / f"{slug}-gpu-ocr.md")
     if not out.exists():
         print(f"{slug}: нет файла {out}, пропуск.", flush=True)
         return
 
+    cache_prompt = not getattr(args, "no_cache_prompt", False)
     dirty = find_dirty_pages(out)
     doc = pymupdf.open(str(pdf))
     try:
@@ -590,7 +761,7 @@ def fix_dirty_book(
         want = sorted(p for p in dirty if 1 <= p <= total)
         print(
             f"{slug}: битых страниц {len(want)} из {total} "
-            f"(backend={backend}, workers={workers}, {args.format}@{args.dpi}dpi)",
+            f"(backend={backend}, workers={workers}, cache_prompt={cache_prompt}, {args.format}@{args.dpi}dpi)",
             flush=True,
         )
         if not want:
@@ -605,11 +776,12 @@ def fix_dirty_book(
         started = time.time()
         fixed = 0
         failures: dict[int, str] = {}
+        timings_list: list[OcrTimings] = []
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
             next_submit = 0
             max_in_flight = max(workers * 2, 2)
-            in_flight: dict[Future[tuple[str, str | None]], int] = {}
+            in_flight: dict[Future[tuple[str, str | None, OcrTimings | None]], int] = {}
             processed = 0
 
             while processed < len(want):
@@ -624,6 +796,7 @@ def fix_dirty_book(
                         host,
                         backend=backend,
                         mime_type=mime,
+                        cache_prompt=cache_prompt,
                     )
                     in_flight[fut] = page
 
@@ -632,9 +805,9 @@ def fix_dirty_book(
                     page = in_flight.pop(fut)
                     processed += 1
                     try:
-                        text, error = fut.result()
+                        text, error, timings = fut.result()
                     except Exception as exc:
-                        text, error = "", f"{type(exc).__name__}: {exc}"
+                        text, error, timings = "", f"{type(exc).__name__}: {exc}", None
 
                     if error or not text.strip():
                         failures[page] = error or "пустой ответ"
@@ -646,11 +819,14 @@ def fix_dirty_book(
                         pages[page] = tidy(text).strip()
                         write_ocr_markdown_atomic(out, header, pages)
                         fixed += 1
+                        if timings is not None:
+                            timings_list.append(timings)
                         rate = (time.time() - started) / processed
                         reasons = ",".join(dirty[page])
+                        t_info = format_timings(timings)
                         print(
                             f"  {processed}/{len(want)}  стр. {page} ({reasons})  {rate:.2f} с/стр  "
-                            f"осталось {(len(want) - processed) * rate / 60:.1f} мин",
+                            f"осталось {(len(want) - processed) * rate / 60:.1f} мин{t_info}",
                             flush=True,
                         )
     finally:
@@ -658,7 +834,20 @@ def fix_dirty_book(
 
     if failures:
         print(f"  не удалось заменить {len(failures)}: {sorted(failures)}", flush=True)
-    print(f"готово: {out} (исправлено {fixed}/{len(want)} за {time.time() - started:.1f} с)", flush=True)
+    elapsed = time.time() - started
+    summary_extra = ""
+    if timings_list:
+        avg_cache = sum(t.cache_n for t in timings_list) / len(timings_list)
+        max_cache = max(t.cache_n for t in timings_list)
+        toks = [t.predicted_per_second for t in timings_list if t.predicted_per_second > 0]
+        avg_tps = (sum(toks) / len(toks)) if toks else 0.0
+        summary_extra = f", cache_n avg={avg_cache:.0f}/max={max_cache}, {avg_tps:.1f} tok/s"
+    eff_rate = (elapsed / fixed) if fixed else 0.0
+    print(
+        f"готово: {out} (исправлено {fixed}/{len(want)} за {elapsed:.1f} с, "
+        f"{eff_rate:.2f} с/стр{summary_extra})",
+        flush=True,
+    )
 
 
 def ocr_book(
@@ -669,10 +858,12 @@ def ocr_book(
     host: str,
     model: str,
     workers: int,
+    dest: Path = DEST,
 ) -> None:
     slug = pdf.stem
-    out = Path(args.out) if args.out else (DEST / f"{slug}-gpu-ocr.md")
+    out = Path(args.out) if args.out else (dest / f"{slug}-gpu-ocr.md")
     out.parent.mkdir(parents=True, exist_ok=True)
+    cache_prompt = not getattr(args, "no_cache_prompt", False)
 
     doc = pymupdf.open(str(pdf))
     try:
@@ -681,7 +872,7 @@ def ocr_book(
         want = [page for page in parse_pages(args.pages, total) if page not in done]
         print(
             f"{slug}: страниц {total}, уже есть {len(done)}, к распознаванию {len(want)} "
-            f"(backend={backend}, workers={workers}, {args.format}@{args.dpi}dpi)",
+            f"(backend={backend}, workers={workers}, cache_prompt={cache_prompt}, {args.format}@{args.dpi}dpi)",
             flush=True,
         )
         if not want:
@@ -699,12 +890,13 @@ def ocr_book(
 
         started = time.time()
         failures: dict[int, str] = {}
+        timings_list: list[OcrTimings] = []
         written = 0
         next_submit = 0
         next_write = 0
         max_in_flight = max(workers * 2, 2)
-        completed: dict[int, tuple[str, str | None]] = {}
-        in_flight: dict[Future[tuple[str, str | None]], int] = {}
+        completed: dict[int, tuple[str, str | None, OcrTimings | None]] = {}
+        in_flight: dict[Future[tuple[str, str | None, OcrTimings | None]], int] = {}
 
         with out.open("a", encoding="utf-8") as fh, ThreadPoolExecutor(max_workers=workers) as pool:
             while next_write < len(want):
@@ -721,6 +913,7 @@ def ocr_book(
                         host,
                         backend=backend,
                         mime_type=mime,
+                        cache_prompt=cache_prompt,
                     )
                     in_flight[fut] = page
 
@@ -730,26 +923,29 @@ def ocr_book(
                     try:
                         completed[page] = fut.result()
                     except Exception as exc:
-                        completed[page] = ("", f"{type(exc).__name__}: {exc}")
+                        completed[page] = ("", f"{type(exc).__name__}: {exc}", None)
 
                 # Сбрасываем на диск строго по порядку номеров страниц, чтобы Ctrl+C
                 # не оставлял дырок при возобновлении по `existing_pages(out)`.
                 while next_write < len(want) and want[next_write] in completed:
                     page = want[next_write]
                     next_write += 1
-                    text, error = completed.pop(page)
+                    text, error, timings = completed.pop(page)
                     if error:
                         failures[page] = error
                         body = f"_(страница не распознана: {error})_"
                     else:
                         body = tidy(text).strip()
+                        if timings is not None:
+                            timings_list.append(timings)
                     fh.write(f"## Страница {page}\n\n{body}\n\n")
                     fh.flush()
                     written += 1
                     rate = (time.time() - started) / written
+                    t_info = format_timings(timings)
                     print(
                         f"  {written}/{len(want)}  стр. {page}  {rate:.2f} с/стр  "
-                        f"осталось {(len(want) - written) * rate / 60:.1f} мин",
+                        f"осталось {(len(want) - written) * rate / 60:.1f} мин{t_info}",
                         flush=True,
                     )
     finally:
@@ -757,7 +953,19 @@ def ocr_book(
 
     if failures:
         print(f"  не распознано {len(failures)}: {sorted(failures)}", flush=True)
-    print(f"готово: {out} ({len(want)} страниц за {time.time() - started:.1f} с)", flush=True)
+    elapsed = time.time() - started
+    summary_extra = ""
+    if timings_list:
+        avg_cache = sum(t.cache_n for t in timings_list) / len(timings_list)
+        max_cache = max(t.cache_n for t in timings_list)
+        toks = [t.predicted_per_second for t in timings_list if t.predicted_per_second > 0]
+        avg_tps = (sum(toks) / len(toks)) if toks else 0.0
+        summary_extra = f", cache_n avg={avg_cache:.0f}/max={max_cache}, {avg_tps:.1f} tok/s"
+    eff_rate = (elapsed / written) if written else 0.0
+    print(
+        f"готово: {out} ({len(want)} страниц за {elapsed:.1f} с, {eff_rate:.2f} с/стр{summary_extra})",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
