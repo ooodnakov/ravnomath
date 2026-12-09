@@ -1,8 +1,16 @@
 """Classify candidate answers into AnyMath question types and independently verify with SymPy.
 
-Never uses `eval` or `exec`: all parsing goes through a strict recursive-descent mirror of
-`src/math/expression.ts` and `sympy.parsing.sympy_parser.parse_expr` with a restricted
-`local_dict` and empty `global_dict`.
+Supports all AnyMath auto-graded answer types:
+  - `choice`
+  - `number`
+  - `number_set` (sorted finite list of 2..20 real numbers, e.g. `-2; 5`, `±3`, `x_1 = -1, x_2 = 4`)
+  - `fraction` (`p/q`, reduced via `sympy.Rational`)
+  - `interval` (real intervals & finite unions matching `src/math/interval.ts`)
+  - `expression` (strict mirror of `src/math/expression.ts`, including `\\log_a` and degrees `^\\circ`/`°`)
+  - `open`
+
+Never uses `eval` or `exec`: all parsing goes through strict recursive-descent parsers and
+`sympy.parsing.sympy_parser.parse_expr` with a restricted `local_dict` and empty `global_dict`.
 """
 
 from __future__ import annotations
@@ -14,6 +22,7 @@ import math
 import os
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +37,16 @@ from sympy.parsing.sympy_parser import (
 ROOT = Path(__file__).resolve().parents[2]
 
 # ---------------------------------------------------------------------------
-# Strict mirror of `src/math/expression.ts`
+# Strict mirror of `src/math/expression.ts` (including `\log_a` and degrees)
 # ---------------------------------------------------------------------------
 
 MAX_EXPR_LENGTH = 500
 MAX_AST_NODES = 256
 MAX_RECURSION_DEPTH = 64
+MAX_INTERVAL_SEGMENTS = 32
+INTERVAL_MERGE_EPS = 1e-9
+INTERVAL_EQUIV_TOL = 1e-7
+NUMBER_SET_TOL = 1e-8
 
 EXPRESSION_FUNCTIONS: frozenset[str] = frozenset(
     {
@@ -85,22 +98,17 @@ SUPERSCRIPT_MAP: dict[str, str] = {
 
 FRACTION_RE = re.compile(r"^(-?\d+)/(-?\d+)$")
 
-# Hard disqualifiers that MUST stay `open` (never coerce into number/fraction/expression)
+# Hard disqualifiers that MUST stay `open` even after `number_set` / `interval` checks
 _OPEN_DISQUALIFIER_RE = re.compile(
     r"(?i)"
-    r"(?:\\pm|\\mp|±|∓|"
-    r"\\infty|∞|"
-    r"\\cup|\\cap|\\in\b|\\notin\b|\\varnothing|∅|"
-    r"\\le\b|\\ge\b|\\leq\b|\\geq\b|\\leqslant\b|\\geqslant\b|\\neq\b|\\approx\b|"
+    r"(?:\\le\b|\\ge\b|\\leq\b|\\geq\b|\\leqslant\b|\\geqslant\b|\\neq\b|\\approx\b|"
     r"[<>≤≥≠≈]|"
     r"\\iff|\\Rightarrow|\\leftrightarrow|"
-    r"\\log_|"
-    r"\\circ|°|"
     r"\\overrightarrow|\\vec\b|\\angle|\\triangle|\\parallel|\\perp|"
     r"\\begin\{|\\end\{|"
     r"\\text\{|"
     r"%|!|"
-    r"\bили\b|\bпри\b|\bвсе\b|\bлюбое\b|\bкорней\s+нет\b|\bнет\s+решений\b|\bда\b|\bнет\b|\bне\s+существует\b)"
+    r"\bпри\b|\bвсе\b|\bлюбое\b|\bкорней\s+нет\b|\bда\b|\bнет\b|\bне\s+существует\b)"
 )
 
 # Repeating decimal like `0,(3)` or `-2,(142857)`
@@ -119,6 +127,11 @@ def _cbrt_fn(x: Any) -> Any:
 
 def _log10_fn(x: Any) -> Any:
     return sp.log(x, 10)
+
+
+def _logbase_fn(base: Any, arg: Any) -> Any:
+    # Enforce real-domain base > 0, base != 1, arg > 0 in numeric checks via SymPy log(arg)/log(base)
+    return sp.log(arg) / sp.log(base)
 
 
 def _acot_fn(x: Any) -> Any:
@@ -149,6 +162,7 @@ def _build_sympy_locals(variables: list[str]) -> dict[str, Any]:
         "arcctg": _acot_fn,
         "ln": sp.log,
         "log": _log10_fn,
+        "logbase": _logbase_fn,
         "lg": _log10_fn,
         "exp": sp.exp,
         "pi": sp.pi,
@@ -166,7 +180,7 @@ def _build_sympy_locals(variables: list[str]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Expression.ts-compatible LaTeX expander, lexer, and recursive-descent parser
+# Expression.ts-compatible LaTeX expander, lexer, recursive-descent parser & SymPy emitter
 # ---------------------------------------------------------------------------
 
 def _read_latex_arg(s: str, start: int) -> tuple[str, int] | None:
@@ -201,7 +215,7 @@ def _read_latex_arg(s: str, start: int) -> tuple[str, int] | None:
 
 
 def _expand_latex_strict(inp: str, depth: int = 0) -> tuple[bool, str]:
-    """Exact Python mirror of `expandLatex` in `src/math/expression.ts`."""
+    """Exact Python mirror of `expandLatex` in `src/math/expression.ts` (including `\\circ`)."""
     if depth > 16:
         return False, ""
     out: list[str] = []
@@ -311,6 +325,10 @@ def _expand_latex_strict(inp: str, depth: int = 0) -> tuple[bool, str]:
             out.append(" pi ")
             i = j
             continue
+        if cmd == "circ":
+            out.append("°")
+            i = j
+            continue
         if cmd in ("quad", "qquad", "displaystyle"):
             out.append(" ")
             i = j
@@ -344,7 +362,7 @@ def _strip_outer_dollars(raw: str) -> str:
 
 
 def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
-    """Mirror `normalizeInput` from `src/math/expression.ts` (plus parenthesizing `sin x` -> `sin(x)` safely)."""
+    """Mirror `normalizeInput` from `src/math/expression.ts` (including `log_a` and `°`/`^\\circ`)."""
     if not isinstance(raw, str):
         return False, ""
     s = raw.strip()
@@ -355,9 +373,6 @@ def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
     if not s or "$" in s:
         return False, ""
 
-    # Reject non-lookalike Cyrillic letters BEFORE mapping so prose words never turn into variables!
-    # Wait: allow Cyrillic ONLY if EVERY Cyrillic letter in `s` is a known lookalike AND there are no
-    # multi-char Russian words (>= 2 consecutive Cyrillic chars)!
     if re.search(r"[а-яА-ЯёЁ]{2,}", s):
         return False, ""
     mapped = "".join(CYRILLIC_LOOKALIKES.get(ch, ch) for ch in s)
@@ -365,7 +380,7 @@ def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
         return False, ""
     s = mapped
 
-    # Reject mixed numbers like `2 \frac{1}{3}` inside expressions (handled as fractions, not `2 * (1/3)`!)
+    # Reject mixed numbers like `2 \frac{1}{3}` inside expressions (handled as fractions, not `2 * (1/3)`)
     if re.search(r"(?:^|[+\-(])\s*\d+\s*\\(?:d|t)?frac\{", s):
         return False, ""
 
@@ -389,6 +404,10 @@ def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
         if depth != 0:
             return False, ""
         s = s.replace("{", "(").replace("}", ")")
+
+    # Normalize LaTeX degree exponents (^° and ^(°)) to postfix °
+    s = re.sub(r"\^\s*\(\s*°\s*\)", "°", s)
+    s = re.sub(r"\^\s*°", "°", s)
 
     # Unicode operators
     s = (
@@ -420,17 +439,15 @@ def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
     if "∛" in s:
         return False, ""
 
-    # Normalize bare trig/log call arguments like `sin x` -> `sin(x)` or `cos 2x`?
-    # Only wrap single-atom arg `fn <single_var_or_num_or_pi>` when not followed by `(`
-    fn_alt = "|".join(FUNC_NAMES_DESC)
+    # Normalize bare single-atom trig/log call arguments like `sin x` -> `sin(x)` (excluding `log_` which handles base)
+    fn_alt = "|".join(fn for fn in FUNC_NAMES_DESC if fn != "log")
     s = re.sub(
-        rf"(?<![A-Za-z])({fn_alt})\s+(pi(?![A-Za-z])|\d+(?:[.,]\d+)?|[A-Za-z](?![A-Za-z(]))",
+        rf"(?<![A-Za-z])({fn_alt})\s+(pi(?![A-Za-z])|\d+(?:[.,]\d+)?°?|[A-Za-z](?![A-Za-z(]))",
         r"\1(\2)",
         s,
     )
 
     # Normalize Russian decimal comma ONLY inside numbers (`2,5` -> `2.5`)
-    # Reject comma with spaces or non-digit neighbors (e.g. `(2, 3)` coordinate pairs!)
     if re.search(r",\s|\s,", s):
         return False, ""
     s = re.sub(r"(\d),(\d)", r"\1.\2", s)
@@ -440,23 +457,20 @@ def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
     return True, re.sub(r"\s+", " ", s).strip()
 
 
-def parse_expression_ts_compat(
-    raw: str,
+def _parse_expr_ast_and_sympy_str(
+    norm: str,
     user_variables: set[str] | None = None,
-) -> tuple[bool, str, list[str]]:
-    """Strict Python mirror of `parseExpression` from `src/math/expression.ts`.
+) -> tuple[bool, list[str], str]:
+    """Strict mirror of `tokenize` + `parseExpression` from `src/math/expression.ts`.
 
-    Returns `(ok, normalized_ascii_expr, sorted_variables)`.
+    Returns `(ok, sorted_variables, sympy_safe_expr_str)`.
+    Converting directly from the validated AST guarantees `log_base(arg)` -> `logbase(base, arg)`
+    and `operand°` -> `((operand)*pi/180)` with 100% precedence fidelity.
     """
-    ok_norm, norm = _normalize_expr_for_ts(raw)
-    if not ok_norm or not norm or len(norm) > MAX_EXPR_LENGTH:
-        return False, "", []
-
     uvars = user_variables or set()
     treat_e_var = "e" in uvars
     treat_E_var = "E" in uvars
 
-    # Tokenize (mirrors `tokenize` in `src/math/expression.ts`)
     tokens: list[tuple[str, str]] = []
     i = 0
     n = len(norm)
@@ -477,7 +491,6 @@ def parse_expression_ts_compat(
                     j += 1
                 else:
                     break
-            # Optional sci notation
             if j < n and ((norm[j] == "e" and not treat_e_var) or (norm[j] == "E" and not treat_E_var)):
                 ej = j + 1
                 if ej < n and norm[ej] in ("+", "-"):
@@ -492,9 +505,9 @@ def parse_expression_ts_compat(
             try:
                 val = float(num_raw)
                 if not math.isfinite(val):
-                    return False, "", []
+                    return False, [], ""
             except ValueError:
-                return False, "", []
+                return False, [], ""
             tokens.append(("number", num_raw))
             i = j
             continue
@@ -508,21 +521,24 @@ def parse_expression_ts_compat(
             while after < n and norm[after].isspace():
                 after += 1
             followed_paren = after < n and norm[after] == "("
+            followed_underscore = after < n and norm[after] == "_"
             low = word.lower()
             if low in EXPRESSION_FUNCTIONS:
                 tokens.append(("func", low))
                 i = j
                 continue
-            # Reject long ASCII English words (e.g. `months`, `True`, `none`) from being split into 6 single-letter variables!
-            # In math expressions, implicit products of > 3 distinct letters without spaces (like `months`) are prose typos!
-            if len(word) >= 4 and not followed_paren and "pi" not in low:
-                return False, "", []
+            # Reject long ASCII prose words (e.g. `months`, `none`)
+            if len(word) >= 4 and not followed_paren and not (followed_underscore and low.endswith("log")) and "pi" not in low:
+                return False, [], ""
             k = 0
             while k < len(word):
                 rest = word[k:]
                 low_rest = rest.lower()
-                if followed_paren:
-                    matched_fn = next((fn for fn in FUNC_NAMES_DESC if low_rest == fn), None)
+                if followed_paren or (followed_underscore and low_rest == "log"):
+                    matched_fn = next(
+                        (fn for fn in FUNC_NAMES_DESC if low_rest == fn and (followed_paren or fn == "log")),
+                        None,
+                    )
                     if matched_fn:
                         tokens.append(("func", matched_fn))
                         k += len(matched_fn)
@@ -556,12 +572,19 @@ def parse_expression_ts_compat(
             tokens.append(("pipe", "|"))
             i += 1
             continue
-        return False, "", []
+        if ch == "_":
+            tokens.append(("underscore", "_"))
+            i += 1
+            continue
+        if ch == "°":
+            tokens.append(("deg", "°"))
+            i += 1
+            continue
+        return False, [], ""
 
     if not tokens:
-        return False, "", []
+        return False, [], ""
 
-    # Recursive-descent parse (mirrors `parseExpression` in `src/math/expression.ts`)
     pos = 0
     nodes = 0
     abs_depth = 0
@@ -597,57 +620,68 @@ def parse_expression_ts_compat(
             return True
         return False
 
-    def p_expr(depth: int) -> None:
+    def p_expr(depth: int) -> str:
         if depth > MAX_RECURSION_DEPTH:
             raise ValueError("depth")
-        p_term(depth + 1)
+        left = p_term(depth + 1)
         while True:
             t = peek()
             if t and t[0] == "op" and t[1] in ("+", "-"):
                 consume()
-                p_term(depth + 1)
+                right = p_term(depth + 1)
                 bump()
+                left = f"({left}{t[1]}{right})"
             else:
                 break
+        return left
 
-    def p_term(depth: int) -> None:
+    def p_term(depth: int) -> str:
         if depth > MAX_RECURSION_DEPTH:
             raise ValueError("depth")
-        p_unary(depth + 1)
+        left = p_unary(depth + 1)
         while True:
             t = peek()
             if t and t[0] == "op" and t[1] in ("*", "/"):
                 consume()
-                p_unary(depth + 1)
+                right = p_unary(depth + 1)
                 bump()
+                left = f"({left}{t[1]}{right})"
             elif can_implicit_mul(t):
-                p_power(depth + 1)
+                right = p_power(depth + 1)
                 bump()
+                left = f"({left}*{right})"
             else:
                 break
+        return left
 
-    def p_unary(depth: int) -> None:
+    def p_unary(depth: int) -> str:
         if depth > MAX_RECURSION_DEPTH:
             raise ValueError("depth")
         t = peek()
         if t and t[0] == "op" and t[1] in ("+", "-"):
             consume()
-            p_unary(depth + 1)
+            operand = p_unary(depth + 1)
             bump()
-            return
-        p_power(depth + 1)
+            return operand if t[1] == "+" else f"(-{operand})"
+        return p_power(depth + 1)
 
-    def p_power(depth: int) -> None:
+    def p_power(depth: int) -> str:
         if depth > MAX_RECURSION_DEPTH:
             raise ValueError("depth")
-        p_primary(depth + 1)
+        base = p_primary(depth + 1)
+        if peek() and peek()[0] == "deg":
+            consume()
+            bump()
+            base = f"(({base})*pi/180)"
         t = peek()
         if t and t[0] == "op" and t[1] == "^":
             consume()
-            p_unary(depth + 1)
+            exp = p_unary(depth + 1)
             bump()
+            return f"({base}**({exp}))"
+        return base
 
-    def p_primary(depth: int) -> None:
+    def p_primary(depth: int) -> str:
         nonlocal abs_depth
         if depth > MAX_RECURSION_DEPTH:
             raise ValueError("depth")
@@ -657,104 +691,144 @@ def parse_expression_ts_compat(
         if t[0] == "number":
             consume()
             bump()
-            return
+            return t[1]
         if t[0] == "const":
             consume()
             bump()
-            return
+            return t[1]
         if t[0] == "var":
             consume()
             var_set.add(t[1])
             bump()
-            return
+            return t[1]
         if t[0] == "func":
-            consume()
+            fn = consume()[1]
+            log_base: str | None = None
+            if fn == "log" and peek() and peek()[0] == "underscore":
+                consume()
+                bt = peek()
+                if not bt:
+                    raise ValueError("missing log base")
+                if bt[0] == "lparen":
+                    consume()
+                    if peek() and peek()[0] == "rparen":
+                        raise ValueError("empty log base")
+                    log_base = p_expr(depth + 1)
+                    cl_b = peek()
+                    if not cl_b or cl_b[0] != "rparen":
+                        raise ValueError("unclosed log base")
+                    consume()
+                elif bt[0] == "number":
+                    consume()
+                    bump()
+                    log_base = bt[1]
+                elif bt[0] == "const":
+                    consume()
+                    bump()
+                    log_base = bt[1]
+                elif bt[0] == "var":
+                    consume()
+                    var_set.add(bt[1])
+                    bump()
+                    log_base = bt[1]
+                else:
+                    raise ValueError("invalid log base")
+
             op = peek()
-            if not op or op[0] != "lparen":
-                raise ValueError("func needs paren")
-            consume()
-            if peek() and peek()[0] == "rparen":
-                raise ValueError("empty func arg")
-            p_expr(depth + 1)
-            cl = peek()
-            if not cl or cl[0] != "rparen":
-                raise ValueError("unclosed func paren")
-            consume()
-            bump()
-            return
+            if op and op[0] == "lparen":
+                consume()
+                if peek() and peek()[0] == "rparen":
+                    raise ValueError("empty func arg")
+                arg = p_expr(depth + 1)
+                cl = peek()
+                if not cl or cl[0] != "rparen":
+                    raise ValueError("unclosed func paren")
+                consume()
+                bump()
+                if log_base is not None:
+                    return f"logbase({log_base},{arg})"
+                return f"{fn}({arg})"
+
+            if log_base is not None:
+                if not op or op[0] in ("rparen", "op", "underscore", "deg"):
+                    raise ValueError("missing log arg")
+                arg = p_power(depth + 1)
+                bump()
+                return f"logbase({log_base},{arg})"
+
+            raise ValueError("func needs paren")
         if t[0] == "lparen":
             consume()
             if peek() and peek()[0] == "rparen":
                 raise ValueError("empty paren")
-            p_expr(depth + 1)
+            inner = p_expr(depth + 1)
             cl = peek()
             if not cl or cl[0] != "rparen":
                 raise ValueError("unclosed paren")
             consume()
-            return
+            return f"({inner})"
         if t[0] == "pipe":
             consume()
             abs_depth += 1
             try:
                 if peek() and peek()[0] == "pipe":
                     raise ValueError("empty abs")
-                p_expr(depth + 1)
+                inner = p_expr(depth + 1)
                 cl = peek()
                 if not cl or cl[0] != "pipe":
                     raise ValueError("unclosed abs")
                 consume()
                 bump()
+                return f"Abs({inner})"
             finally:
                 abs_depth -= 1
-            return
         raise ValueError("unexpected")
 
     try:
-        p_expr(0)
+        sympy_str = p_expr(0)
         if pos != len(tokens):
-            return False, "", []
+            return False, [], ""
     except ValueError:
+        return False, [], ""
+
+    return True, sorted(var_set), sympy_str
+
+
+def parse_expression_ts_compat(
+    raw: str,
+    user_variables: set[str] | None = None,
+) -> tuple[bool, str, list[str]]:
+    """Strict Python mirror of `parseExpression` from `src/math/expression.ts`.
+
+    Returns `(ok, normalized_ts_expr, sorted_variables)`.
+    """
+    ok_norm, norm = _normalize_expr_for_ts(raw)
+    if not ok_norm or not norm or len(norm) > MAX_EXPR_LENGTH:
         return False, "", []
-
-    return True, norm, sorted(var_set)
-
-
-def _convert_abs_pipes_for_sympy(expr_str: str) -> str:
-    """Convert balanced `|...|` into `Abs(...)` for SymPy parsing."""
-    if "|" not in expr_str:
-        return expr_str
-    out: list[str] = []
-    depth = 0
-    for i, ch in enumerate(expr_str):
-        if ch != "|":
-            out.append(ch)
-            continue
-        # Heuristic: open Abs( if at start or preceded by operator/open-paren, else close )
-        prev_ch = expr_str[:i].rstrip()[-1:] if expr_str[:i].rstrip() else ""
-        if depth == 0 or prev_ch in ("", "+", "-", "*", "/", "^", "("):
-            out.append("Abs(")
-            depth += 1
-        else:
-            out.append(")")
-            depth -= 1
-    if depth != 0:
-        return expr_str
-    return "".join(out)
+    ok_ast, variables, _ = _parse_expr_ast_and_sympy_str(norm, user_variables)
+    if not ok_ast:
+        return False, "", []
+    return True, norm, variables
 
 
 def safe_sympy_parse(expr_str: str, variables: list[str]) -> sp.Expr | None:
     """Safely parse a validated `expression.ts`-compatible string with SymPy (NO raw eval)."""
     if not expr_str or len(expr_str) > MAX_EXPR_LENGTH:
         return None
-    # Reject huge numeric exponents that could stall SymPy simplification
+    # Guard against huge numeric exponents that could stall SymPy simplification
     for m in re.finditer(r"\^\s*\(?-?(\d+)\)?", expr_str):
         if int(m.group(1)) > 50:
             return None
-    prep = _convert_abs_pipes_for_sympy(expr_str)
+    ok_norm, norm = _normalize_expr_for_ts(expr_str)
+    if not ok_norm:
+        return None
+    ok_ast, _, sympy_str = _parse_expr_ast_and_sympy_str(norm, set(variables))
+    if not ok_ast or not sympy_str:
+        return None
     loc = _build_sympy_locals(variables)
     try:
         parsed = parse_expr(
-            prep,
+            sympy_str,
             local_dict=loc,
             global_dict={},
             transformations=_SYMPY_TRANSFORMS,
@@ -768,7 +842,436 @@ def safe_sympy_parse(expr_str: str, variables: list[str]) -> sp.Expr | None:
 
 
 # ---------------------------------------------------------------------------
-# Strict Answer Classifier (`choice` | `number` | `fraction` | `expression` | `open`)
+# Strict mirror of `src/math/interval.ts`
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class IntervalSegment:
+    left: float
+    left_closed: bool
+    right: float
+    right_closed: bool
+
+
+def _endpoints_close(a: float, b: float, tol: float = INTERVAL_EQUIV_TOL) -> bool:
+    if a == b:
+        return True
+    if not math.isfinite(a) or not math.isfinite(b):
+        return False
+    scale = max(1.0, abs(a), abs(b))
+    return abs(a - b) <= tol * scale
+
+
+def _normalize_zero(val: float) -> float:
+    return 0.0 if abs(val) <= 1e-15 else float(val)
+
+
+def _preprocess_interval_input(raw: str) -> str:
+    s = _strip_outer_dollars(raw).strip()
+    s = s.replace("−", "-").replace("–", "-").replace("—", "-")
+    s = re.sub(r"\\(?:left|right)\s*([()[\]])", r"\1", s)
+    s = re.sub(r"\\(?:left|right)\s*(\\[{}])", r"\1", s)
+    s = re.sub(r"\\(?:left|right)\s*\.", "", s)
+    s = re.sub(r"\\(?:quad|qquad|displaystyle)\b", " ", s)
+    s = re.sub(r"\\[,;:! ]", " ", s)
+    return s.strip()
+
+
+def _parse_infinity(raw: str) -> float | None:
+    s = re.sub(r"\s+", "", raw.strip())
+    if re.fullmatch(r"-(?:\\infty|inf|∞)", s, re.I):
+        return -math.inf
+    if re.fullmatch(r"\+?(?:\\infty|inf|∞)", s, re.I):
+        return math.inf
+    return None
+
+
+def _parse_finite_endpoint(raw: str) -> tuple[bool, float]:
+    trimmed = raw.strip()
+    if not trimmed:
+        return False, 0.0
+    ok_ts, norm, variables = parse_expression_ts_compat(trimmed)
+    if not ok_ts or variables:
+        return False, 0.0
+    sym = safe_sympy_parse(norm, [])
+    if sym is None:
+        return False, 0.0
+    try:
+        c = complex(sym.evalf(30))
+        if abs(c.imag) > 1e-9 or not math.isfinite(c.real):
+            return False, 0.0
+        return True, _normalize_zero(c.real)
+    except Exception:
+        return False, 0.0
+
+
+def _split_top_level(content: str, delim: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    pd = bd = brd = 0
+    i = 0
+    while i < len(content):
+        ch = content[i]
+        if ch == "\\" and i + 1 < len(content):
+            i += 2
+            continue
+        if ch == "(":
+            pd += 1
+        elif ch == ")":
+            pd = max(0, pd - 1)
+        elif ch == "{":
+            bd += 1
+        elif ch == "}":
+            bd = max(0, bd - 1)
+        elif ch == "[":
+            brd += 1
+        elif ch == "]":
+            brd = max(0, brd - 1)
+        elif ch == delim and pd == 0 and bd == 0 and brd == 0:
+            parts.append(content[start:i])
+            start = i + 1
+        i += 1
+    parts.append(content[start:])
+    return parts
+
+
+def _parse_interval_body(body: str, left_closed: bool, right_closed: bool) -> IntervalSegment | None:
+    by_semi = _split_top_level(body, ";")
+    if len(by_semi) == 2:
+        parts = by_semi
+    elif len(by_semi) > 2:
+        return None
+    else:
+        by_comma = _split_top_level(body, ",")
+        if len(by_comma) != 2:
+            return None
+        parts = by_comma
+
+    left_raw, right_raw = parts[0].strip(), parts[1].strip()
+    if not left_raw or not right_raw:
+        return None
+
+    linf = _parse_infinity(left_raw)
+    if linf is not None:
+        if linf != -math.inf or left_closed:
+            return None
+        left = -math.inf
+    else:
+        ok_l, left = _parse_finite_endpoint(left_raw)
+        if not ok_l:
+            return None
+
+    rinf = _parse_infinity(right_raw)
+    if rinf is not None:
+        if rinf != math.inf or right_closed:
+            return None
+        right = math.inf
+    else:
+        ok_r, right = _parse_finite_endpoint(right_raw)
+        if not ok_r:
+            return None
+
+    if math.isfinite(left) and math.isfinite(right):
+        if left > right + INTERVAL_MERGE_EPS:
+            return None
+        if abs(left - right) <= INTERVAL_MERGE_EPS:
+            if not left_closed or not right_closed:
+                return None
+            return IntervalSegment(left, True, left, True)
+
+    return IntervalSegment(left, left_closed, right, right_closed)
+
+
+def _parse_brace_set_body(body: str) -> list[IntervalSegment] | None:
+    trimmed = body.strip()
+    if not trimmed:
+        return []
+    by_semi = _split_top_level(trimmed, ";")
+    if len(by_semi) > 1:
+        items = by_semi
+    elif re.fullmatch(r"[+-]?\d+,\d+", trimmed):
+        items = [trimmed]
+    else:
+        by_comma = _split_top_level(trimmed, ",")
+        items = by_comma if len(by_comma) > 1 else [trimmed]
+    segs: list[IntervalSegment] = []
+    for raw_item in items:
+        ok, val = _parse_finite_endpoint(raw_item)
+        if not ok:
+            return None
+        segs.append(IntervalSegment(val, True, val, True))
+    return segs
+
+
+def _canonicalize_intervals(raw_segs: list[IntervalSegment]) -> list[IntervalSegment]:
+    if not raw_segs:
+        return []
+    sorted_segs = sorted(
+        raw_segs,
+        key=lambda seg: (
+            seg.left,
+            0 if seg.left_closed else 1,
+            seg.right,
+            1 if seg.right_closed else 0,
+        ),
+    )
+    merged: list[IntervalSegment] = [sorted_segs[0]]
+    for nxt in sorted_segs[1:]:
+        cur = merged[-1]
+        touching = (
+            math.isfinite(cur.right)
+            and math.isfinite(nxt.left)
+            and _endpoints_close(nxt.left, cur.right, INTERVAL_MERGE_EPS)
+        )
+        overlapping = (
+            cur.right == math.inf
+            or (math.isfinite(cur.right) and math.isfinite(nxt.left) and nxt.left < cur.right and not touching)
+        )
+        if overlapping or (touching and (cur.right_closed or nxt.left_closed)):
+            if nxt.right == math.inf:
+                merged[-1] = IntervalSegment(cur.left, cur.left_closed, math.inf, False)
+            elif cur.right != math.inf:
+                if _endpoints_close(nxt.right, cur.right, INTERVAL_MERGE_EPS):
+                    merged[-1] = IntervalSegment(cur.left, cur.left_closed, cur.right, cur.right_closed or nxt.right_closed)
+                elif nxt.right > cur.right:
+                    merged[-1] = IntervalSegment(cur.left, cur.left_closed, nxt.right, nxt.right_closed)
+        else:
+            merged.append(nxt)
+    return merged
+
+
+def _format_endpoint_latex(val: float) -> str:
+    if val == -math.inf:
+        return r"-\infty"
+    if val == math.inf:
+        return r"+\infty"
+    clean = _normalize_zero(val)
+    if abs(clean - round(clean)) <= 1e-9:
+        return str(int(round(clean)))
+    return f"{clean:.6f}".rstrip("0").rstrip(".")
+
+
+def format_interval_latex(segments: list[IntervalSegment]) -> str:
+    """Exact mirror of `formatIntervalLatex` in `src/math/interval.ts`."""
+    if not segments:
+        return r"\emptyset"
+    out: list[str] = []
+    for seg in segments:
+        if (
+            math.isfinite(seg.left)
+            and math.isfinite(seg.right)
+            and seg.left_closed
+            and seg.right_closed
+            and _endpoints_close(seg.left, seg.right, INTERVAL_MERGE_EPS)
+        ):
+            out.append(rf"\{{{_format_endpoint_latex(seg.left)}\}}")
+        else:
+            lb = "[" if seg.left_closed else "("
+            rb = "]" if seg.right_closed else ")"
+            out.append(f"{lb}{_format_endpoint_latex(seg.left)}; {_format_endpoint_latex(seg.right)}{rb}")
+    return r" \cup ".join(out)
+
+
+def parse_interval_set_ts_compat(raw: str) -> tuple[bool, list[IntervalSegment]]:
+    """Exact Python mirror of `parseIntervalSet` from `src/math/interval.ts`."""
+    if not isinstance(raw, str) or len(raw) > MAX_EXPR_LENGTH:
+        return False, []
+    s = _preprocess_interval_input(raw)
+    if not s:
+        return False, []
+
+    segments: list[IntervalSegment] = []
+    i = 0
+    length = len(s)
+    expect_seg = True
+    parts_count = 0
+
+    while i < length:
+        while i < length and s[i].isspace():
+            i += 1
+        if i >= length:
+            break
+
+        if not expect_seg:
+            rest = s[i:]
+            m_u = re.match(r"^\\(?:cup|bigcup)\b", rest)
+            if m_u:
+                i += len(m_u.group(0))
+                expect_seg = True
+                continue
+            if s[i] in ("∪", "⋃"):
+                i += 1
+                expect_seg = True
+                continue
+            if s[i] in ("U", "u") and (i + 1 >= length or not s[i + 1].isalnum()):
+                i += 1
+                expect_seg = True
+                continue
+            return False, []
+
+        parts_count += 1
+        if parts_count > MAX_INTERVAL_SEGMENTS:
+            return False, []
+
+        rest = s[i:]
+        # 1. Empty set
+        m_et = re.match(r"(?i)^\\text\s*\{\s*(?:нет\s+решений|пустое\s+множество)\s*\}", rest)
+        if m_et:
+            i += len(m_et.group(0))
+            expect_seg = False
+            continue
+        m_el = re.match(r"^\\(?:emptyset|varnothing)\b", rest)
+        if m_el:
+            i += len(m_el.group(0))
+            expect_seg = False
+            continue
+        if s[i] == "∅":
+            i += 1
+            expect_seg = False
+            continue
+        m_er = re.match(r"(?i)^(?:нет\s+решений|пустое\s+множество)(?=$|[\s∪⋃\\]|U\b|u\b)", rest)
+        if m_er:
+            i += len(m_er.group(0))
+            expect_seg = False
+            continue
+
+        # 2. All reals
+        m_rl = re.match(r"^\\mathbb\s*\{\s*R\s*\}|^\\mathbb\s+R(?![A-Za-z0-9])|^\\R(?![A-Za-z0-9])", rest)
+        if m_rl:
+            segments.append(IntervalSegment(-math.inf, False, math.inf, False))
+            i += len(m_rl.group(0))
+            expect_seg = False
+            continue
+        if s[i] == "ℝ" or (s[i] == "R" and (i + 1 >= length or not s[i + 1].isalnum())):
+            segments.append(IntervalSegment(-math.inf, False, math.inf, False))
+            i += 1
+            expect_seg = False
+            continue
+
+        # 3. Escaped brace set \{ ... \}
+        if s[i] == "\\" and i + 1 < length and s[i + 1] == "{":
+            j = i + 2
+            inner_bd = 0
+            found = False
+            while j < length:
+                if s[j] == "\\" and j + 1 < length and s[j + 1] == "}" and inner_bd == 0:
+                    found = True
+                    break
+                if s[j] == "\\" and j + 1 < length:
+                    j += 2
+                    continue
+                if s[j] == "{":
+                    inner_bd += 1
+                elif s[j] == "}":
+                    inner_bd = max(0, inner_bd - 1)
+                j += 1
+            if not found:
+                return False, []
+            bsegs = _parse_brace_set_body(s[i + 2 : j])
+            if bsegs is None:
+                return False, []
+            segments.extend(bsegs)
+            i = j + 2
+            expect_seg = False
+            continue
+
+        # 4. Plain brace set { ... }
+        if s[i] == "{":
+            j = i + 1
+            depth = 1
+            while j < length and depth > 0:
+                if s[j] == "\\" and j + 1 < length:
+                    j += 2
+                    continue
+                if s[j] == "{":
+                    depth += 1
+                elif s[j] == "}":
+                    depth -= 1
+                j += 1
+            if depth != 0:
+                return False, []
+            bsegs = _parse_brace_set_body(s[i + 1 : j - 1])
+            if bsegs is None:
+                return False, []
+            segments.extend(bsegs)
+            i = j
+            expect_seg = False
+            continue
+
+        # 5. Interval (a; b), [a; b], (a; b], [a; b)
+        if s[i] in ("(", "["):
+            left_closed = s[i] == "["
+            j = i + 1
+            pd = bd = brd = 0
+            right_closed: bool | None = None
+            while j < length:
+                ch = s[j]
+                if ch == "\\" and j + 1 < length:
+                    if s.startswith("\\sqrt", j):
+                        k = j + 5
+                        while k < length and s[k].isspace():
+                            k += 1
+                        if k < length and s[k] == "[":
+                            brd += 1
+                            j = k + 1
+                            continue
+                    j += 2
+                    continue
+                if ch == "{":
+                    bd += 1
+                elif ch == "}":
+                    if bd == 0:
+                        return False, []
+                    bd -= 1
+                elif ch == "(":
+                    pd += 1
+                elif ch == ")":
+                    if pd == 0 and bd == 0 and brd == 0:
+                        right_closed = False
+                        break
+                    if pd == 0:
+                        return False, []
+                    pd -= 1
+                elif ch == "[":
+                    brd += 1
+                elif ch == "]":
+                    if pd == 0 and bd == 0 and brd == 0:
+                        right_closed = True
+                        break
+                    if brd == 0:
+                        return False, []
+                    brd -= 1
+                j += 1
+            if right_closed is None:
+                return False, []
+            seg = _parse_interval_body(s[i + 1 : j], left_closed, right_closed)
+            if seg is None:
+                return False, []
+            segments.append(seg)
+            i = j + 1
+            expect_seg = False
+            continue
+
+        return False, []
+
+    if expect_seg or len(segments) > MAX_INTERVAL_SEGMENTS:
+        return False, []
+    return True, _canonicalize_intervals(segments)
+
+
+def _intervals_equal(a: list[IntervalSegment], b: list[IntervalSegment]) -> bool:
+    if len(a) != len(b):
+        return False
+    for sa, sb in zip(a, b):
+        if sa.left_closed != sb.left_closed or sa.right_closed != sb.right_closed:
+            return False
+        if not _endpoints_close(sa.left, sb.left) or not _endpoints_close(sa.right, sb.right):
+            return False
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Strict Answer Classifier (`choice` | `number` | `number_set` | `fraction` | `interval` | `expression` | `open`)
 # ---------------------------------------------------------------------------
 
 _NUMERIC_UNIT_SUFFIX_RE = re.compile(
@@ -784,8 +1287,58 @@ _PROMPT_ASKS_NUMBER_RE = re.compile(
 )
 
 _PROMPT_IS_EQUATION_RE = re.compile(
-    r"(?i)(?:решите\s+уравнение|найдите\s+корень|найдите\s+корни|найдите\s+нули\s+функции|при\s+каком\s+значении)"
+    r"(?i)(?:решите\s+уравнение|найдите\s+корень|найдите\s+корни|найдите\s+нули\s+функции|при\s+каком\s+значении|при\s+каких\s+значениях)"
 )
+
+_PROMPT_IS_INTERVAL_RE = re.compile(
+    r"(?i)(?:неравенств|область\s+определения|область\s+значений|множество\s+значений|промежут|возраста|убыва|положительн|отрицательн|при\s+каких\s+значениях)"
+)
+
+_PROMPT_IS_COORD_OR_SYSTEM_RE = re.compile(
+    r"(?i)(?:систем[ауы]\s+уравнени|координат|точк[ауие]\s+пересечения|вершин[ауы]|пар[ауы]\s+чисел)"
+)
+
+
+def _to_clean_num(val: float) -> int | float:
+    val = _normalize_zero(val)
+    if abs(val - round(val)) <= 1e-12:
+        return int(round(val))
+    return float(val)
+
+
+def _try_parse_exact_finite_num_token(raw: str) -> tuple[bool, int | float | None]:
+    """Parse a single finite int, decimal, or exact terminating rational token (e.g. `0.5`, `-2`, `-1/4`)."""
+    w = _strip_outer_dollars(raw).strip()
+    w = w.replace("−", "-").replace("–", "-").replace("—", "-").replace("\xa0", " ").replace(r"\,", "").strip()
+    w = w.rstrip(".").strip()
+    if not w:
+        return False, None
+    if re.fullmatch(r"[+-]?\d{1,3}(?: \d{3})+(?:,\d+)?", w):
+        w = w.replace(" ", "")
+    if re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)", w):
+        norm = w.replace(",", ".")
+        try:
+            fval = float(norm)
+        except ValueError:
+            return False, None
+        if not math.isfinite(fval) or abs(fval) > 1e15:
+            return False, None
+        return True, _to_clean_num(fval)
+    # Check terminating fraction (denominator has only prime factors 2 and 5 -> exact float!)
+    ok_f, fval_obj = _try_parse_fraction(w)
+    if ok_f and fval_obj is not None:
+        if isinstance(fval_obj, int):
+            return True, fval_obj
+        p_s, q_s = fval_obj.split("/")
+        q = abs(int(q_s))
+        rem = q
+        while rem % 2 == 0:
+            rem //= 2
+        while rem % 5 == 0:
+            rem //= 5
+        if rem == 1 and q <= 10000:
+            return True, _to_clean_num(int(p_s) / int(q_s))
+    return False, None
 
 
 def _try_parse_number(s: str, prompt: str) -> tuple[bool, int | float | None]:
@@ -795,11 +1348,9 @@ def _try_parse_number(s: str, prompt: str) -> tuple[bool, int | float | None]:
     work = work.rstrip(".").strip()
     if not work:
         return False, None
-    # Strip spaces inside thousands groups like `11 592` -> `11592` or `49 050` -> `49050`
     if re.fullmatch(r"[+-]?\d{1,3}(?: \d{3})+(?:,\d+)?", work):
         work = work.replace(" ", "")
 
-    # Pure integer or decimal (Russian comma or ASCII dot)
     if re.fullmatch(r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)", work):
         norm = work.replace(",", ".")
         try:
@@ -814,7 +1365,6 @@ def _try_parse_number(s: str, prompt: str) -> tuple[bool, int | float | None]:
             return True, int(fval)
         return True, fval
 
-    # Unambiguous trailing unit ONLY when prompt explicitly asks for a number/quantity
     m_unit = _NUMERIC_UNIT_SUFFIX_RE.match(work)
     if m_unit and _PROMPT_ASKS_NUMBER_RE.search(prompt or ""):
         norm = m_unit.group(1).replace(",", ".")
@@ -833,7 +1383,6 @@ def _try_parse_number(s: str, prompt: str) -> tuple[bool, int | float | None]:
 
 def _try_parse_fraction(s: str) -> tuple[bool, str | int | None]:
     """Parse exact fractions and mixed numbers into canonical reduced `p/q` (or int if q==1)."""
-    # First normalize `34$\frac{2}{3}$` -> `34 \frac{2}{3}`
     work = re.sub(r"(\d)\s*\$([^$]+)\$", r"\1 \2", s.strip())
     work = _strip_outer_dollars(work).strip()
     work = work.replace("−", "-").replace("–", "-").replace("—", "-").replace("\xa0", " ").strip()
@@ -841,7 +1390,6 @@ def _try_parse_fraction(s: str) -> tuple[bool, str | int | None]:
     if not work:
         return False, None
 
-    # 1. Plain slash fraction `p/q`
     m_slash = re.fullmatch(r"([+-]?\d+)\s*/\s*([+-]?\d+)", work)
     if m_slash:
         p, q = int(m_slash.group(1)), int(m_slash.group(2))
@@ -850,7 +1398,6 @@ def _try_parse_fraction(s: str) -> tuple[bool, str | int | None]:
         r = sp.Rational(p, q)
         return True, int(r.p) if r.q == 1 else f"{r.p}/{r.q}"
 
-    # 2. Mixed slash fraction `1 2/3` or `-2 1/4`
     m_mixed_slash = re.fullmatch(r"([+-]?\d+)\s+(\d+)\s*/\s*(\d+)", work)
     if m_mixed_slash:
         whole_s, num_s, den_s = m_mixed_slash.group(1), m_mixed_slash.group(2), m_mixed_slash.group(3)
@@ -861,7 +1408,6 @@ def _try_parse_fraction(s: str) -> tuple[bool, str | int | None]:
         r = sp.Rational(sign * (abs(whole) * den + num), den)
         return True, int(r.p) if r.q == 1 else f"{r.p}/{r.q}"
 
-    # 3. Pure LaTeX fraction `-\frac{13}{30}` or `\dfrac{2}{5}`
     m_lfrac = re.fullmatch(r"([+-]?)\s*\\(?:d|t)?frac\{\s*([+-]?\d+)\s*\}\{\s*([+-]?\d+)\s*\}", work)
     if m_lfrac:
         sign = -1 if m_lfrac.group(1) == "-" else 1
@@ -871,11 +1417,7 @@ def _try_parse_fraction(s: str) -> tuple[bool, str | int | None]:
         r = sp.Rational(p, q)
         return True, int(r.p) if r.q == 1 else f"{r.p}/{r.q}"
 
-    # 4. Mixed LaTeX fraction `1\frac{2}{3}` or `-5\frac{8}{9}`
-    m_lmixed = re.fullmatch(
-        r"([+-]?\d+)\s*\\(?:d|t)?frac\{\s*(\d+)\s*\}\{\s*(\d+)\s*\}",
-        work,
-    )
+    m_lmixed = re.fullmatch(r"([+-]?\d+)\s*\\(?:d|t)?frac\{\s*(\d+)\s*\}\{\s*(\d+)\s*\}", work)
     if m_lmixed:
         whole_s = m_lmixed.group(1)
         whole, num, den = int(whole_s), int(m_lmixed.group(2)), int(m_lmixed.group(3))
@@ -886,6 +1428,145 @@ def _try_parse_fraction(s: str) -> tuple[bool, str | int | None]:
         return True, int(r.p) if r.q == 1 else f"{r.p}/{r.q}"
 
     return False, None
+
+
+def _canonicalize_number_set(values: list[int | float]) -> list[int | float]:
+    """Sort ascending and deduplicate within 1e-8 (matching `canonicalNumberSet` in `lib.ts`)."""
+    ordered = sorted(_to_clean_num(float(v)) for v in values)
+    deduped: list[int | float] = []
+    for v in ordered:
+        if not deduped or abs(float(v) - float(deduped[-1])) > NUMBER_SET_TOL:
+            deduped.append(v)
+    return deduped
+
+
+def _try_parse_number_set(raw: str, prompt: str) -> tuple[bool, list[int | float]]:
+    """Parse multi-root / unordered numeric sets (`-2; 5`, `±3`, `x_1 = -1, x_2 = 4`, `1; 2; 3`).
+
+    Guards against coordinate pairs `(2; 5)`, intervals `(-2; 5]`, and multi-variable systems `x = 1, y = 2`.
+    """
+    s = raw.strip()
+    if not s or len(s) > MAX_EXPR_LENGTH:
+        return False, []
+    # Strip outer `$` and normalize spacing / unicode dashes
+    work = s.replace("$$", "").replace("$", "").strip()
+    work = work.replace("−", "-").replace("–", "-").replace("—", "-").replace("\xa0", " ")
+    work = work.replace(r"\;", " ").replace(r"\,", " ").rstrip(".").strip()
+    if not work:
+        return False, []
+
+    # Reject intervals, coordinate pairs `(a; b)`, sets `{...}`, inequalities, infinity, degrees
+    if re.search(r"[()[\]{}<>≤≥≠≈∞]|\\infty|\\cup|\\cap|\\circ|°", work):
+        return False, []
+    if _REPEATING_DECIMAL_RE.search(work):
+        return False, []
+    if _PROMPT_IS_COORD_OR_SYSTEM_RE.search(prompt or ""):
+        return False, []
+
+    # Split delimiters carefully so Russian decimal commas (`0,2`, `-1,5`) are NEVER split!
+    # 1) When `;` is present, `;` (and `или`/`и`) is the list separator — keep `,` as decimal separator!
+    # 2) Otherwise require `, ` (comma followed by >=1 space) or `или`/`и` or `±`/`\pm`.
+    if ";" in work:
+        raw_parts = re.split(r"\s*;\s*|\s+(?:или|и)\s+", work, flags=re.I)
+    elif re.search(r",\s+|\b(?:или|и)\b|\\pm|±", work, re.I):
+        raw_parts = re.split(r",\s+(?:или\s+)?|\s+(?:или|и)\s+", work, flags=re.I)
+    else:
+        return False, []
+
+    raw_parts = [p.strip() for p in raw_parts if p.strip()]
+    if not raw_parts or len(raw_parts) > 20:
+        return False, []
+
+    nums: list[int | float] = []
+    seen_base_vars: set[str] = set()
+
+    for part in raw_parts:
+        # Handle optional `x_1 = ...`, `x_{2} = ...`, `x = ...`, `a = ...`
+        if "=" in part:
+            if part.count("=") != 1:
+                return False, []
+            lhs, rhs = part.split("=", 1)
+            m_var = re.fullmatch(r"([a-zA-Zа-яА-ЯёЁ])(?:_\{?\d+\}?|\d+)?", lhs.strip())
+            if not m_var:
+                return False, []
+            v_base = CYRILLIC_LOOKALIKES.get(m_var.group(1), m_var.group(1))
+            if not (v_base.isascii() and v_base.isalpha()):
+                return False, []
+            seen_base_vars.add(v_base)
+            # Multi-variable system (`x = 1, y = 2`) is NOT a `number_set`!
+            if len(seen_base_vars) > 1:
+                return False, []
+            part = rhs.strip()
+
+        # Handle `±N` or `\pm N`
+        m_pm = re.fullmatch(r"(?:±|\\pm)\s*(.+)", part)
+        if m_pm:
+            ok_v, val = _try_parse_exact_finite_num_token(m_pm.group(1))
+            if not ok_v or val is None:
+                return False, []
+            nums.append(_to_clean_num(-float(val)))
+            nums.append(_to_clean_num(float(val)))
+            continue
+
+        ok_v, val = _try_parse_exact_finite_num_token(part)
+        if not ok_v or val is None:
+            return False, []
+        nums.append(val)
+
+    canon = _canonicalize_number_set(nums)
+    if 2 <= len(canon) <= 20:
+        return True, canon
+    return False, []
+
+
+def _try_parse_interval_answer(raw: str, prompt: str) -> tuple[bool, str, list[IntervalSegment]]:
+    """Classify an answer as `interval` if it is a genuine real interval/union (not a coordinate pair)."""
+    s = raw.strip()
+    if not s or len(s) > MAX_EXPR_LENGTH:
+        return False, "", []
+    inner = _preprocess_interval_input(s)
+    if not inner:
+        return False, "", []
+
+    # Guard: bare `нет решений` / `пустое множество` ONLY becomes `interval` on inequality/domain prompts
+    if re.fullmatch(r"(?i)(?:\\text\s*\{\s*)?(?:нет\s+решений|пустое\s+множество)\s*\}?", inner):
+        if not _PROMPT_IS_INTERVAL_RE.search(prompt or ""):
+            return False, "", []
+
+    # Guard: standalone `R` only when prompt is interval/domain/inequality (not geometry radius `R`!)
+    if inner == "R" and not _PROMPT_IS_INTERVAL_RE.search(prompt or ""):
+        return False, "", []
+
+    # Guard: plain single open `(a; b)` or `(a, b)` without infinity/bracket/union could be a coordinate pair!
+    has_inf = bool(re.search(r"\\infty|∞|\binf\b", inner, re.I))
+    has_bracket = "[" in inner or "]" in inner
+    has_union = bool(re.search(r"\\cup|\\bigcup|∪|⋃|\b[Uu]\b", inner))
+    has_set_symbol = bool(re.search(r"\\emptyset|\\varnothing|∅|\\mathbb|ℝ|\\\{|\{", inner))
+    if not (has_inf or has_bracket or has_union or has_set_symbol):
+        # Single open `(a; b)` -> require interval/inequality prompt AND exclude coordinate/system prompts!
+        if _PROMPT_IS_COORD_OR_SYSTEM_RE.search(prompt or ""):
+            return False, "", []
+        if not _PROMPT_IS_INTERVAL_RE.search(prompt or ""):
+            return False, "", []
+
+    # Also reject coordinate pairs even with prompt ambiguity if multiple `(x; y), (u; v)` separated by comma (interval.ts rejects that too)
+    ok_iv, segs = parse_interval_set_ts_compat(s)
+    if not ok_iv:
+        return False, "", []
+
+    # Guard: single-point `{c}` without union/interval context stays `number` or `open` unless explicit set notation on interval prompt
+    if (
+        len(segs) == 1
+        and math.isfinite(segs[0].left)
+        and math.isfinite(segs[0].right)
+        and segs[0].left_closed
+        and segs[0].right_closed
+        and _endpoints_close(segs[0].left, segs[0].right, INTERVAL_MERGE_EPS)
+        and not _PROMPT_IS_INTERVAL_RE.search(prompt or "")
+    ):
+        return False, "", []
+
+    return True, format_interval_latex(segs), segs
 
 
 def _has_real_domain_samples(sym_expr: sp.Expr, variables: list[str]) -> bool:
@@ -950,8 +1631,15 @@ def classify_answer(
     raw_answer: str,
     prompt: str,
     options: list[str] | None = None,
-) -> tuple[str, str | int | float | None, list[str], sp.Expr | None]:
-    """Strictly classify `raw_answer` into `(inferred_type, normalized_answer, variables, sympy_expr)`."""
+) -> tuple[str, Any, list[str], Any]:
+    """Strictly classify `raw_answer` into `(inferred_type, normalized_answer, variables, parsed_payload)`.
+
+    `parsed_payload` is:
+      - `sp.Expr` for `number`, `fraction`, `expression`
+      - `list[int | float]` for `number_set`
+      - `list[IntervalSegment]` for `interval`
+      - `None` for `choice`, `open`
+    """
     ans = (raw_answer or "").strip()
 
     # 1. Choice
@@ -964,8 +1652,17 @@ def classify_answer(
     if not ans:
         return "open", None, [], None
 
-    # 2. Hard open disqualifiers (intervals, multi-roots, inequalities, sets, degrees, repeating decimals, prose)
-    # Strip LaTeX spacing `\;` before checking for `;`
+    # 2. Interval (`(-\infty; 2]`, `(-1; 3) \cup [5; +\infty)`, `\emptyset`, `(-\infty; +\infty)`)
+    ok_iv, canon_iv, segs = _try_parse_interval_answer(ans, prompt)
+    if ok_iv:
+        return "interval", canon_iv, [], segs
+
+    # 3. Number set (`-2; 5`, `±3`, `x_1 = -1, x_2 = 4`, `1; 2; 3`)
+    ok_ns, num_set = _try_parse_number_set(ans, prompt)
+    if ok_ns:
+        return "number_set", num_set, [], num_set
+
+    # 4. Hard open disqualifiers for scalar types
     ans_no_lspace = ans.replace(r"\;", " ").replace(r"\,", " ")
     if ";" in ans_no_lspace:
         return "open", ans, [], None
@@ -973,12 +1670,13 @@ def classify_answer(
         return "open", ans, [], None
     if _REPEATING_DECIMAL_RE.search(ans):
         return "open", ans, [], None
-    # Intervals `[0; 1]`, `(0, 1)`, coordinate pairs `(-5, 10)`
+    if re.search(r"\\pm|\\mp|±|∓|\\infty|∞|\\cup|\\cap|\\in\b|\\notin\b|\\varnothing|\\emptyset|∅", ans):
+        return "open", ans, [], None
     stripped_d = _strip_outer_dollars(ans)
     if re.search(r"[\[\]]", stripped_d) and not re.search(r"\\sqrt\[", stripped_d):
         return "open", ans, [], None
 
-    # 3. Single-variable equation answer unwrapping (e.g. `x = -2` or `$a = 1/3$` for equation prompts ONLY)
+    # 5. Single-variable equation answer unwrapping (e.g. `x = -2` or `$a = 1/3$` for equation prompts ONLY)
     work = ans
     if "=" in stripped_d:
         if stripped_d.count("=") == 1 and _PROMPT_IS_EQUATION_RE.search(prompt or ""):
@@ -991,13 +1689,13 @@ def classify_answer(
         else:
             return "open", ans, [], None
 
-    # 4. Number
+    # 6. Number
     ok_num, num_val = _try_parse_number(work, prompt)
     if ok_num and num_val is not None:
         sym_val = sp.Integer(num_val) if isinstance(num_val, int) else sp.nsimplify(num_val, rational=False)
         return "number", num_val, [], sym_val
 
-    # 5. Exact fraction / mixed number
+    # 7. Exact fraction / mixed number
     ok_frac, frac_val = _try_parse_fraction(work)
     if ok_frac and frac_val is not None:
         if isinstance(frac_val, int):
@@ -1006,21 +1704,16 @@ def classify_answer(
         if m_fr and int(m_fr.group(2)) != 0:
             return "fraction", frac_val, [], sp.Rational(int(m_fr.group(1)), int(m_fr.group(2)))
 
-    # 6. Expression (strictly compatible with `src/math/expression.ts` AND SymPy-parseable)
-    # Reject answers with `=` or `_` (subscripts not supported by expression.ts)
-    if "=" in work or "_" in work:
+    # 8. Expression (strictly compatible with updated `src/math/expression.ts` including `\log_a` & degrees)
+    if "=" in work:
         return "open", ans, [], None
 
     ok_ts, norm_expr, variables = parse_expression_ts_compat(work)
     if ok_ts and norm_expr:
-        # Also verify SymPy parses it cleanly AND it has real-valued domain samples
         sym_expr = safe_sympy_parse(norm_expr, variables)
         if sym_expr is not None and _has_real_domain_samples(sym_expr, variables):
-            # Reject single bare variable if raw_answer was prose or single-letter typo unless math context
-            # (e.g. `a` is valid for "Упростите: 2a - a", fine!)
             return "expression", norm_expr, variables, sym_expr
 
-    # 7. Default fallback -> open
     return "open", ans, [], None
 
 
@@ -1037,15 +1730,15 @@ _SIMPLIFY_PROMPT_RE = re.compile(
     r"преобразуйте\s+в\s+(?:многочлен|дробь)|сократите\s+дробь|выполните\s+умножение)"
 )
 _EQUATION_PROMPT_RE = re.compile(
-    r"(?i)(?:решите\s+уравнение|найдите\s+корень\s+уравнения|найдите\s+нули\s+функции)"
+    r"(?i)(?:решите\s+уравнение|найдите\s+корень\s+уравнения|найдите\s+корни\s+уравнения|найдите\s+нули\s+функции)"
 )
+_INEQUALITY_PROMPT_RE = re.compile(r"(?i)решите\s+неравенство")
 
 _MIN_ROOT_HINT_RE = re.compile(r"(?i)меньший\s+из\s+корней|наименьший\s+корень")
 _MAX_ROOT_HINT_RE = re.compile(r"(?i)больший\s+из\s+корней|наибольший\s+корень")
 
 
 def _extract_math_segments(prompt: str) -> list[str]:
-    """Extract inline/display `$...$` math segments from prompt."""
     segs: list[str] = []
     for m in re.finditer(r"\$\$([^$]+)\$\$|\$([^$\n]+)\$", prompt):
         seg = (m.group(1) or m.group(2) or "").strip()
@@ -1055,12 +1748,10 @@ def _extract_math_segments(prompt: str) -> list[str]:
 
 
 def _extract_substitutions(prompt: str) -> dict[sp.Symbol, sp.Expr]:
-    """Extract `при $a = -2$, $b = 3$` or `при a = 2 и b = 5` substitutions from prompt."""
     m_pri = re.search(r"(?i)\bпри\s+(.+)$", prompt)
     if not m_pri:
         return {}
     tail = m_pri.group(1)
-    # Strip `$` and split by `,`, `;`, `и`
     tail_clean = tail.replace("$", "").rstrip(".?!")
     subs: dict[sp.Symbol, sp.Expr] = {}
     for part in re.split(r"[,;]|\bи\b", tail_clean):
@@ -1095,18 +1786,11 @@ def _extract_substitutions(prompt: str) -> dict[sp.Symbol, sp.Expr]:
 
 
 def _extract_primary_expression_from_prompt(prompt: str) -> str | None:
-    """Extract the single expression/equation to verify from a self-contained prompt."""
-    # Cut off `при ...` substitution suffix and `Если уравнение имеет...` suffix
     core = re.split(r"(?i)\bпри\s+|\bесли\s+уравнение\b|\bв\s+ответ\s+запишите\b", prompt, maxsplit=1)[0].strip()
-
-    # If the prompt has `Instruction: <math expr>` where everything after the first `:` has no Cyrillic prose,
-    # take the whole post-colon slice with `$` stripped so partially-wrapped OCR like `$(2786 + 886)$ : 8.` stays intact!
     if ":" in core:
         before_colon, after_colon = core.split(":", 1)
-        # Ensure `:` is an instruction colon (preceded by Russian text), NOT a division operator!
         if re.search(r"[а-яА-ЯёЁ]{3,}\s*$", before_colon.strip()):
             cand = after_colon.strip().rstrip(".?!")
-            # Skip if multiple separate equations/expressions joined by `;`
             if cand and ";" not in cand and not re.search(r"[а-яА-ЯёЁ]{2,}", cand):
                 stripped = cand.replace("$$", "").replace("$", "").strip()
                 if stripped:
@@ -1114,7 +1798,6 @@ def _extract_primary_expression_from_prompt(prompt: str) -> str | None:
 
     segs = _extract_math_segments(core)
     if len(segs) == 1:
-        # Guard against partially-wrapped expressions like `$(2786 + 886)$ : 8.`
         after_seg = re.sub(r"\$\$[^$]+\$\$|\$[^$\n]+\$", "", core, count=1)
         if re.search(r"(?:^|\s)[:+\-*/^]\s*\d", after_seg):
             return None
@@ -1123,10 +1806,8 @@ def _extract_primary_expression_from_prompt(prompt: str) -> str | None:
 
 
 def _exprs_equivalent_sympy(a: sp.Expr, b: sp.Expr, variables: list[str]) -> bool | None:
-    """Check whether two SymPy expressions are equivalent. Returns True, False, or None (inconclusive)."""
     try:
         diff = a - b
-        # Guard against huge expansions
         if diff == 0:
             return True
         if not variables and not a.free_symbols and not b.free_symbols:
@@ -1135,9 +1816,7 @@ def _exprs_equivalent_sympy(a: sp.Expr, b: sp.Expr, variables: list[str]) -> boo
                 vb = complex(b.evalf(30))
                 if abs(va.imag) < 1e-12 and abs(vb.imag) < 1e-12 and math.isfinite(va.real) and math.isfinite(vb.real):
                     scale = max(1.0, abs(va.real), abs(vb.real))
-                    if abs(va.real - vb.real) <= 1e-9 * scale:
-                        return True
-                    return False
+                    return abs(va.real - vb.real) <= 1e-9 * scale
             except Exception:
                 pass
             sim = sp.simplify(diff)
@@ -1147,7 +1826,6 @@ def _exprs_equivalent_sympy(a: sp.Expr, b: sp.Expr, variables: list[str]) -> boo
                 return False
             return None
 
-        # Symbolic check for reasonable-size algebraic expressions
         if len(str(diff)) <= 250:
             try:
                 if sp.expand(diff) == 0:
@@ -1160,7 +1838,6 @@ def _exprs_equivalent_sympy(a: sp.Expr, b: sp.Expr, variables: list[str]) -> boo
             except Exception:
                 pass
 
-        # Deterministic numerical verification at irrational sample points
         all_syms = sorted(list(a.free_symbols | b.free_symbols), key=lambda s: s.name)
         samples = [-2.7182818285, -1.6180339887, -0.4320508076, 0.5772156649, 1.4142135624, 2.9182818285, 4.6180339887]
         valid = 0
@@ -1196,92 +1873,189 @@ def _format_sympy_val(val: sp.Expr) -> str:
         return str(val)[:160]
 
 
+def _sympy_set_to_intervals(sol_set: sp.Set) -> list[IntervalSegment] | None:
+    """Convert a SymPy `Set` (Interval / Union / FiniteSet / EmptySet) into canonical `IntervalSegment[]`."""
+    if sol_set is sp.S.EmptySet:
+        return []
+    if sol_set is sp.S.Reals:
+        return [IntervalSegment(-math.inf, False, math.inf, False)]
+    if isinstance(sol_set, sp.Interval):
+        l_val = -math.inf if sol_set.start is sp.S.NegativeInfinity else float(sol_set.start.evalf())
+        r_val = math.inf if sol_set.end is sp.S.Infinity else float(sol_set.end.evalf())
+        if not (math.isfinite(l_val) or l_val == -math.inf):
+            return None
+        if not (math.isfinite(r_val) or r_val == math.inf):
+            return None
+        return [IntervalSegment(_normalize_zero(l_val) if math.isfinite(l_val) else l_val, not sol_set.left_open, _normalize_zero(r_val) if math.isfinite(r_val) else r_val, not sol_set.right_open)]
+    if isinstance(sol_set, sp.FiniteSet):
+        segs: list[IntervalSegment] = []
+        for elem in sol_set:
+            c = complex(elem.evalf())
+            if abs(c.imag) > 1e-8 or not math.isfinite(c.real):
+                return None
+            v = _normalize_zero(c.real)
+            segs.append(IntervalSegment(v, True, v, True))
+        return _canonicalize_intervals(segs)
+    if isinstance(sol_set, sp.Union):
+        all_segs: list[IntervalSegment] = []
+        for arg in sol_set.args:
+            sub = _sympy_set_to_intervals(arg)
+            if sub is None:
+                return None
+            all_segs.extend(sub)
+        return _canonicalize_intervals(all_segs)
+    return None
+
+
+def _solve_single_var_equation_real(prompt: str) -> list[sp.Expr] | None:
+    """Solve a single-variable polynomial/rational/simple equation from prompt and return real roots."""
+    raw_eq = _extract_primary_expression_from_prompt(prompt)
+    if not raw_eq or "=" not in raw_eq or raw_eq.count("=") != 1:
+        return None
+    raw_eq_clean = raw_eq.replace(":", "/")
+    lhs_s, rhs_s = raw_eq_clean.split("=", 1)
+
+    if re.search(r"(?i)нули\s+функции", prompt):
+        if lhs_s.strip().lower() in ("y", "f(x)"):
+            lhs_s, rhs_s = rhs_s, "0"
+
+    ok_l, norm_l, vars_l = parse_expression_ts_compat(lhs_s)
+    ok_r, norm_r, vars_r = parse_expression_ts_compat(rhs_s)
+    if not (ok_l and ok_r):
+        return None
+    eq_vars = sorted(set(vars_l) | set(vars_r))
+    if len(eq_vars) != 1:
+        return None
+
+    sym_l = safe_sympy_parse(norm_l, eq_vars)
+    sym_r = safe_sympy_parse(norm_r, eq_vars)
+    if sym_l is None or sym_r is None:
+        return None
+
+    var_sym = sp.Symbol(eq_vars[0], real=True)
+    diff_eq = sym_l - sym_r
+    if diff_eq.has(sp.sin, sp.cos, sp.tan, sp.cot, sp.asin, sp.acos, sp.atan, sp.Abs):
+        return None
+    try:
+        poly = sp.Poly(sp.together(diff_eq).as_numer_denom()[0], var_sym)
+        if poly.degree() > 4:
+            return None
+    except Exception:
+        if len(str(diff_eq)) > 100:
+            return None
+
+    try:
+        sols = sp.solve(sp.Eq(sym_l, sym_r), var_sym)
+    except Exception:
+        return None
+
+    real_sols: list[sp.Expr] = []
+    for s in sols:
+        try:
+            c = complex(s.evalf())
+            if abs(c.imag) < 1e-8 and math.isfinite(c.real):
+                check = complex((sym_l - sym_r).evalf(subs={var_sym: c.real}))
+                if abs(check.imag) < 1e-6 and abs(check.real) < 1e-5:
+                    real_sols.append(s)
+        except Exception:
+            continue
+    return real_sols
+
+
 def verify_candidate_with_sympy(
     prompt: str,
     inferred_type: str,
-    normalized_answer: str | int | float | None,
+    normalized_answer: Any,
     variables: list[str],
-    expected_sym: sp.Expr | None,
+    parsed_payload: Any,
 ) -> tuple[str, str | None, str | None]:
-    """Independently verify self-contained arithmetic, algebraic, or equation prompts with SymPy.
+    """Independently verify self-contained arithmetic, algebraic, equation, or inequality prompts with SymPy.
 
     Returns `(sympy_status, sympy_note, sympy_computed)`.
     """
     if inferred_type in ("open", "choice"):
         return "skipped", None, None
 
-    if expected_sym is None:
-        return "error", "Failed to parse normalized answer with SymPy", None
+    if parsed_payload is None:
+        return "error", "Failed to parse normalized answer", None
 
-    # Default status for cleanly parsed non-auto-solvable answers (word problems, geometry, etc.)
     default_status = "parsed"
-
-    # Skip prompts that clearly contain multi-sentence word problems or proofs
     if not prompt or len(prompt) > 400:
         return default_status, None, None
 
-    # 1. Equation / Function-Zero Solving
+    # 1. Interval inequality verification (`Решите неравенство: ...`)
+    if inferred_type == "interval":
+        expected_segs: list[IntervalSegment] = parsed_payload
+        if _INEQUALITY_PROMPT_RE.search(prompt):
+            raw_ineq = _extract_primary_expression_from_prompt(prompt)
+            if raw_ineq:
+                ineq_s = (
+                    raw_ineq.replace(r"\leqslant", "<=")
+                    .replace(r"\geqslant", ">=")
+                    .replace(r"\leq", "<=")
+                    .replace(r"\geq", ">=")
+                    .replace(r"\le", "<=")
+                    .replace(r"\ge", ">=")
+                    .replace("≤", "<=")
+                    .replace("≥", ">=")
+                )
+                m_rel = re.match(r"^(.+?)(<=|>=|<|>)(.+)$", ineq_s)
+                # Ensure single inequality (not chained `-1 < x < 3`)
+                if m_rel and not re.search(r"[<>]", m_rel.group(1)) and not re.search(r"[<>]", m_rel.group(3)):
+                    lhs_s, op_s, rhs_s = m_rel.group(1), m_rel.group(2), m_rel.group(3)
+                    ok_l, norm_l, vl = parse_expression_ts_compat(lhs_s)
+                    ok_r, norm_r, vr = parse_expression_ts_compat(rhs_s)
+                    ivars = sorted(set(vl) | set(vr))
+                    if ok_l and ok_r and len(ivars) == 1:
+                        sl = safe_sympy_parse(norm_l, ivars)
+                        sr = safe_sympy_parse(norm_r, ivars)
+                        if sl is not None and sr is not None and not (sl - sr).has(sp.sin, sp.cos, sp.tan, sp.cot, sp.log, sp.exp, sp.Abs):
+                            vsym = sp.Symbol(ivars[0], real=True)
+                            try:
+                                rel_obj = {"<": sp.Lt, ">": sp.Gt, "<=": sp.Le, ">=": sp.Ge}[op_s](sl, sr)
+                                sol_set = sp.solveset(rel_obj, vsym, domain=sp.S.Reals)
+                                comp_segs = _sympy_set_to_intervals(sol_set)
+                                if comp_segs is not None:
+                                    comp_latex = format_interval_latex(comp_segs)
+                                    if _intervals_equal(comp_segs, expected_segs):
+                                        return "verified", None, comp_latex
+                                    return (
+                                        "mismatch",
+                                        f"Inequality solution {comp_latex} != answer {normalized_answer}",
+                                        comp_latex,
+                                    )
+                            except Exception:
+                                pass
+        return default_status, None, None
+
+    # 2. Multi-root `number_set` equation verification
+    if inferred_type == "number_set":
+        expected_nums: list[int | float] = parsed_payload
+        if _EQUATION_PROMPT_RE.search(prompt):
+            real_sols = _solve_single_var_equation_real(prompt)
+            if real_sols:
+                comp_nums = _canonicalize_number_set([float(r.evalf()) for r in real_sols])
+                comp_str = json.dumps(comp_nums)
+                if len(comp_nums) == len(expected_nums) and all(
+                    abs(float(a) - float(b)) <= 1e-6 * max(1.0, abs(float(a)), abs(float(b)))
+                    for a, b in zip(comp_nums, expected_nums)
+                ):
+                    return "verified", None, comp_str
+                return (
+                    "mismatch",
+                    f"Equation roots {comp_str} != answer {expected_nums}",
+                    comp_str,
+                )
+        return default_status, None, None
+
+    expected_sym: sp.Expr = parsed_payload
+
+    # 3. Single-root Equation / Function-Zero Solving
     if _EQUATION_PROMPT_RE.search(prompt):
-        raw_eq = _extract_primary_expression_from_prompt(prompt)
-        if not raw_eq or "=" not in raw_eq or raw_eq.count("=") != 1:
-            return default_status, None, None
-        # Convert `:` to `/` for division in Russian school math ONLY if no ratios
-        raw_eq_clean = raw_eq.replace(":", "/")
-        lhs_s, rhs_s = raw_eq_clean.split("=", 1)
-
-        # Handle `Найдите нули функции: y = -0.8x + 12` -> solve `-0.8x + 12 = 0`
-        if re.search(r"(?i)нули\s+функции", prompt):
-            if lhs_s.strip().lower() in ("y", "f(x)"):
-                lhs_s, rhs_s = rhs_s, "0"
-
-        ok_l, norm_l, vars_l = parse_expression_ts_compat(lhs_s)
-        ok_r, norm_r, vars_r = parse_expression_ts_compat(rhs_s)
-        if not (ok_l and ok_r):
-            return default_status, None, None
-        eq_vars = sorted(set(vars_l) | set(vars_r))
-        if len(eq_vars) != 1:
-            return default_status, None, None
-
-        sym_l = safe_sympy_parse(norm_l, eq_vars)
-        sym_r = safe_sympy_parse(norm_r, eq_vars)
-        if sym_l is None or sym_r is None:
-            return default_status, None, None
-
-        var_sym = sp.Symbol(eq_vars[0], real=True)
-        diff_eq = sym_l - sym_r
-        # Restrict auto-solve to safe algebraic/simple equations (skip slow transcendental solvers)
-        if diff_eq.has(sp.sin, sp.cos, sp.tan, sp.cot, sp.asin, sp.acos, sp.atan, sp.Abs):
-            return default_status, None, None
-        try:
-            poly = sp.Poly(sp.together(diff_eq).as_numer_denom()[0], var_sym)
-            if poly.degree() > 4:
-                return default_status, None, None
-        except Exception:
-            # Allow simple linear radical / log / exp equations, skip complex ones
-            if len(str(diff_eq)) > 100:
-                return default_status, None, None
-
-        try:
-            sols = sp.solve(sp.Eq(sym_l, sym_r), var_sym)
-        except Exception:
-            return default_status, None, None
-
-        real_sols: list[sp.Expr] = []
-        for s in sols:
-            try:
-                c = complex(s.evalf())
-                if abs(c.imag) < 1e-8 and math.isfinite(c.real):
-                    # Verify root satisfies original equation (guards against extraneous radical/rational roots!)
-                    check = complex((sym_l - sym_r).evalf(subs={var_sym: c.real}))
-                    if abs(check.imag) < 1e-6 and abs(check.real) < 1e-5:
-                        real_sols.append(s)
-            except Exception:
-                continue
-
+        real_sols = _solve_single_var_equation_real(prompt)
         if not real_sols:
             return default_status, None, None
 
-        # Choose target root if prompt asks for smaller/larger root
         target_sols = real_sols
         if len(real_sols) > 1:
             if _MIN_ROOT_HINT_RE.search(prompt):
@@ -1301,7 +2075,6 @@ def verify_candidate_with_sympy(
                     computed_str,
                 )
         else:
-            # Multiple real roots, but answer only gave a single number — check if it's NOT even one of the roots!
             matches_any = any(_exprs_equivalent_sympy(r, expected_sym, []) is True for r in real_sols)
             computed_str = ", ".join(_format_sympy_val(r) for r in real_sols)
             if not matches_any:
@@ -1310,16 +2083,14 @@ def verify_candidate_with_sympy(
                     f"Equation roots [{computed_str}] do not include answer {normalized_answer}",
                     computed_str,
                 )
-            # If equation has multiple roots and prompt didn't ask for min/max, keep as parsed (or note incomplete)
             return default_status, f"Multiple roots [{computed_str}]; single root listed", computed_str
         return default_status, None, None
 
-    # 2. Arithmetic / Numeric Evaluation (`Вычислите`, `Найдите значение выражения` with optional `при ...`)
+    # 4. Arithmetic / Numeric Evaluation (`Вычислите`, `Найдите значение выражения` with optional `при ...`)
     if _EVAL_PROMPT_RE.search(prompt):
         raw_expr = _extract_primary_expression_from_prompt(prompt)
         if not raw_expr or "=" in raw_expr:
             return default_status, None, None
-        # Convert Russian division `:` to `/` ONLY when not a ratio word problem
         raw_expr_clean = raw_expr.replace(":", "/")
         ok_p, norm_p, vars_p = parse_expression_ts_compat(raw_expr_clean)
         if not ok_p:
@@ -1330,7 +2101,6 @@ def verify_candidate_with_sympy(
 
         subs = _extract_substitutions(prompt)
         if vars_p:
-            # If variables exist, check whether all are substituted (numeric eval) or none (algebraic simplify)
             if subs and all(sp.Symbol(v, real=True) in subs for v in vars_p):
                 sym_eval = sym_p.subs(subs)
                 eq_res = _exprs_equivalent_sympy(sym_eval, expected_sym, [])
@@ -1344,7 +2114,6 @@ def verify_candidate_with_sympy(
                         computed_str,
                     )
             elif not subs and set(vars_p) == set(variables):
-                # `Выполните действия: (a+b)^2` -> algebraic equivalence check
                 eq_res = _exprs_equivalent_sympy(sym_p, expected_sym, vars_p)
                 computed_str = _format_sympy_val(sym_p)
                 if eq_res is True:
@@ -1356,7 +2125,6 @@ def verify_candidate_with_sympy(
                         computed_str,
                     )
         else:
-            # Pure numeric arithmetic expression!
             eq_res = _exprs_equivalent_sympy(sym_p, expected_sym, [])
             computed_str = _format_sympy_val(sym_p)
             if eq_res is True:
@@ -1369,7 +2137,7 @@ def verify_candidate_with_sympy(
                 )
         return default_status, None, None
 
-    # 3. Algebraic Simplification / Factoring / Expansion
+    # 5. Algebraic Simplification / Factoring / Expansion
     if _SIMPLIFY_PROMPT_RE.search(prompt):
         raw_expr = _extract_primary_expression_from_prompt(prompt)
         if not raw_expr or "=" in raw_expr:
@@ -1423,9 +2191,9 @@ def verify_record(rec: dict[str, Any]) -> dict[str, Any]:
     raw_answer = str(rec.get("raw_answer") or "")
     options = rec.get("options") if isinstance(rec.get("options"), list) else None
 
-    inferred_type, norm_ans, variables, sym_expr = classify_answer(raw_answer, prompt, options)
+    inferred_type, norm_ans, variables, payload = classify_answer(raw_answer, prompt, options)
     sympy_status, sympy_note, sympy_computed = verify_candidate_with_sympy(
-        prompt, inferred_type, norm_ans, variables, sym_expr
+        prompt, inferred_type, norm_ans, variables, payload
     )
 
     out = dict(rec)

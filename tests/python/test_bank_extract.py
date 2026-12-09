@@ -369,10 +369,116 @@ class TestVerifySympy(unittest.TestCase):
         t3, v3, _, _ = vs.classify_answer("208 т", "Сколько всего зерна отвезли на элеватор?")
         self.assertEqual((t3, v3), ("number", 208))
 
-        # Multi-root and ± MUST remain open!
-        self.assertEqual(vs.classify_answer("2; -2", "Решите уравнение:")[0], "open")
-        self.assertEqual(vs.classify_answer(r"$\pm 3$", "Решите уравнение:")[0], "open")
+        # Multi-root and ± now classify as `number_set` (never coerced to single scalar `number`!),
+        # while repeating decimals and coordinate pairs stay `open`!
+        self.assertEqual(vs.classify_answer("2; -2", "Решите уравнение:")[:2], ("number_set", [-2, 2]))
+        self.assertEqual(vs.classify_answer(r"$\pm 3$", "Решите уравнение:")[:2], ("number_set", [-3, 3]))
         self.assertEqual(vs.classify_answer("0,(142857)", "Представьте в виде дроби:")[0], "open")
+
+    def test_number_set_classification_and_sympy_verify(self) -> None:
+        self.assertEqual(vs.classify_answer("-2; 5", "Решите уравнение:")[:2], ("number_set", [-2, 5]))
+        self.assertEqual(vs.classify_answer("±3", "Решите уравнение:")[:2], ("number_set", [-3, 3]))
+        self.assertEqual(
+            vs.classify_answer("x_1 = -1, x_2 = 4", "Решите уравнение:")[:2],
+            ("number_set", [-1, 4]),
+        )
+        self.assertEqual(
+            vs.classify_answer("3; 1; 2; 1.000000001", "Найдите корни:")[:2],
+            ("number_set", [1, 2, 3]),
+        )
+        self.assertEqual(
+            vs.classify_answer(r"$0; \pm 2$", "Решите уравнение:")[:2],
+            ("number_set", [-2, 0, 2]),
+        )
+        # Russian decimal commas inside `;`-separated sets MUST NOT be split on `,`!
+        self.assertEqual(
+            vs.classify_answer("0; 0,2", "Решите уравнение:")[:2],
+            ("number_set", [0, 0.2]),
+        )
+        self.assertEqual(
+            vs.classify_answer("-1,5; 2,5", "Решите уравнение:")[:2],
+            ("number_set", [-1.5, 2.5]),
+        )
+
+        # Guards: coordinate pairs & multi-variable systems MUST NOT become `number_set`!
+        self.assertEqual(vs.classify_answer("(2; 5)", "Решите систему уравнений:")[0], "open")
+        self.assertEqual(vs.classify_answer("x = 1, y = 2", "Решите систему уравнений:")[0], "open")
+
+        # Multi-root SymPy equation verification & mismatch detection
+        ok_rec = vs.verify_record(
+            {
+                "prompt": "Решите уравнение: $x^2 - 5x + 6 = 0$.",
+                "raw_answer": "3; 2",
+                "options": None,
+            }
+        )
+        self.assertEqual(ok_rec["inferred_type"], "number_set")
+        self.assertEqual(ok_rec["normalized_answer"], [2, 3])
+        self.assertEqual(ok_rec["sympy_status"], "verified")
+
+        bad_rec = vs.verify_record(
+            {
+                "prompt": "Решите уравнение: $x^2 - 5x + 6 = 0$.",
+                "raw_answer": "1; 3",
+                "options": None,
+            }
+        )
+        self.assertEqual(bad_rec["inferred_type"], "number_set")
+        self.assertEqual(bad_rec["sympy_status"], "mismatch")
+
+    def test_interval_classification_and_sympy_verify(self) -> None:
+        t1, v1, _, _ = vs.classify_answer(r"$(-\infty; 2]$", "Решите неравенство:")
+        self.assertEqual((t1, v1), ("interval", r"(-\infty; 2]"))
+
+        t2, v2, _, _ = vs.classify_answer(r"$(-1; 3) \cup [5; +\infty)$", "Решите неравенство:")
+        self.assertEqual((t2, v2), ("interval", r"(-1; 3) \cup [5; +\infty)"))
+
+        t3, v3, _, _ = vs.classify_answer(r"$\emptyset$", "Решите неравенство:")
+        self.assertEqual((t3, v3), ("interval", r"\emptyset"))
+
+        t4, v4, _, _ = vs.classify_answer(r"$(-\infty; +\infty)$", "Решите неравенство:")
+        self.assertEqual((t4, v4), ("interval", r"(-\infty; +\infty)"))
+
+        # Adjacent intervals merge cleanly
+        t5, v5, _, _ = vs.classify_answer(r"$(-\infty; 2] \cup (2; 5]$", "Решите неравенство:")
+        self.assertEqual((t5, v5), ("interval", r"(-\infty; 5]"))
+
+        # Invalid intervals MUST be rejected -> open!
+        for bad_iv in (
+            r"$[5; 2]$",            # inverted
+            r"$[-\infty; 1]$",      # closed -infinity
+            r"$(0; +\infty]$",      # closed +infinity
+            r"$(2; 2)$",            # degenerate open
+        ):
+            self.assertEqual(
+                vs.classify_answer(bad_iv, "Решите неравенство:")[0],
+                "open",
+                f"Expected open for invalid interval {bad_iv!r}",
+            )
+
+        # Open `(2; 5)` on system/coordinate prompt MUST stay `open`, NOT `interval`!
+        self.assertEqual(vs.classify_answer("(2; 5)", "Решите систему уравнений:")[0], "open")
+        # Open `(-2; 2)` on inequality prompt IS an `interval` and SymPy-verified!
+        iv_ok = vs.verify_record(
+            {
+                "prompt": "Решите неравенство: $x^2 - 4 < 0$.",
+                "raw_answer": "(-2; 2)",
+                "options": None,
+            }
+        )
+        self.assertEqual(iv_ok["inferred_type"], "interval")
+        self.assertEqual(iv_ok["normalized_answer"], "(-2; 2)")
+        self.assertEqual(iv_ok["sympy_status"], "verified")
+
+        iv_bad = vs.verify_record(
+            {
+                "prompt": "Решите неравенство: $x^2 - 4 < 0$.",
+                "raw_answer": "(-3; 3)",
+                "options": None,
+            }
+        )
+        self.assertEqual(iv_bad["inferred_type"], "interval")
+        self.assertEqual(iv_bad["sympy_status"], "mismatch")
 
     def test_fraction_and_mixed_number_normalization(self) -> None:
         t1, v1, _, _ = vs.classify_answer(r"$-\frac{13}{30}$", "Вычислите:")
@@ -406,17 +512,44 @@ class TestVerifySympy(unittest.TestCase):
         self.assertEqual(t3, "expression")
         self.assertEqual(vars3, ["x"])
 
+        # Arbitrary-base logs and degrees (now supported in updated `expression.ts`)
+        t_log1, _, vars_log1, _ = vs.classify_answer(r"$\log_{2}(x)$", "Упростите:")
+        self.assertEqual((t_log1, vars_log1), ("expression", ["x"]))
+
+        t_log2, _, vars_log2, _ = vs.classify_answer(r"$\log_{a}(x + 1)$", "Упростите:")
+        self.assertEqual((t_log2, vars_log2), ("expression", ["a", "x"]))
+
+        t_log3, _, vars_log3, _ = vs.classify_answer("log_2(8)", "Упростите:")
+        self.assertEqual((t_log3, vars_log3), ("expression", []))
+
+        t_deg1, _, vars_deg1, _ = vs.classify_answer(r"$30^\circ$", "Найдите угол:")
+        self.assertEqual((t_deg1, vars_deg1), ("expression", []))
+
+        t_deg2, _, vars_deg2, _ = vs.classify_answer("30°", "Найдите угол:")
+        self.assertEqual((t_deg2, vars_deg2), ("expression", []))
+
+        # SymPy evaluates `\sin(30^\circ)` and `\log_{2}(8)` accurately
+        r_sin30 = vs.verify_record(
+            {"prompt": r"Вычислите: $\sin(30^\circ)$.", "raw_answer": r"$\frac{1}{2}$", "options": None}
+        )
+        self.assertEqual(r_sin30["sympy_status"], "verified")
+
+        r_log2 = vs.verify_record(
+            {"prompt": r"Вычислите: $\log_{2}(8)$.", "raw_answer": "3", "options": None}
+        )
+        self.assertEqual(r_log2["sympy_status"], "verified")
+
         # Unsupported by expression.ts -> MUST stay open!
         for bad in (
-            r"$(-\infty; 2]$",
-            r"$[0; 5)$",
-            r"$\log_2 5$",
-            r"$45^\circ$",
             r"$x < 3$",
             r"$x \ge 5$",
             r"$\pm\sqrt{2}$",
             r"$(2; 5)$",
             "x = 1, y = 2",
+            "x_1 + 2",              # subscript only allowed on `log_`
+            "sin_2(x)",             # subscript only allowed on `log_`
+            "log_1(x)",             # invalid log base == 1 -> no real domain
+            "log_(-2)(x)",          # invalid log base <= 0 -> no real domain
             r"$\sqrt{-x^2 - 1}$",  # no real domain!
         ):
             t_bad, _, _, _ = vs.classify_answer(bad, "Решите задачу:")
