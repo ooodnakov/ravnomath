@@ -958,7 +958,7 @@ describe('Dockerfile runtime stage import completeness', () => {
     return { files: visited, staticBarePackages };
   }
 
-  test('copies every local .ts import reachable from server/app.ts, scripts/seed-bank.ts, scripts/s3-smoke.ts, and scripts/bank/import.ts', () => {
+  test('copies every local .ts import reachable from server/app.ts, scripts/seed-bank.ts, scripts/seed-courses.ts, scripts/s3-smoke.ts, and scripts/bank/import.ts', () => {
     const dockerfile = readFileSync(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
     const copiedSources = extractRuntimeCopySources(dockerfile);
     expect(copiedSources.length).toBeGreaterThan(0);
@@ -973,6 +973,7 @@ describe('Dockerfile runtime stage import completeness', () => {
     const { files, staticBarePackages } = collectReachableLocalImports([
       'server/app.ts',
       'scripts/seed-bank.ts',
+      'scripts/seed-courses.ts',
       'scripts/s3-smoke.ts',
       'scripts/bank/import.ts',
     ]);

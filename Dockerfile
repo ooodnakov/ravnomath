@@ -32,6 +32,7 @@ COPY src/math/diagram.ts ./src/math/diagram.ts
 COPY scripts/schema.sql ./scripts/schema.sql
 COPY scripts/s3-smoke.ts ./scripts/s3-smoke.ts
 COPY scripts/seed-bank.ts ./scripts/seed-bank.ts
+COPY scripts/seed-courses.ts ./scripts/seed-courses.ts
 COPY scripts/lessons/env.ts ./scripts/lessons/env.ts
 COPY scripts/bank/import.ts ./scripts/bank/import.ts
 EXPOSE 8095
