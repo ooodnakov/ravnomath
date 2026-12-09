@@ -1,0 +1,574 @@
+"""Comprehensive offline unit tests for verbal_math.py, extract_candidates.py, and verify_sympy.py."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts" / "bank"))
+
+import extract_candidates as ec  # noqa: E402
+import verbal_math as vm  # noqa: E402
+import verify_sympy as vs  # noqa: E402
+
+EXPECTED_JSONL_KEYS = {
+    "candidate_id",
+    "fingerprint",
+    "source",
+    "source_id",
+    "source_ref",
+    "url",
+    "grade",
+    "grades",
+    "subject",
+    "exam",
+    "topic_hint",
+    "difficulty_hint",
+    "exercise_number",
+    "sub_label",
+    "parent_prompt",
+    "prompt",
+    "raw_answer",
+    "options",
+    "hint",
+    "solution",
+    "has_figure",
+    "has_dirty_ocr",
+    "needs_llm_math_cleanup",
+    "inferred_type",
+    "normalized_answer",
+    "variables",
+    "sympy_status",
+    "sympy_note",
+    "sympy_computed",
+}
+
+
+class TestVerbalMath(unittest.TestCase):
+    def test_basic_arithmetic_and_brackets(self) -> None:
+        tex, ok = vm.verbal_to_latex(
+            "левая круглая скобка 3,9 минус 2,4 правая круглая скобка умножить на 8,2."
+        )
+        self.assertTrue(ok)
+        self.assertEqual(tex, r"(3,9 - 2,4) \cdot 8,2")
+
+    def test_nested_fractions_and_empty_denom_quirk(self) -> None:
+        nested = (
+            "дробь: числитель: 14, знаменатель: "
+            "дробь: числитель: AB минус DC, знаменатель: 2 конец дроби конец дроби ."
+        )
+        tex, ok = vm.verbal_to_latex(nested)
+        self.assertTrue(ok)
+        self.assertEqual(tex, r"\frac{14}{\frac{AB - DC}{2}}")
+
+        quirk = "1 плюс дробь: числитель: x, знаменатель: конец дроби 100"
+        tex2, ok2 = vm.verbal_to_latex(quirk)
+        self.assertTrue(ok2)
+        self.assertEqual(tex2, r"1 + \frac{x}{100}")
+
+    def test_mixed_fraction_and_roots_and_powers(self) -> None:
+        mixed = "целая часть: 3, дробная часть: числитель: 8, знаменатель: 10 плюс 1"
+        tex, ok = vm.verbal_to_latex(mixed)
+        self.assertTrue(ok)
+        self.assertIn(r"3\frac{8}{10}", tex)
+
+        root = "корень из: начало аргумента: 15 минус 2x конец аргумента = 3."
+        tex_r, ok_r = vm.verbal_to_latex(root)
+        self.assertTrue(ok_r)
+        self.assertEqual(tex_r, r"\sqrt{15 - 2x} = 3")
+
+        root3 = "корень 3 степени из: начало аргумента: abc конец аргумента"
+        tex_r3, ok_r3 = vm.verbal_to_latex(root3)
+        self.assertTrue(ok_r3)
+        self.assertEqual(tex_r3, r"\sqrt[3]{abc}")
+
+        pw = "2 в степени левая круглая скобка 4 минус 2x правая круглая скобка = 64"
+        tex_p, ok_p = vm.verbal_to_latex(pw)
+        self.assertTrue(ok_p)
+        self.assertEqual(tex_p, "2^{4 - 2x} = 64")
+
+    def test_logarithm_and_tex_single_char_subscript(self) -> None:
+        log_alt = "логарифм по основанию 2 левая круглая скобка 4 минус x правая круглая скобка = 7."
+        tex, ok = vm.verbal_to_latex(log_alt)
+        self.assertTrue(ok)
+        self.assertEqual(tex, r"\log_{2} (4 - x) = 7")
+
+        # TeX `\log _53` must become `\log_{5} 3`, NOT `\log_{53}`!
+        tex2, ok2 = vm.verbal_to_latex(r"\log _53")
+        self.assertTrue(ok2)
+        self.assertEqual(tex2, r"\log_{5} 3")
+
+        # Concatenated sdamgia vector/fraction commands must expand cleanly for KaTeX
+        tex3, ok3 = vm.verbal_to_latex(r"\veca + \overrightarrowAB = \dfrackx")
+        self.assertTrue(ok3)
+        self.assertEqual(tex3, r"\vec{a} + \overrightarrow{AB} = \dfrac{k}{x}")
+
+    def test_system_and_degrees_and_unconverted_flag(self) -> None:
+        sys_alt = "система выражений новая строка x плюс 3 = 5, новая строка x больше 0 конец системы"
+        tex, ok = vm.verbal_to_latex(sys_alt)
+        self.assertTrue(ok)
+        self.assertIn(r"\begin{cases}", tex)
+        self.assertIn(r"\end{cases}", tex)
+
+        deg_alt = "альфа плюс 90 градусов = 180 градусов"
+        tex_d, ok_d = vm.verbal_to_latex(deg_alt)
+        self.assertTrue(ok_d)
+        self.assertIn(r"90^{\circ}", tex_d)
+        self.assertIn(r"\alpha", tex_d)
+
+        # Unbalanced brace from broken sdamgia source -> needs cleanup!
+        broken = r"\log _5} левая круглая скобка x правая круглая скобка"
+        _, ok_b = vm.verbal_to_latex(broken)
+        self.assertFalse(ok_b)
+
+        prompt_conv, needs = vm.convert_sdamgia_text(
+            "Найдите значение выражения ![дробь: числитель: 9,5 плюс 8,9, знаменатель: 2,3 конец дроби .](images/1.svg)"
+        )
+        self.assertFalse(needs)
+        self.assertEqual(prompt_conv, r"Найдите значение выражения $\frac{9,5 + 8,9}{2,3}$.")
+
+        _, needs_bad = vm.convert_sdamgia_text("Вычислите [[tex: дробь: числитель: 1, неизвестно ]]")
+        self.assertTrue(needs_bad)
+
+
+class TestExtractCandidates(unittest.TestCase):
+    def test_sub_label_normalization(self) -> None:
+        self.assertEqual(ec.normalize_sub_label("a)"), "а")
+        self.assertEqual(ec.normalize_sub_label("b)"), "б")
+        self.assertEqual(ec.normalize_sub_label("6)"), "б")
+        self.assertEqual(ec.normalize_sub_label("B)"), "в")
+        self.assertEqual(ec.normalize_sub_label("r)"), "г")
+        self.assertEqual(ec.normalize_sub_label("d)"), "д")
+        self.assertEqual(ec.normalize_sub_label("e)"), "е")
+
+        # Contextual disambiguation:
+        # 1) `a, 6, b, r` -> `а, б, в, г` (`b` after `6` is `в`)
+        self.assertEqual(
+            ec.normalize_sub_label_sequence(["a", "6", "b", "r", "d", "e"]),
+            ["а", "б", "в", "г", "д", "е"],
+        )
+        # 2) Latin alphabetical `a, b, c, d` -> `а, б, в, г`
+        self.assertEqual(
+            ec.normalize_sub_label_sequence(["a", "b", "c", "d"]),
+            ["а", "б", "в", "г"],
+        )
+        # 3) Numeric `1, 2, 3, 4, 5, 6` keeps `6` as `"6"`!
+        self.assertEqual(
+            ec.normalize_sub_label_sequence(["1", "2", "3", "4", "5", "6"]),
+            ["1", "2", "3", "4", "5", "6"],
+        )
+
+    def test_textbook_extraction_subitem_join_and_ocr_flags(self) -> None:
+        fixture = """## Страница 1
+Глава I. Одночлены и многочлены
+§ 1. Упрощение выражений
+
+412. Упростите выражение:
+а) $2x^2 + 3x - x^2$;
+б) $5a - 2a + 7$;
+в) $3b + b$.
+
+413. По данным рисунка 12 найдите угол $ABC$.
+
+414. Вычислите значение выражения с артефактом repeat repeat repeat repeat: $2+2$.
+
+Решите уравнение (415—416):
+415. а) $2x - 6 = 0$; б) $3x + 9 = 0$.
+
+## Страница 2
+Ответы
+
+412. a) $x^2 + 3x$; 6) $3a + 7$; b) $4b$.
+413. 45°.
+414. 4.
+415. a) 3; б) -3.
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "makarychev-7-gpu-ocr.md"
+            p.write_text(fixture, encoding="utf-8")
+            cands = ec.extract_textbook_file(p, None)
+
+        by_num_sub = {(c["exercise_number"], c["sub_label"]): c for c in cands}
+        self.assertIn(("412", "а"), by_num_sub)
+        self.assertIn(("412", "б"), by_num_sub)
+        self.assertIn(("412", "в"), by_num_sub)
+        self.assertEqual(by_num_sub[("412", "а")]["prompt"], "Упростите выражение: $2x^2 + 3x - x^2$.")
+        self.assertEqual(by_num_sub[("412", "а")]["raw_answer"], "$x^2 + 3x$")
+        self.assertEqual(by_num_sub[("412", "б")]["raw_answer"], "$3a + 7$")
+        self.assertEqual(by_num_sub[("412", "в")]["raw_answer"], "$4b$")
+        self.assertEqual(by_num_sub[("412", "а")]["topic_hint"], "Упрощение выражений")
+
+        # Figure & dirty OCR flags
+        self.assertTrue(by_num_sub[("413", None)]["has_figure"])
+        self.assertTrue(by_num_sub[("414", None)]["has_dirty_ocr"])
+        self.assertFalse(by_num_sub[("412", "а")]["has_figure"])
+        self.assertFalse(by_num_sub[("412", "а")]["has_dirty_ocr"])
+
+        # Shared range header propagation (`Решите уравнение (415—416):`)
+        self.assertIn(("415", "а"), by_num_sub)
+        self.assertEqual(by_num_sub[("415", "а")]["parent_prompt"], "Решите уравнение:")
+        self.assertEqual(by_num_sub[("415", "а")]["prompt"], "Решите уравнение: $2x - 6 = 0$.")
+
+        # Verify exact 29-key schema
+        for c in cands:
+            self.assertEqual(set(c.keys()), EXPECTED_JSONL_KEYS)
+
+    def test_makarychev_7_p253_glitch_guard(self) -> None:
+        pages = {
+            252: "960. 10. 965. 20.",
+            253: (
+                "979. a) 19; b) 0. **966. a)** 0; б) 2. **970. a)** 4,6; б) 19,75. "
+                "**980. 64.** **984. a)** 1. **991. a)** 5. **979. При** всех x. **994. a)** 4."
+            ),
+        }
+        spec = [s for s in ec.TEXTBOOK_SPECS if s.filename == "makarychev-7-gpu-ocr.md"][0]
+        ans = ec._parse_answer_section_standard(pages, spec)
+        # Valid monotonic entries survive, colliding out-of-order `979` is dropped, and `64.` answer value is NOT an exercise key!
+        self.assertIn("966", ans)
+        self.assertIn("970", ans)
+        self.assertIn("980", ans)
+        self.assertEqual(ans["980"][0].strip("* ."), "64")
+        self.assertIn("984", ans)
+        self.assertIn("994", ans)
+        self.assertNotIn("64", ans)
+        self.assertNotIn("979", ans)
+
+    def test_smirnov_section_int_and_missing_sections(self) -> None:
+        fixture = """## Страница 10
+§ 1. Основные понятия
+1. Это аксиома 1, не упражнение.
+Упражнения
+1. Сколько прямых проходит через две точки?
+
+## Страница 11
+§ 32. Многогранники
+Упражнения
+1. Сколько граней у куба?
+
+## Страница 272
+§ 1. 1. Одна.
+§ 32. 1. 6.
+"""
+        spec = ec.TextbookSpec(
+            filename="smirnov-10-11-gpu-ocr.md",
+            source_id="smirnov-10-11-gpu-ocr",
+            slug="smirnov-10-11",
+            grade=10,
+            grades=(10, 11),
+            subject="Геометрия",
+            num_style="section_int",
+            body_pages=(10, 271),
+            answer_pages=(272, 283),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "smirnov-10-11-gpu-ocr.md"
+            p.write_text(fixture, encoding="utf-8")
+            cands = ec.extract_textbook_file(p, spec)
+
+        self.assertEqual(len(cands), 2)
+        by_ex = {c["exercise_number"]: c for c in cands}
+        self.assertIn("§1.1", by_ex)
+        self.assertIn("Сколько прямых", by_ex["§1.1"]["prompt"])
+        self.assertEqual(by_ex["§1.1"]["raw_answer"], "Одна")
+        self.assertIn("§32.1", by_ex)
+        self.assertEqual(by_ex["§32.1"]["raw_answer"], "6")
+
+    def test_all_sources_jsonl_and_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            # 1. sdamgia JSONL
+            sd_dir = lib / "sdamgia" / "oge"
+            sd_dir.mkdir(parents=True)
+            sd_row = {
+                "source": "sdamgia",
+                "exam": "oge",
+                "grade": 9,
+                "subject": "Подготовка к ОГЭ",
+                "problem_id": "408182",
+                "url": "https://math-oge.sdamgia.ru/problem?id=408182",
+                "theme_num": "6",
+                "theme_name": "Числа и вычисления",
+                "category_id": "135",
+                "category_name": "Действия с дробями",
+                "prompt": "Найдите значение выражения [[tex: дробь: числитель: 3, знаменатель: 4 конец дроби плюс 0,25]].",
+                "solution": "0,75 + 0,25 = 1",
+                "answer": "1",
+                "has_figure": False,
+                "figure_urls": [],
+                "formula_alts": [],
+            }
+            (sd_dir / "problems.jsonl").write_text(json.dumps(sd_row, ensure_ascii=False) + "\n", encoding="utf-8")
+
+            # 2. problems.ru JSONL
+            pr_dir = lib / "00-programma-i-karta-tem" / "problems-ru"
+            pr_dir.mkdir(parents=True)
+            pr_row = {
+                "source": "problems_ru",
+                "problem_id": "87944",
+                "url": "https://problems.ru/view_problem_details_new.php?id=87944",
+                "section": "Алгебра и арифметика",
+                "topics": ["Арифметика"],
+                "grades": [5, 6],
+                "difficulty_raw": 7,
+                "prompt": r"Вычислите \(2^3 + 1\).",
+                "hint": "",
+                "solution": "8 + 1 = 9",
+                "answer": "9",
+                "has_figure": False,
+            }
+            (pr_dir / "problems.jsonl").write_text(json.dumps(pr_row, ensure_ascii=False) + "\n", encoding="utf-8")
+
+            # 3. ptlab_vertical markdown
+            pt_dir = lib / "08-veroyatnost-i-statistika" / "ptlab-vertical" / "md"
+            pt_dir.mkdir(parents=True)
+            (pt_dir / "7-klass-veroyatnost.md").write_text(
+                "# Классическая вероятность\n\n1. Монету бросают один раз. Найдите вероятность выпадения орла.\n\n## Ответы\n1. 0,5\n",
+                encoding="utf-8",
+            )
+
+            # 4. vasmirnov_didakt markdown
+            vs_dir = lib / "07-geometriya" / "smirnov-didakt" / "md"
+            vs_dir.mkdir(parents=True)
+            (vs_dir / "Didakt7.md").write_text(
+                "# Смежные углы\n\n1. Один из смежных углов равен $60^\\circ$. Найдите второй угол. Ответ: $120^\\circ$.\n",
+                encoding="utf-8",
+            )
+
+            cands = ec.extract_all(lib)
+
+        sources = {c["source"] for c in cands}
+        self.assertEqual(sources, {"sdamgia", "problems_ru", "ptlab_vertical", "vasmirnov_didakt"})
+        by_src = {c["source"]: c for c in cands}
+        self.assertEqual(by_src["sdamgia"]["prompt"], r"Найдите значение выражения $\frac{3}{4} + 0,25$.")
+        self.assertFalse(by_src["sdamgia"]["needs_llm_math_cleanup"])
+        self.assertEqual(by_src["problems_ru"]["prompt"], "Вычислите $2^3 + 1$.")
+        self.assertEqual(by_src["problems_ru"]["difficulty_hint"], 4)  # raw 7 -> 4
+        self.assertEqual(by_src["ptlab_vertical"]["raw_answer"], "0,5")
+        self.assertEqual(by_src["ptlab_vertical"]["grade"], 7)
+        self.assertEqual(by_src["vasmirnov_didakt"]["raw_answer"], r"$120^\circ$")
+
+    def test_empty_mathjax_delimiters_and_escaped_dollars(self) -> None:
+        self.assertEqual(ec._normalize_inline_latex(r"Текст \(\) и \[  \] и \(x+1\)."), "Текст  и  и $x+1$.")
+        self.assertFalse(ec._has_unbalanced_dollars(r"Цена 5\$ и $x = 1$."))
+        self.assertTrue(ec._has_unbalanced_dollars(r"Незакрытая $x = 1."))
+        self.assertTrue(ec._has_unbalanced_dollars(r"Двойной слеш \\$ не закрыт"))
+
+
+class TestVerifySympy(unittest.TestCase):
+    def test_number_classification_and_guards(self) -> None:
+        t, v, vs_, _ = vs.classify_answer("2,5", "Найдите значение выражения:")
+        self.assertEqual((t, v, vs_), ("number", 2.5, []))
+
+        t2, v2, _, _ = vs.classify_answer("11 592", "Вычислите:")
+        self.assertEqual((t2, v2), ("number", 11592))
+
+        t3, v3, _, _ = vs.classify_answer("208 т", "Сколько всего зерна отвезли на элеватор?")
+        self.assertEqual((t3, v3), ("number", 208))
+
+        # Multi-root and ± MUST remain open!
+        self.assertEqual(vs.classify_answer("2; -2", "Решите уравнение:")[0], "open")
+        self.assertEqual(vs.classify_answer(r"$\pm 3$", "Решите уравнение:")[0], "open")
+        self.assertEqual(vs.classify_answer("0,(142857)", "Представьте в виде дроби:")[0], "open")
+
+    def test_fraction_and_mixed_number_normalization(self) -> None:
+        t1, v1, _, _ = vs.classify_answer(r"$-\frac{13}{30}$", "Вычислите:")
+        self.assertEqual((t1, v1), ("fraction", "-13/30"))
+
+        t2, v2, _, _ = vs.classify_answer("1 2/3", "Вычислите:")
+        self.assertEqual((t2, v2), ("fraction", "5/3"))
+
+        t3, v3, _, _ = vs.classify_answer(r"$-2\frac{1}{4}$", "Вычислите:")
+        self.assertEqual((t3, v3), ("fraction", "-9/4"))
+
+        # Reduced fraction with q == 1 becomes exact integer number
+        t4, v4, _, _ = vs.classify_answer(r"$\frac{6}{2}$", "Вычислите:")
+        self.assertEqual((t4, v4), ("number", 3))
+
+        # Division by zero rejected -> open
+        self.assertEqual(vs.classify_answer("5/0", "Вычислите:")[0], "open")
+
+    def test_expression_ts_compatibility_guard(self) -> None:
+        # Supported expressions
+        t1, v1, vars1, _ = vs.classify_answer(r"$x^2 + 3x$", "Упростите выражение:")
+        self.assertEqual(t1, "expression")
+        self.assertEqual(vars1, ["x"])
+        self.assertEqual(v1, "x^2 + 3x")
+
+        t2, v2, vars2, _ = vs.classify_answer(r"$\frac{a+b}{a-b}$", "Упростите выражение:")
+        self.assertEqual(t2, "expression")
+        self.assertEqual(vars2, ["a", "b"])
+
+        t3, v3, vars3, _ = vs.classify_answer(r"$\sin(x) + \sqrt{2}$", "Упростите:")
+        self.assertEqual(t3, "expression")
+        self.assertEqual(vars3, ["x"])
+
+        # Unsupported by expression.ts -> MUST stay open!
+        for bad in (
+            r"$(-\infty; 2]$",
+            r"$[0; 5)$",
+            r"$\log_2 5$",
+            r"$45^\circ$",
+            r"$x < 3$",
+            r"$x \ge 5$",
+            r"$\pm\sqrt{2}$",
+            r"$(2; 5)$",
+            "x = 1, y = 2",
+            r"$\sqrt{-x^2 - 1}$",  # no real domain!
+        ):
+            t_bad, _, _, _ = vs.classify_answer(bad, "Решите задачу:")
+            self.assertEqual(t_bad, "open", f"Expected open for {bad!r}, got {t_bad!r}")
+
+    def test_choice_classification(self) -> None:
+        t, v, _, _ = vs.classify_answer("Б", "Выберите ответ:", options=["А", "Б", "В", "Г"])
+        self.assertEqual((t, v), ("choice", "Б"))
+
+    def test_sympy_arithmetic_algebra_equation_and_mismatch(self) -> None:
+        # 1. Verified arithmetic
+        r1 = vs.verify_record(
+            {
+                "prompt": r"Найдите значение выражения $(3,9 - 2,4) \cdot 8,2$.",
+                "raw_answer": "12,3",
+                "options": None,
+            }
+        )
+        self.assertEqual(r1["inferred_type"], "number")
+        self.assertEqual(r1["normalized_answer"], 12.3)
+        self.assertEqual(r1["sympy_status"], "verified")
+
+        # 1b. Partially-wrapped OCR arithmetic after colon (`$(2786 + 886)$ : 8.`)
+        r1b = vs.verify_record(
+            {
+                "prompt": "Вычислите: $(2786 + 886)$ : 8.",
+                "raw_answer": "459",
+                "options": None,
+            }
+        )
+        self.assertEqual(r1b["inferred_type"], "number")
+        self.assertEqual(r1b["normalized_answer"], 459)
+        self.assertEqual(r1b["sympy_status"], "verified")
+
+        # 2. Mismatched arithmetic
+        r2 = vs.verify_record(
+            {
+                "prompt": r"Вычислите: $\frac{1}{2} + \frac{1}{3}$.",
+                "raw_answer": r"$\frac{2}{5}$",
+                "options": None,
+            }
+        )
+        self.assertEqual(r2["inferred_type"], "fraction")
+        self.assertEqual(r2["normalized_answer"], "2/5")
+        self.assertEqual(r2["sympy_status"], "mismatch")
+        self.assertEqual(r2["sympy_computed"], "5/6")
+        self.assertIsNotNone(r2["sympy_note"])
+
+        # 3. Substitution evaluation
+        r3 = vs.verify_record(
+            {
+                "prompt": r"Найдите значение дроби: $\frac{a-8}{2a+5}$ при $a = -2$.",
+                "raw_answer": "-10",
+                "options": None,
+            }
+        )
+        self.assertEqual(r3["inferred_type"], "number")
+        self.assertEqual(r3["normalized_answer"], -10)
+        self.assertEqual(r3["sympy_status"], "verified")
+
+        # 4. Algebraic simplification (verified + mismatch)
+        r4 = vs.verify_record(
+            {
+                "prompt": r"Упростите выражение: $2x^2 + 3x - x^2$.",
+                "raw_answer": r"$x^2 + 3x$",
+                "options": None,
+            }
+        )
+        self.assertEqual(r4["inferred_type"], "expression")
+        self.assertEqual(r4["sympy_status"], "verified")
+
+        r4_bad = vs.verify_record(
+            {
+                "prompt": r"Упростите выражение: $2x^2 + 3x - x^2$.",
+                "raw_answer": r"$3x^2 + 3x$",
+                "options": None,
+            }
+        )
+        self.assertEqual(r4_bad["sympy_status"], "mismatch")
+
+        # 5. Equation solving (verified + OCR mismatch catch + OGE smaller root)
+        r5 = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение: $2x + 3 = 11$.",
+                "raw_answer": "$x = 4$",
+                "options": None,
+            }
+        )
+        self.assertEqual(r5["inferred_type"], "number")
+        self.assertEqual(r5["normalized_answer"], 4)
+        self.assertEqual(r5["sympy_status"], "verified")
+
+        r5_bad = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение: $x^2 - 36 = 0$.",
+                "raw_answer": "5",
+                "options": None,
+            }
+        )
+        self.assertEqual(r5_bad["sympy_status"], "mismatch")
+
+        r5_min = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение $x^2 - 5x + 6 = 0$. Если уравнение имеет более одного корня, в ответ запишите меньший из корней.",
+                "raw_answer": "2",
+                "options": None,
+            }
+        )
+        self.assertEqual(r5_min["sympy_status"], "verified")
+
+        # 6. Word problem -> parsed (not mismatch), open proof -> skipped
+        r6 = vs.verify_record(
+            {
+                "prompt": "В корзине было 5 яблок, добавили ещё 3. Сколько яблок стало?",
+                "raw_answer": "8",
+                "options": None,
+            }
+        )
+        self.assertEqual(r6["inferred_type"], "number")
+        self.assertEqual(r6["sympy_status"], "parsed")
+
+        r7 = vs.verify_record(
+            {
+                "prompt": "Докажите, что сумма углов треугольника равна 180 градусам.",
+                "raw_answer": "Доказательство по параллельной прямой",
+                "options": None,
+            }
+        )
+        self.assertEqual(r7["inferred_type"], "open")
+        self.assertEqual(r7["sympy_status"], "skipped")
+
+    def test_build_stats_keys(self) -> None:
+        stats = vs.build_stats(
+            [
+                {
+                    "source": "textbook_ocr",
+                    "grade": 7,
+                    "inferred_type": "expression",
+                    "sympy_status": "verified",
+                    "has_figure": False,
+                    "has_dirty_ocr": False,
+                    "needs_llm_math_cleanup": False,
+                }
+            ]
+        )
+        self.assertEqual(stats["total"], 1)
+        self.assertEqual(stats["clean_ready"], 1)
+        self.assertEqual(stats["by_source"]["textbook_ocr"], 1)
+        self.assertEqual(stats["by_grade"]["7"], 1)
+        self.assertEqual(stats["by_inferred_type"]["expression"], 1)
+        self.assertEqual(stats["by_sympy_status"]["verified"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
