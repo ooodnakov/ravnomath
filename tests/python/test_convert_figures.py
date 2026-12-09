@@ -515,6 +515,107 @@ class TestConvertFigures(unittest.TestCase):
         self.assertIn("--cont-batching", cmd)
         self.assertNotIn("draft-mtp", cmd)  # disabled for multi-worker slots
 
+    def test_svg_rasterization_problem_id_fallback_timings_and_plot_segment_repair(self) -> None:
+        # 1. Real SVG bytes rasterize into white-background RGB PNG for llama-server vision
+        svg_bytes = (
+            b'<?xml version="1.0" encoding="UTF-8"?>'
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">'
+            b'<line x1="10" y1="70" x2="110" y2="10" stroke="#151b20" stroke-width="2"/>'
+            b"</svg>"
+        )
+        svg_path = self.img_dir / "27664_vec.svg"
+        svg_path.write_bytes(svg_bytes)
+        norm = cf.normalize_image_for_vision(svg_bytes, svg_path)
+        self.assertIsNotNone(norm)
+        assert norm is not None
+        png_bytes, mime = norm
+        self.assertEqual(mime, "image/png")
+        self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 2. Raw SDAMGIA problems.jsonl record (problem_id without candidate_id) + SVG + timings
+        raw_sdamgia_row = {
+            "source": "sdamgia",
+            "exam": "ege",
+            "problem_id": "27664",
+            "theme_num": "2",
+            "prompt": "Найдите квадрат длины вектора AB.",
+            "has_figure": True,
+            "image_path": str(svg_path),
+        }
+        self.assertEqual(cf.candidate_id_of(raw_sdamgia_row), "sdamgia-ege-27664")
+
+        in_path = self.tmp_dir / "raw_problems.jsonl"
+        out_path = self.tmp_dir / "raw_out.jsonl"
+        self._write_jsonl(in_path, [raw_sdamgia_row])
+
+        calls = 0
+
+        def plot_then_geometry_transport(
+            url: str,
+            body: dict[str, Any],
+            headers: dict[str, str],
+            timeout: float,
+        ) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # Regression: model erroneously puts `segment:` inside `plot` -> real parseDiagram rejects!
+                resp = _mock_chat_response(
+                    json.dumps(
+                        {
+                            "category": "diagram_dsl",
+                            "visual": {
+                                "kind": "plot",
+                                "spec": "x: 0..9\ny: 0..7\npoint: (2, 4) \"A\"\nsegment: (2, 4) (8, 6) arrow",
+                                "alt": "Вектор AB",
+                            },
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                resp["timings"] = {"cache_n": 0, "prompt_n": 1600, "predicted_n": 90, "predicted_per_second": 20.0}
+                return resp
+            # Attempt 2 repairs into `geometry` with `grid: 1` and `arrow`
+            resp = _mock_chat_response(
+                json.dumps(
+                    {
+                        "category": "diagram_dsl",
+                        "visual": {
+                            "kind": "geometry",
+                            "spec": "grid: 1\npoint: A 2 4\npoint: B 8 2\nsegment: A B arrow \"AB\"",
+                            "alt": "Вектор AB на клетчатой бумаге",
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            resp["timings"] = {"cache_n": 1690, "prompt_n": 110, "predicted_n": 85, "predicted_per_second": 32.5}
+            return resp
+
+        summary = cf.run_batch(
+            in_path=in_path,
+            out_path=out_path,
+            library_dir=self.lib_dir,
+            host="http://127.0.0.1:8080",
+            model="qwen4-vl-test",
+            workers=1,
+            max_retries=1,
+            transport=plot_then_geometry_transport,
+            validator=self.real_validator,
+        )
+        self.assertEqual(calls, 2)
+        self.assertEqual(summary["diagram_dsl_valid"], 1)
+        self.assertEqual(summary["kv_cache_hits"], 1)
+        self.assertEqual(summary["max_cache_n"], 1690)
+        self.assertGreater(summary["avg_tok_per_sec"], 0)
+
+        rows = self._read_jsonl(out_path)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["candidate_id"], "sdamgia-ege-27664")
+        self.assertEqual(rows[0]["visual"]["kind"], "geometry")
+        self.assertIs(rows[0]["dsl_valid"], True)
+        self.assertEqual(rows[0]["attempts"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

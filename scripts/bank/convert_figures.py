@@ -28,6 +28,8 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -132,12 +134,14 @@ SYSTEM_PROMPT = """Ты конвертер школьных математиче
 2. "formula_katex" — если на изображении только формула, уравнение, система или текстовая дробь без геометрического чертежа/графика:
    {"category":"formula_katex","extracted_latex":"$...$"}
 
-3. "complex_raster" — если это сложная карта местности/план участка/квартиры (например ОГЭ №1-5), сложный 3D-разрез, фотография или схема, для которой нельзя точно восстановить координаты без искажения условия. НИКОГДА не выдумывай координаты для сложных карт и 3D-рисунков.
+3. "complex_raster" — если это прикладная карта/план ОГЭ №1-5 (деревни, дороги, участки, квартиры, листы бумаги, шины, печи), сложный 3D-разрез, объёмная стереометрия (призмы/пирамиды/кубы/конусы/шары), фотография, схема с несколькими отдельными рисунками для вариантов ответа (например 3–4 отдельных графика/прямых в одном задании), или иллюстрация, для которой нельзя точно восстановить координаты без искажения условия. НИКОГДА не превращай карты ОГЭ №1-5, стереометрию и наборы из нескольких отдельных рисунков в diagram_dsl.
    {"category":"complex_raster","fallback":"webp","reason":"Краткая причина на русском"}
 
 Строгие правила:
 - Русский текст в alt, caption, title и reason без эмодзи и без восклицательных знаков.
-- Для plot используй только переменную x и синтаксис выражений (+, -, *, /, ^, sqrt, abs, sin, cos, tan, ln, log, exp, pi).
+- Внутри поля spec пиши ТОЛЬКО допустимые директивы выбранного kind (не пиши alt: внутри spec и не дублируй title:).
+- Для plot используй только ключи title/x/y/fn/point и переменную x (+, -, *, /, ^, sqrt, abs, sin, cos, tan, ln, log, exp, pi). Векторы и отрезки на сетке всегда оформляй через kind="geometry" (grid: 1 и segment: A B arrow), НЕ через plot.
+- Не раскрывай ответ или искомую формулу в подписях: если нужно найти коэффициенты функции, подписывай fn нейтрально ("y = f(x)"), а длины сторон/углы подписывай только если они явно написаны на исходном рисунке.
 - Для geometry все вершины в polygon/segment/angle/right-angle/circle должны быть объявлены через point:.
 - Для numberline бесконечности всегда с круглой скобкой: (-inf..a] или [a..+inf), левая граница строго меньше правой.
 - Для chart обязательно минимум один элемент bar:/point:/data:.
@@ -155,7 +159,16 @@ TransportFn = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, A
 ValidatorFn = Callable[[str, str], tuple[bool, str | None]]
 
 
+def _is_svg_bytes(data: bytes, path: Path | None = None) -> bool:
+    if path is not None and path.suffix.lower() == ".svg":
+        return True
+    head = data[:512].lstrip()
+    return head.startswith(b"<svg") or (head.startswith(b"<?xml") and b"<svg" in data[:4096].lower())
+
+
 def _detect_image_mime(data: bytes, path: Path | None = None) -> str:
+    if _is_svg_bytes(data, path):
+        return "image/svg+xml"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if data.startswith(b"\xff\xd8\xff"):
@@ -175,6 +188,77 @@ def _detect_image_mime(data: bytes, path: Path | None = None) -> str:
         if ext == ".gif":
             return "image/gif"
     return "image/png"
+
+
+def normalize_image_for_vision(
+    data: bytes,
+    path: Path | None = None,
+    *,
+    target_edge: int = 768,
+) -> tuple[bytes, str] | None:
+    """Convert raw figure bytes (including SVG, GIF, or transparent PNG/WebP) into RGB PNG/JPEG.
+
+    `llama-server`'s vision projector (`libmtmd`/`stb_image`) rejects `image/svg+xml` and can
+    misrender transparent black-ink line drawings without a white background.
+    """
+    if not data or len(data) > MAX_IMAGE_BYTES:
+        return None
+    mime = _detect_image_mime(data, path)
+
+    if mime == "image/svg+xml":
+        try:
+            import pymupdf  # Lazy import so minimal environments still load module
+
+            with pymupdf.open(stream=data, filetype="svg") as doc:
+                if doc.page_count < 1:
+                    return None
+                page = doc[0]
+                max_dim = max(float(page.rect.width), float(page.rect.height), 1.0)
+                scale = max(1.0, min(4.0, float(target_edge) / max_dim))
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                return pix.tobytes("png"), "image/png"
+        except Exception:
+            return None
+
+    # Composite transparent PNG / GIF / WebP onto a clean white background when Pillow is installed
+    if mime in ("image/png", "image/gif", "image/webp"):
+        try:
+            from PIL import Image  # type: ignore[import-untyped]
+
+            with Image.open(io.BytesIO(data)) as im:
+                needs_convert = (
+                    mime in ("image/gif", "image/webp")
+                    or im.mode in ("RGBA", "LA", "P")
+                    or "transparency" in im.info
+                )
+                max_side = max(im.size)
+                if needs_convert or max_side > 1600:
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                    bg.paste(rgba, mask=rgba.split()[3])
+                    if max_side > 1600:
+                        bg.thumbnail((1600, 1600))
+                    buf = io.BytesIO()
+                    bg.save(buf, format="PNG")
+                    return buf.getvalue(), "image/png"
+        except Exception:
+            pass
+
+    return data, mime
+
+
+def candidate_id_of(candidate: dict[str, Any]) -> str:
+    """Return canonical ID from either `candidates.jsonl` (`candidate_id`) or raw `problems.jsonl`."""
+    cid = candidate.get("candidate_id")
+    if isinstance(cid, str) and cid.strip():
+        return cid.strip()
+    pid = candidate.get("problem_id") or candidate.get("exercise_number")
+    source = str(candidate.get("source") or "item").strip()
+    exam = str(candidate.get("exam") or "").strip()
+    if pid is not None and str(pid).strip():
+        parts = [p for p in (source, exam, str(pid).strip()) if p]
+        return "-".join(parts)
+    return ""
 
 
 def _normalize_completions_url(host: str) -> str:
@@ -462,16 +546,107 @@ def _resolve_existing_image_path(raw_ref: str, search_roots: list[Path]) -> Path
     return None
 
 
+_URL_CACHE_LOCK = threading.Lock()
+_SDAMGIA_URL_INDEX_LOCK = threading.Lock()
+_SDAMGIA_URL_INDEX: dict[tuple[str, str], dict[str, list[str]]] = {}
+
+
+def _lookup_sdamgia_figure_urls(library_dir: Path, exam: str, exercise_number: str) -> list[str]:
+    if not exam or not exercise_number:
+        return []
+    key = (str(library_dir.resolve()), exam)
+    with _SDAMGIA_URL_INDEX_LOCK:
+        index = _SDAMGIA_URL_INDEX.get(key)
+        if index is None:
+            index = {}
+            jsonl_path = library_dir / "sdamgia" / exam / "problems.jsonl"
+            if jsonl_path.is_file():
+                for line in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        row = json.loads(s)
+                    except json.JSONDecodeError:
+                        continue
+                    pid = str(row.get("problem_id") or "").strip()
+                    urls = row.get("figure_urls")
+                    if pid and isinstance(urls, list) and urls:
+                        index[pid] = [str(u).strip() for u in urls if isinstance(u, str) and u.strip()]
+            _SDAMGIA_URL_INDEX[key] = index
+    return list(index.get(exercise_number) or [])
+
+
+def _download_cached_url(url: str, cache_dir: Path, timeout: float = 15.0) -> tuple[bytes, Path] | None:
+    if not url.startswith("https://"):
+        return None
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:16]
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    with _URL_CACHE_LOCK:
+        for existing in cache_dir.glob(f"{digest}.*"):
+            if existing.is_file() and not existing.name.endswith(".tmp"):
+                try:
+                    raw = existing.read_bytes()
+                    if raw:
+                        return raw, existing
+                except OSError:
+                    pass
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; AnyMathFigureConverter/1.0)",
+            "Accept": "image/svg+xml,image/png,image/jpeg,image/webp,image/*,*/*;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(MAX_IMAGE_BYTES + 1)
+            ct = (resp.headers.get("Content-Type") or "").lower()
+    except Exception:
+        return None
+
+    if not raw or len(raw) > MAX_IMAGE_BYTES:
+        return None
+
+    mime = _detect_image_mime(raw)
+    if "svg" in ct or mime == "image/svg+xml":
+        ext = ".svg"
+    elif "jpeg" in ct or mime == "image/jpeg":
+        ext = ".jpg"
+    elif "webp" in ct or mime == "image/webp":
+        ext = ".webp"
+    elif "gif" in ct or mime == "image/gif":
+        ext = ".gif"
+    else:
+        ext = ".png"
+
+    dest = cache_dir / f"{digest}{ext}"
+    tmp = cache_dir / f"{digest}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        tmp.write_bytes(raw)
+        with _URL_CACHE_LOCK:
+            if not dest.exists():
+                os.replace(tmp, dest)
+            else:
+                tmp.unlink(missing_ok=True)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+    return raw, dest
+
+
 def resolve_candidate_images(
     candidate: dict[str, Any],
     *,
     library_dir: Path,
     input_dir: Path | None = None,
+    fetch_urls: bool = False,
 ) -> list[tuple[bytes, str, str]]:
-    """Resolve local figure image(s) for a candidate record.
+    """Resolve figure image(s) for a candidate record, normalizing SVG/transparent formats to PNG/JPEG.
 
-    Returns a list of `(image_bytes, mime_type, source_label)` tuples.
-    Never performs outbound network fetches.
+    Checks local paths first; when `fetch_urls=True`, politely downloads and caches `https://`
+    `figure_urls` under `<library-dir>/figure-cache/`.
     """
     search_roots: list[Path] = []
     if input_dir is not None:
@@ -485,6 +660,7 @@ def resolve_candidate_images(
     search_roots.append(library_dir)
 
     refs: list[str] = []
+    remote_urls: list[str] = []
     for key in ("image_path", "figure_path"):
         val = candidate.get(key)
         if isinstance(val, str) and val.strip():
@@ -494,12 +670,22 @@ def resolve_candidate_images(
         if isinstance(val, list):
             for entry in val:
                 if isinstance(entry, str) and entry.strip():
-                    refs.append(entry.strip())
+                    s = entry.strip()
+                    if s.startswith("https://"):
+                        if s not in remote_urls:
+                            remote_urls.append(s)
+                    else:
+                        refs.append(s)
 
     # Inline markdown image refs inside prompt
     prompt = str(candidate.get("prompt") or "")
     for m in MARKDOWN_IMAGE_RE.finditer(prompt):
-        refs.append(m.group(1).strip())
+        s = m.group(1).strip()
+        if s.startswith("https://"):
+            if s not in remote_urls:
+                remote_urls.append(s)
+        else:
+            refs.append(s)
 
     found_paths: list[Path] = []
     seen: set[Path] = set()
@@ -512,7 +698,7 @@ def resolve_candidate_images(
                 found_paths.append(resolved)
 
     # Fallback: probe local `<source>/images/*<exercise_number>*` directories
-    ex_num = str(candidate.get("exercise_number") or "").strip()
+    ex_num = str(candidate.get("exercise_number") or candidate.get("problem_id") or "").strip()
     if not found_paths and ex_num:
         probe_dirs: list[Path] = []
         if source == "sdamgia" and exam:
@@ -522,28 +708,43 @@ def resolve_candidate_images(
         for img_dir in probe_dirs:
             if not img_dir.is_dir():
                 continue
-            for ext in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif"):
+            for ext in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.svg"):
                 for match in sorted(img_dir.glob(ext)):
                     if ex_num in match.stem:
                         key_path = match.resolve()
                         if key_path not in seen:
                             seen.add(key_path)
                             found_paths.append(match)
-                            if len(found_paths) >= 3:
+                            if len(found_paths) >= 4:
                                 break
-                if len(found_paths) >= 3:
+                if len(found_paths) >= 4:
                     break
 
     results: list[tuple[bytes, str, str]] = []
-    for path in found_paths[:3]:
+    for path in found_paths[:4]:
         try:
             raw = path.read_bytes()
         except OSError:
             continue
-        if not raw or len(raw) > MAX_IMAGE_BYTES:
-            continue
-        mime = _detect_image_mime(raw, path)
-        results.append((raw, mime, str(path)))
+        norm = normalize_image_for_vision(raw, path)
+        if norm is not None:
+            results.append((norm[0], norm[1], str(path)))
+
+    # Lookup SDAMGIA `figure_urls` from raw problems.jsonl if candidate lacked them
+    if not results and not remote_urls and source == "sdamgia" and exam and ex_num:
+        remote_urls = _lookup_sdamgia_figure_urls(library_dir, exam, ex_num)
+
+    # Cached HTTPS figure fetch (SVG rasterized automatically via PyMuPDF)
+    if not results and remote_urls and fetch_urls:
+        cache_dir = library_dir / "figure-cache"
+        for url in remote_urls[:4]:
+            dl = _download_cached_url(url, cache_dir)
+            if dl is None:
+                continue
+            raw, cached_path = dl
+            norm = normalize_image_for_vision(raw, cached_path)
+            if norm is not None:
+                results.append((norm[0], norm[1], url))
 
     # Optional textbook PDF page render when textbook_ocr has page number and PDF exists
     if not results and source == "textbook_ocr":
@@ -567,6 +768,20 @@ def resolve_candidate_images(
                     pass
 
     return results
+
+
+def _extract_timings(response: dict[str, Any]) -> dict[str, Any] | None:
+    raw = response.get("timings")
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for k in ("cache_n", "prompt_n", "predicted_n"):
+        if isinstance(raw.get(k), (int, float)):
+            out[k] = int(raw[k])
+    for k in ("prompt_ms", "predicted_ms", "predicted_per_second"):
+        if isinstance(raw.get(k), (int, float)):
+            out[k] = round(float(raw[k]), 2)
+    return out or None
 
 
 def _extract_choice_content(response: dict[str, Any]) -> str:
@@ -601,10 +816,10 @@ def convert_single_candidate(
 ) -> dict[str, Any]:
     """Convert one figure candidate into a validated output record with optional self-repair."""
     base_record: dict[str, Any] = {
-        "candidate_id": str(candidate.get("candidate_id") or ""),
+        "candidate_id": candidate_id_of(candidate),
         "source": candidate.get("source"),
-        "source_id": candidate.get("source_id"),
-        "source_ref": candidate.get("source_ref"),
+        "source_id": candidate.get("source_id") or (f"{candidate.get('source')}-{candidate.get('exam')}" if candidate.get("exam") else None),
+        "source_ref": candidate.get("source_ref") or (f"Тип {candidate.get('theme_num')} № {candidate.get('problem_id')}" if candidate.get("problem_id") else None),
         "model": model,
     }
 
@@ -628,6 +843,7 @@ def convert_single_candidate(
     total_attempts = max(1, 1 + max(0, int(max_retries)))
     last_error: str | None = None
     last_raw_visual: dict[str, Any] | None = None
+    last_timings: dict[str, Any] | None = None
 
     for attempt in range(1, total_attempts + 1):
         payload = build_vision_payload(model=model, messages=messages)
@@ -645,7 +861,13 @@ def convert_single_candidate(
                 "attempts": attempt,
                 "image_sources": image_sources,
                 "error": last_error,
+                **({"timings": last_timings} if last_timings else {}),
             }
+
+        timings = _extract_timings(response)
+        if timings:
+            last_timings = timings
+        timings_extra = {"timings": last_timings} if last_timings else {}
 
         raw_content = _extract_choice_content(response).strip()
         parsed = extract_json_object(raw_content)
@@ -663,6 +885,7 @@ def convert_single_candidate(
                 "attempts": attempt,
                 "image_sources": image_sources,
                 "validation_error": last_error,
+                **timings_extra,
             }
 
         category = str(parsed.get("category") or "").strip().lower()
@@ -680,6 +903,7 @@ def convert_single_candidate(
                 "attempts": attempt,
                 "image_sources": image_sources,
                 "validation_error": last_error,
+                **timings_extra,
             }
 
         if category == "formula_katex":
@@ -698,6 +922,7 @@ def convert_single_candidate(
                     "attempts": attempt,
                     "image_sources": image_sources,
                     "validation_error": last_error,
+                    **timings_extra,
                 }
             return {
                 **base_record,
@@ -706,6 +931,7 @@ def convert_single_candidate(
                 "dsl_valid": False,
                 "attempts": attempt,
                 "image_sources": image_sources,
+                **timings_extra,
             }
 
         if category == "complex_raster":
@@ -721,6 +947,7 @@ def convert_single_candidate(
                 "attempts": attempt,
                 "image_sources": image_sources,
                 **({"reason": reason} if reason else {}),
+                **timings_extra,
             }
 
         # category == "diagram_dsl"
@@ -739,6 +966,7 @@ def convert_single_candidate(
                 "attempts": attempt,
                 "image_sources": image_sources,
                 "validation_error": last_error,
+                **timings_extra,
             }
 
         last_raw_visual = raw_visual
@@ -758,6 +986,7 @@ def convert_single_candidate(
                 "image_sources": image_sources,
                 "validation_error": copy_err,
                 "raw_visual": raw_visual,
+                **timings_extra,
             }
 
         kind = str(raw_visual["kind"]).strip()
@@ -778,6 +1007,7 @@ def convert_single_candidate(
                 "dsl_valid": True,
                 "attempts": attempt,
                 "image_sources": image_sources,
+                **timings_extra,
             }
 
         last_error = parse_err or "parseDiagram отклонил схему"
@@ -795,6 +1025,7 @@ def convert_single_candidate(
         "image_sources": image_sources,
         "validation_error": last_error or "parseDiagram отклонил схему",
         **({"raw_visual": last_raw_visual} if last_raw_visual is not None else {}),
+        **({"timings": last_timings} if last_timings else {}),
     }
 
 
@@ -1008,6 +1239,7 @@ def run_batch(
     limit: int = 0,
     resume: bool = False,
     dry_run: bool = False,
+    fetch_urls: bool = False,
     max_retries: int = 1,
     timeout: float = 180.0,
     validate_cmd: str | list[str] | None = None,
@@ -1015,6 +1247,7 @@ def run_batch(
     validator: ValidatorFn | None = None,
 ) -> dict[str, Any]:
     """Run batch figure conversion and return summary stats."""
+    t_start = time.monotonic()
     all_records = load_candidates(in_path)
     figure_candidates = [r for r in all_records if bool(r.get("has_figure"))]
     completed_ids = load_completed_ids(out_path) if resume else set()
@@ -1022,14 +1255,23 @@ def run_batch(
     pending = [
         r
         for r in figure_candidates
-        if str(r.get("candidate_id") or "").strip() not in completed_ids
+        if candidate_id_of(r) not in completed_ids
     ]
     if limit > 0:
         pending = pending[:limit]
 
     input_dir = in_path.parent
+    allow_fetch = bool(fetch_urls) and not dry_run
     resolved_list: list[tuple[dict[str, Any], list[tuple[bytes, str, str]]]] = [
-        (cand, resolve_candidate_images(cand, library_dir=library_dir, input_dir=input_dir))
+        (
+            cand,
+            resolve_candidate_images(
+                cand,
+                library_dir=library_dir,
+                input_dir=input_dir,
+                fetch_urls=allow_fetch,
+            ),
+        )
         for cand in pending
     ]
     with_images = sum(1 for _, imgs in resolved_list if imgs)
@@ -1039,7 +1281,7 @@ def run_batch(
         "total_input": len(all_records),
         "has_figure": len(figure_candidates),
         "skipped_resume": len(figure_candidates) - len(
-            [r for r in figure_candidates if str(r.get("candidate_id") or "").strip() not in completed_ids]
+            [r for r in figure_candidates if candidate_id_of(r) not in completed_ids]
         ),
         "planned": len(resolved_list),
         "with_images": with_images,
@@ -1049,6 +1291,10 @@ def run_batch(
         "diagram_dsl_invalid": 0,
         "formula_katex": 0,
         "complex_raster": 0,
+        "kv_cache_hits": 0,
+        "max_cache_n": 0,
+        "avg_tok_per_sec": 0.0,
+        "elapsed_s": 0.0,
         "dry_run": dry_run,
     }
 
@@ -1065,6 +1311,7 @@ def run_batch(
     active_validator = validator or make_diagram_validator(validate_cmd, cwd=ROOT)
     worker_count = max(1, int(workers))
     write_lock = threading.Lock()
+    tok_speeds: list[float] = []
 
     def _record_stats(res: dict[str, Any]) -> None:
         summary["processed"] += 1
@@ -1078,6 +1325,17 @@ def run_batch(
             summary["formula_katex"] += 1
         else:
             summary["complex_raster"] += 1
+
+        timings = res.get("timings")
+        if isinstance(timings, dict):
+            cn = int(timings.get("cache_n") or 0)
+            if cn > 0:
+                summary["kv_cache_hits"] += 1
+                if cn > summary["max_cache_n"]:
+                    summary["max_cache_n"] = cn
+            tps = timings.get("predicted_per_second")
+            if isinstance(tps, (int, float)) and tps > 0:
+                tok_speeds.append(float(tps))
 
     with out_path.open(mode, encoding="utf-8", newline="\n") as fh:
         if worker_count == 1 or len(resolved_list) <= 1:
@@ -1143,6 +1401,9 @@ def run_batch(
                             _record_stats(res)
                             next_write_idx += 1
 
+    if tok_speeds:
+        summary["avg_tok_per_sec"] = round(sum(tok_speeds) / len(tok_speeds), 2)
+    summary["elapsed_s"] = round(time.monotonic() - t_start, 2)
     return summary
 
 
@@ -1195,6 +1456,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int, default=0, help="максимум заданий для обработки (0 = без лимита)")
     parser.add_argument("--resume", action="store_true", help="пропускать candidate_id, уже записанные в --out")
     parser.add_argument("--dry-run", action="store_true", help="только проверить план и наличие картинок без запросов")
+    parser.add_argument(
+        "--no-fetch-urls",
+        action="store_true",
+        help="не скачивать удалённые https:// figure_urls (использовать только локальные файлы/кэш)",
+    )
     parser.add_argument(
         "--max-retries",
         type=int,
@@ -1251,6 +1517,7 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
             resume=args.resume,
             dry_run=args.dry_run,
+            fetch_urls=not args.no_fetch_urls,
             max_retries=args.max_retries,
             timeout=args.timeout,
             validate_cmd=args.validate_cmd or None,

@@ -150,12 +150,17 @@ describe('Geometry DSL enhancements (grid, ticks, arrow, polygon fill, dashed ci
     }
   });
 
-  test('rejects invalid grid and segment modifiers calmly', () => {
+  test('rejects invalid grid, segment modifiers, and unknown keys in plot/geometry calmly', () => {
     expect(parseGeometryDiagram('grid: -1\npoint: A 0 0').ok).toBe(false);
     expect(parseGeometryDiagram('grid: nope\npoint: A 0 0').ok).toBe(false);
     expect(parseGeometryDiagram('point: A 0 0\npoint: B 1 0\nsegment: A B ticks=4').ok).toBe(false);
     expect(parseGeometryDiagram('point: A 0 0\npoint: B 1 0\nsegment: A B ticks=0').ok).toBe(false);
     expect(parseGeometryDiagram('point: A 0 0\npoint: B 1 0\nsegment: A B unknownmod').ok).toBe(false);
+    // Regression: unknown keys leaked into plot/geometry spec (e.g. `segment:` in plot, `alt:` in geometry) MUST fail
+    expect(parseGeometryDiagram('point: A 0 0\nalt: leaked field').ok).toBe(false);
+    expect(
+      parseDiagram('plot', 'x: 0..9\ny: 0..7\npoint: (2, 4) "A"\nsegment: (2, 4) (8, 6) arrow').ok,
+    ).toBe(false);
   });
 
   test('renders pure React SVG for grid, ticks, arrow, polygon fill, and dashed circle', async () => {

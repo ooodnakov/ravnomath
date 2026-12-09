@@ -700,6 +700,12 @@ export function parsePlotDiagram(source: string): ParsedPlotDiagram | DiagramPar
       const p = parsePlotPointLine(val);
       if (!p) return { ok: false, kind: 'plot', error: `Некорректная точка: «${val}»` };
       points.push(p);
+    } else {
+      return {
+        ok: false,
+        kind: 'plot',
+        error: `Неизвестный параметр графика: «${key}» (для отрезков и векторов используйте geometry)`,
+      };
     }
   }
 
@@ -1208,6 +1214,12 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
         return { ok: false, kind: 'geometry', error: `Укажите 3 точки для угла: «${val}»` };
       }
       angles.push({ a: parts[0], b: parts[1], c: parts[2], ...(quote ? { label: quote } : {}) });
+    } else {
+      return {
+        ok: false,
+        kind: 'geometry',
+        error: `Неизвестный параметр чертежа: «${key}»`,
+      };
     }
   }
 
