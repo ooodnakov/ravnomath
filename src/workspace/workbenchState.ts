@@ -24,6 +24,7 @@ export type ActiveKey =
   | 'overview:plan'
   | 'overview:courses'
   | 'overview:profile'
+  | 'overview:messages'
   | 'overview:mastery'
   | 'overview:homeworks'
   | 'overview:notes'
@@ -79,6 +80,8 @@ export function routeToActiveKey(route: StudentRoute): ActiveKey {
       return 'overview:courses';
     case 'profile':
       return 'overview:profile';
+    case 'messages':
+      return 'overview:messages';
     case 'mastery':
       return 'overview:mastery';
     case 'homeworks':

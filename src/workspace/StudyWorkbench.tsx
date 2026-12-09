@@ -6,11 +6,13 @@ import { isPlainLeftClick, navigate } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import { flattenQuestions } from '../questions';
 import { NoteReader, NotesCatalog, groupNotesByTopic } from '../notes/NotesApp';
+import { DirectChatView } from '../platform/DirectChatView';
 import { MasteryView } from '../platform/MasteryView';
 import { ProfileView } from '../platform/ProfileView';
 import { StudentCoursesView } from '../platform/StudentCoursesView';
 import { StudyPlanView } from '../platform/StudyPlanView';
 import { SubmissionReviewView } from '../platform/SubmissionReviewView';
+import { fetchChatUnread } from '../platform/chatApi';
 import {
   GUEST_GENDER_CHANGE_EVENT,
   GUEST_GENDER_STORAGE_KEY,
@@ -202,6 +204,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const [guestGender, setGuestGenderState] = useState<GrammaticalGender>(() => getGuestGender());
   const [authChecked, setAuthChecked] = useState(false);
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [unreadMessages, setUnreadMessages] = useState(0);
   const [loggingOut, setLoggingOut] = useState(false);
   const [completedLessonIds, setCompletedLessonIds] = useState<Set<string>>(() => new Set());
   const [revisionByAssignment, setRevisionByAssignment] = useState<
@@ -255,6 +258,16 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     }
   }, [search]);
 
+  const chatPeerFromSearch = useMemo(() => {
+    if (!search) return null;
+    try {
+      const value = new URLSearchParams(search).get('peer');
+      return value && value.trim() ? value.trim() : null;
+    } catch {
+      return null;
+    }
+  }, [search]);
+
   // Listen to guest gender preference updates (same-tab event & cross-tab storage)
   useEffect(() => {
     const syncGender = () => setGuestGenderState(getGuestGender());
@@ -288,6 +301,49 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       });
     return () => controller.abort();
   }, []);
+
+  // Poll unread chat messages every 20s while document is visible
+  useEffect(() => {
+    if (!user) {
+      setUnreadMessages(0);
+      return;
+    }
+
+    let disposed = false;
+    const refreshUnread = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void fetchChatUnread()
+        .then((res) => {
+          if (!disposed) setUnreadMessages(res.unreadTotal);
+        })
+        .catch(() => {
+          // Ignore transient chat unread polling failures.
+        });
+    };
+
+    const controller = new AbortController();
+    void fetchChatUnread(controller.signal)
+      .then((res) => {
+        if (!disposed) setUnreadMessages(res.unreadTotal);
+      })
+      .catch(() => {
+        // Ignore transient initial unread fetch failure.
+      });
+
+    const intervalId = window.setInterval(refreshUnread, 20000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshUnread();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      disposed = true;
+      controller.abort();
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [user?.id]);
 
   // Fetch student assignments & completed lessons when signed in
   useEffect(() => {
@@ -567,6 +623,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       document.title = `Курсы — ${BASE_TITLE}`;
     } else if (route.view === 'profile') {
       document.title = `Профиль — ${BASE_TITLE}`;
+    } else if (route.view === 'messages') {
+      document.title = `Сообщения — ${BASE_TITLE}`;
     } else if (route.view === 'mastery') {
       document.title = `Прогресс по темам — ${BASE_TITLE}`;
     } else if (route.view === 'assignment') {
@@ -719,6 +777,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       await logoutUser();
       setUser(null);
       setUnreadNotifications(0);
+      setUnreadMessages(0);
       setTabs((prev) =>
         prev.filter((t) => t.kind !== 'assignment' && t.kind !== 'submission'),
       );
@@ -970,6 +1029,18 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           onGuestGenderChange={(next) => setGuestGenderState(next)}
           onLogout={handleLogout}
           onOpenNote={(id) => openItem('note', id)}
+          onNavigate={navigateWorkbench}
+        />
+      );
+    }
+
+    if (route.view === 'messages') {
+      return (
+        <DirectChatView
+          currentUser={user}
+          initialPeerId={chatPeerFromSearch}
+          mode="student"
+          onUnreadChange={setUnreadMessages}
           onNavigate={navigateWorkbench}
         />
       );
@@ -1294,6 +1365,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         user={user}
         authChecked={authChecked}
         unreadNotifications={unreadNotifications}
+        unreadMessages={unreadMessages}
         loggingOut={loggingOut}
         completedLessonIds={completedLessonIds}
         draftIds={draftIds}
@@ -1325,6 +1397,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           user={user}
           authChecked={authChecked}
           unreadNotifications={unreadNotifications}
+          unreadMessages={unreadMessages}
           showTopbarSidebarToggle={showTopbarSidebarToggle}
           isMobileDrawerMode={isMobileDrawerMode}
           mobileDrawerOpen={mobileDrawerOpen}

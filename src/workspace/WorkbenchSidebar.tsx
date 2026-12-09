@@ -11,6 +11,7 @@ import {
   GraduationCap,
   LogIn,
   LogOut,
+  MessageSquare,
   PanelLeftClose,
   Search,
   UserRound,
@@ -55,6 +56,7 @@ export interface WorkbenchSidebarProps {
   user: PlatformUser | null;
   authChecked: boolean;
   unreadNotifications: number;
+  unreadMessages: number;
   loggingOut: boolean;
   completedLessonIds: ReadonlySet<string>;
   draftIds: ReadonlySet<string>;
@@ -89,6 +91,7 @@ export function WorkbenchSidebar({
   user,
   authChecked,
   unreadNotifications,
+  unreadMessages,
   loggingOut,
   completedLessonIds,
   draftIds,
@@ -506,6 +509,24 @@ export function WorkbenchSidebar({
                 >
                   <BarChart3 size={16} className="wb-nav-icon" aria-hidden="true" />
                   <span className="wb-nav-label">Прогресс</span>
+                </a>
+                <a
+                  href="/messages"
+                  className="wb-nav-link"
+                  data-active={route.view === 'messages' || undefined}
+                  aria-current={route.view === 'messages' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/messages')}
+                >
+                  <MessageSquare size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Сообщения</span>
+                  {unreadMessages > 0 ? (
+                    <span
+                      className="wb-nav-badge num"
+                      aria-label={`Непрочитанных: ${unreadMessages}`}
+                    >
+                      {unreadMessages > 99 ? '99+' : unreadMessages}
+                    </span>
+                  ) : null}
                 </a>
               </>
             ) : null}

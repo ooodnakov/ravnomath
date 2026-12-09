@@ -4,6 +4,7 @@ export type StudentRoute =
   | { view: 'plan' }
   | { view: 'courses' }
   | { view: 'profile' }
+  | { view: 'messages' }
   | { view: 'homeworks' }
   | { view: 'homework'; id: string }
   | { view: 'assignment'; id: string }
@@ -31,6 +32,10 @@ export function parseStudentRoute(pathname: string): StudentRoute {
 
   if (pathname === '/profile' || pathname === '/profile/') {
     return { view: 'profile' };
+  }
+
+  if (pathname === '/messages' || pathname === '/messages/') {
+    return { view: 'messages' };
   }
 
   if (pathname === '/mastery' || pathname === '/mastery/') {
@@ -72,6 +77,8 @@ export function studentRoutePath(route: StudentRoute): string {
       return '/courses';
     case 'profile':
       return '/profile';
+    case 'messages':
+      return '/messages';
     case 'mastery':
       return '/mastery';
     case 'homeworks':

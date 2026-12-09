@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
-import { ArrowLeft, ChevronRight, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, MessageSquare, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, formatDateTime, plural } from '../format';
 import type { Homework, Note } from '../types';
@@ -37,6 +37,7 @@ export interface StudentDetailViewProps {
   studentId: string;
   onBack: () => void;
   onOpenSubmission: (submissionId: string) => void;
+  onOpenChat?: (studentId: string) => void;
   onDataMutated?: () => void;
   onSubmissionDeleted?: (submissionId: string) => void;
   onDeleted?: () => void;
@@ -46,6 +47,7 @@ export function StudentDetailView({
   studentId,
   onBack,
   onOpenSubmission,
+  onOpenChat,
   onDataMutated,
   onSubmissionDeleted,
   onDeleted,
@@ -290,6 +292,16 @@ export function StudentDetailView({
             <span className="teacher-pill teacher-pill--warn num">
               Пора повторить: {dueCount}
             </span>
+          ) : null}
+          {onOpenChat ? (
+            <button
+              type="button"
+              className="btn btn--secondary teacher-btn-sm"
+              onClick={() => onOpenChat(studentId)}
+            >
+              <MessageSquare size={15} aria-hidden="true" />
+              <span>Написать</span>
+            </button>
           ) : null}
           <button
             type="button"

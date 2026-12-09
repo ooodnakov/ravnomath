@@ -47,6 +47,7 @@ export interface WorkbenchTabBarProps {
   user: PlatformUser | null;
   authChecked: boolean;
   unreadNotifications: number;
+  unreadMessages: number;
   showTopbarSidebarToggle: boolean;
   isMobileDrawerMode: boolean;
   mobileDrawerOpen: boolean;
@@ -78,6 +79,7 @@ export function WorkbenchTabBar({
   user,
   authChecked,
   unreadNotifications,
+  unreadMessages,
   showTopbarSidebarToggle,
   isMobileDrawerMode,
   mobileDrawerOpen,
@@ -346,6 +348,22 @@ export function WorkbenchTabBar({
               onClick={handleNavLinkClick('/mastery')}
             >
               Прогресс
+            </a>
+            <a
+              href="/messages"
+              className="wb-overview-link"
+              aria-current={route.view === 'messages' ? 'page' : undefined}
+              onClick={handleNavLinkClick('/messages')}
+            >
+              <span>Сообщения</span>
+              {unreadMessages > 0 ? (
+                <span
+                  className="wb-nav-badge num"
+                  aria-label={`Непрочитанных: ${unreadMessages}`}
+                >
+                  {unreadMessages > 99 ? '99+' : unreadMessages}
+                </span>
+              ) : null}
             </a>
           </>
         ) : (

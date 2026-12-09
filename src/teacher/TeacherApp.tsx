@@ -11,6 +11,8 @@ import {
   isPlainLeftClick,
   navigate as defaultNavigate,
 } from '../navigation';
+import { DirectChatView } from '../platform/DirectChatView';
+import { fetchChatUnread } from '../platform/chatApi';
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, Note } from '../types';
 import { CoursesBankView } from './CoursesBankView';
@@ -48,7 +50,16 @@ export interface TeacherAppProps {
   onNavigate?: (to: string) => void;
 }
 
-type TeacherTab = 'queue' | 'students' | 'homeworks' | 'lessons' | 'courses' | 'invites' | 'ocr' | 'users';
+type TeacherTab =
+  | 'queue'
+  | 'students'
+  | 'messages'
+  | 'homeworks'
+  | 'lessons'
+  | 'courses'
+  | 'invites'
+  | 'ocr'
+  | 'users';
 
 interface ParsedTeacherRoute {
   tab: TeacherTab;
@@ -69,6 +80,9 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
 
   if (pathname === '/teacher/students' || pathname === '/teacher/students/') {
     return { tab: 'students', submissionId: null, studentId: null };
+  }
+  if (pathname === '/teacher/messages' || pathname === '/teacher/messages/') {
+    return { tab: 'messages', submissionId: null, studentId: null };
   }
   if (pathname === '/teacher/homeworks' || pathname === '/teacher/homeworks/') {
     return { tab: 'homeworks', submissionId: null, studentId: null };
@@ -253,15 +267,31 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const toast = Toast.useToastManager();
   const isAdmin = user.role === 'admin';
 
-  const [pathname, setPathname] = useState(() => window.location.pathname);
+  const [loc, setLoc] = useState(() => ({
+    pathname: window.location.pathname,
+    search: window.location.search,
+  }));
 
   useEffect(() => {
-    const onPop = () => setPathname(window.location.pathname);
+    const onPop = () =>
+      setLoc({
+        pathname: window.location.pathname,
+        search: window.location.search,
+      });
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const route = useMemo(() => parseTeacherPath(pathname, isAdmin), [pathname, isAdmin]);
+  const route = useMemo(() => parseTeacherPath(loc.pathname, isAdmin), [loc.pathname, isAdmin]);
+  const chatPeerId = useMemo(() => {
+    if (!loc.search) return null;
+    try {
+      const value = new URLSearchParams(loc.search).get('peer');
+      return value && value.trim() ? value.trim() : null;
+    } catch {
+      return null;
+    }
+  }, [loc.search]);
 
   const [queueItems, setQueueItems] = useState<ReviewQueueItem[]>([]);
   const [students, setStudents] = useState<StudentSummary[]>([]);
@@ -269,6 +299,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [homeworks, setHomeworks] = useState<AdminHomeworkRow[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [ocrStatus, setOcrStatus] = useState<OcrDashboardStatus | null>(null);
+  const [unreadMessages, setUnreadMessages] = useState(0);
   const [contentReady, setContentReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -276,7 +307,12 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const navigateLocal = useCallback(
     (to: string) => {
       onNavigate(to);
-      setPathname(to);
+      try {
+        const parsed = new URL(to, window.location.origin);
+        setLoc({ pathname: parsed.pathname, search: parsed.search });
+      } catch {
+        setLoc({ pathname: to, search: '' });
+      }
     },
     [onNavigate],
   );
@@ -285,7 +321,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     setLoading(true);
     setLoadError(null);
     try {
-      const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes, ocrRes] =
+      const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes, ocrRes, chatUnreadRes] =
         await Promise.allSettled([
           fetchReviewQueue(undefined, signal),
           fetchTeacherStudents(signal),
@@ -293,6 +329,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           fetchTeacherHomeworks(signal),
           fetchTeacherNotes(signal),
           fetchOcrStatus(signal),
+          fetchChatUnread(signal),
         ]);
 
       if (signal?.aborted) return false;
@@ -322,6 +359,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       if (ocrRes.status === 'fulfilled') {
         setOcrStatus(ocrRes.value);
       }
+      if (chatUnreadRes.status === 'fulfilled') {
+        setUnreadMessages(chatUnreadRes.value.unreadTotal);
+      }
       setContentReady(true);
 
       if (firstCoreError) {
@@ -346,6 +386,33 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     void loadCoreData(controller.signal);
     return () => controller.abort();
   }, [loadCoreData]);
+
+  useEffect(() => {
+    let disposed = false;
+    const refreshUnread = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void fetchChatUnread()
+        .then((res) => {
+          if (!disposed) setUnreadMessages(res.unreadTotal);
+        })
+        .catch(() => {
+          // Ignore transient chat unread polling failures.
+        });
+    };
+
+    const intervalId = window.setInterval(refreshUnread, 20000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refreshUnread();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const pendingCount = useMemo(
     () =>
@@ -389,6 +456,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
         break;
       case 'students':
         navigateLocal('/teacher/students');
+        break;
+      case 'messages':
+        navigateLocal('/teacher/messages');
         break;
       case 'homeworks':
         navigateLocal('/teacher/homeworks');
@@ -453,6 +523,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const pageTitleMap: Record<TeacherTab, string> = {
     queue: route.submissionId ? 'Проверка работы' : 'Очередь проверки',
     students: route.studentId ? 'Профиль ученика' : 'Ученики и группы',
+    messages: 'Сообщения',
     homeworks: 'Задания',
     lessons: 'Уроки',
     courses: 'Курсы и банк задач',
@@ -526,6 +597,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   {pendingCount > 0 ? `Проверка (${pendingCount})` : 'Проверка'}
                 </option>
                 <option value="students">Ученики</option>
+                <option value="messages">
+                  {unreadMessages > 0 ? `Сообщения (${unreadMessages})` : 'Сообщения'}
+                </option>
                 <option value="homeworks">Задания</option>
                 <option value="lessons">Уроки</option>
                 <option value="courses">Курсы и банк</option>
@@ -548,6 +622,14 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="students">
                 <span>Ученики</span>
+              </Tabs.Tab>
+              <Tabs.Tab className="teacher-tab" value="messages">
+                <span>Сообщения</span>
+                {unreadMessages > 0 ? (
+                  <span className="teacher-tab__badge num">
+                    {unreadMessages > 99 ? '99+' : unreadMessages}
+                  </span>
+                ) : null}
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="homeworks">
                 <span>Задания</span>
@@ -636,6 +718,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 onOpenSubmission={(id) =>
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
+                onOpenChat={(studentId) =>
+                  navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)
+                }
                 onDataMutated={() => void loadCoreData()}
                 onSubmissionDeleted={handleSubmissionDeleted}
                 onDeleted={() => {
@@ -657,6 +742,16 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 onStudentDeleted={handleStudentDeleted}
               />
             )}
+          </Tabs.Panel>
+
+          <Tabs.Panel className="teacher-panel" value="messages">
+            <DirectChatView
+              currentUser={user}
+              initialPeerId={chatPeerId}
+              mode="teacher"
+              onUnreadChange={setUnreadMessages}
+              onNavigate={navigateLocal}
+            />
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="homeworks">
