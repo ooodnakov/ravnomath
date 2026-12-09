@@ -88,8 +88,19 @@ export function formatDateTime(iso: string): string {
 
 export function formatAnswer(value: AnswerValue | undefined): string {
   if (value === undefined || value === null || value === '') return 'нет ответа';
+  if (Array.isArray(value)) {
+    if (value.length === 0) return 'нет ответа';
+    return value
+      .map((item) => (typeof item === 'number' ? String(item).replace('.', ',') : String(item)))
+      .join('; ');
+  }
   if (typeof value === 'object') {
-    return `${value.numerator}/${value.denominator}`;
+    if ('numerator' in value && 'denominator' in value) {
+      return `${value.numerator}/${value.denominator}`;
+    }
+    const entries = Object.entries(value);
+    if (entries.length === 0) return 'нет ответа';
+    return entries.map(([k, v]) => `${k} → ${v}`).join('; ');
   }
   if (typeof value === 'number') {
     return String(value).replace('.', ',');

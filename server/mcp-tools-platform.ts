@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { queryQuestionBank } from './modules/bank.ts';
 import { formatMasteryRow } from './modules/mastery.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
@@ -463,12 +464,19 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
     'list_question_bank',
     {
       title: 'Банк заданий',
-      description: 'Показывает задания из переиспользуемого банка с необязательными фильтрами по теме, сложности и поисковой строке.',
+      description:
+        'Показывает задания из переиспользуемого банка с необязательными фильтрами по теме, классу, предмету, тегу, источнику, статусу проверки, сложности, поисковой строке и пагинации.',
       inputSchema: {
         topic: z.string().optional().describe('Фильтр по теме'),
-        q: z.string().optional().describe('Поиск по тексту условия или подсказки'),
+        grade: z.number().int().min(5).max(11).optional().describe('Класс от 5 до 11'),
+        subject: z.string().optional().describe('Фильтр по предмету'),
+        tag: z.string().optional().describe('Фильтр по тегу'),
+        source: z.string().optional().describe('Фильтр по источнику'),
+        verified: z.boolean().optional().describe('Фильтр по флагу проверки'),
+        q: z.string().optional().describe('Поиск по тексту условия, темы или подсказки'),
         difficulty: z.number().int().min(1).max(5).optional().describe('Сложность от 1 до 5'),
-        limit: z.number().int().min(1).max(100).optional().describe('Максимум заданий, по умолчанию 50'),
+        limit: z.number().int().min(1).max(200).optional().describe('Максимум заданий, по умолчанию 50'),
+        offset: z.number().int().min(0).optional().describe('Смещение пагинации, по умолчанию 0'),
       },
       outputSchema: {
         items: z.array(
@@ -476,47 +484,74 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
             id: z.string(),
             topic: z.string(),
             difficulty: z.number().int(),
+            grade: z.number().int().nullable(),
+            subject: z.string(),
+            tags: z.array(z.string()),
+            source: z.string(),
+            fingerprint: z.string().nullable(),
+            verified: z.boolean(),
             question: z.record(z.string(), z.unknown()),
             created_by: z.string().nullable(),
             created_at: z.string(),
             updated_at: z.string(),
           }),
         ),
+        total: z.number().int().nonnegative(),
+        limit: z.number().int().positive(),
+        offset: z.number().int().nonnegative(),
       },
       annotations: annotations.read,
     },
-    async ({ topic, q, difficulty, limit }) => {
-      const capped = Math.min(Math.max(Math.trunc(limit ?? 50), 1), 100);
-      const rows = await sql`SELECT * FROM question_bank ORDER BY updated_at DESC, created_at DESC LIMIT 300`;
-      const topicNorm = typeof topic === 'string' ? topic.trim().toLowerCase() : '';
-      const qNorm = typeof q === 'string' ? q.trim().toLowerCase() : '';
+    async ({ topic, grade, subject, tag, source, verified, q, difficulty, limit, offset }) => {
+      const result = await queryQuestionBank(sql, {
+        topic,
+        grade,
+        subject,
+        tag,
+        source,
+        verified,
+        q,
+        difficulty,
+        limit,
+        offset,
+        defaultLimit: 50,
+        maxLimit: 200,
+      });
 
-      const items = rows
-        .filter((row) => {
-          if (topicNorm && String(row.topic || '').toLowerCase() !== topicNorm) return false;
-          if (difficulty !== undefined && Number(row.difficulty) !== difficulty) return false;
-          if (qNorm) {
-            const qObj = (row.question || {}) as Record<string, unknown>;
-            const hay = [row.topic || '', qObj.prompt || '', qObj.hint || '', qObj.rubric || ''].join('\n').toLowerCase();
-            if (!hay.includes(qNorm)) return false;
-          }
-          return true;
-        })
-        .slice(0, capped)
-        .map((row) => ({
-          id: String(row.id),
-          topic: String(row.topic || ''),
-          difficulty: Number(row.difficulty ?? 2),
-          question: row.question && typeof row.question === 'object' ? (row.question as Record<string, unknown>) : {},
-          created_by: row.created_by ? String(row.created_by) : null,
-          created_at: iso(row.created_at),
-          updated_at: iso(row.updated_at),
-        }));
+      const items = result.items.map((item) => ({
+        id: item.id,
+        topic: item.topic,
+        difficulty: item.difficulty,
+        grade: item.grade,
+        subject: item.subject,
+        tags: item.tags,
+        source: item.source,
+        fingerprint: item.fingerprint,
+        verified: item.verified,
+        question:
+          item.question && typeof item.question === 'object'
+            ? (item.question as unknown as Record<string, unknown>)
+            : {},
+        created_by: item.createdBy,
+        created_at: item.createdAt,
+        updated_at: item.updatedAt,
+      }));
 
       const lines = items.map(
-        (it) => `- [${it.topic || NO_TOPIC}, сложность ${it.difficulty}] (${it.id}): ${String(it.question.prompt || '').slice(0, 80)}`,
+        (it) =>
+          `- [${it.topic || NO_TOPIC}, сложность ${it.difficulty}${it.grade ? `, ${it.grade} кл.` : ''}] (${it.id}): ${String(it.question.prompt || '').slice(0, 80)}`,
       );
-      return okResult(items.length ? `Заданий в банке: ${items.length}\n${lines.join('\n')}` : 'Подходящих заданий в банке нет.', { items });
+      return okResult(
+        items.length
+          ? `Заданий в банке: ${items.length} из ${result.total}\n${lines.join('\n')}`
+          : 'Подходящих заданий в банке нет.',
+        {
+          items,
+          total: result.total,
+          limit: result.limit,
+          offset: result.offset,
+        },
+      );
     },
   );
 }

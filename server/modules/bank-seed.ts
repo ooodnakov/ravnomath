@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { isQuestionGroup, validateHomework, type LeafQuestion } from '../../lib.ts';
+import { isQuestionGroup, validateHomework, type HomeworkQuestion } from '../../lib.ts';
 import { resolveStarterBankPath } from '../shared/content-paths.ts';
 import type { SqlClient } from '../types.ts';
 
@@ -8,7 +8,13 @@ export interface StarterBankItem {
   id: string;
   topic: string;
   difficulty: number;
-  question: LeafQuestion;
+  grade?: number | null;
+  subject?: string;
+  tags?: string[];
+  source?: string;
+  fingerprint?: string | null;
+  verified?: boolean;
+  question: HomeworkQuestion;
 }
 
 export interface SeedStarterBankOptions {
@@ -54,22 +60,116 @@ function validateStarterItem(entry: unknown, index: number): StarterBankItem {
     throw new Error(`Starter bank item ${id} is missing question object`);
   }
 
-  const rawQuestion = rec.question as Record<string, unknown>;
-  if (isQuestionGroup(rawQuestion)) {
-    throw new Error(`Starter bank item ${id} must be a leaf question, not a group`);
+  let grade: number | null = null;
+  if (rec.grade !== undefined && rec.grade !== null && rec.grade !== '') {
+    const parsedGrade = Number(rec.grade);
+    if (!Number.isInteger(parsedGrade) || parsedGrade < 5 || parsedGrade > 11) {
+      throw new Error(`Starter bank item ${id} has invalid grade: ${String(rec.grade)}`);
+    }
+    grade = parsedGrade;
   }
-  const question = {
-    ...rawQuestion,
-    id: typeof rawQuestion.id === 'string' && rawQuestion.id.trim() ? rawQuestion.id.trim() : id,
-    topic,
-  } as LeafQuestion;
+
+  let subject = '';
+  if (rec.subject !== undefined) {
+    if (typeof rec.subject !== 'string' || rec.subject.trim().length > 80) {
+      throw new Error(`Starter bank item ${id} has invalid subject`);
+    }
+    subject = rec.subject.trim();
+  }
+
+  let tags: string[] = [];
+  if (rec.tags !== undefined) {
+    if (!Array.isArray(rec.tags)) {
+      throw new Error(`Starter bank item ${id} tags must be an array`);
+    }
+    const seen = new Set<string>();
+    const cleanTags: string[] = [];
+    for (const rawTag of rec.tags) {
+      if (typeof rawTag !== 'string' || rawTag.trim().length > 40) {
+        throw new Error(`Starter bank item ${id} has invalid tag`);
+      }
+      const trimmed = rawTag.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        cleanTags.push(trimmed);
+      }
+    }
+    if (cleanTags.length > 20) {
+      throw new Error(`Starter bank item ${id} exceeds max 20 tags`);
+    }
+    tags = cleanTags;
+  }
+
+  let source = '';
+  if (rec.source !== undefined) {
+    if (typeof rec.source !== 'string' || rec.source.trim().length > 60) {
+      throw new Error(`Starter bank item ${id} has invalid source`);
+    }
+    source = rec.source.trim();
+  }
+
+  let fingerprint: string | null = null;
+  if (rec.fingerprint !== undefined && rec.fingerprint !== null) {
+    if (typeof rec.fingerprint !== 'string' || rec.fingerprint.trim().length > 80) {
+      throw new Error(`Starter bank item ${id} has invalid fingerprint`);
+    }
+    const trimmedFp = rec.fingerprint.trim();
+    fingerprint = trimmedFp ? trimmedFp : null;
+  }
+
+  const verified = Boolean(rec.verified);
+
+  const rawQuestion = rec.question as Record<string, unknown>;
+  const qId = typeof rawQuestion.id === 'string' && rawQuestion.id.trim() ? rawQuestion.id.trim() : id;
+
+  let question: HomeworkQuestion;
+  if (isQuestionGroup(rawQuestion)) {
+    const rawSubs = Array.isArray(rawQuestion.subquestions) ? rawQuestion.subquestions : [];
+    const normalizedSubs = rawSubs.map((sub, subIdx) => {
+      if (!sub || typeof sub !== 'object' || Array.isArray(sub)) return sub;
+      const subRec = sub as unknown as Record<string, unknown>;
+      return {
+        ...subRec,
+        id:
+          typeof subRec.id === 'string' && subRec.id.trim()
+            ? subRec.id.trim()
+            : `${qId}-${subIdx + 1}`,
+      };
+    });
+    question = {
+      ...rawQuestion,
+      id: qId,
+      type: 'group',
+      topic,
+      subquestions: normalizedSubs,
+    } as HomeworkQuestion;
+  } else {
+    question = {
+      ...rawQuestion,
+      id: qId,
+      topic,
+    } as HomeworkQuestion;
+  }
 
   const err = validateHomework({ title: 'starter-bank', questions: [question] });
   if (err) {
     throw new Error(`Starter bank item ${id} failed validation: ${err}`);
   }
 
-  return { id, topic, difficulty, question };
+  return {
+    id,
+    topic,
+    difficulty,
+    ...(grade !== null ? { grade } : {}),
+    ...(subject ? { subject } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(source ? { source } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(verified ? { verified } : {}),
+    question,
+  };
 }
 
 /**
@@ -123,15 +223,23 @@ export async function seedStarterBankIfEmpty(
   let inserted = 0;
   for (const item of items) {
     const rows = await sql<{ id: string }>`
-      INSERT INTO question_bank (id, topic, difficulty, question, created_by)
+      INSERT INTO question_bank (
+        id, topic, difficulty, grade, subject, tags, source, fingerprint, verified, question, created_by
+      )
       VALUES (
         ${item.id},
         ${item.topic},
         ${item.difficulty},
+        ${item.grade ?? null},
+        ${item.subject ?? ''},
+        ${JSON.stringify(item.tags ?? [])}::jsonb,
+        ${item.source ?? ''},
+        ${item.fingerprint || null},
+        ${Boolean(item.verified)},
         ${JSON.stringify(item.question)}::jsonb,
         ${ownerId}
       )
-      ON CONFLICT (id) DO NOTHING
+      ON CONFLICT DO NOTHING
       RETURNING id
     `;
     if (rows.length) inserted += 1;

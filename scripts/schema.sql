@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0021)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0022)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -671,3 +671,21 @@ ALTER TABLE notes ADD COLUMN IF NOT EXISTS subject text NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS notes_grade_subject_idx
   ON notes (grade, subject, sort_order);
+
+-- 0022_question_bank_rich_meta
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS grade smallint;
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS subject text NOT NULL DEFAULT '';
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT '';
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS fingerprint text;
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS verified boolean NOT NULL DEFAULT false;
+
+CREATE INDEX IF NOT EXISTS idx_question_bank_grade_subject
+  ON question_bank (grade, subject);
+
+CREATE INDEX IF NOT EXISTS idx_question_bank_verified
+  ON question_bank (verified);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_question_bank_fingerprint_unique
+  ON question_bank (fingerprint)
+  WHERE fingerprint IS NOT NULL AND fingerprint <> '';

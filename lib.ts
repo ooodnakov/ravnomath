@@ -1,13 +1,39 @@
 import { expressionsEquivalent, parseExpression } from './src/math/expression.ts';
+import { intervalsEquivalent, parseIntervalSet } from './src/math/interval.ts';
 
-export type QuestionType = 'choice' | 'number' | 'fraction' | 'open' | 'expression';
+export type QuestionType =
+  | 'choice'
+  | 'multi_choice'
+  | 'number'
+  | 'number_set'
+  | 'fraction'
+  | 'interval'
+  | 'expression'
+  | 'matching'
+  | 'open';
 
 export interface FractionAnswer {
   numerator: number;
   denominator: number;
 }
 
-export type AnswerValue = string | number | FractionAnswer;
+export type AnswerValue =
+  | string
+  | number
+  | FractionAnswer
+  | number[]
+  | string[]
+  | Record<string, string>;
+
+export type QuestionVisualKind = 'plot' | 'geometry' | 'image';
+
+export interface QuestionVisual {
+  kind: QuestionVisualKind;
+  spec?: string;
+  url?: string;
+  alt?: string;
+  caption?: string;
+}
 
 export interface LeafQuestion {
   id: string;
@@ -18,7 +44,11 @@ export interface LeafQuestion {
   hint?: string;
   maxPoints?: number;
   options?: string[];
-  answer?: string | number;
+  left?: string[];
+  right?: string[];
+  visual?: QuestionVisual;
+  solution?: string;
+  answer?: AnswerValue;
   correct?: string;
   rubric?: string;
   modelAnswer?: string;
@@ -33,6 +63,8 @@ export interface QuestionGroup {
   number?: string;
   topic?: string;
   hint?: string;
+  visual?: QuestionVisual;
+  solution?: string;
   subquestions: LeafQuestion[];
 }
 
@@ -45,6 +77,7 @@ export interface FlattenedQuestion extends LeafQuestion {
   parentNumber?: string;
   parentPrompt?: string;
   parentHint?: string;
+  parentVisual?: QuestionVisual;
 }
 
 export interface HomeworkData {
@@ -126,13 +159,22 @@ const text = (x: unknown, max = 1000): x is string =>
 const FRACTION_RE = /^(-?\d+)\s*\/\s*(-?\d+)$/;
 const LEAF_TYPES: ReadonlySet<string> = new Set<QuestionType>([
   'choice',
+  'multi_choice',
   'number',
+  'number_set',
   'fraction',
-  'open',
+  'interval',
   'expression',
+  'matching',
+  'open',
 ]);
+const VISUAL_KINDS: ReadonlySet<string> = new Set<QuestionVisualKind>(['plot', 'geometry', 'image']);
 const MAX_NUMBER_LEN = 24;
 const MAX_PROMPT_LEN = 2000;
+const MAX_SOLUTION_LEN = 6000;
+const MAX_VISUAL_SPEC_LEN = 8000;
+const MAX_VISUAL_URL_LEN = 1000;
+const MAX_VISUAL_TEXT_LEN = 300;
 const MAX_TOP_QUESTIONS = 100;
 const MAX_SUBQUESTIONS = 50;
 const MAX_TOTAL_LEAVES = 200;
@@ -194,6 +236,7 @@ export function flattenQuestions(
       const subs = Array.isArray(q.subquestions) ? q.subquestions : [];
       const parentTopic = typeof q.topic === 'string' && q.topic.trim() ? q.topic.trim() : undefined;
       const parentHint = typeof q.hint === 'string' && q.hint.trim() ? q.hint.trim() : undefined;
+      const parentVisual = sanitizeVisual(q.visual);
       for (let j = 0; j < subs.length; j += 1) {
         const sub = subs[j];
         if (!sub || typeof sub !== 'object') continue;
@@ -209,6 +252,7 @@ export function flattenQuestions(
           parentNumber: topNum,
           parentPrompt: q.prompt,
           ...(parentHint ? { parentHint } : {}),
+          ...(parentVisual ? { parentVisual } : {}),
         });
       }
     } else {
@@ -252,6 +296,80 @@ function parseFraction(value: unknown): FractionAnswer | null {
   return { numerator, denominator };
 }
 
+function isSafeImageUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || trimmed.length > MAX_VISUAL_URL_LEN) return false;
+  if (/[\s\u0000-\u001f]/.test(trimmed)) return false;
+  if (trimmed.startsWith('/')) {
+    return !trimmed.startsWith('//');
+  }
+  if (trimmed.startsWith('https://')) {
+    return trimmed.length > 'https://'.length;
+  }
+  return false;
+}
+
+function validateVisual(visual: unknown): string | null {
+  if (visual === undefined) return null;
+  if (!isRecord(visual)) return 'Поле visual должно быть объектом';
+  if (typeof visual.kind !== 'string' || !VISUAL_KINDS.has(visual.kind)) {
+    return 'Укажите тип иллюстрации: plot, geometry или image';
+  }
+  if (visual.kind === 'plot' || visual.kind === 'geometry') {
+    if (
+      typeof visual.spec !== 'string' ||
+      !visual.spec.trim() ||
+      visual.spec.length > MAX_VISUAL_SPEC_LEN
+    ) {
+      return 'Для графической схемы укажите непустое поле spec до 8000 символов';
+    }
+  } else if (typeof visual.url !== 'string' || !isSafeImageUrl(visual.url)) {
+    return 'Для изображения укажите безопасный URL, начинающийся с / или https:// (до 1000 символов)';
+  }
+  if (visual.alt !== undefined && (typeof visual.alt !== 'string' || visual.alt.length > MAX_VISUAL_TEXT_LEN)) {
+    return 'Описание alt должно быть строкой до 300 символов';
+  }
+  if (
+    visual.caption !== undefined &&
+    (typeof visual.caption !== 'string' || visual.caption.length > MAX_VISUAL_TEXT_LEN)
+  ) {
+    return 'Подпись caption должна быть строкой до 300 символов';
+  }
+  return null;
+}
+
+function validateSolution(solution: unknown): string | null {
+  if (solution === undefined) return null;
+  if (typeof solution !== 'string' || solution.length > MAX_SOLUTION_LEN) {
+    return 'Разбор решения должен быть строкой до 6000 символов';
+  }
+  return null;
+}
+
+function sanitizeVisual(visual: unknown): QuestionVisual | undefined {
+  if (!isRecord(visual)) return undefined;
+  if (typeof visual.kind !== 'string' || !VISUAL_KINDS.has(visual.kind)) return undefined;
+  const kind = visual.kind as QuestionVisualKind;
+  return {
+    kind,
+    ...(typeof visual.spec === 'string' && visual.spec.trim() ? { spec: visual.spec } : {}),
+    ...(typeof visual.url === 'string' && visual.url.trim() ? { url: visual.url.trim() } : {}),
+    ...(typeof visual.alt === 'string' && visual.alt.trim() ? { alt: visual.alt.trim() } : {}),
+    ...(typeof visual.caption === 'string' && visual.caption.trim() ? { caption: visual.caption.trim() } : {}),
+  };
+}
+
+function canonicalNumberSet(nums: readonly number[]): number[] {
+  const sorted = [...nums].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const n of sorted) {
+    if (out.length === 0 || Math.abs(n - out[out.length - 1]) > 1e-8) {
+      out.push(n);
+    }
+  }
+  return out;
+}
+
 function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
   if (!isRecord(q)) return 'Проверьте id, условие и тип задания';
   const id = q.id;
@@ -270,6 +388,10 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
   if (q.hint !== undefined && typeof q.hint !== 'string') {
     return 'Подсказка должна быть текстом';
   }
+  const visualErr = validateVisual(q.visual);
+  if (visualErr) return visualErr;
+  const solutionErr = validateSolution(q.solution);
+  if (solutionErr) return solutionErr;
   if (
     q.maxPoints !== undefined &&
     (typeof q.maxPoints !== 'number' || !Number.isInteger(q.maxPoints) || q.maxPoints < 1 || q.maxPoints > 100)
@@ -278,6 +400,17 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
   }
   if (type === 'number' && (typeof q.answer !== 'number' || !Number.isFinite(q.answer))) {
     return 'Для числового задания укажите правильный ответ числом';
+  }
+  if (
+    type === 'number_set' &&
+    (
+      !Array.isArray(q.answer) ||
+      q.answer.length < 1 ||
+      q.answer.length > 20 ||
+      q.answer.some((x) => typeof x !== 'number' || !Number.isFinite(x))
+    )
+  ) {
+    return 'Для задания с набором чисел укажите от 1 до 20 конечных чисел';
   }
   if (type === 'fraction' && !parseFraction(q.answer)) {
     return 'Для дробного задания укажите ответ вида 1/2';
@@ -295,6 +428,74 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
     )
   ) {
     return 'У выбора должны быть разные варианты и ответ из списка';
+  }
+  if (type === 'multi_choice') {
+    const validOptions =
+      Array.isArray(q.options) &&
+      q.options.length >= 2 &&
+      q.options.length <= 10 &&
+      !q.options.some((x) => !text(x, 300)) &&
+      new Set(q.options).size === q.options.length;
+    if (!validOptions) {
+      return 'Для множественного выбора укажите от 2 до 10 разных вариантов и непустой список уникальных правильных ответов';
+    }
+    const opts = q.options as string[];
+    if (
+      !Array.isArray(q.answer) ||
+      q.answer.length < 1 ||
+      q.answer.length > opts.length ||
+      q.answer.some((x) => typeof x !== 'string' || !opts.includes(x)) ||
+      new Set(q.answer).size !== q.answer.length
+    ) {
+      return 'Для множественного выбора укажите от 2 до 10 разных вариантов и непустой список уникальных правильных ответов';
+    }
+  }
+  if (type === 'interval') {
+    if (
+      typeof q.answer !== 'string' ||
+      !q.answer.trim() ||
+      q.answer.length > 500 ||
+      !parseIntervalSet(q.answer).ok
+    ) {
+      return 'Для интервального задания укажите корректный числовой промежуток';
+    }
+    if (
+      q.placeholder !== undefined &&
+      (typeof q.placeholder !== 'string' || q.placeholder.length > 160)
+    ) {
+      return 'Подсказка ввода должна быть текстом до 160 символов';
+    }
+  }
+  if (type === 'matching') {
+    const validLeft =
+      Array.isArray(q.left) &&
+      q.left.length >= 2 &&
+      q.left.length <= 12 &&
+      !q.left.some((x) => !text(x, 300)) &&
+      new Set(q.left).size === q.left.length;
+    const validRight =
+      Array.isArray(q.right) &&
+      q.right.length >= 2 &&
+      q.right.length <= 12 &&
+      !q.right.some((x) => !text(x, 300)) &&
+      new Set(q.right).size === q.right.length;
+    if (!validLeft || !validRight || !isRecord(q.answer)) {
+      return 'Для задания на соответствие укажите списки left и right (от 2 до 12 разных пунктов) и словарь ответов';
+    }
+    const leftItems = q.left as string[];
+    const rightItems = q.right as string[];
+    const ansKeys = Object.keys(q.answer);
+    if (
+      ansKeys.length !== leftItems.length ||
+      leftItems.some(
+        (key) =>
+          !Object.prototype.hasOwnProperty.call(q.answer, key) ||
+          typeof (q.answer as Record<string, unknown>)[key] !== 'string' ||
+          !rightItems.includes((q.answer as Record<string, unknown>)[key] as string),
+      )
+    ) {
+      return 'Ответ на соответствие должен сопоставлять каждый пункт из left с элементом из right';
+    }
   }
   if (type === 'open') {
     if (q.answer !== undefined && (typeof q.answer !== 'string' || q.answer.length > 4000)) {
@@ -369,6 +570,10 @@ export function validateHomework(h: unknown): string | null {
       if (groupRec.hint !== undefined && typeof groupRec.hint !== 'string') {
         return 'Подсказка должна быть текстом';
       }
+      const groupVisualErr = validateVisual(groupRec.visual);
+      if (groupVisualErr) return groupVisualErr;
+      const groupSolutionErr = validateSolution(groupRec.solution);
+      if (groupSolutionErr) return groupSolutionErr;
       if (
         !Array.isArray(groupRec.subquestions) ||
         groupRec.subquestions.length < 1 ||
@@ -397,8 +602,25 @@ export function validateHomework(h: unknown): string | null {
 }
 
 function sanitizeLeaf(q: LeafQuestion, includeAnswers: boolean): LeafQuestion {
-  const { id, type, prompt, options, topic, hint, maxPoints, placeholder, variables, number, answer } = q;
+  const {
+    id,
+    type,
+    prompt,
+    options,
+    left,
+    right,
+    visual,
+    solution,
+    topic,
+    hint,
+    maxPoints,
+    placeholder,
+    variables,
+    number,
+    answer,
+  } = q;
   const cleanNum = cleanNumber(number);
+  const cleanVisual = sanitizeVisual(visual);
   const cleanVariables = Array.isArray(variables)
     ? variables
         .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
@@ -410,12 +632,16 @@ function sanitizeLeaf(q: LeafQuestion, includeAnswers: boolean): LeafQuestion {
     prompt,
     ...(cleanNum ? { number: cleanNum } : {}),
     ...(options ? { options } : {}),
+    ...(left ? { left } : {}),
+    ...(right ? { right } : {}),
+    ...(cleanVisual ? { visual: cleanVisual } : {}),
     ...(typeof topic === 'string' && topic.trim() ? { topic: topic.trim() } : {}),
     ...(hint ? { hint } : {}),
     ...(typeof maxPoints === 'number' && Number.isInteger(maxPoints) ? { maxPoints } : {}),
     ...(typeof placeholder === 'string' && placeholder.trim() ? { placeholder: placeholder.trim() } : {}),
     ...(cleanVariables.length > 0 ? { variables: cleanVariables } : {}),
     ...(includeAnswers && answer !== undefined ? { answer } : {}),
+    ...(includeAnswers && typeof solution === 'string' && solution.trim() ? { solution } : {}),
   };
 }
 
@@ -430,6 +656,7 @@ export function sanitizeHomework(
       if (isQuestionGroup(q)) {
         const cleanNum = cleanNumber(q.number);
         const topic = typeof q.topic === 'string' && q.topic.trim() ? q.topic.trim() : '';
+        const cleanVisual = sanitizeVisual(q.visual);
         return {
           id: q.id,
           type: 'group',
@@ -437,6 +664,10 @@ export function sanitizeHomework(
           ...(cleanNum ? { number: cleanNum } : {}),
           ...(topic ? { topic } : {}),
           ...(q.hint ? { hint: q.hint } : {}),
+          ...(cleanVisual ? { visual: cleanVisual } : {}),
+          ...(includeAnswers && typeof q.solution === 'string' && q.solution.trim()
+            ? { solution: q.solution }
+            : {}),
           subquestions: (Array.isArray(q.subquestions) ? q.subquestions : []).map((sub) =>
             sanitizeLeaf(sub, includeAnswers),
           ),
@@ -503,12 +734,78 @@ export function grade(
       }
       clean[q.id] = value;
       results[q.id] = value === q.answer;
+    } else if (q.type === 'multi_choice') {
+      if (!Array.isArray(value) || !Array.isArray(q.options)) {
+        return { error: 'Выберите один или несколько из предложенных вариантов' };
+      }
+      if (value.length === 0) {
+        if (allowBlank) {
+          results[q.id] = null;
+          continue;
+        }
+        return { error: 'Ответьте на все задания перед отправкой' };
+      }
+      if (value.some((item) => typeof item !== 'string' || !q.options!.includes(item))) {
+        return { error: 'Выберите варианты только из предложенного списка' };
+      }
+      const unique = [...new Set(value as string[])];
+      const expected = Array.isArray(q.answer)
+        ? new Set(q.answer.filter((item): item is string => typeof item === 'string'))
+        : null;
+      clean[q.id] = unique;
+      results[q.id] = Boolean(
+        expected &&
+          expected.size === unique.length &&
+          unique.every((item) => expected.has(item)),
+      );
     } else if (q.type === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value)) {
         return { error: 'Введите число в каждом числовом задании' };
       }
       clean[q.id] = value;
       results[q.id] = typeof q.answer === 'number' && Math.abs(value - q.answer) <= 1e-8;
+    } else if (q.type === 'number_set') {
+      if (!Array.isArray(value)) {
+        return { error: 'Укажите набор чисел в задании с несколькими корнями' };
+      }
+      if (value.length === 0) {
+        if (allowBlank) {
+          results[q.id] = null;
+          continue;
+        }
+        return { error: 'Ответьте на все задания перед отправкой' };
+      }
+      if (
+        value.length > 20 ||
+        value.some((item) => typeof item !== 'number' || !Number.isFinite(item))
+      ) {
+        return { error: 'Укажите от 1 до 20 конечных чисел' };
+      }
+      const submittedNums = value as number[];
+      clean[q.id] = [...submittedNums];
+      if (!Array.isArray(q.answer) || q.answer.some((n) => typeof n !== 'number' || !Number.isFinite(n))) {
+        results[q.id] = false;
+      } else {
+        const expectedCanon = canonicalNumberSet(q.answer as number[]);
+        const actualCanon = canonicalNumberSet(submittedNums);
+        results[q.id] =
+          expectedCanon.length === actualCanon.length &&
+          expectedCanon.every((exp, idx) => Math.abs(exp - actualCanon[idx]) <= 1e-8);
+      }
+    } else if (q.type === 'interval') {
+      if (typeof value !== 'string' || value.length > 500) {
+        return { error: 'Введите числовой промежуток до 500 символов' };
+      }
+      const trimmed = value.trim();
+      if (!trimmed) {
+        if (allowBlank) {
+          results[q.id] = null;
+          continue;
+        }
+        return { error: 'Ответьте на все задания перед отправкой' };
+      }
+      clean[q.id] = trimmed;
+      results[q.id] = typeof q.answer === 'string' ? intervalsEquivalent(trimmed, q.answer) : false;
     } else if (q.type === 'expression') {
       if (typeof value !== 'string' || value.length > 500) {
         return { error: 'Введите математическое выражение до 500 символов' };
@@ -521,6 +818,47 @@ export function grade(
       clean[q.id] = trimmed;
       results[q.id] =
         typeof expected === 'string' ? expressionsEquivalent(trimmed, expected) : false;
+    } else if (q.type === 'matching') {
+      if (!isRecord(value) || !Array.isArray(q.left) || !Array.isArray(q.right)) {
+        return { error: 'Укажите соответствие для каждого пункта' };
+      }
+      const submittedKeys = Object.keys(value);
+      if (submittedKeys.length === 0) {
+        if (allowBlank) {
+          results[q.id] = null;
+          continue;
+        }
+        return { error: 'Ответьте на все задания перед отправкой' };
+      }
+      if (submittedKeys.some((key) => !q.left!.includes(key))) {
+        return { error: 'Укажите соответствие только для предложенных пунктов' };
+      }
+      const cleanMap: Record<string, string> = {};
+      let missingAny = false;
+      for (const leftKey of q.left) {
+        const mapped = value[leftKey];
+        if (mapped === undefined || mapped === null || mapped === '') {
+          missingAny = true;
+          continue;
+        }
+        if (typeof mapped !== 'string' || !q.right.includes(mapped)) {
+          return { error: 'Выберите значения соответствия из предложенного списка' };
+        }
+        cleanMap[leftKey] = mapped;
+      }
+      if (missingAny) {
+        if (allowBlank) {
+          clean[q.id] = cleanMap;
+          results[q.id] = null;
+          continue;
+        }
+        return { error: 'Укажите соответствие для каждого пункта' };
+      }
+      clean[q.id] = cleanMap;
+      const expected = isRecord(q.answer) ? q.answer : null;
+      results[q.id] = Boolean(
+        expected && q.left.every((leftKey) => cleanMap[leftKey] === expected[leftKey]),
+      );
     } else {
       const fracObj = isRecord(value) ? value : null;
       const numerator = fracObj ? fracObj.numerator : undefined;

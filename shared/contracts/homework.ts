@@ -18,10 +18,29 @@ export const FractionAnswerSchema = z
 export type FractionAnswer = z.infer<typeof FractionAnswerSchema>;
 
 export const AnswerValueSchema = z
-  .union([z.string(), z.number(), FractionAnswerSchema])
+  .union([
+    z.string(),
+    z.number(),
+    FractionAnswerSchema,
+    z.array(z.number()),
+    z.array(z.string()),
+    z.record(z.string(), z.string()),
+  ])
   .openapi('AnswerValue');
 
 export type AnswerValue = z.infer<typeof AnswerValueSchema>;
+
+export const QuestionVisualSchema = z
+  .object({
+    kind: z.enum(['plot', 'geometry', 'image']),
+    spec: z.string().max(8000).optional(),
+    url: z.string().max(1000).optional(),
+    alt: z.string().max(300).optional(),
+    caption: z.string().max(300).optional(),
+  })
+  .openapi('QuestionVisual');
+
+export type QuestionVisual = z.infer<typeof QuestionVisualSchema>;
 
 export const GradingModeSchema = z.enum(['auto', 'mixed', 'manual']).openapi('GradingMode');
 export type GradingMode = z.infer<typeof GradingModeSchema>;
@@ -32,10 +51,12 @@ const QuestionBaseFields = {
   number: z.string().optional(),
   hint: z.string().optional(),
   topic: z.string().optional(),
+  visual: QuestionVisualSchema.optional(),
 };
 
 const AdminLeafExtraFields = {
   answer: AnswerValueSchema.optional(),
+  solution: z.string().optional(),
   rubric: z.string().optional(),
   modelAnswer: z.string().optional(),
   correct: z.string().optional(),
@@ -49,10 +70,23 @@ export const AdminChoiceQuestionSchema = z.object({
   options: z.array(z.string()),
 });
 
+export const AdminMultiChoiceQuestionSchema = z.object({
+  ...QuestionBaseFields,
+  ...AdminLeafExtraFields,
+  type: z.literal('multi_choice'),
+  options: z.array(z.string()),
+});
+
 export const AdminNumberQuestionSchema = z.object({
   ...QuestionBaseFields,
   ...AdminLeafExtraFields,
   type: z.literal('number'),
+});
+
+export const AdminNumberSetQuestionSchema = z.object({
+  ...QuestionBaseFields,
+  ...AdminLeafExtraFields,
+  type: z.literal('number_set'),
 });
 
 export const AdminFractionQuestionSchema = z.object({
@@ -61,12 +95,27 @@ export const AdminFractionQuestionSchema = z.object({
   type: z.literal('fraction'),
 });
 
+export const AdminIntervalQuestionSchema = z.object({
+  ...QuestionBaseFields,
+  ...AdminLeafExtraFields,
+  type: z.literal('interval'),
+  placeholder: z.string().optional(),
+});
+
 export const AdminExpressionQuestionSchema = z.object({
   ...QuestionBaseFields,
   ...AdminLeafExtraFields,
   type: z.literal('expression'),
   placeholder: z.string().optional(),
   variables: z.array(z.string()).optional(),
+});
+
+export const AdminMatchingQuestionSchema = z.object({
+  ...QuestionBaseFields,
+  ...AdminLeafExtraFields,
+  type: z.literal('matching'),
+  left: z.array(z.string()),
+  right: z.array(z.string()),
 });
 
 export const AdminOpenQuestionSchema = z.object({
@@ -78,9 +127,13 @@ export const AdminOpenQuestionSchema = z.object({
 export const AdminLeafQuestionSchema = z
   .union([
     AdminChoiceQuestionSchema,
+    AdminMultiChoiceQuestionSchema,
     AdminNumberQuestionSchema,
+    AdminNumberSetQuestionSchema,
     AdminFractionQuestionSchema,
+    AdminIntervalQuestionSchema,
     AdminExpressionQuestionSchema,
+    AdminMatchingQuestionSchema,
     AdminOpenQuestionSchema,
   ])
   .openapi('AdminLeafQuestion');
@@ -91,6 +144,7 @@ export const AdminQuestionGroupSchema = z
   .object({
     ...QuestionBaseFields,
     type: z.literal('group').optional(),
+    solution: z.string().optional(),
     subquestions: z.array(AdminLeafQuestionSchema),
   })
   .openapi('AdminQuestionGroup');

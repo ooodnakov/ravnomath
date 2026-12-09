@@ -46,6 +46,7 @@ export type ExpressionAst =
   | { type: 'const'; name: ExpressionConstName; value: number }
   | { type: 'var'; name: string }
   | { type: 'unary'; op: '-'; operand: ExpressionAst }
+  | { type: 'deg'; operand: ExpressionAst }
   | {
       type: 'binary';
       op: ExpressionBinaryOp;
@@ -57,6 +58,7 @@ export type ExpressionAst =
       type: 'call';
       name: ExpressionFunctionName;
       arg: ExpressionAst;
+      base?: ExpressionAst;
     };
 
 export type ParseExpressionResult =
@@ -75,7 +77,9 @@ type Token =
   | { type: 'op'; value: ExpressionBinaryOp }
   | { type: 'lparen' }
   | { type: 'rparen' }
-  | { type: 'pipe' };
+  | { type: 'pipe' }
+  | { type: 'underscore' }
+  | { type: 'deg' };
 
 type TokenizeResult =
   | { ok: true; tokens: Token[]; error: null }
@@ -394,6 +398,12 @@ function expandLatex(input: string, depth = 0): NormalizeResult {
       continue;
     }
 
+    if (cmd === 'circ') {
+      out += '°';
+      i = j;
+      continue;
+    }
+
     if (cmd === 'quad' || cmd === 'qquad' || cmd === 'displaystyle') {
       out += ' ';
       i = j;
@@ -479,6 +489,9 @@ function normalizeInput(raw: unknown): NormalizeResult {
     }
     s = s.replace(/\{/g, '(').replace(/\}/g, ')');
   }
+
+  // Normalize LaTeX degree exponents (^° and ^(°)) to postfix °
+  s = s.replace(/\^\s*\(\s*°\s*\)/g, '°').replace(/\^\s*°/g, '°');
 
   // Normalize Unicode operators
   s = s
@@ -579,10 +592,11 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
       while (j < source.length && /[A-Za-z]/.test(source[j])) j += 1;
       const word = source.slice(i, j);
 
-      // Look ahead past spaces to see if '(' follows this alphabetic run
+      // Look ahead past spaces to see if '(' or '_' follows this alphabetic run
       let afterWord = j;
       while (afterWord < source.length && /\s/.test(source[afterWord])) afterWord += 1;
       const followedByParen = source[afterWord] === '(';
+      const followedByUnderscore = source[afterWord] === '_';
 
       // Exact function name match (e.g. sqrt, cbrt, sin, cos, tg, ctg, arcsin, exp, ...)
       const lowerWord = word.toLowerCase();
@@ -592,17 +606,17 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
         continue;
       }
 
-      // Scan inside alphabetic run to support `2ab`, `xy`, `2pi`, `2pir`, `xsin(x)`, `2ex`, `e^x`
+      // Scan inside alphabetic run to support `2ab`, `xy`, `2pi`, `2pir`, `xsin(x)`, `xlog_2(x)`, `2ex`, `e^x`
       let k = 0;
       while (k < word.length) {
         const rest = word.slice(k);
         const lowerRest = rest.toLowerCase();
 
-        // Check if remaining suffix is a function name followed by '(' (e.g. `xsin(x)`, `xarctg(x)`)
-        if (followedByParen) {
+        // Check if remaining suffix is a function name followed by '(' (or `log` followed by '_')
+        if (followedByParen || (followedByUnderscore && lowerRest === 'log')) {
           let matchedFunc: ExpressionFunctionName | null = null;
           for (const fn of FUNC_NAMES_DESC) {
-            if (lowerRest === fn) {
+            if (lowerRest === fn && (followedByParen || fn === 'log')) {
               matchedFunc = fn;
               break;
             }
@@ -657,6 +671,18 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
 
     if (ch === '|') {
       tokens.push({ type: 'pipe' });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '_') {
+      tokens.push({ type: 'underscore' });
+      i += 1;
+      continue;
+    }
+
+    if (ch === '°') {
+      tokens.push({ type: 'deg' });
       i += 1;
       continue;
     }
@@ -806,7 +832,11 @@ export function parseExpression(
     if (depth > MAX_RECURSION_DEPTH) {
       throw new Error('Слишком глубокая вложенность скобок');
     }
-    const base = parsePrimary(depth + 1);
+    let base = parsePrimary(depth + 1);
+    if (peek()?.type === 'deg') {
+      consume();
+      base = makeNode({ type: 'deg', operand: base });
+    }
     const tok = peek();
     if (tok && tok.type === 'op' && tok.value === '^') {
       consume();
@@ -844,21 +874,73 @@ export function parseExpression(
 
     if (tok.type === 'func') {
       consume();
+      let logBase: ExpressionAst | undefined;
+      if (tok.name === 'log' && peek()?.type === 'underscore') {
+        consume();
+        const baseTok = peek();
+        if (!baseTok) {
+          throw new Error('Укажите основание логарифма');
+        }
+        if (baseTok.type === 'lparen') {
+          consume();
+          if (peek()?.type === 'rparen') {
+            throw new Error('Укажите основание логарифма');
+          }
+          logBase = parseExpr(depth + 1);
+          const closeBase = peek();
+          if (!closeBase || closeBase.type !== 'rparen') {
+            throw new Error('Не закрыта скобка основания логарифма');
+          }
+          consume();
+        } else if (baseTok.type === 'number') {
+          consume();
+          logBase = makeNode({ type: 'number', value: baseTok.value, raw: baseTok.raw });
+        } else if (baseTok.type === 'const') {
+          consume();
+          logBase = makeNode({ type: 'const', name: baseTok.name, value: baseTok.value });
+        } else if (baseTok.type === 'var') {
+          consume();
+          variableSet.add(baseTok.name);
+          logBase = makeNode({ type: 'var', name: baseTok.name });
+        } else {
+          throw new Error('Укажите корректное основание логарифма');
+        }
+      }
+
       const open = peek();
-      if (!open || open.type !== 'lparen') {
-        throw new Error(`После функции ${tok.name} нужны скобки`);
+      if (open && open.type === 'lparen') {
+        consume();
+        if (peek()?.type === 'rparen') {
+          throw new Error(`Укажите аргумент функции ${tok.name}`);
+        }
+        const arg = parseExpr(depth + 1);
+        const close = peek();
+        if (!close || close.type !== 'rparen') {
+          throw new Error(`Не закрыта скобка функции ${tok.name}`);
+        }
+        consume();
+        return makeNode(
+          logBase
+            ? { type: 'call', name: tok.name, arg, base: logBase }
+            : { type: 'call', name: tok.name, arg },
+        );
       }
-      consume();
-      if (peek()?.type === 'rparen') {
-        throw new Error(`Укажите аргумент функции ${tok.name}`);
+
+      if (logBase) {
+        if (
+          !open ||
+          open.type === 'rparen' ||
+          open.type === 'op' ||
+          open.type === 'underscore' ||
+          open.type === 'deg'
+        ) {
+          throw new Error('Укажите аргумент логарифма');
+        }
+        const arg = parsePower(depth + 1);
+        return makeNode({ type: 'call', name: tok.name, arg, base: logBase });
       }
-      const arg = parseExpr(depth + 1);
-      const close = peek();
-      if (!close || close.type !== 'rparen') {
-        throw new Error(`Не закрыта скобка функции ${tok.name}`);
-      }
-      consume();
-      return makeNode({ type: 'call', name: tok.name, arg });
+
+      throw new Error(`После функции ${tok.name} нужны скобки`);
     }
 
     if (tok.type === 'lparen') {
@@ -955,6 +1037,12 @@ export function evaluateExpression(
       return ast.op === '-' ? -val : val;
     }
 
+    case 'deg': {
+      const val = evaluateExpression(ast.operand, scope);
+      if (!Number.isFinite(val)) return Number.NaN;
+      return (val * Math.PI) / 180;
+    }
+
     case 'binary': {
       const left = evaluateExpression(ast.left, scope);
       const right = evaluateExpression(ast.right, scope);
@@ -1037,7 +1125,19 @@ export function evaluateExpression(
           if (arg <= 0) return Number.NaN;
           res = Math.log(arg);
           break;
-        case 'log':
+        case 'log': {
+          if (ast.base) {
+            const baseVal = evaluateExpression(ast.base, scope);
+            if (!Number.isFinite(baseVal) || baseVal <= 0 || Math.abs(baseVal - 1) < 1e-12 || arg <= 0) {
+              return Number.NaN;
+            }
+            res = Math.log(arg) / Math.log(baseVal);
+            break;
+          }
+          if (arg <= 0) return Number.NaN;
+          res = Math.log10(arg);
+          break;
+        }
         case 'lg':
           if (arg <= 0) return Number.NaN;
           res = Math.log10(arg);
@@ -1165,6 +1265,7 @@ function precedenceOf(node: ExpressionAst | null | undefined): number {
     if (node.op === '^') return 4;
   }
   if (node.type === 'unary') return 3;
+  if (node.type === 'deg') return 4;
   return 5;
 }
 
@@ -1174,9 +1275,14 @@ function hasTallLatex(node: ExpressionAst | null | undefined): boolean {
     if (node.op === '/') return true;
     return hasTallLatex(node.left) || hasTallLatex(node.right);
   }
-  if (node.type === 'unary') return hasTallLatex(node.operand);
+  if (node.type === 'unary' || node.type === 'deg') return hasTallLatex(node.operand);
   if (node.type === 'call') {
-    return node.name === 'sqrt' || node.name === 'cbrt' || hasTallLatex(node.arg);
+    return (
+      node.name === 'sqrt' ||
+      node.name === 'cbrt' ||
+      hasTallLatex(node.arg) ||
+      (node.base ? hasTallLatex(node.base) : false)
+    );
   }
   return false;
 }
@@ -1194,6 +1300,7 @@ function wrapParens(latex: string, tall: boolean): string {
 function needsMulDot(left: ExpressionAst, right: ExpressionAst): boolean {
   if (isSciNumberNode(left)) return true;
   if (right.type === 'number') return true;
+  if (right.type === 'deg' && right.operand.type === 'number') return true;
   if (right.type === 'unary') return true;
   if (right.type === 'binary' && right.op === '^' && right.left.type === 'number') return true;
   if (left.type === 'binary' && left.op === '/') return true;
@@ -1226,12 +1333,22 @@ function astToLatex(node: ExpressionAst): string {
       return `-${needsWrap ? wrapParens(inner, hasTallLatex(node.operand)) : inner}`;
     }
 
+    case 'deg': {
+      const inner = astToLatex(node.operand);
+      const needsWrap = node.operand.type === 'binary' || node.operand.type === 'unary';
+      const rendered = needsWrap ? wrapParens(inner, hasTallLatex(node.operand)) : inner;
+      return `${rendered}^{\\circ}`;
+    }
+
     case 'call': {
       const arg = astToLatex(node.arg);
       if (node.name === 'sqrt') return `\\sqrt{${arg}}`;
       if (node.name === 'cbrt') return `\\sqrt[3]{${arg}}`;
       if (node.name === 'abs') return `\\left|${arg}\\right|`;
       const wrapped = wrapParens(arg, hasTallLatex(node.arg));
+      if (node.name === 'log' && node.base) {
+        return `\\log_{${astToLatex(node.base)}}${wrapped}`;
+      }
       if (node.name === 'asin') return `\\arcsin${wrapped}`;
       if (node.name === 'acos') return `\\arccos${wrapped}`;
       if (node.name === 'atan') return `\\arctan${wrapped}`;
@@ -1324,5 +1441,6 @@ export function expressionToLatex(raw: string, options?: ParseExpressionOptions)
     .replace(/π/g, '\\pi')
     .replace(/\bpi\b/g, '\\pi')
     .replace(/²/g, '^2')
-    .replace(/³/g, '^3');
+    .replace(/³/g, '^3')
+    .replace(/°/g, '^{\\circ}');
 }

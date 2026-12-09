@@ -1,6 +1,12 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import { validateHomework } from '../../lib.ts';
+import {
+  flattenQuestions,
+  isQuestionGroup,
+  validateHomework,
+  type HomeworkQuestion,
+  type LeafQuestion,
+} from '../../lib.ts';
 import { runInTx, type SelfCheckValue } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
@@ -287,7 +293,44 @@ function shuffleWithCrypto<T>(list: ReadonlyArray<T>): T[] {
 }
 
 function isAutoGradable(row: BankPracticeRow): boolean {
-  return Boolean(row?.question?.type && row.question.type !== 'open');
+  const q = row?.question;
+  if (!q || typeof q !== 'object') return false;
+  if (isQuestionGroup(q)) {
+    const subs = Array.isArray(q.subquestions) ? q.subquestions : [];
+    return (
+      subs.length > 0 &&
+      subs.every((sub) => Boolean(sub && typeof sub === 'object' && sub.type && sub.type !== 'open'))
+    );
+  }
+  return Boolean(q.type && q.type !== 'open');
+}
+
+function copyLeafForPractice(q: DbRow, id: string, fallbackTopic: string): LeafQuestion {
+  const topic = normalizeTopic(q.topic || fallbackTopic);
+  return {
+    id,
+    type: q.type,
+    topic,
+    prompt: q.prompt,
+    ...(typeof q.number === 'string' && q.number.trim() ? { number: q.number.trim() } : {}),
+    ...(Array.isArray(q.options) ? { options: q.options } : {}),
+    ...(Array.isArray(q.left) ? { left: q.left } : {}),
+    ...(Array.isArray(q.right) ? { right: q.right } : {}),
+    ...(q.visual && typeof q.visual === 'object' && !Array.isArray(q.visual) ? { visual: q.visual } : {}),
+    ...(typeof q.solution === 'string' && q.solution.trim() ? { solution: q.solution } : {}),
+    ...(q.answer !== undefined ? { answer: q.answer } : {}),
+    ...(typeof q.correct === 'string' && q.correct.trim() ? { correct: q.correct } : {}),
+    ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
+    ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
+    ...(typeof q.modelAnswer === 'string' && q.modelAnswer.trim()
+      ? { modelAnswer: q.modelAnswer.trim() }
+      : {}),
+    ...(typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
+    ...(typeof q.placeholder === 'string' && q.placeholder.trim()
+      ? { placeholder: q.placeholder.trim() }
+      : {}),
+    ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
+  } as LeafQuestion;
 }
 
 function pickRoundRobin(
@@ -545,27 +588,29 @@ export async function generatePracticeWorkoutForUser(
     return { ok: false, status: 404, error: 'Не удалось подобрать задания для тренировки' };
   }
 
-  const questions = chosenRows.map((row, index) => {
+  const questions: HomeworkQuestion[] = chosenRows.map((row, index) => {
     const q: DbRow = row.question || {};
     const topic = normalizeTopic(row.topic || q.topic);
-    return {
-      id: `q${index + 1}`,
-      type: q.type,
-      topic,
-      prompt: q.prompt,
-      ...(Array.isArray(q.options) ? { options: q.options } : {}),
-      ...(q.answer !== undefined ? { answer: q.answer } : {}),
-      ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
-      ...(typeof q.rubric === 'string' && q.rubric.trim() ? { rubric: q.rubric.trim() } : {}),
-      ...(typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? { maxPoints: q.maxPoints } : {}),
-      ...(typeof q.placeholder === 'string' && q.placeholder.trim()
-        ? { placeholder: q.placeholder.trim() }
-        : {}),
-      ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
-    };
+    const qId = `q${index + 1}`;
+    if (isQuestionGroup(q)) {
+      const rawSubs = Array.isArray(q.subquestions) ? q.subquestions : [];
+      return {
+        id: qId,
+        type: 'group',
+        topic,
+        prompt: q.prompt,
+        ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
+        ...(q.visual && typeof q.visual === 'object' && !Array.isArray(q.visual) ? { visual: q.visual } : {}),
+        ...(typeof q.solution === 'string' && q.solution.trim() ? { solution: q.solution } : {}),
+        subquestions: rawSubs.map((sub: DbRow, subIdx: number) =>
+          copyLeafForPractice(sub || {}, `${qId}_${subIdx + 1}`, topic),
+        ),
+      };
+    }
+    return copyLeafForPractice(q, qId, topic);
   });
 
-  const selectedTopics = [...new Set(questions.map((q) => q.topic))];
+  const selectedTopics = [...new Set(questions.map((q) => normalizeTopic(q.topic)))];
   const title = buildPracticeTitle(selectedTopics, isDiagnostic);
   const description = isDiagnostic
     ? 'Подборка заданий из разных тем для первичной оценки уровня.'
@@ -577,8 +622,9 @@ export async function generatePracticeWorkoutForUser(
     return { ok: false, status: 500, error: validationError };
   }
 
-  const hasOpen = questions.some((q) => q.type === 'open');
-  const hasAuto = questions.some((q) => q.type !== 'open');
+  const flatLeaves = flattenQuestions(questions);
+  const hasOpen = flatLeaves.some((q) => q.type === 'open');
+  const hasAuto = flatLeaves.some((q) => q.type !== 'open');
   const gradingMode = hasOpen && hasAuto ? 'mixed' : hasOpen ? 'manual' : 'auto';
 
   const homeworkId = `prac-${randomBytes(8).toString('hex')}`;

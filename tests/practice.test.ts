@@ -5,7 +5,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 
-import { grade, validateHomework, validateNote, type AnswerValue, type LeafQuestion } from '../lib.ts';
+import {
+  grade,
+  isQuestionGroup,
+  validateHomework,
+  validateNote,
+  type AnswerValue,
+  type LeafQuestion,
+} from '../lib.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import {
@@ -129,6 +136,7 @@ test('external starter question bank validates all types, seeds idempotently, an
     for (const item of items) {
       assert.match(item.id, /^qb-fixture-\d{3}$/);
       assert.equal(validateHomework({ title: 'check', questions: [item.question] }), null);
+      assert.ok(!isQuestionGroup(item.question), `expected leaf question in synthetic fixture ${item.id}`);
       typesSeen.add(item.question.type);
 
       const textBlob = [
