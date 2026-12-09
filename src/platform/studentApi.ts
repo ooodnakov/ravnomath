@@ -191,7 +191,15 @@ function normalizeAttachment(raw: unknown): SubmissionAttachment {
 function normalizeVisual(raw: unknown): QuestionVisual | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
-  if (r.kind !== 'plot' && r.kind !== 'geometry' && r.kind !== 'image') return undefined;
+  if (
+    r.kind !== 'plot' &&
+    r.kind !== 'geometry' &&
+    r.kind !== 'numberline' &&
+    r.kind !== 'chart' &&
+    r.kind !== 'image'
+  ) {
+    return undefined;
+  }
   const spec = typeof r.spec === 'string' && r.spec.trim() ? r.spec : undefined;
   const url = typeof r.url === 'string' && r.url.trim() ? r.url.trim() : undefined;
   const alt = typeof r.alt === 'string' && r.alt.trim() ? r.alt.trim() : undefined;

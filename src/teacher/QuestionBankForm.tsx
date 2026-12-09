@@ -2,6 +2,7 @@ import { useRef } from 'react';
 import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { formatAnswer, plural } from '../format';
+import { isDiagramKind } from '../math/diagram';
 import { expressionToLatex, parseExpression } from '../math/expression';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -30,7 +31,7 @@ import type {
   TeacherQuestion,
 } from './teacherTypes';
 
-const DIAGRAM_FENCE_RE = /```(?:plot|geometry)\b/i;
+const DIAGRAM_FENCE_RE = /```(?:plot|geometry|numberline|chart)\b/i;
 
 export const QUESTION_TYPE_LABELS = ALL_QUESTION_TYPE_LABELS;
 
@@ -1327,7 +1328,7 @@ export function QuestionBankForm({
         </div>
       ) : null}
 
-      {/* Optional visual (plot / geometry / image) */}
+      {/* Optional visual (plot / geometry / numberline / chart / image) */}
       <div className="bank-visual-box">
         <div className="teacher-form-row">
           <div className="field">
@@ -1348,6 +1349,8 @@ export function QuestionBankForm({
               <option value="">Без иллюстрации</option>
               <option value="plot">График функции (plot)</option>
               <option value="geometry">Геометрический чертёж (geometry)</option>
+              <option value="numberline">Числовая прямая (numberline)</option>
+              <option value="chart">Диаграмма (chart)</option>
               <option value="image">Изображение по ссылке (image)</option>
             </select>
           </div>
@@ -1375,10 +1378,16 @@ export function QuestionBankForm({
           ) : null}
         </div>
 
-        {form.visual.kind === 'plot' || form.visual.kind === 'geometry' ? (
+        {isDiagramKind(form.visual.kind) ? (
           <div className="field">
             <label className="field__label" htmlFor={`${uid}-bank-visual-spec`}>
-              {form.visual.kind === 'plot' ? 'Описание графика' : 'Описание чертежа'}
+              {form.visual.kind === 'plot'
+                ? 'Описание графика'
+                : form.visual.kind === 'geometry'
+                  ? 'Описание чертежа'
+                  : form.visual.kind === 'numberline'
+                    ? 'Описание числовой прямой'
+                    : 'Описание диаграммы'}
             </label>
             <textarea
               id={`${uid}-bank-visual-spec`}
@@ -1388,7 +1397,11 @@ export function QuestionBankForm({
               placeholder={
                 form.visual.kind === 'plot'
                   ? 'x: -5..5\ny: -5..5\nfn: x^2 - 2'
-                  : 'point: A 0 0\npoint: B 4 0\npoint: C 0 3\npolygon: A B C'
+                  : form.visual.kind === 'geometry'
+                    ? 'point: A 0 0\npoint: B 4 0\npoint: C 0 3\npolygon: A B C'
+                    : form.visual.kind === 'numberline'
+                      ? 'range: -5..5\ninterval: (-inf..2]\npoint: -1 open "A"'
+                      : 'chart: bar\nvalues: true\nbar: "Янв", 12\nbar: "Фев", 18'
               }
               onChange={(event) =>
                 onChange((prev) => ({

@@ -711,11 +711,18 @@ function isMarkdownTableSeparator(line: string): boolean {
 }
 
 function renderDiagramPlaceholder(
-  kind: 'plot' | 'geometry',
+  kind: 'plot' | 'geometry' | 'numberline' | 'chart',
   bodyLines: string[],
   diagramLink?: string,
 ): string {
-  const label = kind === 'plot' ? 'График' : 'Чертёж';
+  const label =
+    kind === 'plot'
+      ? 'График'
+      : kind === 'geometry'
+        ? 'Чертёж'
+        : kind === 'numberline'
+          ? 'Числовая прямая'
+          : 'Диаграмма';
   let title = '';
   for (const rawLine of bodyLines) {
     const match = /^\s*title\s*:\s*(.+?)\s*$/i.exec(rawLine);
@@ -886,7 +893,7 @@ function renderMarkdownBlocks(
       }
       if (i < lines.length) i += 1;
 
-      if (lang === 'plot' || lang === 'geometry') {
+      if (lang === 'plot' || lang === 'geometry' || lang === 'numberline' || lang === 'chart') {
         const placeholder = renderDiagramPlaceholder(lang, bodyLines, options.diagramLink);
         blocks.push(
           inBlockquote ? placeholder.replace(/^<blockquote[^>]*>|<\/blockquote>$/g, '') : placeholder,

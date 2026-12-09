@@ -1,3 +1,4 @@
+import { isDiagramKind, parseDiagram } from './src/math/diagram.ts';
 import { expressionsEquivalent, parseExpression } from './src/math/expression.ts';
 import { intervalsEquivalent, parseIntervalSet } from './src/math/interval.ts';
 
@@ -25,7 +26,7 @@ export type AnswerValue =
   | string[]
   | Record<string, string>;
 
-export type QuestionVisualKind = 'plot' | 'geometry' | 'image';
+export type QuestionVisualKind = 'plot' | 'geometry' | 'numberline' | 'chart' | 'image';
 
 export interface QuestionVisual {
   kind: QuestionVisualKind;
@@ -168,7 +169,13 @@ const LEAF_TYPES: ReadonlySet<string> = new Set<QuestionType>([
   'matching',
   'open',
 ]);
-const VISUAL_KINDS: ReadonlySet<string> = new Set<QuestionVisualKind>(['plot', 'geometry', 'image']);
+const VISUAL_KINDS: ReadonlySet<string> = new Set<QuestionVisualKind>([
+  'plot',
+  'geometry',
+  'numberline',
+  'chart',
+  'image',
+]);
 const MAX_NUMBER_LEN = 24;
 const MAX_PROMPT_LEN = 2000;
 const MAX_SOLUTION_LEN = 6000;
@@ -313,15 +320,19 @@ function validateVisual(visual: unknown): string | null {
   if (visual === undefined) return null;
   if (!isRecord(visual)) return 'Поле visual должно быть объектом';
   if (typeof visual.kind !== 'string' || !VISUAL_KINDS.has(visual.kind)) {
-    return 'Укажите тип иллюстрации: plot, geometry или image';
+    return 'Укажите тип иллюстрации: plot, geometry, numberline, chart или image';
   }
-  if (visual.kind === 'plot' || visual.kind === 'geometry') {
+  if (isDiagramKind(visual.kind)) {
     if (
       typeof visual.spec !== 'string' ||
       !visual.spec.trim() ||
       visual.spec.length > MAX_VISUAL_SPEC_LEN
     ) {
       return 'Для графической схемы укажите непустое поле spec до 8000 символов';
+    }
+    const parsed = parseDiagram(visual.kind, visual.spec);
+    if (!parsed.ok) {
+      return `Ошибка в схеме ${visual.kind}: ${parsed.error}`;
     }
   } else if (typeof visual.url !== 'string' || !isSafeImageUrl(visual.url)) {
     return 'Для изображения укажите безопасный URL, начинающийся с / или https:// (до 1000 символов)';

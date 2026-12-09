@@ -1,7 +1,20 @@
-import { evaluateExpression, parseExpression } from './expression';
-import type { ExpressionAst } from './expression';
+import { evaluateExpression, parseExpression } from './expression.ts';
+import type { ExpressionAst } from './expression.ts';
 
-export type DiagramKind = 'plot' | 'geometry';
+export type DiagramKind = 'plot' | 'geometry' | 'numberline' | 'chart';
+
+export const DIAGRAM_KINDS: readonly DiagramKind[] = [
+  'plot',
+  'geometry',
+  'numberline',
+  'chart',
+] as const;
+
+const DIAGRAM_KIND_SET: ReadonlySet<string> = new Set<string>(DIAGRAM_KINDS);
+
+export function isDiagramKind(value: unknown): value is DiagramKind {
+  return typeof value === 'string' && DIAGRAM_KIND_SET.has(value);
+}
 
 export interface PlotPointSpec {
   x: number;
@@ -42,10 +55,13 @@ export interface GeometrySegment {
   to: string;
   label?: string;
   dashed?: boolean;
+  ticks?: 1 | 2 | 3;
+  arrow?: boolean;
 }
 
 export interface GeometryPolygon {
   vertices: string[];
+  fill?: boolean;
 }
 
 export interface GeometryCircle {
@@ -54,6 +70,7 @@ export interface GeometryCircle {
   cy: number;
   r: number;
   label?: string;
+  dashed?: boolean;
 }
 
 export interface GeometryRightAngle {
@@ -74,6 +91,7 @@ export interface ParsedGeometryDiagram {
   kind: 'geometry';
   title: string;
   viewBox: [number, number, number, number];
+  grid?: number;
   points: GeometryPoint[];
   pointMap: Record<string, GeometryPoint>;
   segments: GeometrySegment[];
@@ -83,13 +101,64 @@ export interface ParsedGeometryDiagram {
   angles: GeometryAngle[];
 }
 
+export interface NumberLinePoint {
+  x: number;
+  open: boolean;
+  label?: string;
+}
+
+export interface NumberLineInterval {
+  /** `null` represents $-\infty$. */
+  from: number | null;
+  /** `null` represents $+\infty$. */
+  to: number | null;
+  fromOpen: boolean;
+  toOpen: boolean;
+  label?: string;
+}
+
+export interface ParsedNumberLineDiagram {
+  ok: true;
+  kind: 'numberline';
+  title: string;
+  range: [number, number];
+  ticks: number[];
+  points: NumberLinePoint[];
+  intervals: NumberLineInterval[];
+}
+
+export type ChartSubtype = 'bar' | 'line';
+
+export interface ChartDatum {
+  label: string;
+  value: number;
+}
+
+export interface ParsedChartDiagram {
+  ok: true;
+  kind: 'chart';
+  chartType: ChartSubtype;
+  title: string;
+  xLabel?: string;
+  yLabel?: string;
+  yRange: [number, number];
+  yTicks: number[];
+  showValues: boolean;
+  items: ChartDatum[];
+}
+
 export interface DiagramParseError {
   ok: false;
   kind: DiagramKind;
   error: string;
 }
 
-export type ParsedDiagram = ParsedPlotDiagram | ParsedGeometryDiagram | DiagramParseError;
+export type ParsedDiagram =
+  | ParsedPlotDiagram
+  | ParsedGeometryDiagram
+  | ParsedNumberLineDiagram
+  | ParsedChartDiagram
+  | DiagramParseError;
 
 export const PLOT_COLORS = ['#1f4fd8', '#2d6a4f', '#8a5300', '#46535c'] as const;
 
@@ -681,6 +750,7 @@ export function parsePlotDiagram(source: string): ParsedPlotDiagram | DiagramPar
 function autoFitGeometryViewBox(
   points: GeometryPoint[],
   circles: GeometryCircle[],
+  gridStep?: number,
 ): [number, number, number, number] {
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
@@ -709,6 +779,24 @@ function autoFitGeometryViewBox(
   const rawH = maxY - minY;
   const maxSpan = Math.max(rawW, rawH);
 
+  // Snap outward to whole grid cells when grid paper is enabled at a reasonable density
+  if (
+    gridStep !== undefined &&
+    gridStep > 0 &&
+    maxSpan / gridStep <= 60 &&
+    gridStep <= Math.max(maxSpan * 2, 1)
+  ) {
+    const cleanGrid = (n: number): number => {
+      const rounded = Math.round(n * 1e9) / 1e9;
+      return Math.abs(rounded) < 1e-9 ? 0 : rounded;
+    };
+    const gx0 = cleanGrid((Math.floor(minX / gridStep + 1e-9) - 1) * gridStep);
+    const gy0 = cleanGrid((Math.floor(minY / gridStep + 1e-9) - 1) * gridStep);
+    const gx1 = cleanGrid((Math.ceil(maxX / gridStep - 1e-9) + 1) * gridStep);
+    const gy1 = cleanGrid((Math.ceil(maxY / gridStep - 1e-9) + 1) * gridStep);
+    return [gx0, gy0, cleanGrid(gx1 - gx0), cleanGrid(gy1 - gy0)];
+  }
+
   // Degenerate single point (or coincident points with no circles)
   if (maxSpan < 1e-6) {
     return [minX - 1, minY - 1, 2, 2];
@@ -729,6 +817,27 @@ function autoFitGeometryViewBox(
   ];
 }
 
+function parseGridValue(raw: string): { ok: true; grid: number | undefined } | { ok: false } {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === 'on' || lower === 'yes') {
+    return { ok: true, grid: 1 };
+  }
+  if (lower === 'false' || lower === 'off' || lower === 'no' || lower === 'none') {
+    return { ok: true, grid: undefined };
+  }
+  const n = parseFiniteNumber(raw);
+  if (n === null || n <= 0 || n > 1e6) {
+    return { ok: false };
+  }
+  return { ok: true, grid: n };
+}
+
+function parseSegmentTicks(raw: unknown): 1 | 2 | 3 | null {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : Number.NaN;
+  if (n === 1 || n === 2 || n === 3) return n;
+  return null;
+}
+
 function parseGeometryFromJson(
   obj: Record<string, unknown>,
 ): ParsedGeometryDiagram | DiagramParseError {
@@ -738,6 +847,23 @@ function parseGeometryFromJson(
     const nums = obj.view.map(Number);
     if (nums.every(Number.isFinite) && nums[2] > 0 && nums[3] > 0) {
       explicitView = [nums[0], nums[1], nums[2], nums[3]];
+    }
+  }
+
+  let grid: number | undefined;
+  if (obj.grid !== undefined && obj.grid !== null && obj.grid !== false) {
+    if (obj.grid === true) {
+      grid = 1;
+    } else if (typeof obj.grid === 'number' && Number.isFinite(obj.grid) && obj.grid > 0 && obj.grid <= 1e6) {
+      grid = obj.grid;
+    } else if (typeof obj.grid === 'string') {
+      const parsedGrid = parseGridValue(obj.grid);
+      if (!parsedGrid.ok) {
+        return { ok: false, kind: 'geometry', error: `Некорректный шаг сетки grid: «${obj.grid}»` };
+      }
+      grid = parsedGrid.grid;
+    } else {
+      return { ok: false, kind: 'geometry', error: 'Некорректный параметр сетки grid' };
     }
   }
 
@@ -766,16 +892,45 @@ function parseGeometryFromJson(
     const to = typeof rec.to === 'string' ? rec.to.trim() : '';
     if (!pointMap[from] || !pointMap[to]) continue;
     const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined;
-    segments.push({ from, to, ...(label ? { label } : {}), dashed: Boolean(rec.dashed) });
+    let ticks: 1 | 2 | 3 | undefined;
+    if (rec.ticks !== undefined && rec.ticks !== null) {
+      const t = parseSegmentTicks(rec.ticks);
+      if (t === null) {
+        return { ok: false, kind: 'geometry', error: `Некорректное число штрихов ticks: «${String(rec.ticks)}»` };
+      }
+      ticks = t;
+    }
+    const dashed = Boolean(rec.dashed);
+    const arrow = Boolean(rec.arrow);
+    segments.push({
+      from,
+      to,
+      ...(label ? { label } : {}),
+      ...(dashed ? { dashed: true } : {}),
+      ...(ticks ? { ticks } : {}),
+      ...(arrow ? { arrow: true } : {}),
+    });
   }
 
   const polygons: GeometryPolygon[] = [];
   const rawPolygons = Array.isArray(obj.polygons) ? obj.polygons : [];
   for (const item of rawPolygons.slice(0, MAX_PRIMITIVES)) {
-    const verts = Array.isArray(item)
-      ? item.filter((v): v is string => typeof v === 'string' && Boolean(pointMap[v.trim()])).map((v) => v.trim())
-      : [];
-    if (verts.length >= 3) polygons.push({ vertices: verts });
+    if (Array.isArray(item)) {
+      const verts = item
+        .filter((v): v is string => typeof v === 'string' && Boolean(pointMap[v.trim()]))
+        .map((v) => v.trim());
+      if (verts.length >= 3) polygons.push({ vertices: verts });
+    } else if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      const verts = Array.isArray(rec.vertices)
+        ? rec.vertices
+            .filter((v): v is string => typeof v === 'string' && Boolean(pointMap[v.trim()]))
+            .map((v) => v.trim())
+        : [];
+      if (verts.length >= 3) {
+        polygons.push({ vertices: verts, ...(rec.fill ? { fill: true } : {}) });
+      }
+    }
   }
 
   const circles: GeometryCircle[] = [];
@@ -790,7 +945,15 @@ function parseGeometryFromJson(
     const cy = centerName && pointMap[centerName] ? pointMap[centerName].y : Number(rec.cy);
     if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
     const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined;
-    circles.push({ centerName, cx, cy, r, ...(label ? { label } : {}) });
+    const dashed = Boolean(rec.dashed);
+    circles.push({
+      centerName,
+      cx,
+      cy,
+      r,
+      ...(label ? { label } : {}),
+      ...(dashed ? { dashed: true } : {}),
+    });
   }
 
   const rightAngles: GeometryRightAngle[] = [];
@@ -823,7 +986,8 @@ function parseGeometryFromJson(
     ok: true,
     kind: 'geometry',
     title,
-    viewBox: explicitView ?? autoFitGeometryViewBox(points, circles),
+    viewBox: explicitView ?? autoFitGeometryViewBox(points, circles, grid),
+    ...(grid !== undefined ? { grid } : {}),
     points,
     pointMap,
     segments,
@@ -854,12 +1018,13 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
 
   let title = '';
   let explicitView: [number, number, number, number] | null = null;
+  let grid: number | undefined;
   const points: GeometryPoint[] = [];
   const pointMap: Record<string, GeometryPoint> = {};
   const segments: GeometrySegment[] = [];
   const polygons: GeometryPolygon[] = [];
   const circles: GeometryCircle[] = [];
-  const pendingCircles: Array<{ centerName: string; r: number; label?: string }> = [];
+  const pendingCircles: Array<{ centerName: string; r: number; label?: string; dashed?: boolean }> = [];
   const rightAngles: GeometryRightAngle[] = [];
   const angles: GeometryAngle[] = [];
 
@@ -882,6 +1047,12 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
 
     if (key === 'title' || key === 'caption') {
       title = val.replace(/^["']|["']$/g, '').trim();
+    } else if (key === 'grid') {
+      const parsedGrid = parseGridValue(val);
+      if (!parsedGrid.ok) {
+        return { ok: false, kind: 'geometry', error: `Некорректный шаг сетки grid: «${val}»` };
+      }
+      grid = parsedGrid.grid;
     } else if (key === 'view' || key === 'viewbox') {
       const parts = val.split(/[\s,]+/).filter(Boolean);
       if (parts.length !== 4) {
@@ -918,7 +1089,7 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
         if (idx >= 0) points[idx] = pt;
       }
       pointMap[name] = pt;
-    } else if (key === 'segment' || key === 'seg' || key === 'dashed') {
+    } else if (key === 'segment' || key === 'seg' || key === 'dashed' || key === 'vector') {
       if (segments.length >= MAX_PRIMITIVES) continue;
       const { rest, quote } = stripQuoted(val);
       const parts = rest.split(/\s+/).filter(Boolean);
@@ -926,19 +1097,73 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
         return { ok: false, kind: 'geometry', error: `Укажите две вершины отрезка: «${val}»` };
       }
       const [from, to] = parts;
-      const dashed = key === 'dashed' || parts.slice(2).some((t) => t.toLowerCase() === 'dashed');
-      segments.push({ from, to, ...(quote ? { label: quote } : {}), ...(dashed ? { dashed: true } : {}) });
+      let dashed = key === 'dashed';
+      let arrow = key === 'vector';
+      let ticks: 1 | 2 | 3 | undefined;
+
+      for (const rawMod of parts.slice(2)) {
+        const mod = rawMod.toLowerCase();
+        if (mod === 'dashed') {
+          dashed = true;
+        } else if (mod === 'arrow') {
+          arrow = true;
+        } else if (mod.startsWith('ticks=') || mod.startsWith('tick=')) {
+          const valPart = mod.slice(mod.indexOf('=') + 1);
+          const parsedTicks = parseSegmentTicks(valPart);
+          if (parsedTicks === null) {
+            return {
+              ok: false,
+              kind: 'geometry',
+              error: `Некорректный модификатор отрезка «${rawMod}» (допустимо ticks=1, ticks=2 или ticks=3)`,
+            };
+          }
+          ticks = parsedTicks;
+        } else {
+          return {
+            ok: false,
+            kind: 'geometry',
+            error: `Неизвестный модификатор отрезка: «${rawMod}»`,
+          };
+        }
+      }
+
+      segments.push({
+        from,
+        to,
+        ...(quote ? { label: quote } : {}),
+        ...(dashed ? { dashed: true } : {}),
+        ...(ticks ? { ticks } : {}),
+        ...(arrow ? { arrow: true } : {}),
+      });
     } else if (key === 'polygon' || key === 'poly') {
       if (polygons.length >= MAX_PRIMITIVES) continue;
-      const verts = val.split(/[\s,]+/).filter(Boolean);
+      const rawTokens = val.split(/[\s,]+/).filter(Boolean);
+      let fill = false;
+      const verts: string[] = [];
+      for (const tok of rawTokens) {
+        if (tok.toLowerCase() === 'fill') {
+          fill = true;
+        } else {
+          verts.push(tok);
+        }
+      }
       if (verts.length < 3) {
         return { ok: false, kind: 'geometry', error: `Для многоугольника нужно минимум 3 точки` };
       }
-      polygons.push({ vertices: verts });
+      polygons.push({ vertices: verts, ...(fill ? { fill: true } : {}) });
     } else if (key === 'circle') {
       if (circles.length + pendingCircles.length >= MAX_PRIMITIVES) continue;
       const { rest, quote } = stripQuoted(val);
-      const parts = rest.replace(/[(),]/g, ' ').split(/\s+/).filter(Boolean);
+      const rawParts = rest.replace(/[(),]/g, ' ').split(/\s+/).filter(Boolean);
+      let dashed = false;
+      const parts: string[] = [];
+      for (const tok of rawParts) {
+        if (tok.toLowerCase() === 'dashed') {
+          dashed = true;
+        } else {
+          parts.push(tok);
+        }
+      }
       if (parts.length === 2) {
         const centerName = parts[0];
         const r = parseFiniteNumber(parts[1]);
@@ -949,15 +1174,22 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
           centerName,
           r,
           ...(quote ? { label: quote } : {}),
+          ...(dashed ? { dashed: true } : {}),
         });
-      } else if (parts.length >= 3) {
+      } else if (parts.length === 3) {
         const cx = parseFiniteNumber(parts[0]);
         const cy = parseFiniteNumber(parts[1]);
         const r = parseFiniteNumber(parts[2]);
         if (cx === null || cy === null || r === null || r <= 0) {
           return { ok: false, kind: 'geometry', error: `Некорректная окружность: «${val}»` };
         }
-        circles.push({ cx, cy, r, ...(quote ? { label: quote } : {}) });
+        circles.push({
+          cx,
+          cy,
+          r,
+          ...(quote ? { label: quote } : {}),
+          ...(dashed ? { dashed: true } : {}),
+        });
       } else {
         return { ok: false, kind: 'geometry', error: `Некорректная окружность: «${val}»` };
       }
@@ -995,13 +1227,17 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
       cy: center.y,
       r: pending.r,
       ...(pending.label ? { label: pending.label } : {}),
+      ...(pending.dashed ? { dashed: true } : {}),
     });
   }
 
   // Filter references to ensure all referenced vertices exist
   const validSegments = segments.filter((s) => pointMap[s.from] && pointMap[s.to]);
   const validPolygons = polygons
-    .map((poly) => ({ vertices: poly.vertices.filter((v) => Boolean(pointMap[v])) }))
+    .map((poly) => ({
+      vertices: poly.vertices.filter((v) => Boolean(pointMap[v])),
+      ...(poly.fill ? { fill: true } : {}),
+    }))
     .filter((poly) => poly.vertices.length >= 3);
   const validRightAngles = rightAngles.filter(
     (ra) => pointMap[ra.a] && pointMap[ra.b] && pointMap[ra.c],
@@ -1018,7 +1254,8 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
     ok: true,
     kind: 'geometry',
     title,
-    viewBox: explicitView ?? autoFitGeometryViewBox(points, circles),
+    viewBox: explicitView ?? autoFitGeometryViewBox(points, circles, grid),
+    ...(grid !== undefined ? { grid } : {}),
     points,
     pointMap,
     segments: validSegments,
@@ -1026,6 +1263,789 @@ export function parseGeometryDiagram(source: string): ParsedGeometryDiagram | Di
     circles,
     rightAngles: validRightAngles,
     angles: validAngles,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Number line parser (`kind: 'numberline'`)
+// ---------------------------------------------------------------------------
+
+type ParsedIntervalBound =
+  | { kind: 'neg_inf' }
+  | { kind: 'pos_inf' }
+  | { kind: 'num'; value: number };
+
+function parseNumberLineBound(raw: string): ParsedIntervalBound | null {
+  const cleaned = raw.trim().replace(/[−–—]/g, '-').replace(/\s+/g, '');
+  if (!cleaned) return null;
+  const lower = cleaned.toLowerCase();
+  if (lower === '-inf' || lower === '-∞' || lower === '-infinity' || lower === '-\\infty') {
+    return { kind: 'neg_inf' };
+  }
+  if (
+    lower === '+inf' ||
+    lower === 'inf' ||
+    lower === '+∞' ||
+    lower === '∞' ||
+    lower === '+infinity' ||
+    lower === 'infinity' ||
+    lower === '+\\infty' ||
+    lower === '\\infty'
+  ) {
+    return { kind: 'pos_inf' };
+  }
+  const n = parseFiniteNumber(cleaned);
+  if (n === null || Math.abs(n) > 1e6) return null;
+  return { kind: 'num', value: n };
+}
+
+function parseNumberLineIntervalLine(
+  raw: string,
+): { ok: true; interval: NumberLineInterval } | { ok: false; error: string } {
+  const { rest, quote } = stripQuoted(raw);
+  const trimmed = rest.trim();
+  const bracketMatch = /^([(\[])\s*(.+?)\s*([)\]])$/.exec(trimmed);
+  if (!bracketMatch) {
+    return {
+      ok: false,
+      error: `Некорректный промежуток: «${raw}» (ожидается формат (-inf..2], [1..4) или (-2..3])`,
+    };
+  }
+
+  const fromOpen = bracketMatch[1] === '(';
+  const toOpen = bracketMatch[3] === ')';
+  const inner = bracketMatch[2].trim();
+
+  let leftRaw = '';
+  let rightRaw = '';
+  const rangeSep = /^(.+?)\s*(?:\.\.\.?|;)\s*(.+)$/.exec(inner);
+  if (rangeSep) {
+    leftRaw = rangeSep[1];
+    rightRaw = rangeSep[2];
+  } else {
+    // Allow comma separator (e.g. `(-inf, 2]` or `[-2, 5)`) when unambiguous
+    const commaSpaced = /^(.+?)\s*,\s+(.+)$/.exec(inner);
+    if (commaSpaced) {
+      leftRaw = commaSpaced[1];
+      rightRaw = commaSpaced[2];
+    } else {
+      const parts = inner.split(',');
+      if (parts.length === 2) {
+        leftRaw = parts[0];
+        rightRaw = parts[1];
+      } else {
+        return {
+          ok: false,
+          error: `Укажите границы промежутка через «..» или «;»: «${raw}»`,
+        };
+      }
+    }
+  }
+
+  const left = parseNumberLineBound(leftRaw);
+  const right = parseNumberLineBound(rightRaw);
+  if (!left || !right) {
+    return { ok: false, error: `Некорректные границы промежутка: «${raw}»` };
+  }
+  if (left.kind === 'pos_inf') {
+    return { ok: false, error: `Левая граница промежутка не может быть +inf: «${raw}»` };
+  }
+  if (right.kind === 'neg_inf') {
+    return { ok: false, error: `Правая граница промежутка не может быть -inf: «${raw}»` };
+  }
+  if (left.kind === 'neg_inf' && !fromOpen) {
+    return { ok: false, error: `Бесконечность -inf должна быть с круглой скобкой: «${raw}»` };
+  }
+  if (right.kind === 'pos_inf' && !toOpen) {
+    return { ok: false, error: `Бесконечность +inf должна быть с круглой скобкой: «${raw}»` };
+  }
+  if (left.kind === 'num' && right.kind === 'num' && left.value >= right.value) {
+    return {
+      ok: false,
+      error: `Левая граница промежутка должна быть меньше правой: «${raw}»`,
+    };
+  }
+
+  return {
+    ok: true,
+    interval: {
+      from: left.kind === 'num' ? left.value : null,
+      to: right.kind === 'num' ? right.value : null,
+      fromOpen,
+      toOpen,
+      ...(quote ? { label: quote } : {}),
+    },
+  };
+}
+
+function parseNumberLinePointLine(
+  raw: string,
+): { ok: true; point: NumberLinePoint } | { ok: false; error: string } {
+  const { rest, quote } = stripQuoted(raw);
+  const parts = rest.split(/\s+/).filter(Boolean);
+  if (parts.length === 0 || parts.length > 2) {
+    return { ok: false, error: `Некорректная точка на числовой прямой: «${raw}»` };
+  }
+  const x = parseFiniteNumber(parts[0]);
+  if (x === null || Math.abs(x) > 1e6) {
+    return { ok: false, error: `Некорректная координата точки: «${raw}»` };
+  }
+  let open = false;
+  if (parts.length === 2) {
+    const style = parts[1].toLowerCase();
+    if (style === 'open' || style === 'hollow') {
+      open = true;
+    } else if (style === 'closed' || style === 'filled' || style === 'solid') {
+      open = false;
+    } else {
+      return {
+        ok: false,
+        error: `Неизвестный тип точки «${parts[1]}» (используйте open или closed)`,
+      };
+    }
+  }
+  return {
+    ok: true,
+    point: {
+      x,
+      open,
+      ...(quote ? { label: quote } : {}),
+    },
+  };
+}
+
+function parseExplicitTicks(raw: string): number[] | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  let tokens: string[];
+  if (trimmed.includes(';')) {
+    tokens = trimmed.split(';').map((t) => t.trim()).filter(Boolean);
+  } else if (trimmed.includes(',')) {
+    tokens = trimmed.split(',').map((t) => t.trim()).filter(Boolean);
+  } else {
+    tokens = trimmed.split(/\s+/).filter(Boolean);
+  }
+  if (tokens.length === 0 || tokens.length > 32) return null;
+
+  const nums: number[] = [];
+  for (const tok of tokens) {
+    const n = parseFiniteNumber(tok);
+    if (n === null || Math.abs(n) > 1e6) return null;
+    nums.push(n);
+  }
+  nums.sort((a, b) => a - b);
+  const unique: number[] = [];
+  for (const n of nums) {
+    if (unique.length === 0 || Math.abs(n - unique[unique.length - 1]) > 1e-9) {
+      unique.push(n);
+    }
+  }
+  return unique;
+}
+
+function resolveNumberLineRange(
+  explicitRange: [number, number] | null,
+  explicitTicks: number[] | null,
+  points: NumberLinePoint[],
+  intervals: NumberLineInterval[],
+): [number, number] | null {
+  if (explicitRange) return explicitRange;
+
+  const coords: number[] = [];
+  for (const pt of points) coords.push(pt.x);
+  for (const iv of intervals) {
+    if (iv.from !== null) coords.push(iv.from);
+    if (iv.to !== null) coords.push(iv.to);
+  }
+  if (explicitTicks) {
+    for (const t of explicitTicks) coords.push(t);
+  }
+
+  if (coords.length === 0) {
+    return intervals.length > 0 ? [-5, 5] : null;
+  }
+
+  let lo = Math.min(...coords);
+  let hi = Math.max(...coords);
+  if (Math.abs(hi - lo) < 1e-9) {
+    return [lo - 4, hi + 4];
+  }
+  const pad = Math.max(1, (hi - lo) * 0.25);
+  lo = Math.floor(lo - pad);
+  hi = Math.ceil(hi + pad);
+  if (lo >= hi) return [lo - 1, hi + 1];
+  return [lo, hi];
+}
+
+function parseNumberLineFromJson(
+  obj: Record<string, unknown>,
+): ParsedNumberLineDiagram | DiagramParseError {
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  let explicitRange: [number, number] | null = null;
+  if (obj.range !== undefined) {
+    if (typeof obj.range === 'string') {
+      const r = parseRange(obj.range);
+      if (!r) return { ok: false, kind: 'numberline', error: 'Некорректный диапазон range' };
+      explicitRange = r;
+    } else if (Array.isArray(obj.range) && obj.range.length === 2) {
+      const a = Number(obj.range[0]);
+      const b = Number(obj.range[1]);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || a >= b) {
+        return { ok: false, kind: 'numberline', error: 'Некорректный диапазон range' };
+      }
+      explicitRange = [a, b];
+    } else {
+      return { ok: false, kind: 'numberline', error: 'Некорректный диапазон range' };
+    }
+  }
+
+  let explicitTicks: number[] | null = null;
+  if (obj.ticks !== undefined) {
+    if (typeof obj.ticks === 'string') {
+      const parsed = parseExplicitTicks(obj.ticks);
+      if (!parsed) return { ok: false, kind: 'numberline', error: 'Некорректный список делений ticks' };
+      explicitTicks = parsed;
+    } else if (Array.isArray(obj.ticks)) {
+      const nums = obj.ticks.map(Number);
+      if (nums.length === 0 || nums.length > 32 || nums.some((n) => !Number.isFinite(n))) {
+        return { ok: false, kind: 'numberline', error: 'Некорректный список делений ticks' };
+      }
+      explicitTicks = [...nums].sort((a, b) => a - b);
+    } else {
+      return { ok: false, kind: 'numberline', error: 'Некорректный список делений ticks' };
+    }
+  }
+
+  const points: NumberLinePoint[] = [];
+  if (Array.isArray(obj.points)) {
+    for (const item of obj.points.slice(0, MAX_POINTS)) {
+      if (typeof item === 'string') {
+        const res = parseNumberLinePointLine(item);
+        if (!res.ok) return { ok: false, kind: 'numberline', error: res.error };
+        points.push(res.point);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const x = Number(rec.x);
+        if (!Number.isFinite(x) || Math.abs(x) > 1e6) {
+          return { ok: false, kind: 'numberline', error: 'Некорректная точка в JSON числовой прямой' };
+        }
+        const open = Boolean(rec.open);
+        const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined;
+        points.push({ x, open, ...(label ? { label } : {}) });
+      }
+    }
+  }
+
+  const intervals: NumberLineInterval[] = [];
+  if (Array.isArray(obj.intervals)) {
+    for (const item of obj.intervals.slice(0, MAX_PRIMITIVES)) {
+      if (typeof item === 'string') {
+        const res = parseNumberLineIntervalLine(item);
+        if (!res.ok) return { ok: false, kind: 'numberline', error: res.error };
+        intervals.push(res.interval);
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const from = rec.from === null || rec.from === undefined ? null : Number(rec.from);
+        const to = rec.to === null || rec.to === undefined ? null : Number(rec.to);
+        if (from !== null && !Number.isFinite(from)) {
+          return { ok: false, kind: 'numberline', error: 'Некорректная левая граница промежутка' };
+        }
+        if (to !== null && !Number.isFinite(to)) {
+          return { ok: false, kind: 'numberline', error: 'Некорректная правая граница промежутка' };
+        }
+        if (from !== null && to !== null && from >= to) {
+          return { ok: false, kind: 'numberline', error: 'Левая граница промежутка должна быть меньше правой' };
+        }
+        const fromOpen = from === null ? true : Boolean(rec.fromOpen);
+        const toOpen = to === null ? true : Boolean(rec.toOpen);
+        const label = typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : undefined;
+        intervals.push({ from, to, fromOpen, toOpen, ...(label ? { label } : {}) });
+      }
+    }
+  }
+
+  const range = resolveNumberLineRange(explicitRange, explicitTicks, points, intervals);
+  if (!range) {
+    return {
+      ok: false,
+      kind: 'numberline',
+      error: 'Добавьте диапазон (range:), точку (point:) или промежуток (interval:)',
+    };
+  }
+
+  const ticks = explicitTicks
+    ? explicitTicks.filter((t) => t >= range[0] - 1e-9 && t <= range[1] + 1e-9)
+    : computeNiceTicks(range[0], range[1], 10);
+
+  return {
+    ok: true,
+    kind: 'numberline',
+    title,
+    range,
+    ticks,
+    points,
+    intervals,
+  };
+}
+
+export function parseNumberLineDiagram(
+  source: string,
+): ParsedNumberLineDiagram | DiagramParseError {
+  if (typeof source !== 'string' || !source.trim()) {
+    return { ok: false, kind: 'numberline', error: 'Пустое описание числовой прямой' };
+  }
+
+  const trimmed = source.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parseNumberLineFromJson(parsed as Record<string, unknown>);
+      }
+      return { ok: false, kind: 'numberline', error: 'Некорректный JSON числовой прямой' };
+    } catch {
+      return { ok: false, kind: 'numberline', error: 'Некорректный JSON числовой прямой' };
+    }
+  }
+
+  let title = '';
+  let explicitRange: [number, number] | null = null;
+  let explicitTicks: number[] | null = null;
+  const points: NumberLinePoint[] = [];
+  const intervals: NumberLineInterval[] = [];
+
+  const lines = trimmed.replace(/\r\n?/g, '\n').split('\n');
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+
+    const colon = line.indexOf(':');
+    if (colon === -1) {
+      return {
+        ok: false,
+        kind: 'numberline',
+        error: `Непонятная строка в числовой прямой: «${line.slice(0, 40)}»`,
+      };
+    }
+
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+
+    if (key === 'title' || key === 'caption') {
+      title = val.replace(/^["']|["']$/g, '').trim();
+    } else if (key === 'range' || key === 'x' || key === 'x-range' || key === 'xrange') {
+      const r = parseRange(val);
+      if (!r) {
+        return { ok: false, kind: 'numberline', error: `Некорректный диапазон range: «${val}»` };
+      }
+      explicitRange = r;
+    } else if (key === 'ticks') {
+      const parsedTicks = parseExplicitTicks(val);
+      if (!parsedTicks) {
+        return { ok: false, kind: 'numberline', error: `Некорректные деления ticks: «${val}»` };
+      }
+      explicitTicks = parsedTicks;
+    } else if (key === 'point' || key === 'pt') {
+      if (points.length >= MAX_POINTS) continue;
+      const res = parseNumberLinePointLine(val);
+      if (!res.ok) return { ok: false, kind: 'numberline', error: res.error };
+      points.push(res.point);
+    } else if (key === 'interval' || key === 'ray') {
+      if (intervals.length >= MAX_PRIMITIVES) continue;
+      const res = parseNumberLineIntervalLine(val);
+      if (!res.ok) return { ok: false, kind: 'numberline', error: res.error };
+      intervals.push(res.interval);
+    } else {
+      return {
+        ok: false,
+        kind: 'numberline',
+        error: `Неизвестный параметр числовой прямой: «${key}»`,
+      };
+    }
+  }
+
+  const range = resolveNumberLineRange(explicitRange, explicitTicks, points, intervals);
+  if (!range) {
+    return {
+      ok: false,
+      kind: 'numberline',
+      error: 'Добавьте диапазон (range:), точку (point:) или промежуток (interval:)',
+    };
+  }
+
+  const ticks = explicitTicks
+    ? explicitTicks.filter((t) => t >= range[0] - 1e-9 && t <= range[1] + 1e-9)
+    : computeNiceTicks(range[0], range[1], 10);
+
+  return {
+    ok: true,
+    kind: 'numberline',
+    title,
+    range,
+    ticks,
+    points,
+    intervals,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Bar & line chart parser (`kind: 'chart'`)
+// ---------------------------------------------------------------------------
+
+function parseBooleanFlag(raw: string): boolean | null {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === 'yes' || lower === 'on' || lower === '1') return true;
+  if (lower === 'false' || lower === 'no' || lower === 'off' || lower === '0') return false;
+  return null;
+}
+
+function parseChartDatum(raw: string): ChartDatum | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let label = '';
+  let valStr = '';
+
+  if (trimmed.startsWith('"') || trimmed.startsWith("'")) {
+    const quoteChar = trimmed[0];
+    const closeIdx = trimmed.indexOf(quoteChar, 1);
+    if (closeIdx === -1) return null;
+    label = trimmed.slice(1, closeIdx).trim();
+    valStr = trimmed.slice(closeIdx + 1).trim();
+    if (valStr.startsWith(',') || valStr.startsWith(';')) {
+      valStr = valStr.slice(1).trim();
+    }
+  } else if (trimmed.includes(';')) {
+    const idx = trimmed.lastIndexOf(';');
+    label = trimmed.slice(0, idx).trim();
+    valStr = trimmed.slice(idx + 1).trim();
+  } else if (trimmed.includes(',')) {
+    const firstComma = trimmed.indexOf(',');
+    const rightFirst = trimmed.slice(firstComma + 1).trim();
+    const lastComma = trimmed.lastIndexOf(',');
+    // Handle `Янв, 12,5` (label + Russian decimal comma) before falling back to last comma
+    if (parseFiniteNumber(rightFirst) !== null) {
+      label = trimmed.slice(0, firstComma).trim();
+      valStr = rightFirst;
+    } else {
+      label = trimmed.slice(0, lastComma).trim();
+      valStr = trimmed.slice(lastComma + 1).trim();
+    }
+  } else {
+    const ws = /^(.+?)\s+([+\-−–—]?\d+(?:[.,]\d+)?)$/.exec(trimmed);
+    if (!ws) return null;
+    label = ws[1].trim();
+    valStr = ws[2].trim();
+  }
+
+  label = label.replace(/^["']|["']$/g, '').trim();
+  if (!label || label.length > 60) return null;
+  const value = parseFiniteNumber(valStr);
+  if (value === null || Math.abs(value) > 1e9) return null;
+  return { label, value };
+}
+
+function parseChartDataTuples(raw: string): ChartDatum[] | null {
+  const items: ChartDatum[] = [];
+  let i = 0;
+  const n = raw.length;
+
+  while (i < n) {
+    while (i < n && /[\s,;]/.test(raw[i])) i += 1;
+    if (i >= n) break;
+    if (raw[i] !== '(') return null;
+    i += 1;
+
+    let inner = '';
+    let inQuote: '"' | "'" | null = null;
+    let closed = false;
+    while (i < n) {
+      const ch = raw[i];
+      if (inQuote) {
+        inner += ch;
+        if (ch === inQuote) inQuote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        inQuote = ch;
+        inner += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === ')') {
+        closed = true;
+        i += 1;
+        break;
+      }
+      inner += ch;
+      i += 1;
+    }
+
+    if (!closed || inQuote) return null;
+    const datum = parseChartDatum(inner);
+    if (!datum) return null;
+    items.push(datum);
+    if (items.length >= MAX_POINTS) break;
+  }
+
+  return items.length > 0 ? items : null;
+}
+
+function niceChartStep(span: number): number {
+  const rough = span / 5;
+  if (!Number.isFinite(rough) || rough <= 0) return 1;
+  const mag = Math.pow(10, Math.floor(Math.log10(rough)));
+  const norm = rough / mag;
+  if (norm <= 1.2) return 1 * mag;
+  if (norm <= 2.4) return 2 * mag;
+  if (norm <= 5.5) return 5 * mag;
+  return 10 * mag;
+}
+
+function computeAutoChartYRange(items: ChartDatum[], chartType: ChartSubtype): [number, number] {
+  const values = items.map((d) => d.value);
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+
+  const clean = (v: number): number => {
+    const rounded = Math.round(v * 1e9) / 1e9;
+    return Math.abs(rounded) < 1e-9 ? 0 : rounded;
+  };
+
+  if (chartType === 'bar') {
+    const lo = Math.min(0, minVal);
+    const hi = Math.max(0, maxVal);
+    if (Math.abs(hi - lo) < 1e-9) return [0, 1];
+    const span = hi - lo;
+    const step = niceChartStep(span);
+    const yMin = lo < 0 ? clean(Math.floor((lo - span * 0.12) / step) * step) : 0;
+    const yMax = hi > 0 ? clean(Math.ceil((hi + span * 0.12) / step) * step) : 0;
+    return yMin < yMax ? [yMin, yMax] : [yMin, yMin + 1];
+  }
+
+  // Line chart
+  if (Math.abs(maxVal - minVal) < 1e-9) {
+    if (Math.abs(maxVal) < 1e-9) return [0, 1];
+    if (maxVal > 0) return [0, clean(Math.ceil(maxVal * 1.25))];
+    return [clean(Math.floor(minVal * 1.25)), 0];
+  }
+  const span = maxVal - minVal;
+  const rawLo = minVal >= 0 && minVal <= maxVal * 0.35 ? 0 : minVal - span * 0.12;
+  const rawHi = maxVal + span * 0.12;
+  const step = niceChartStep(rawHi - rawLo);
+  const yMin = rawLo === 0 ? 0 : clean(Math.floor(rawLo / step) * step);
+  const yMax = clean(Math.ceil(rawHi / step) * step);
+  return yMin < yMax ? [yMin, yMax] : [yMin, yMin + 1];
+}
+
+function parseChartFromJson(
+  obj: Record<string, unknown>,
+): ParsedChartDiagram | DiagramParseError {
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const rawSubtype =
+    typeof obj.chart === 'string'
+      ? obj.chart.trim().toLowerCase()
+      : typeof obj.type === 'string'
+        ? obj.type.trim().toLowerCase()
+        : 'bar';
+  if (rawSubtype !== 'bar' && rawSubtype !== 'line') {
+    return { ok: false, kind: 'chart', error: `Некорректный тип диаграммы: «${rawSubtype}» (ожидается bar или line)` };
+  }
+  const chartType: ChartSubtype = rawSubtype;
+
+  const xLabel =
+    typeof obj.xLabel === 'string' && obj.xLabel.trim()
+      ? obj.xLabel.trim()
+      : typeof obj['x-label'] === 'string' && (obj['x-label'] as string).trim()
+        ? (obj['x-label'] as string).trim()
+        : undefined;
+  const yLabel =
+    typeof obj.yLabel === 'string' && obj.yLabel.trim()
+      ? obj.yLabel.trim()
+      : typeof obj['y-label'] === 'string' && (obj['y-label'] as string).trim()
+        ? (obj['y-label'] as string).trim()
+        : undefined;
+
+  let explicitYRange: [number, number] | null = null;
+  const rawYRange = obj.yRange ?? obj['y-range'] ?? obj.y;
+  if (rawYRange !== undefined) {
+    if (typeof rawYRange === 'string') {
+      const r = parseRange(rawYRange);
+      if (!r) return { ok: false, kind: 'chart', error: 'Некорректный диапазон y-range' };
+      explicitYRange = r;
+    } else if (Array.isArray(rawYRange) && rawYRange.length === 2) {
+      const a = Number(rawYRange[0]);
+      const b = Number(rawYRange[1]);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || a >= b) {
+        return { ok: false, kind: 'chart', error: 'Некорректный диапазон y-range' };
+      }
+      explicitYRange = [a, b];
+    } else {
+      return { ok: false, kind: 'chart', error: 'Некорректный диапазон y-range' };
+    }
+  }
+
+  const showValues = Boolean(obj.values ?? obj.showValues);
+  const rawItems = Array.isArray(obj.items) ? obj.items : Array.isArray(obj.data) ? obj.data : [];
+  const items: ChartDatum[] = [];
+  for (const entry of rawItems.slice(0, MAX_POINTS)) {
+    if (typeof entry === 'string') {
+      const d = parseChartDatum(entry);
+      if (!d) return { ok: false, kind: 'chart', error: `Некорректная точка диаграммы: «${entry}»` };
+      items.push(d);
+    } else if (Array.isArray(entry) && entry.length === 2) {
+      const label = String(entry[0] ?? '').trim();
+      const value = Number(entry[1]);
+      if (!label || !Number.isFinite(value)) {
+        return { ok: false, kind: 'chart', error: 'Некорректный элемент данных диаграммы' };
+      }
+      items.push({ label, value });
+    } else if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      const label = typeof rec.label === 'string' ? rec.label.trim() : '';
+      const value = Number(rec.value);
+      if (!label || !Number.isFinite(value)) {
+        return { ok: false, kind: 'chart', error: 'Некорректный элемент данных диаграммы' };
+      }
+      items.push({ label, value });
+    }
+  }
+
+  if (items.length === 0) {
+    return { ok: false, kind: 'chart', error: 'Добавьте хотя бы одно значение для диаграммы' };
+  }
+
+  const yRange = explicitYRange ?? computeAutoChartYRange(items, chartType);
+  return {
+    ok: true,
+    kind: 'chart',
+    chartType,
+    title,
+    ...(xLabel ? { xLabel } : {}),
+    ...(yLabel ? { yLabel } : {}),
+    yRange,
+    yTicks: computeNiceTicks(yRange[0], yRange[1], 6),
+    showValues,
+    items,
+  };
+}
+
+export function parseChartDiagram(source: string): ParsedChartDiagram | DiagramParseError {
+  if (typeof source !== 'string' || !source.trim()) {
+    return { ok: false, kind: 'chart', error: 'Пустое описание диаграммы' };
+  }
+
+  const trimmed = source.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parseChartFromJson(parsed as Record<string, unknown>);
+      }
+      return { ok: false, kind: 'chart', error: 'Некорректный JSON диаграммы' };
+    } catch {
+      return { ok: false, kind: 'chart', error: 'Некорректный JSON диаграммы' };
+    }
+  }
+
+  let title = '';
+  let chartType: ChartSubtype = 'bar';
+  let xLabel: string | undefined;
+  let yLabel: string | undefined;
+  let explicitYRange: [number, number] | null = null;
+  let showValues = false;
+  const items: ChartDatum[] = [];
+
+  const lines = trimmed.replace(/\r\n?/g, '\n').split('\n');
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith('//')) continue;
+
+    const colon = line.indexOf(':');
+    if (colon === -1) {
+      return {
+        ok: false,
+        kind: 'chart',
+        error: `Непонятная строка в диаграмме: «${line.slice(0, 40)}»`,
+      };
+    }
+
+    const key = line.slice(0, colon).trim().toLowerCase();
+    const val = line.slice(colon + 1).trim();
+
+    if (key === 'title' || key === 'caption') {
+      title = val.replace(/^["']|["']$/g, '').trim();
+    } else if (key === 'chart' || key === 'type') {
+      const lower = val.toLowerCase();
+      if (lower !== 'bar' && lower !== 'line') {
+        return {
+          ok: false,
+          kind: 'chart',
+          error: `Некорректный тип диаграммы «${val}» (укажите bar или line)`,
+        };
+      }
+      chartType = lower;
+    } else if (key === 'x-label' || key === 'xlabel') {
+      xLabel = val.replace(/^["']|["']$/g, '').trim() || undefined;
+    } else if (key === 'y-label' || key === 'ylabel') {
+      yLabel = val.replace(/^["']|["']$/g, '').trim() || undefined;
+    } else if (key === 'y-range' || key === 'yrange' || key === 'y') {
+      const r = parseRange(val);
+      if (!r) {
+        return { ok: false, kind: 'chart', error: `Некорректный диапазон y-range: «${val}»` };
+      }
+      explicitYRange = r;
+    } else if (key === 'values' || key === 'show-values' || key === 'showvalues') {
+      const parsedBool = parseBooleanFlag(val);
+      if (parsedBool === null) {
+        return { ok: false, kind: 'chart', error: `Некорректное значение values: «${val}»` };
+      }
+      showValues = parsedBool;
+    } else if (key === 'bar' || key === 'point' || key === 'pt' || key === 'item') {
+      if (items.length >= MAX_POINTS) continue;
+      const d = parseChartDatum(val);
+      if (!d) {
+        return { ok: false, kind: 'chart', error: `Некорректное значение диаграммы: «${val}»` };
+      }
+      items.push(d);
+    } else if (key === 'data') {
+      const parsedTuples = parseChartDataTuples(val);
+      if (!parsedTuples) {
+        return { ok: false, kind: 'chart', error: `Некорректный список data: «${val}»` };
+      }
+      for (const d of parsedTuples) {
+        if (items.length < MAX_POINTS) items.push(d);
+      }
+    } else {
+      return {
+        ok: false,
+        kind: 'chart',
+        error: `Неизвестный параметр диаграммы: «${key}»`,
+      };
+    }
+  }
+
+  if (items.length === 0) {
+    return {
+      ok: false,
+      kind: 'chart',
+      error: 'Добавьте хотя бы один столбец (bar:), точку (point:) или список data:',
+    };
+  }
+
+  const yRange = explicitYRange ?? computeAutoChartYRange(items, chartType);
+  return {
+    ok: true,
+    kind: 'chart',
+    chartType,
+    title,
+    ...(xLabel ? { xLabel } : {}),
+    ...(yLabel ? { yLabel } : {}),
+    yRange,
+    yTicks: computeNiceTicks(yRange[0], yRange[1], 6),
+    showValues,
+    items,
   };
 }
 
@@ -1080,5 +2100,18 @@ export function computeGeometryMetrics(
 }
 
 export function parseDiagram(kind: DiagramKind, source: string): ParsedDiagram {
-  return kind === 'plot' ? parsePlotDiagram(source) : parseGeometryDiagram(source);
+  switch (kind) {
+    case 'plot':
+      return parsePlotDiagram(source);
+    case 'geometry':
+      return parseGeometryDiagram(source);
+    case 'numberline':
+      return parseNumberLineDiagram(source);
+    case 'chart':
+      return parseChartDiagram(source);
+    default: {
+      const unknown: string = kind;
+      return { ok: false, kind: 'plot', error: `Неизвестный тип схемы: «${unknown}»` };
+    }
+  }
 }

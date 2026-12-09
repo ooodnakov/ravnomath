@@ -7,7 +7,9 @@ import {
 import type {
   DiagramKind,
   GeometryPoint,
+  ParsedChartDiagram,
   ParsedGeometryDiagram,
+  ParsedNumberLineDiagram,
   ParsedPlotDiagram,
 } from './diagram';
 import { MathText } from './MathText';
@@ -342,6 +344,30 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
 
   const ariaLabel = data.title || 'Геометрический чертёж';
 
+  const gridLines = useMemo(() => {
+    if (data.grid === undefined || data.grid <= 0) return null;
+    const maxLines = 120;
+    const baseStep = data.grid;
+    const rawCount = Math.max(vw / baseStep, vh / baseStep);
+    const step = rawCount > maxLines ? baseStep * Math.ceil(rawCount / maxLines) : baseStep;
+
+    const xs: number[] = [];
+    const firstX = Math.ceil(vx / step - 1e-9) * step;
+    for (let x = firstX; x <= vx + vw + step * 1e-6 && xs.length <= maxLines + 2; x += step) {
+      const clean = Math.abs(x) < step * 1e-7 ? 0 : Math.round(x * 1e9) / 1e9;
+      if (clean >= vx - 1e-9 && clean <= vx + vw + 1e-9) xs.push(clean);
+    }
+
+    const ys: number[] = [];
+    const firstY = Math.ceil(vy / step - 1e-9) * step;
+    for (let y = firstY; y <= vy + vh + step * 1e-6 && ys.length <= maxLines + 2; y += step) {
+      const clean = Math.abs(y) < step * 1e-7 ? 0 : Math.round(y * 1e9) / 1e9;
+      if (clean >= vy - 1e-9 && clean <= vy + vh + 1e-9) ys.push(clean);
+    }
+
+    return { xs, ys };
+  }, [data.grid, vx, vy, vw, vh]);
+
   return (
     <figure className="md-diagram">
       <div className="md-diagram__canvas">
@@ -352,6 +378,43 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
           aria-label={ariaLabel}
         >
           <title>{ariaLabel}</title>
+
+          {/* Optional unit square grid (клетчатая бумага) */}
+          {gridLines ? (
+            <g className="md-diagram__grid">
+              <rect
+                x={vx}
+                y={vy}
+                width={vw}
+                height={vh}
+                fill="#ffffff"
+                stroke="rgba(21, 27, 32, 0.12)"
+                strokeWidth={m.scale * 0.9}
+              />
+              {gridLines.xs.map((gx) => (
+                <line
+                  key={`ggx-${gx}`}
+                  x1={gx}
+                  y1={vy}
+                  x2={gx}
+                  y2={vy + vh}
+                  stroke="rgba(21, 27, 32, 0.1)"
+                  strokeWidth={m.scale * 0.85}
+                />
+              ))}
+              {gridLines.ys.map((gy) => (
+                <line
+                  key={`ggy-${gy}`}
+                  x1={vx}
+                  y1={gy}
+                  x2={vx + vw}
+                  y2={gy}
+                  stroke="rgba(21, 27, 32, 0.1)"
+                  strokeWidth={m.scale * 0.85}
+                />
+              ))}
+            </g>
+          ) : null}
 
           {/* Polygons */}
           {data.polygons.map((poly, idx) => {
@@ -364,7 +427,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               <polygon
                 key={`poly-${idx}`}
                 points={pts}
-                fill="rgba(31, 79, 216, 0.06)"
+                fill={poly.fill ? 'rgba(31, 79, 216, 0.08)' : 'rgba(31, 79, 216, 0.06)'}
                 stroke="#151b20"
                 strokeWidth={m.strokeWidth}
                 strokeLinejoin="round"
@@ -380,8 +443,11 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 cy={circle.cy}
                 r={circle.r}
                 fill="rgba(31, 79, 216, 0.04)"
-                stroke="#151b20"
+                stroke={circle.dashed ? '#46535c' : '#151b20'}
                 strokeWidth={m.strokeWidth}
+                strokeDasharray={
+                  circle.dashed ? `${fmtSvg(m.dashLength)} ${fmtSvg(m.dashGap)}` : undefined
+                }
               />
               {circle.label ? (
                 <text
@@ -488,28 +554,96 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
             const my = (p1.y + p2.y) / 2;
             const dx = p2.x - p1.x;
             const dy = p2.y - p1.y;
+            const segLen = Math.hypot(dx, dy);
+            const dirVec = unitVec(dx, dy);
             const norm = unitVec(-dy, dx);
+            const segStroke = seg.dashed ? '#46535c' : '#151b20';
+
             let lx = mx;
             let ly = my;
             if (norm) {
               // Push segment label outward away from diagram centroid
               const dot = (mx - cx) * norm[0] + (my - cy) * norm[1];
               const dir = dot >= 0 ? 1 : -1;
-              lx = mx + norm[0] * m.segmentLabelOffset * dir;
-              ly = my + norm[1] * m.segmentLabelOffset * dir;
+              const extraTickPad = seg.ticks ? 4.5 * m.scale : 0;
+              lx = mx + norm[0] * (m.segmentLabelOffset + extraTickPad) * dir;
+              ly = my + norm[1] * (m.segmentLabelOffset + extraTickPad) * dir;
             }
+
+            let lineX2 = p2.x;
+            let lineY2 = p2.y;
+            let arrowPoints: string | null = null;
+            if (seg.arrow && dirVec && norm && segLen > 1e-6) {
+              const tipBack = Math.min(m.pointRadius * 0.75, segLen * 0.12);
+              const headLen = Math.min(11 * m.scale, segLen * 0.35);
+              const headHalf = headLen * 0.42;
+              const tipX = p2.x - dirVec[0] * tipBack;
+              const tipY = p2.y - dirVec[1] * tipBack;
+              const baseX = tipX - dirVec[0] * headLen;
+              const baseY = tipY - dirVec[1] * headLen;
+              lineX2 = baseX + dirVec[0] * headLen * 0.25;
+              lineY2 = baseY + dirVec[1] * headLen * 0.25;
+              const w1x = baseX + norm[0] * headHalf;
+              const w1y = baseY + norm[1] * headHalf;
+              const w2x = baseX - norm[0] * headHalf;
+              const w2y = baseY - norm[1] * headHalf;
+              arrowPoints = `${fmtSvg(tipX)},${fmtSvg(tipY)} ${fmtSvg(w1x)},${fmtSvg(w1y)} ${fmtSvg(w2x)},${fmtSvg(w2y)}`;
+            }
+
+            const tickLines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+            if (seg.ticks && dirVec && norm && segLen > 1e-6) {
+              const tickHalf = Math.min(5.5 * m.scale, segLen * 0.18);
+              const tickGap = Math.min(4.8 * m.scale, segLen * 0.12);
+              const offsets =
+                seg.ticks === 1
+                  ? [0]
+                  : seg.ticks === 2
+                    ? [-tickGap / 2, tickGap / 2]
+                    : [-tickGap, 0, tickGap];
+              for (const off of offsets) {
+                const tx = mx + dirVec[0] * off;
+                const ty = my + dirVec[1] * off;
+                tickLines.push({
+                  x1: tx - norm[0] * tickHalf,
+                  y1: ty - norm[1] * tickHalf,
+                  x2: tx + norm[0] * tickHalf,
+                  y2: ty + norm[1] * tickHalf,
+                });
+              }
+            }
+
             return (
               <g key={`seg-${idx}`}>
                 <line
                   x1={p1.x}
                   y1={p1.y}
-                  x2={p2.x}
-                  y2={p2.y}
-                  stroke={seg.dashed ? '#46535c' : '#151b20'}
+                  x2={lineX2}
+                  y2={lineY2}
+                  stroke={segStroke}
                   strokeWidth={m.strokeWidth}
                   strokeDasharray={seg.dashed ? `${fmtSvg(m.dashLength)} ${fmtSvg(m.dashGap)}` : undefined}
                   strokeLinecap="round"
                 />
+                {arrowPoints ? (
+                  <polygon
+                    points={arrowPoints}
+                    fill={segStroke}
+                    className="md-diagram__arrow"
+                  />
+                ) : null}
+                {tickLines.map((tk, tIdx) => (
+                  <line
+                    key={`tk-${tIdx}`}
+                    x1={fmtSvg(tk.x1)}
+                    y1={fmtSvg(tk.y1)}
+                    x2={fmtSvg(tk.x2)}
+                    y2={fmtSvg(tk.y2)}
+                    stroke={segStroke}
+                    strokeWidth={m.strokeWidth * 0.85}
+                    strokeLinecap="round"
+                    className="md-diagram__seg-tick"
+                  />
+                ))}
                 {seg.label ? (
                   <text
                     x={lx}
@@ -570,6 +704,608 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
   );
 }
 
+const NL_WIDTH = 520;
+const NL_PAD_LEFT = 32;
+const NL_PAD_RIGHT = 36;
+
+function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: string }) {
+  const [xMin, xMax] = data.range;
+  const span = xMax - xMin;
+  const innerW = NL_WIDTH - NL_PAD_LEFT - NL_PAD_RIGHT;
+  const hasIntervals = data.intervals.length > 0;
+  const hasIntervalLabels = data.intervals.some((iv) => Boolean(iv.label));
+  const height = hasIntervalLabels ? 142 : 124;
+  const axisY = hasIntervalLabels ? 86 : 70;
+
+  const toSvgX = (x: number) => NL_PAD_LEFT + ((x - xMin) / span) * innerW;
+  const clampX = (sx: number) => Math.max(NL_PAD_LEFT - 8, Math.min(NL_PAD_LEFT + innerW + 8, sx));
+
+  const hatchId = `${uid}-nl-hatch`;
+  const arrowId = `${uid}-nl-arrow`;
+
+  // Collect finite endpoint coordinates that are not already close to an explicit/nice tick
+  const extraEndpointTicks = useMemo(() => {
+    const tickPx = data.ticks.map((t) => toSvgX(t));
+    const extras: number[] = [];
+    const addCandidate = (v: number | null) => {
+      if (v === null || v < xMin - 1e-9 || v > xMax + 1e-9) return;
+      const sx = toSvgX(v);
+      const nearExisting = tickPx.some((tx) => Math.abs(tx - sx) < 18);
+      const nearExtra = extras.some((ev) => Math.abs(toSvgX(ev) - sx) < 18);
+      if (!nearExisting && !nearExtra) extras.push(v);
+    };
+    for (const iv of data.intervals) {
+      addCandidate(iv.from);
+      addCandidate(iv.to);
+    }
+    for (const pt of data.points) {
+      addCandidate(pt.x);
+    }
+    return extras;
+  }, [data.intervals, data.points, data.ticks, xMin, xMax]);
+
+  const ariaLabel = data.title || 'Числовая прямая';
+
+  return (
+    <figure className="md-diagram">
+      <div className="md-diagram__canvas">
+        <svg
+          className="md-diagram__svg md-diagram__svg--numberline"
+          viewBox={`0 0 ${NL_WIDTH} ${height}`}
+          role="img"
+          aria-label={ariaLabel}
+        >
+          <title>{ariaLabel}</title>
+          <defs>
+            <marker
+              id={arrowId}
+              viewBox="0 0 8 8"
+              refX="6.5"
+              refY="4"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto"
+            >
+              <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(21, 27, 32, 0.72)" />
+            </marker>
+            <pattern
+              id={hatchId}
+              width={7}
+              height={7}
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <line
+                x1={0}
+                y1={0}
+                x2={0}
+                y2={7}
+                stroke="rgba(31, 79, 216, 0.42)"
+                strokeWidth={1.6}
+              />
+            </pattern>
+          </defs>
+
+          {/* Shaded intervals (textbook hatch above axis + cobalt bar on axis) */}
+          {data.intervals.map((iv, idx) => {
+            const leftInf = iv.from === null;
+            const rightInf = iv.to === null;
+            const leftX = leftInf ? NL_PAD_LEFT - 10 : clampX(toSvgX(iv.from as number));
+            const rightX = rightInf
+              ? NL_PAD_LEFT + innerW + 6
+              : clampX(toSvgX(iv.to as number));
+            if (rightX <= leftX) return null;
+
+            const bandH = 18 + (idx % 2) * 5;
+            const bandTop = axisY - bandH;
+            const fromVisible =
+              iv.from !== null && iv.from >= xMin - 1e-9 && iv.from <= xMax + 1e-9;
+            const toVisible = iv.to !== null && iv.to >= xMin - 1e-9 && iv.to <= xMax + 1e-9;
+
+            return (
+              <g key={`iv-${idx}`} className="md-diagram__interval">
+                <rect
+                  x={leftX}
+                  y={bandTop}
+                  width={rightX - leftX}
+                  height={bandH}
+                  fill="rgba(31, 79, 216, 0.08)"
+                />
+                <rect
+                  x={leftX}
+                  y={bandTop}
+                  width={rightX - leftX}
+                  height={bandH}
+                  fill={`url(#${hatchId})`}
+                />
+                <line
+                  x1={leftX}
+                  y1={bandTop}
+                  x2={rightX}
+                  y2={bandTop}
+                  stroke="rgba(31, 79, 216, 0.58)"
+                  strokeWidth={1.3}
+                />
+                {fromVisible ? (
+                  <line
+                    x1={leftX}
+                    y1={bandTop}
+                    x2={leftX}
+                    y2={axisY}
+                    stroke="rgba(31, 79, 216, 0.58)"
+                    strokeWidth={1.2}
+                    strokeDasharray={iv.fromOpen ? '3 2.5' : undefined}
+                  />
+                ) : null}
+                {toVisible ? (
+                  <line
+                    x1={rightX}
+                    y1={bandTop}
+                    x2={rightX}
+                    y2={axisY}
+                    stroke="rgba(31, 79, 216, 0.58)"
+                    strokeWidth={1.2}
+                    strokeDasharray={iv.toOpen ? '3 2.5' : undefined}
+                  />
+                ) : null}
+                {/* Left/right continuation arrows at ±infinity */}
+                {leftInf ? (
+                  <polygon
+                    points={`${fmtSvg(leftX - 6)},${fmtSvg(bandTop + bandH / 2)} ${fmtSvg(leftX + 2)},${fmtSvg(bandTop + bandH / 2 - 4)} ${fmtSvg(leftX + 2)},${fmtSvg(bandTop + bandH / 2 + 4)}`}
+                    fill="#1f4fd8"
+                  />
+                ) : null}
+                {rightInf ? (
+                  <polygon
+                    points={`${fmtSvg(rightX + 6)},${fmtSvg(bandTop + bandH / 2)} ${fmtSvg(rightX - 2)},${fmtSvg(bandTop + bandH / 2 - 4)} ${fmtSvg(rightX - 2)},${fmtSvg(bandTop + bandH / 2 + 4)}`}
+                    fill="#1f4fd8"
+                  />
+                ) : null}
+                {iv.label ? (
+                  <text
+                    x={(leftX + rightX) / 2}
+                    y={bandTop - 6}
+                    textAnchor="middle"
+                    fontSize={12}
+                    fontWeight={500}
+                    fill="#1f4fd8"
+                    className="md-diagram__label"
+                  >
+                    {iv.label}
+                  </text>
+                ) : null}
+              </g>
+            );
+          })}
+
+          {/* Main number line axis */}
+          <line
+            x1={NL_PAD_LEFT - 14}
+            y1={axisY}
+            x2={NL_PAD_LEFT + innerW + 18}
+            y2={axisY}
+            stroke="rgba(21, 27, 32, 0.72)"
+            strokeWidth={1.8}
+            markerEnd={`url(#${arrowId})`}
+          />
+
+          {/* Cobalt axis highlight bar for intervals */}
+          {data.intervals.map((iv, idx) => {
+            const leftX = iv.from === null ? NL_PAD_LEFT - 10 : clampX(toSvgX(iv.from));
+            const rightX = iv.to === null ? NL_PAD_LEFT + innerW + 6 : clampX(toSvgX(iv.to));
+            if (rightX <= leftX) return null;
+            return (
+              <line
+                key={`iv-bar-${idx}`}
+                x1={leftX}
+                y1={axisY}
+                x2={rightX}
+                y2={axisY}
+                stroke="#1f4fd8"
+                strokeWidth={3.4}
+                strokeLinecap="round"
+              />
+            );
+          })}
+
+          {/* Axis ticks & labels */}
+          {data.ticks.map((tx) => {
+            const sx = toSvgX(tx);
+            return (
+              <g key={`nl-t-${tx}`}>
+                <line
+                  x1={sx}
+                  y1={axisY - 4.5}
+                  x2={sx}
+                  y2={axisY + 4.5}
+                  stroke="rgba(21, 27, 32, 0.56)"
+                  strokeWidth={1.2}
+                />
+                <text
+                  x={sx}
+                  y={axisY + 21}
+                  textAnchor="middle"
+                  fontSize={11.5}
+                  fill="#46535c"
+                  className="md-diagram__tick"
+                >
+                  {formatTickNumber(tx)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Endpoint labels not overlapping regular ticks */}
+          {extraEndpointTicks.map((val) => {
+            const sx = toSvgX(val);
+            return (
+              <text
+                key={`nl-et-${val}`}
+                x={sx}
+                y={axisY + 21}
+                textAnchor="middle"
+                fontSize={11.5}
+                fontWeight={500}
+                fill="#151b20"
+                className="md-diagram__tick"
+              >
+                {formatTickNumber(val)}
+              </text>
+            );
+          })}
+
+          {/* Interval endpoint circles */}
+          {data.intervals.map((iv, idx) => {
+            const markers: Array<{ x: number; open: boolean; key: string }> = [];
+            if (iv.from !== null && iv.from >= xMin - 1e-9 && iv.from <= xMax + 1e-9) {
+              markers.push({ x: iv.from, open: iv.fromOpen, key: `iv-l-${idx}` });
+            }
+            if (iv.to !== null && iv.to >= xMin - 1e-9 && iv.to <= xMax + 1e-9) {
+              markers.push({ x: iv.to, open: iv.toOpen, key: `iv-r-${idx}` });
+            }
+            return markers.map((mk) => (
+              <circle
+                key={mk.key}
+                cx={toSvgX(mk.x)}
+                cy={axisY}
+                r={4.8}
+                fill={mk.open ? '#ffffff' : '#1f4fd8'}
+                stroke={mk.open ? '#1f4fd8' : '#ffffff'}
+                strokeWidth={mk.open ? 2.2 : 1.6}
+              />
+            ));
+          })}
+
+          {/* Explicit points */}
+          {data.points.map((pt, idx) => {
+            if (pt.x < xMin - 1e-9 || pt.x > xMax + 1e-9) return null;
+            const sx = toSvgX(pt.x);
+            const labelY = hasIntervals ? axisY - 28 : axisY - 14;
+            return (
+              <g key={`nl-pt-${idx}`}>
+                <circle
+                  cx={sx}
+                  cy={axisY}
+                  r={5.2}
+                  fill={pt.open ? '#ffffff' : '#1f4fd8'}
+                  stroke={pt.open ? '#1f4fd8' : '#ffffff'}
+                  strokeWidth={pt.open ? 2.2 : 1.8}
+                />
+                {pt.label ? (
+                  <text
+                    x={sx}
+                    y={labelY}
+                    textAnchor="middle"
+                    fontSize={12.5}
+                    fontWeight={600}
+                    fill="#151b20"
+                    className="md-diagram__label"
+                  >
+                    {pt.label}
+                  </text>
+                ) : null}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {data.title ? (
+        <figcaption className="md-diagram__caption">
+          <MathText className="md-diagram__title" text={data.title} />
+        </figcaption>
+      ) : null}
+    </figure>
+  );
+}
+
+const CHART_WIDTH = 520;
+const CHART_HEIGHT = 320;
+
+function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
+  const [yMin, yMax] = data.yRange;
+  const padLeft = data.yLabel ? 58 : 46;
+  const padRight = 24;
+  const padTop = 26;
+  const padBottom = data.xLabel ? 54 : 38;
+
+  const innerW = CHART_WIDTH - padLeft - padRight;
+  const innerH = CHART_HEIGHT - padTop - padBottom;
+  const ySpan = yMax - yMin;
+
+  const toSvgY = (y: number) => padTop + ((yMax - y) / ySpan) * innerH;
+  const count = data.items.length;
+  const slotW = innerW / Math.max(1, count);
+  const catX = (idx: number) => padLeft + slotW * (idx + 0.5);
+
+  const clipId = `${uid}-chart-clip`;
+  const zeroVisible = yMin < 0 && yMax > 0;
+  const baseVal = Math.max(yMin, Math.min(yMax, 0));
+  const baseY = toSvgY(baseVal);
+  const barW = Math.max(8, Math.min(46, slotW * 0.6));
+  const xTickFontSize = count > 10 ? 9.5 : count > 7 ? 10.5 : 11;
+
+  const linePoints =
+    data.chartType === 'line'
+      ? data.items.map((d, i) => `${catX(i).toFixed(2)},${toSvgY(d.value).toFixed(2)}`).join(' ')
+      : '';
+
+  const ariaLabel =
+    data.title || (data.chartType === 'line' ? 'Линейная диаграмма' : 'Столбчатая диаграмма');
+
+  return (
+    <figure className="md-diagram">
+      <div className="md-diagram__canvas">
+        <svg
+          className="md-diagram__svg md-diagram__svg--chart"
+          viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
+          role="img"
+          aria-label={ariaLabel}
+        >
+          <title>{ariaLabel}</title>
+          <defs>
+            <clipPath id={clipId}>
+              <rect x={padLeft} y={padTop} width={innerW} height={innerH} />
+            </clipPath>
+          </defs>
+
+          {/* Plot frame */}
+          <rect
+            x={padLeft}
+            y={padTop}
+            width={innerW}
+            height={innerH}
+            fill="#ffffff"
+            stroke="rgba(21, 27, 32, 0.1)"
+            strokeWidth={1}
+          />
+
+          {/* Horizontal gridlines */}
+          {data.yTicks.map((ty) => {
+            const sy = toSvgY(ty);
+            return (
+              <line
+                key={`cgy-${ty}`}
+                x1={padLeft}
+                y1={sy}
+                x2={padLeft + innerW}
+                y2={sy}
+                stroke="rgba(21, 27, 32, 0.08)"
+                strokeWidth={1}
+              />
+            );
+          })}
+
+          {/* Subtle vertical guides for line charts */}
+          {data.chartType === 'line'
+            ? data.items.map((_, i) => (
+                <line
+                  key={`cgx-${i}`}
+                  x1={catX(i)}
+                  y1={padTop}
+                  x2={catX(i)}
+                  y2={padTop + innerH}
+                  stroke="rgba(21, 27, 32, 0.05)"
+                  strokeWidth={1}
+                />
+              ))
+            : null}
+
+          {/* Zero baseline when range crosses 0 */}
+          {zeroVisible ? (
+            <line
+              x1={padLeft}
+              y1={baseY}
+              x2={padLeft + innerW}
+              y2={baseY}
+              stroke="rgba(21, 27, 32, 0.42)"
+              strokeWidth={1.2}
+            />
+          ) : null}
+
+          {/* Axes */}
+          <line
+            x1={padLeft}
+            y1={padTop}
+            x2={padLeft}
+            y2={padTop + innerH}
+            stroke="rgba(21, 27, 32, 0.56)"
+            strokeWidth={1.3}
+          />
+          <line
+            x1={padLeft}
+            y1={padTop + innerH}
+            x2={padLeft + innerW}
+            y2={padTop + innerH}
+            stroke="rgba(21, 27, 32, 0.56)"
+            strokeWidth={1.3}
+          />
+
+          {/* Y-axis ticks & numeric labels */}
+          {data.yTicks.map((ty) => {
+            const sy = toSvgY(ty);
+            return (
+              <g key={`cty-${ty}`}>
+                <line
+                  x1={padLeft - 3.5}
+                  y1={sy}
+                  x2={padLeft}
+                  y2={sy}
+                  stroke="rgba(21, 27, 32, 0.48)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={padLeft - 7}
+                  y={sy + 3.5}
+                  textAnchor="end"
+                  fontSize={11}
+                  fill="#5d6a73"
+                  className="md-diagram__tick"
+                >
+                  {formatTickNumber(ty)}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Bars or Line series */}
+          {data.chartType === 'bar' ? (
+            <g clipPath={`url(#${clipId})`}>
+              {data.items.map((item, i) => {
+                const clampedVal = Math.max(yMin, Math.min(yMax, item.value));
+                const vy = toSvgY(clampedVal);
+                const rectY = Math.min(vy, baseY);
+                const rectH = Math.max(1, Math.abs(baseY - vy));
+                return (
+                  <rect
+                    key={`bar-${i}`}
+                    x={catX(i) - barW / 2}
+                    y={rectY}
+                    width={barW}
+                    height={rectH}
+                    rx={2}
+                    fill="#1f4fd8"
+                  />
+                );
+              })}
+            </g>
+          ) : (
+            <g clipPath={`url(#${clipId})`}>
+              <polyline
+                points={linePoints}
+                fill="none"
+                stroke="#1f4fd8"
+                strokeWidth={2.2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </g>
+          )}
+
+          {/* Line point dots & optional value labels */}
+          {data.items.map((item, i) => {
+            const sx = catX(i);
+            const clampedVal = Math.max(yMin, Math.min(yMax, item.value));
+            const sy = toSvgY(clampedVal);
+            const rectY = Math.min(sy, baseY);
+            const rectH = Math.abs(baseY - sy);
+            const valueY =
+              data.chartType === 'bar'
+                ? item.value >= baseVal
+                  ? Math.max(padTop + 11, rectY - 5)
+                  : Math.min(padTop + innerH - 4, rectY + rectH + 13)
+                : Math.max(padTop + 12, sy - 9);
+            return (
+              <g key={`citem-${i}`}>
+                {data.chartType === 'line' ? (
+                  <circle
+                    cx={sx}
+                    cy={sy}
+                    r={4.2}
+                    fill="#1f4fd8"
+                    stroke="#ffffff"
+                    strokeWidth={1.8}
+                  />
+                ) : null}
+                {data.showValues ? (
+                  <text
+                    x={sx}
+                    y={valueY}
+                    textAnchor="middle"
+                    fontSize={11}
+                    fontWeight={500}
+                    fill="#151b20"
+                    className="md-diagram__label md-diagram__tick"
+                  >
+                    {formatTickNumber(item.value)}
+                  </text>
+                ) : null}
+                <line
+                  x1={sx}
+                  y1={padTop + innerH}
+                  x2={sx}
+                  y2={padTop + innerH + 3.5}
+                  stroke="rgba(21, 27, 32, 0.42)"
+                  strokeWidth={1}
+                />
+                <text
+                  x={sx}
+                  y={padTop + innerH + 17}
+                  textAnchor="middle"
+                  fontSize={xTickFontSize}
+                  fill="#46535c"
+                >
+                  {item.label}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* Optional axis labels */}
+          {data.xLabel ? (
+            <text
+              x={padLeft + innerW / 2}
+              y={CHART_HEIGHT - 10}
+              textAnchor="middle"
+              fontSize={12}
+              fontWeight={500}
+              fill="#46535c"
+            >
+              {data.xLabel}
+            </text>
+          ) : null}
+          {data.yLabel ? (
+            <text
+              x={15}
+              y={padTop + innerH / 2}
+              textAnchor="middle"
+              fontSize={12}
+              fontWeight={500}
+              fill="#46535c"
+              transform={`rotate(-90 15 ${padTop + innerH / 2})`}
+            >
+              {data.yLabel}
+            </text>
+          ) : null}
+        </svg>
+      </div>
+
+      {data.title ? (
+        <figcaption className="md-diagram__caption">
+          <MathText className="md-diagram__title" text={data.title} />
+        </figcaption>
+      ) : null}
+    </figure>
+  );
+}
+
+const DIAGRAM_ERROR_LABELS: Record<DiagramKind, { aria: string; accusative: string }> = {
+  plot: { aria: 'График не построен', accusative: 'график' },
+  geometry: { aria: 'Чертёж не построен', accusative: 'чертёж' },
+  numberline: { aria: 'Числовая прямая не построена', accusative: 'числовую прямую' },
+  chart: { aria: 'Диаграмма не построена', accusative: 'диаграмму' },
+};
+
 export interface MathDiagramProps {
   kind: DiagramKind;
   source: string;
@@ -581,14 +1317,15 @@ export function MathDiagram({ kind, source }: MathDiagramProps) {
   const parsed = useMemo(() => parseDiagram(kind, source), [kind, source]);
 
   if (!parsed.ok) {
+    const labels = DIAGRAM_ERROR_LABELS[kind] ?? DIAGRAM_ERROR_LABELS.geometry;
     return (
       <figure
         className="md-diagram md-diagram--error"
         role="img"
-        aria-label={kind === 'plot' ? 'График не построен' : 'Чертёж не построен'}
+        aria-label={labels.aria}
       >
         <p className="md-diagram__fallback">
-          Не удалось построить {kind === 'plot' ? 'график' : 'чертёж'}: {parsed.error}
+          Не удалось построить {labels.accusative}: {parsed.error}
         </p>
       </figure>
     );
@@ -596,6 +1333,12 @@ export function MathDiagram({ kind, source }: MathDiagramProps) {
 
   if (parsed.kind === 'plot') {
     return <PlotSvg data={parsed} uid={uid} />;
+  }
+  if (parsed.kind === 'numberline') {
+    return <NumberLineSvg data={parsed} uid={uid} />;
+  }
+  if (parsed.kind === 'chart') {
+    return <ChartSvg data={parsed} uid={uid} />;
   }
 
   return <GeometrySvg data={parsed} />;

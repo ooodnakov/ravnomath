@@ -6,7 +6,7 @@ import {
   type LeafQuestion,
   type QuestionVisual,
 } from '../../lib.ts';
-import { parseDiagram } from '../../src/math/diagram.ts';
+import { isDiagramKind, parseDiagram } from '../../src/math/diagram.ts';
 import { expressionsEquivalent, parseExpression } from '../../src/math/expression.ts';
 import { intervalsEquivalent, parseIntervalSet } from '../../src/math/interval.ts';
 import {
@@ -292,7 +292,7 @@ function validateVisualContent(
   issues: ValidationIssue[],
 ): void {
   if (!visual || typeof visual !== 'object') return;
-  if ((visual.kind === 'plot' || visual.kind === 'geometry') && typeof visual.spec === 'string') {
+  if (isDiagramKind(visual.kind) && typeof visual.spec === 'string') {
     if (visual.spec.includes('!')) {
       issues.push({
         code: 'exclamation_forbidden',

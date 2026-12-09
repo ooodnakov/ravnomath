@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import type { QuestionVisual } from '../types';
-import { parseDiagram } from './diagram';
+import { isDiagramKind, parseDiagram } from './diagram';
 import { MathDiagram } from './MathDiagram';
 import { MathText } from './MathText';
 import './question-visual.css';
@@ -9,7 +9,7 @@ const MAX_VISUAL_SPEC_LEN = 8000;
 const MAX_VISUAL_URL_LEN = 1000;
 const MAX_VISUAL_TEXT_LEN = 300;
 
-export type VisualDraftKind = '' | 'plot' | 'geometry' | 'image';
+export type VisualDraftKind = '' | 'plot' | 'geometry' | 'numberline' | 'chart' | 'image';
 
 export interface VisualDraft {
   kind: VisualDraftKind;
@@ -37,7 +37,7 @@ export function visualToDraft(visual?: QuestionVisual | null): VisualDraft {
 export function previewVisualFromDraft(draft: VisualDraft): QuestionVisual | null {
   if (!draft.kind) return null;
   const caption = draft.caption.trim();
-  if (draft.kind === 'plot' || draft.kind === 'geometry') {
+  if (isDiagramKind(draft.kind)) {
     const spec = draft.spec.trim();
     if (!spec) return null;
     return {
@@ -65,12 +65,12 @@ export function draftToVisual(
   if (caption.length > MAX_VISUAL_TEXT_LEN) {
     return { ok: false, error: 'Подпись иллюстрации не должна превышать 300 символов.' };
   }
-  if (draft.kind === 'plot' || draft.kind === 'geometry') {
+  if (isDiagramKind(draft.kind)) {
     const spec = draft.spec.trim();
     if (!spec || spec.length > MAX_VISUAL_SPEC_LEN) {
       return {
         ok: false,
-        error: 'Для графика или чертежа укажите описание spec до 8000 символов.',
+        error: 'Для графической схемы укажите описание spec до 8000 символов.',
       };
     }
     const parsed = parseDiagram(draft.kind, spec);
@@ -130,7 +130,7 @@ export function QuestionVisualBlock({ visual, className }: QuestionVisualBlockPr
 
   const extraClass = className ? ` ${className}` : '';
 
-  if (visual.kind === 'plot' || visual.kind === 'geometry') {
+  if (isDiagramKind(visual.kind)) {
     const spec = typeof visual.spec === 'string' ? visual.spec.trim() : '';
     if (!spec) return null;
     const caption = typeof visual.caption === 'string' ? visual.caption.trim() : '';

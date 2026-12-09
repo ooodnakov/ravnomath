@@ -5,10 +5,12 @@
  * are never corrupted.
  */
 
+import { isDiagramKind } from './diagram.ts';
+import type { DiagramKind } from './diagram.ts';
 import { isInteractiveKind } from './interactive.ts';
 import type { InteractiveKind } from './interactive.ts';
 
-export type { InteractiveKind };
+export type { DiagramKind, InteractiveKind };
 
 export type InlineNode =
   | { type: 'text'; value: string }
@@ -27,7 +29,6 @@ export interface ListItemNode {
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
 export type QuoteVariant = 'default' | 'rule' | 'example' | 'important';
-export type DiagramKind = 'plot' | 'geometry';
 export type HeadingLevel = 1 | 2 | 3 | 4;
 
 export type BlockNode =
@@ -514,7 +515,7 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
       }
       if (index < lines.length) index += 1;
       const source = body.join('\n');
-      if (lowerLang === 'plot' || lowerLang === 'geometry') {
+      if (isDiagramKind(lowerLang)) {
         blocks.push({ type: 'diagram', kind: lowerLang, source });
       } else if (isInteractiveKind(lowerLang)) {
         blocks.push({ type: 'interactive', kind: lowerLang, source });

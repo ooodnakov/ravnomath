@@ -32,7 +32,7 @@ export type AnswerValue = z.infer<typeof AnswerValueSchema>;
 
 export const QuestionVisualSchema = z
   .object({
-    kind: z.enum(['plot', 'geometry', 'image']),
+    kind: z.enum(['plot', 'geometry', 'numberline', 'chart', 'image']),
     spec: z.string().max(8000).optional(),
     url: z.string().max(1000).optional(),
     alt: z.string().max(300).optional(),

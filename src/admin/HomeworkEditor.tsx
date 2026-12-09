@@ -5,6 +5,7 @@ import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, Plus, X } from 'lucide-react';
 import { ApiError, publishHomework, updateHomework } from '../api';
 import type { ContentApiMode } from '../api';
+import { isDiagramKind } from '../math/diagram';
 import { parseExpression } from '../math/expression';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathFormula, MathText } from '../math/MathText';
@@ -682,6 +683,8 @@ function VisualDraftSection({
             <option value="">Без иллюстрации</option>
             <option value="plot">График функции (plot)</option>
             <option value="geometry">Геометрический чертёж (geometry)</option>
+            <option value="numberline">Числовая прямая (numberline)</option>
+            <option value="chart">Диаграмма (chart)</option>
             <option value="image">Изображение по ссылке (image)</option>
           </select>
         </Field.Root>
@@ -702,10 +705,16 @@ function VisualDraftSection({
         ) : null}
       </div>
 
-      {visual.kind === 'plot' || visual.kind === 'geometry' ? (
+      {isDiagramKind(visual.kind) ? (
         <Field.Root className="field">
           <Field.Label htmlFor={`${idPrefix}-visual-spec`}>
-            {visual.kind === 'plot' ? 'Описание графика' : 'Описание чертежа'}
+            {visual.kind === 'plot'
+              ? 'Описание графика'
+              : visual.kind === 'geometry'
+                ? 'Описание чертежа'
+                : visual.kind === 'numberline'
+                  ? 'Описание числовой прямой'
+                  : 'Описание диаграммы'}
           </Field.Label>
           <textarea
             id={`${idPrefix}-visual-spec`}
@@ -715,7 +724,11 @@ function VisualDraftSection({
             placeholder={
               visual.kind === 'plot'
                 ? 'x: -5..5\ny: -5..5\nfn: x^2 - 2'
-                : 'point: A 0 0\npoint: B 4 0\npoint: C 0 3\npolygon: A B C'
+                : visual.kind === 'geometry'
+                  ? 'point: A 0 0\npoint: B 4 0\npoint: C 0 3\npolygon: A B C'
+                  : visual.kind === 'numberline'
+                    ? 'range: -5..5\ninterval: (-inf..2]\npoint: -1 open "A"'
+                    : 'chart: bar\nvalues: true\nbar: "Янв", 12\nbar: "Фев", 18'
             }
             onChange={(event) => onChange({ ...visual, spec: event.target.value })}
           />
