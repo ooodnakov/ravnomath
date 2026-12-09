@@ -35,6 +35,19 @@ from bs4.element import Comment
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+_configure_utf8_stdio()
+
+
 def resolve_library_dir(cli_dir: str | Path | None = None) -> Path:
     """Определяет каталог библиотеки: --library-dir -> ANYMATH_LIBRARY_DIR -> ROOT/library."""
     if cli_dir:
