@@ -21,8 +21,10 @@ import argparse
 import json
 import re
 import sys
+import threading
 import time
 from collections import Counter, deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
 
@@ -88,13 +90,62 @@ def decode(response: requests.Response) -> str:
 
 
 class Fetcher:
-    """Сессия с паузой между запросами и повторами при сетевых сбоях."""
+    """Потокобезопасная сессия с паузой между запросами, общим 429-cooldown и повторами."""
 
     def __init__(self, delay: float = 0.3) -> None:
-        self.session = requests.Session()
-        self.session.headers.update(HEADERS)
         self.delay = delay
         self.count = 0
+        self._lock = threading.Lock()
+        self._local = threading.local()
+        self._cooldown_until: float = 0.0
+        self._sessions: list[requests.Session] = []
+        self.session = self._create_session()
+        self._local.session = self.session
+        self._local.count = 0
+
+    def _create_session(self) -> requests.Session:
+        session = requests.Session()
+        session.headers.update(HEADERS)
+        with self._lock:
+            self._sessions.append(session)
+        return session
+
+    def _get_session(self) -> requests.Session:
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = self._create_session()
+            self._local.session = session
+            self._local.count = 0
+        return session
+
+    def _wait_cooldown(self) -> None:
+        seen_until = 0.0
+        while True:
+            with self._lock:
+                until = self._cooldown_until
+            if until <= seen_until:
+                return
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                return
+            time.sleep(remaining)
+            seen_until = until
+
+    def _set_cooldown(self, seconds: float) -> None:
+        deadline = time.monotonic() + max(0.0, seconds)
+        with self._lock:
+            if deadline > self._cooldown_until:
+                self._cooldown_until = deadline
+
+    def close(self) -> None:
+        with self._lock:
+            sessions = list(self._sessions)
+            self._sessions.clear()
+        for session in sessions:
+            try:
+                session.close()
+            except Exception:
+                pass
 
     def request(
         self,
@@ -102,27 +153,48 @@ class Fetcher:
         *,
         method: str = "GET",
         data: dict | None = None,
-        tries: int = 3,
+        tries: int = 4,
         pause: bool = True,
         timeout: int = 45,
     ) -> requests.Response:
+        session = self._get_session()
         last: Exception | None = None
         for attempt in range(tries):
             try:
-                if pause and (self.count or attempt):
+                self._wait_cooldown()
+                thread_count = getattr(self._local, "count", 0)
+                if pause and (thread_count or attempt):
                     time.sleep(self.delay)
-                response = self.session.request(
+                self._wait_cooldown()
+                response = session.request(
                     method, url, data=data, timeout=timeout, allow_redirects=True
                 )
-                self.count += 1
+                self._local.count = thread_count + 1
+                with self._lock:
+                    self.count += 1
                 if response.status_code == 429:
-                    print(f"  429 {url}: пауза 20 с", file=sys.stderr)
-                    time.sleep(20)
+                    wait_sec = 20.0
+                    retry_after = response.headers.get("Retry-After")
+                    if retry_after:
+                        try:
+                            wait_sec = max(wait_sec, float(retry_after))
+                        except ValueError:
+                            pass
+                    last = RuntimeError(f"HTTP 429 ({wait_sec:.0f}s)")
+                    self._set_cooldown(wait_sec)
+                    print(f"  429 {url}: пауза {wait_sec:.0f} с", file=sys.stderr, flush=True)
+                    if attempt + 1 < tries:
+                        self._wait_cooldown()
+                    continue
+                if response.status_code in (500, 502, 503, 504) and attempt + 1 < tries:
+                    last = RuntimeError(f"HTTP {response.status_code}")
+                    time.sleep(2 * (attempt + 1))
                     continue
                 return response
             except Exception as exc:  # сеть, таймаут
                 last = exc
-                time.sleep(2 * (attempt + 1))
+                if attempt + 1 < tries:
+                    time.sleep(2 * (attempt + 1))
         raise RuntimeError(f"не удалось получить {url}: {last}")
 
     def get(self, url: str, **kwargs) -> str:
@@ -243,28 +315,57 @@ def task_ids(fetcher: Fetcher, parent: str, start: int = 0) -> list[str]:
             "grade_min": "5",
             "grade_max": "11",
         },
+        tries=5,
     )
     response.raise_for_status()
     return parse_problems_list_ids(decode(response))
 
 
 def save_image(
-    fetcher: Fetcher, src: str, img_dir: Path, cache: dict[str, str], task_id: str
+    fetcher: Fetcher,
+    src: str,
+    img_dir: Path,
+    cache: dict[str, str],
+    task_id: str,
+    *,
+    lock: threading.Lock | None = None,
 ) -> str:
     url = urljoin(f"{PROBLEMS}/", src)
-    if url in cache:
-        return cache[url]
-    if len(cache) >= IMAGE_LIMIT:
-        return ""
+    if lock is not None:
+        with lock:
+            if url in cache:
+                return cache[url]
+            if len(cache) >= IMAGE_LIMIT:
+                return ""
+    else:
+        if url in cache:
+            return cache[url]
+        if len(cache) >= IMAGE_LIMIT:
+            return ""
     try:
         data, ctype = fetcher.get_bytes(url, tries=1, timeout=20)
     except Exception as exc:
-        print(f"  [warn] картинка {url}: {exc}", file=sys.stderr)
-        cache[url] = ""
+        print(f"  [warn] картинка {url}: {exc}", file=sys.stderr, flush=True)
+        if lock is not None:
+            with lock:
+                cache.setdefault(url, "")
+        else:
+            cache[url] = ""
         return ""
     ext = IMG_EXT.get(ctype.split(";")[0].strip(), ".bin")
-    name = f"{task_id}-{len(cache) + 1}{ext}"
     img_dir.mkdir(parents=True, exist_ok=True)
+    if lock is not None:
+        with lock:
+            if url in cache:
+                return cache[url]
+            if len(cache) >= IMAGE_LIMIT:
+                return ""
+            name = f"{task_id}-{len(cache) + 1}{ext}"
+            (img_dir / name).write_bytes(data)
+            rel = f"images/{name}"
+            cache[url] = rel
+            return rel
+    name = f"{task_id}-{len(cache) + 1}{ext}"
     (img_dir / name).write_bytes(data)
     rel = f"images/{name}"
     cache[url] = rel
@@ -530,17 +631,19 @@ def fetch_problems(
     per_section: int = 100,
     resume: bool = False,
     download_images: bool = False,
+    concurrency: int = 1,
 ) -> dict[str, int]:
+    workers = max(1, int(concurrency))
     root_lib = lib_dir or resolve_library_dir()
     base = root_lib / "00-programma-i-karta-tem" / "problems-ru"
     base.mkdir(parents=True, exist_ok=True)
     img_dir = base / "images"
     jsonl_path = base / "problems.jsonl"
 
-    print("problems.ru: каталог по темам")
+    print(f"problems.ru: каталог по темам (concurrency={workers})", flush=True)
     sections = subject_sections(fetcher)
     if not sections:
-        print("  [warn] не найдены разделы каталога", file=sys.stderr)
+        print("  [warn] не найдены разделы каталога", file=sys.stderr, flush=True)
         return {"added": 0, "total": 0}
 
     records_by_id: dict[str, dict] = {}
@@ -551,11 +654,13 @@ def fetch_problems(
             sec = rec.get("section") or ""
             if sec:
                 section_counts[sec] += 1
-        # Перезаписываем чистый дедуплицированный JSONL перед дозаписью.
-        with jsonl_path.open("w", encoding="utf-8") as fp:
+        # Атомарно перезаписываем чистый дедуплицированный JSONL перед дозаписью.
+        tmp_jsonl = base / "problems.jsonl.tmp"
+        with tmp_jsonl.open("w", encoding="utf-8") as fp_clean:
             for rec in records_by_id.values():
-                fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        print(f"  resume: загружено {len(records_by_id)} существующих карточек")
+                fp_clean.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        tmp_jsonl.replace(jsonl_path)
+        print(f"  resume: загружено {len(records_by_id)} существующих карточек", flush=True)
 
     state = [
         {
@@ -569,69 +674,134 @@ def fetch_problems(
         for parent, name in sections
     ]
 
-    mode = "a" if (resume and jsonl_path.exists()) else "w"
+    state_lock = threading.Lock()
+    claimed_ids: set[str] = set(records_by_id.keys())
+    section_inflight: Counter[str] = Counter()
+    total_inflight = 0
     added = 0
+    started_at = time.monotonic()
 
-    with jsonl_path.open(mode, encoding="utf-8") as fp:
-        while len(records_by_id) < limit:
-            progressed = False
-            for st in state:
-                if len(records_by_id) >= limit:
-                    break
-                sec_name = st["name"]
-                if st["exhausted"] or section_counts[sec_name] >= per_section:
+    def _next_candidate(rr_start: int) -> tuple[str, str, int] | None:
+        nonlocal total_inflight
+        n = len(state)
+        with state_lock:
+            ordered = sorted(
+                range(n),
+                key=lambda i: (
+                    section_counts[state[i]["name"]] + section_inflight[state[i]["name"]],
+                    (i - rr_start) % n,
+                ),
+            )
+        for idx in ordered:
+            st = state[idx]
+            sec_name = st["name"]
+            if st["exhausted"]:
+                continue
+            with state_lock:
+                if section_counts[sec_name] + section_inflight[sec_name] >= per_section:
                     continue
 
-                fetched_one = False
-                while not fetched_one and not st["exhausted"]:
-                    if not st["queue"]:
-                        try:
-                            page_ids = task_ids(fetcher, st["parent"], start=st["start"])
-                        except Exception as exc:
-                            print(
-                                f"  [warn] problems.ru раздел {sec_name} start={st['start']}: {exc}",
-                                file=sys.stderr,
-                            )
-                            st["exhausted"] = True
-                            break
-                        new_page_ids = [pid for pid in page_ids if pid not in st["seen_ids"]]
-                        if not new_page_ids:
-                            st["exhausted"] = True
-                            break
-                        st["seen_ids"].update(new_page_ids)
-                        st["queue"].extend(new_page_ids)
-                        st["start"] += max(20, len(page_ids))
-
-                    pid = st["queue"].popleft()
-                    if pid in records_by_id:
-                        continue
-
+            while not st["exhausted"]:
+                if not st["queue"]:
                     try:
-                        rec = parse_detail(
-                            fetcher,
-                            pid,
-                            img_dir,
-                            section=sec_name,
-                            download_images=download_images,
-                        )
+                        page_ids = task_ids(fetcher, st["parent"], start=st["start"])
                     except Exception as exc:
-                        print(f"  [warn] problems.ru задача {pid}: {exc}", file=sys.stderr)
-                        continue
-                    if not rec:
+                        print(
+                            f"  [warn] problems.ru раздел {sec_name} start={st['start']}: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        st["exhausted"] = True
+                        break
+                    new_page_ids = [pid for pid in page_ids if pid not in st["seen_ids"]]
+                    if not new_page_ids:
+                        st["exhausted"] = True
+                        break
+                    st["seen_ids"].update(new_page_ids)
+                    st["start"] += max(20, len(page_ids))
+                    with state_lock:
+                        fresh = [pid for pid in new_page_ids if pid not in claimed_ids]
+                    st["queue"].extend(fresh)
+                    if not st["queue"]:
                         continue
 
+                pid = st["queue"].popleft()
+                with state_lock:
+                    if pid in claimed_ids or pid in records_by_id:
+                        continue
+                    if len(records_by_id) + total_inflight >= limit:
+                        st["queue"].appendleft(pid)
+                        return None
+                    if section_counts[sec_name] + section_inflight[sec_name] >= per_section:
+                        st["queue"].appendleft(pid)
+                        break
+                    claimed_ids.add(pid)
+                    section_inflight[sec_name] += 1
+                    total_inflight += 1
+                return pid, sec_name, (idx + 1) % n
+        return None
+
+    mode = "a" if (resume and jsonl_path.exists()) else "w"
+    with jsonl_path.open(mode, encoding="utf-8") as fp:
+        def _worker(pid: str, sec_name: str) -> bool:
+            nonlocal total_inflight, added
+            rec = None
+            try:
+                rec = parse_detail(
+                    fetcher,
+                    pid,
+                    img_dir,
+                    section=sec_name,
+                    download_images=download_images,
+                )
+            except Exception as exc:
+                print(f"  [warn] problems.ru задача {pid}: {exc}", file=sys.stderr, flush=True)
+            with state_lock:
+                section_inflight[sec_name] -= 1
+                total_inflight -= 1
+                if rec is not None and pid not in records_by_id:
                     records_by_id[pid] = rec
                     section_counts[sec_name] += 1
                     fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
                     fp.flush()
                     added += 1
                     if added % 50 == 0:
-                        print(f"  problems.ru: собрано {len(records_by_id)}/{limit}", flush=True)
-                    fetched_one = True
-                    progressed = True
+                        elapsed = max(0.001, time.monotonic() - started_at)
+                        rate = added / elapsed
+                        print(
+                            f"  problems.ru: собрано {len(records_by_id)}/{limit} "
+                            f"(+{added}, {rate:.2f}/с)",
+                            flush=True,
+                        )
+                    return True
+                return False
 
-            if not progressed:
-                break
+        rr_index = 0
+        in_flight: dict[Future[bool], tuple[str, str]] = {}
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            while True:
+                while len(in_flight) < workers:
+                    with state_lock:
+                        if len(records_by_id) + total_inflight >= limit:
+                            break
+                    candidate = _next_candidate(rr_index)
+                    if candidate is None:
+                        break
+                    pid, sec_name, rr_index = candidate
+                    fut = executor.submit(_worker, pid, sec_name)
+                    in_flight[fut] = (pid, sec_name)
+
+                if not in_flight:
+                    break
+
+                done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
+                for fut in done_futs:
+                    in_flight.pop(fut, None)
+                    try:
+                        fut.result()
+                    except Exception as exc:
+                        print(f"  [warn] problems.ru worker: {exc}", file=sys.stderr, flush=True)
 
     # Пересобираем Markdown по разделам и сводку по классам из всех сохранённых записей.
     by_section: dict[str, list[dict]] = {name: [] for _, name in sections}
@@ -1102,6 +1272,12 @@ def main() -> None:
         help="пауза между HTTP-запросами, с (по умолчанию 0.3)",
     )
     parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="число потоков загрузки карточек problems.ru (по умолчанию 1)",
+    )
+    parser.add_argument(
         "--download-images",
         action="store_true",
         default=False,
@@ -1120,29 +1296,33 @@ def main() -> None:
     sources = parse_sources_arg(args.sources)
 
     fetcher = Fetcher(delay=max(0.0, args.delay))
-    if args.probe:
-        probe(fetcher)
+    try:
+        if args.probe:
+            probe(fetcher)
 
-    dispatch = {
-        "problems": lambda f: fetch_problems(
-            f,
-            max(1, args.limit),
-            lib_dir=lib_dir,
-            per_section=max(1, args.per_section),
-            resume=args.resume,
-            download_images=args.download_images,
-        ),
-        "ptlab": lambda f: fetch_ptlab(f, lib_dir=lib_dir, resume=args.resume),
-        "vasmirnov": lambda f: fetch_vasmirnov(f, lib_dir=lib_dir, resume=args.resume),
-        "mathus": lambda f: fetch_mathus(f, lib_dir=lib_dir),
-        "mathru": lambda f: fetch_math_ru(f, lib_dir=lib_dir),
-    }
+        dispatch = {
+            "problems": lambda f: fetch_problems(
+                f,
+                max(1, args.limit),
+                lib_dir=lib_dir,
+                per_section=max(1, args.per_section),
+                resume=args.resume,
+                download_images=args.download_images,
+                concurrency=max(1, args.concurrency),
+            ),
+            "ptlab": lambda f: fetch_ptlab(f, lib_dir=lib_dir, resume=args.resume),
+            "vasmirnov": lambda f: fetch_vasmirnov(f, lib_dir=lib_dir, resume=args.resume),
+            "mathus": lambda f: fetch_mathus(f, lib_dir=lib_dir),
+            "mathru": lambda f: fetch_math_ru(f, lib_dir=lib_dir),
+        }
 
-    for name in sources:
-        try:
-            dispatch[name](fetcher)
-        except Exception as exc:  # один источник не должен ронять выгрузку
-            print(f"[warn] {name}: {exc}", file=sys.stderr)
+        for name in sources:
+            try:
+                dispatch[name](fetcher)
+            except Exception as exc:  # один источник не должен ронять выгрузку
+                print(f"[warn] {name}: {exc}", file=sys.stderr)
+    finally:
+        fetcher.close()
 
     print(f"готово, запросов: {fetcher.count}")
 
