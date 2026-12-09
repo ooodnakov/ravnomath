@@ -1,4 +1,6 @@
 import type {
+  BankItemsListResponse,
+  BankLeafQuestion,
   BankListQuery,
   BankQuestion,
   BankQuestionInput,
@@ -19,9 +21,11 @@ import type {
   UpdateCourseBody,
   UpdateCourseModuleBody,
 } from '../../shared/contracts/courses.ts';
-import type { AnswerValue, QuestionResult, SelfCheck } from '../types';
+import type { AnswerValue, QuestionResult, QuestionVisual, SelfCheck } from '../types';
 
 export type {
+  BankItemsListResponse,
+  BankLeafQuestion,
   BankListQuery,
   BankQuestion,
   BankQuestionInput,
@@ -40,6 +44,19 @@ export type {
   UpdateCourseBody,
   UpdateCourseModuleBody,
 };
+
+export interface QuestionBankFilters {
+  topic?: string;
+  grade?: number | string | null;
+  subject?: string;
+  difficulty?: number | string | null;
+  tag?: string;
+  source?: string;
+  verified?: boolean | null;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
 
 export type UserRole = 'student' | 'teacher' | 'admin';
 export type GrammaticalGender = 'female' | 'male' | 'neutral';
@@ -67,6 +84,7 @@ export interface AuthMeResponse {
 
 export type ExtendedQuestionType = BankQuestionType;
 
+export type TeacherLeafQuestion = BankLeafQuestion;
 export type TeacherQuestion = BankQuestion;
 
 export interface TeacherQuestionGroup {
@@ -76,10 +94,12 @@ export interface TeacherQuestionGroup {
   prompt: string;
   topic?: string;
   hint?: string;
-  subquestions: TeacherQuestion[];
+  visual?: QuestionVisual;
+  solution?: string;
+  subquestions: TeacherLeafQuestion[];
 }
 
-export type TeacherHomeworkQuestion = TeacherQuestion | TeacherQuestionGroup;
+export type TeacherHomeworkQuestion = TeacherLeafQuestion | TeacherQuestionGroup;
 
 export type SubmissionStatus = 'submitted' | 'in_review' | 'needs_revision' | 'reviewed';
 export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';

@@ -6,16 +6,15 @@ import { Check, ChevronDown, Clock, Minus, Trash2, X } from 'lucide-react';
 import { ApiError, deleteSubmission, saveComment } from '../api';
 import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, topicOf } from '../format';
 import { MathText } from '../math/MathText';
+import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
 import { flattenQuestions } from '../questions';
 import type { FlattenedQuestion } from '../questions';
-import type { AdminSubmission, LeafQuestion } from '../types';
+import type { AdminLeafQuestion, AdminSubmission } from '../types';
 import './results.css';
 
 const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
 
-type SubmissionQuestion = FlattenedQuestion<
-  LeafQuestion & { answer?: AdminSubmission['answers'][string]; rubric?: string; maxPoints?: number }
->;
+type SubmissionQuestion = FlattenedQuestion<AdminLeafQuestion>;
 type CommentMap = Record<string, string>;
 type SavingMap = Record<string, boolean>;
 
@@ -260,9 +259,15 @@ export function ResultsView({
                               <MathText text={question.parentPrompt} />
                             </p>
                           ) : null}
+                          {question.parentVisual ? (
+                            <QuestionVisualBlock visual={question.parentVisual} />
+                          ) : null}
                           <p className="results-question__prompt">
                             <MathText text={question.prompt} />
                           </p>
+                          {question.visual ? (
+                            <QuestionVisualBlock visual={question.visual} />
+                          ) : null}
                           <p className="results-question__given">
                             Ответ: <MathText text={formatAnswer(submission.answers?.[question.id])} />
                           </p>
@@ -291,6 +296,10 @@ export function ResultsView({
                               <span>Открытый ответ · на проверке</span>
                             </p>
                           )}
+
+                          {question.solution ? (
+                            <QuestionSolutionBlock solution={question.solution} />
+                          ) : null}
 
                           {(selfCheck || hintOpened) && (
                             <p className="results-question__flags">

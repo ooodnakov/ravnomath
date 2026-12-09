@@ -5,6 +5,7 @@ import type {
   Answers,
   GrammaticalGender,
   QuestionResult,
+  QuestionVisual,
   SelfCheck,
 } from '../types';
 import { normalizeGrammaticalGender } from './genderPref';
@@ -187,6 +188,23 @@ function normalizeAttachment(raw: unknown): SubmissionAttachment {
   };
 }
 
+function normalizeVisual(raw: unknown): QuestionVisual | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  if (r.kind !== 'plot' && r.kind !== 'geometry' && r.kind !== 'image') return undefined;
+  const spec = typeof r.spec === 'string' && r.spec.trim() ? r.spec : undefined;
+  const url = typeof r.url === 'string' && r.url.trim() ? r.url.trim() : undefined;
+  const alt = typeof r.alt === 'string' && r.alt.trim() ? r.alt.trim() : undefined;
+  const caption = typeof r.caption === 'string' && r.caption.trim() ? r.caption.trim() : undefined;
+  return {
+    kind: r.kind,
+    ...(spec ? { spec } : {}),
+    ...(url ? { url } : {}),
+    ...(alt ? { alt } : {}),
+    ...(caption ? { caption } : {}),
+  };
+}
+
 function normalizeLeafQuestion(raw: unknown): PlatformLeafQuestion | null {
   const r = asRecord(raw);
   const id = asString(r.id);
@@ -194,12 +212,16 @@ function normalizeLeafQuestion(raw: unknown): PlatformLeafQuestion | null {
   if (!id || !prompt) return null;
 
   const number = typeof r.number === 'string' && r.number.trim() ? r.number.trim() : undefined;
+  const visual = normalizeVisual(r.visual);
+  const solution = typeof r.solution === 'string' && r.solution.trim() ? r.solution : undefined;
   const base = {
     id,
     prompt,
     ...(number ? { number } : {}),
     ...(typeof r.hint === 'string' && r.hint ? { hint: r.hint } : {}),
     ...(typeof r.topic === 'string' && r.topic ? { topic: r.topic } : {}),
+    ...(visual ? { visual } : {}),
+    ...(solution ? { solution } : {}),
     ...(r.maxPoints !== undefined ? { maxPoints: asNumber(r.maxPoints, 1) } : {}),
     ...(r.answer !== undefined ? { answer: r.answer as AnswerValue } : {}),
   };
@@ -210,8 +232,37 @@ function normalizeLeafQuestion(raw: unknown): PlatformLeafQuestion | null {
       : [];
     return { ...base, type: 'choice', options };
   }
+  if (r.type === 'multi_choice') {
+    const options = Array.isArray(r.options)
+      ? r.options.filter((item): item is string => typeof item === 'string')
+      : [];
+    return { ...base, type: 'multi_choice', options };
+  }
+  if (r.type === 'number_set') {
+    return { ...base, type: 'number_set' };
+  }
   if (r.type === 'fraction') {
     return { ...base, type: 'fraction' };
+  }
+  if (r.type === 'interval') {
+    const placeholder =
+      typeof r.placeholder === 'string' && r.placeholder.trim()
+        ? r.placeholder.trim()
+        : undefined;
+    return {
+      ...base,
+      type: 'interval',
+      ...(placeholder ? { placeholder } : {}),
+    };
+  }
+  if (r.type === 'matching') {
+    const left = Array.isArray(r.left)
+      ? r.left.filter((item): item is string => typeof item === 'string')
+      : [];
+    const right = Array.isArray(r.right)
+      ? r.right.filter((item): item is string => typeof item === 'string')
+      : [];
+    return { ...base, type: 'matching', left, right };
   }
   if (r.type === 'open') {
     return { ...base, type: 'open' };
@@ -250,6 +301,8 @@ function normalizeQuestion(raw: unknown): PlatformQuestion | null {
       : [];
     if (subs.length === 0) return null;
     const number = typeof r.number === 'string' && r.number.trim() ? r.number.trim() : undefined;
+    const visual = normalizeVisual(r.visual);
+    const solution = typeof r.solution === 'string' && r.solution.trim() ? r.solution : undefined;
     return {
       id,
       type: 'group',
@@ -257,6 +310,8 @@ function normalizeQuestion(raw: unknown): PlatformQuestion | null {
       ...(number ? { number } : {}),
       ...(typeof r.hint === 'string' && r.hint ? { hint: r.hint } : {}),
       ...(typeof r.topic === 'string' && r.topic ? { topic: r.topic } : {}),
+      ...(visual ? { visual } : {}),
+      ...(solution ? { solution } : {}),
       subquestions: subs,
     };
   }

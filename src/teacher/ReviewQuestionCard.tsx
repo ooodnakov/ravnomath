@@ -1,7 +1,10 @@
 import { CheckCircle2, ChevronLeft, ChevronRight, Paperclip, ScanText, XCircle } from 'lucide-react';
 import { formatAnswer, topicOf } from '../format';
+import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
-import { MathText } from '../math/MathText';
+import { MathFormula, MathText } from '../math/MathText';
+import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
+import { QUESTION_TYPE_LABELS } from '../questions';
 import { questionMaxPoints } from './ReviewGradingPanel';
 import { formatStudentSelfCheck } from './teacherFormat';
 import type {
@@ -16,14 +19,6 @@ const OCR_CONFIDENCE_LABELS: Record<OcrConfidence, string> = {
   high: 'Высокая уверенность',
   medium: 'Средняя уверенность',
   low: 'Низкая уверенность',
-};
-
-const QUESTION_TYPE_LABELS: Record<TeacherQuestion['type'], string> = {
-  choice: 'Выбор варианта',
-  number: 'Число',
-  fraction: 'Дробь',
-  open: 'Развёрнутый ответ',
-  expression: 'Выражение',
 };
 
 export interface ReviewQuestionCardProps {
@@ -64,10 +59,13 @@ export function ReviewQuestionCard({
     ? (ocrMatchByQuestion?.get(currentQuestion.id) ?? null)
     : null;
   const currentRawAnswer = currentQuestion ? detail.answers?.[currentQuestion.id] : undefined;
-  const hasManualAnswer =
-    currentRawAnswer !== undefined &&
-    currentRawAnswer !== null &&
-    (typeof currentRawAnswer !== 'string' || currentRawAnswer.trim() !== '');
+  const hasManualAnswer = (() => {
+    if (currentRawAnswer === undefined || currentRawAnswer === null) return false;
+    if (typeof currentRawAnswer === 'string') return currentRawAnswer.trim() !== '';
+    if (Array.isArray(currentRawAnswer)) return currentRawAnswer.length > 0;
+    if (typeof currentRawAnswer === 'object') return Object.keys(currentRawAnswer).length > 0;
+    return true;
+  })();
   const studentGender = detail.student?.grammaticalGender;
 
   return (
@@ -169,16 +167,21 @@ export function ReviewQuestionCard({
             </span>
           </div>
 
-          {currentQuestion.parentPrompt ? (
+          {currentQuestion.parentPrompt || currentQuestion.parentVisual ? (
             <div className="split-question__parent">
               <span className="split-question__parent-label meta num">
                 Общее условие {currentQuestion.parentNumber ? `(${currentQuestion.parentNumber})` : ''}
               </span>
-              {/```(?:plot|geometry)\b/i.test(currentQuestion.parentPrompt) ? (
-                <MathMarkdown content={currentQuestion.parentPrompt} />
-              ) : (
-                <MathText text={currentQuestion.parentPrompt} />
-              )}
+              {currentQuestion.parentPrompt ? (
+                /```(?:plot|geometry)\b/i.test(currentQuestion.parentPrompt) ? (
+                  <MathMarkdown content={currentQuestion.parentPrompt} />
+                ) : (
+                  <MathText text={currentQuestion.parentPrompt} />
+                )
+              ) : null}
+              {currentQuestion.parentVisual ? (
+                <QuestionVisualBlock visual={currentQuestion.parentVisual} />
+              ) : null}
             </div>
           ) : null}
 
@@ -189,6 +192,10 @@ export function ReviewQuestionCard({
               <MathText text={currentQuestion.prompt} />
             )}
           </div>
+
+          {currentQuestion.visual ? (
+            <QuestionVisualBlock visual={currentQuestion.visual} />
+          ) : null}
 
           <div className="split-answer-box">
             <span className="split-answer-box__label">Ответ ученика</span>
@@ -211,6 +218,19 @@ export function ReviewQuestionCard({
               <p className="split-answer-box__empty muted">
                 Ответ не введён вручную — проверьте фото работы ниже
               </p>
+            ) : currentQuestion.type === 'interval' &&
+              typeof currentRawAnswer === 'string' &&
+              currentRawAnswer.trim() ? (
+              <div className="split-answer-box__value">
+                {(() => {
+                  const parsed = parseIntervalSet(currentRawAnswer);
+                  return parsed.ok ? (
+                    <MathFormula value={formatIntervalLatex(parsed)} />
+                  ) : (
+                    <MathText text={currentRawAnswer} />
+                  );
+                })()}
+              </div>
             ) : (
               <p className="split-answer-box__value">
                 <MathText text={formatAnswer(currentRawAnswer)} />
@@ -228,6 +248,10 @@ export function ReviewQuestionCard({
               </div>
             ) : null}
           </div>
+
+          {currentQuestion.solution ? (
+            <QuestionSolutionBlock solution={currentQuestion.solution} />
+          ) : null}
 
           {currentOcrMatch ? (
             <div className="split-ocr-card">

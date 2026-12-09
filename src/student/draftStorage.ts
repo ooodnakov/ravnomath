@@ -1,4 +1,6 @@
 import { parseExpression } from '../math/expression';
+import { parseIntervalSet } from '../math/interval';
+import { formatNumberSetValue, parseNumberSetInput } from '../questions';
 import type { Answers, SelfCheck } from '../types';
 import type {
   DraftPayload,
@@ -9,8 +11,13 @@ import type {
 const NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const INTEGER_PATTERN = /^[+-]?\d+$/;
 const NUMBER_ERROR = 'Введите число, например 2,5';
+const NUMBER_SET_ERROR = 'Введите числа через точку с запятой, например -2; 5 или ±3';
 const CHOICE_ERROR = 'Выберите один из вариантов';
+const MULTI_CHOICE_ERROR = 'Выберите один или несколько вариантов';
 const FRACTION_ERROR = 'Введите целые числа, знаменатель не 0';
+const INTERVAL_ERROR = 'Введите числовой промежуток, например (-∞; 2]';
+const INTERVAL_LENGTH_ERROR = 'Запись промежутка должна быть не длиннее 500 символов';
+const MATCHING_ERROR = 'Укажите соответствие для каждого пункта';
 const OPEN_ERROR = 'Запишите решение или прикрепите фото';
 const EXPRESSION_ERROR = 'Введите алгебраическое выражение, например 2(x + 2)';
 const EXPRESSION_LENGTH_ERROR = 'Выражение должно быть не длиннее 500 символов';
@@ -54,10 +61,63 @@ function stringList(value: unknown): string[] {
   return result;
 }
 
+export function decodeMultiChoiceDraft(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string' && !seen.has(item)) {
+        seen.add(item);
+        out.push(item);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function encodeMultiChoiceDraft(selected: readonly string[]): string {
+  const unique = [...new Set(selected.filter((item) => typeof item === 'string' && item !== ''))];
+  return unique.length === 0 ? '' : JSON.stringify(unique);
+}
+
+export function decodeMatchingDraft(raw: string): Record<string, string> {
+  if (!raw || !raw.trim()) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' && v !== '') {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function encodeMatchingDraft(pairs: Record<string, string>): string {
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(pairs)) {
+    if (typeof v === 'string' && v !== '') {
+      clean[k] = v;
+    }
+  }
+  return Object.keys(clean).length === 0 ? '' : JSON.stringify(clean);
+}
+
 export function isDraftEmpty(draft: Draft): boolean {
-  const hasAnyAnswer = Object.values(draft.answers).some(
-    (value) => value.replace(/\//g, '').trim() !== '',
-  );
+  const hasAnyAnswer = Object.values(draft.answers).some((value) => {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === '[]' || trimmed === '{}') return false;
+    return trimmed.replace(/\//g, '').trim() !== '';
+  });
   if (hasAnyAnswer) return false;
   if (Object.keys(draft.selfChecks).length > 0) return false;
   if (draft.hintsOpened.length > 0) return false;
@@ -124,8 +184,23 @@ function answersToDraftStrings(answers: Answers): Record<string, string> {
   const result: Record<string, string> = {};
   for (const [id, value] of Object.entries(answers)) {
     if (value === undefined || value === null) continue;
-    if (typeof value === 'object' && 'numerator' in value && 'denominator' in value) {
-      result[id] = `${value.numerator}/${value.denominator}`;
+    if (Array.isArray(value)) {
+      if (value.length === 0) continue;
+      if (value.every((item) => typeof item === 'number')) {
+        result[id] = formatNumberSetValue(value as number[]);
+      } else {
+        const encoded = encodeMultiChoiceDraft(
+          value.filter((item): item is string => typeof item === 'string'),
+        );
+        if (encoded) result[id] = encoded;
+      }
+    } else if (typeof value === 'object') {
+      if ('numerator' in value && 'denominator' in value) {
+        result[id] = `${value.numerator}/${value.denominator}`;
+      } else {
+        const encoded = encodeMatchingDraft(value as Record<string, string>);
+        if (encoded) result[id] = encoded;
+      }
     } else if (typeof value === 'number') {
       result[id] = String(value).replace('.', ',');
     } else if (typeof value === 'string') {
@@ -258,10 +333,21 @@ export function hasAnswer(
     const [numerator, denominator] = splitFraction(raw);
     return numerator.trim() !== '' && denominator.trim() !== '';
   }
+  if (question.type === 'multi_choice') {
+    return decodeMultiChoiceDraft(raw).some((item) => question.options.includes(item));
+  }
+  if (question.type === 'matching') {
+    if (question.left.length === 0) return false;
+    const pairs = decodeMatchingDraft(raw);
+    return question.left.every((leftKey) => {
+      const mapped = pairs[leftKey];
+      return Boolean(mapped && question.right.includes(mapped));
+    });
+  }
   if (question.type === 'open') {
     return raw.trim() !== '' || (attachmentsCountByQuestion.get(question.id) ?? 0) > 0;
   }
-  if (question.type === 'expression') {
+  if (question.type === 'expression' || question.type === 'interval' || question.type === 'number_set') {
     return raw.trim() !== '';
   }
   return raw.trim() !== '';
@@ -305,6 +391,74 @@ export function validateAnswers(
         errors[question.id] = CHOICE_ERROR;
       } else {
         answers[question.id] = choice;
+      }
+      continue;
+    }
+
+    if (question.type === 'multi_choice') {
+      const selected = decodeMultiChoiceDraft(raw).filter((item) =>
+        question.options.includes(item),
+      );
+      if (selected.length === 0) {
+        if (!allowBlank) errors[question.id] = MULTI_CHOICE_ERROR;
+      } else {
+        answers[question.id] = selected;
+      }
+      continue;
+    }
+
+    if (question.type === 'number_set') {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        if (!allowBlank) errors[question.id] = NUMBER_SET_ERROR;
+        continue;
+      }
+      const parsed = parseNumberSetInput(trimmed);
+      if (!parsed.ok) {
+        errors[question.id] = parsed.error || NUMBER_SET_ERROR;
+      } else {
+        answers[question.id] = parsed.values;
+      }
+      continue;
+    }
+
+    if (question.type === 'interval') {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        if (!allowBlank) errors[question.id] = INTERVAL_ERROR;
+      } else if (trimmed.length > 500) {
+        errors[question.id] = INTERVAL_LENGTH_ERROR;
+      } else {
+        const parsed = parseIntervalSet(trimmed);
+        if (!parsed.ok) {
+          errors[question.id] = parsed.error || INTERVAL_ERROR;
+        } else {
+          answers[question.id] = trimmed;
+        }
+      }
+      continue;
+    }
+
+    if (question.type === 'matching') {
+      const pairs = decodeMatchingDraft(raw);
+      const cleanMap: Record<string, string> = {};
+      for (const leftKey of question.left) {
+        const mapped = pairs[leftKey];
+        if (mapped && question.right.includes(mapped)) {
+          cleanMap[leftKey] = mapped;
+        }
+      }
+      const filledCount = Object.keys(cleanMap).length;
+      if (filledCount === 0) {
+        if (!allowBlank) errors[question.id] = MATCHING_ERROR;
+      } else if (filledCount < question.left.length) {
+        if (allowBlank) {
+          answers[question.id] = cleanMap;
+        } else {
+          errors[question.id] = MATCHING_ERROR;
+        }
+      } else {
+        answers[question.id] = cleanMap;
       }
       continue;
     }

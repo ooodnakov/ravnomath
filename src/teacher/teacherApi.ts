@@ -18,6 +18,7 @@ import type {
   AnnotationKind,
   AssignmentStatus,
   AuthMeResponse,
+  BankItemsListResponse,
   BankListQuery,
   Course,
   CourseDetail,
@@ -40,6 +41,7 @@ import type {
   PlanItemKind,
   PlanItemStatus,
   PlatformUser,
+  QuestionBankFilters,
   QuestionBankItem,
   QuestionReview,
   ReviewQueueItem,
@@ -837,18 +839,42 @@ export function deleteCourseModule(courseId: string, moduleId: string): Promise<
 }
 
 export async function fetchQuestionBank(
-  filters?: { topic?: string; q?: string; difficulty?: number | null },
+  filters?: QuestionBankFilters,
   signal?: AbortSignal,
-): Promise<QuestionBankItem[]> {
+): Promise<BankItemsListResponse> {
   const query: BankListQuery = {};
-  if (filters?.topic) query.topic = filters.topic;
-  if (filters?.q) query.q = filters.q;
-  if (filters?.difficulty) query.difficulty = String(filters.difficulty);
-  const data = await unwrapRpc(
+  if (filters?.topic?.trim()) query.topic = filters.topic.trim();
+  if (
+    filters?.grade !== undefined &&
+    filters?.grade !== null &&
+    String(filters.grade).trim() !== ''
+  ) {
+    query.grade = String(filters.grade).trim();
+  }
+  if (filters?.subject?.trim()) query.subject = filters.subject.trim();
+  if (
+    filters?.difficulty !== undefined &&
+    filters?.difficulty !== null &&
+    String(filters.difficulty).trim() !== ''
+  ) {
+    query.difficulty = String(filters.difficulty).trim();
+  }
+  if (filters?.tag?.trim()) query.tag = filters.tag.trim();
+  if (filters?.source?.trim()) query.source = filters.source.trim();
+  if (typeof filters?.verified === 'boolean') {
+    query.verified = filters.verified ? 'true' : 'false';
+  }
+  if (filters?.q?.trim()) query.q = filters.q.trim();
+  if (typeof filters?.limit === 'number' && Number.isFinite(filters.limit)) {
+    query.limit = String(Math.max(1, Math.trunc(filters.limit)));
+  }
+  if (typeof filters?.offset === 'number' && Number.isFinite(filters.offset)) {
+    query.offset = String(Math.max(0, Math.trunc(filters.offset)));
+  }
+  return unwrapRpc(
     bankRpc.api.bank.$get({ query }, rpcOptions({ signal })),
     { authContext: 'session' },
   );
-  return data.items;
 }
 
 export async function createBankQuestion(

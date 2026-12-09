@@ -5,9 +5,14 @@ import type {
   ExpressionQuestion,
   FractionQuestion,
   GrammaticalGender,
+  IntervalQuestion,
+  MatchingQuestion,
+  MultiChoiceQuestion,
   NumberQuestion,
+  NumberSetQuestion,
   QuestionBase,
   QuestionResult,
+  QuestionVisual,
   SelfCheck,
 } from '../types';
 
@@ -103,9 +108,13 @@ export interface OpenQuestion extends QuestionBase {
 
 export type PlatformLeafQuestion =
   | (ChoiceQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (MultiChoiceQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (NumberQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (NumberSetQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (FractionQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (IntervalQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (ExpressionQuestion & { maxPoints?: number; answer?: AnswerValue })
+  | (MatchingQuestion & { maxPoints?: number; answer?: AnswerValue })
   | (OpenQuestion & { answer?: AnswerValue });
 
 export interface PlatformQuestionGroup extends QuestionBase {
@@ -122,6 +131,7 @@ export type FlattenedPlatformQuestion = PlatformLeafQuestion & {
   parentNumber?: string;
   parentPrompt?: string;
   parentHint?: string;
+  parentVisual?: QuestionVisual;
 };
 
 export interface PlatformHomework {

@@ -1,0 +1,118 @@
+/* Shared question visual (plot / geometry / image) and collapsible step-by-step solution */
+
+.question-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 4px 0;
+}
+
+.question-visual .md-diagram {
+  margin: 0;
+}
+
+.question-visual--image {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.question-visual__frame {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.question-visual__img {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.question-visual__caption {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.question-solution {
+  width: 100%;
+  min-width: 0;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.question-solution__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 14px;
+  color: var(--accent-strong);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  border-radius: 9px;
+}
+
+.question-solution__summary::-webkit-details-marker {
+  display: none;
+}
+
+.question-solution__summary::marker {
+  content: '';
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .question-solution__summary:hover {
+    background: rgba(21, 27, 32, 0.035);
+  }
+}
+
+.question-solution__summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.question-solution__chevron {
+  flex: none;
+  color: var(--ink-3);
+  transition: transform 160ms var(--ease-out);
+}
+
+.question-solution[open] > .question-solution__summary .question-solution__chevron {
+  transform: rotate(180deg);
+}
+
+.question-solution__body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  line-height: 1.62;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .question-solution__chevron {
+    transition: none;
+  }
+}

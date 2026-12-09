@@ -8,6 +8,7 @@ import { AppHeader } from '../components/AppHeader';
 import { formatDate, plural } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
+import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
   collectQuestionHintIds,
@@ -728,12 +729,16 @@ export function ExerciseSheet({
                           <MathText text={question.prompt} />
                         </p>
                       )}
+                      {question.visual ? <QuestionVisualBlock visual={question.visual} /> : null}
                       {question.hint ? (
                         <GroupHint
                           hint={question.hint}
                           hintOpened={groupHintOpen}
                           onOpen={() => handleGroupHintOpen(question.id)}
                         />
+                      ) : null}
+                      {question.solution ? (
+                        <QuestionSolutionBlock solution={question.solution} />
                       ) : null}
                     </div>
                   </div>

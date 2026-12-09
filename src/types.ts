@@ -11,6 +11,7 @@ import type {
   GradingMode,
   HomeworkWriteBody,
   PublishHomeworkResponse,
+  QuestionVisual,
   UpdateHomeworkResponse,
 } from '../shared/contracts/homework.ts';
 import type {
@@ -51,6 +52,7 @@ export type {
   NoteWriteBody,
   NotesListResponse,
   PublishHomeworkResponse,
+  QuestionVisual,
   Textbook,
   TextbookLessonLink,
   TextbookResponse,
@@ -64,7 +66,16 @@ export type StudyNote = Note;
 export type TextbookRef = NoteTextbookRef;
 export type TextbookItem = TextbookWithLessons;
 
-export type QuestionType = 'choice' | 'number' | 'fraction';
+export type QuestionType =
+  | 'choice'
+  | 'multi_choice'
+  | 'number'
+  | 'number_set'
+  | 'fraction'
+  | 'interval'
+  | 'expression'
+  | 'matching'
+  | 'open';
 
 export interface QuestionBase {
   id: string;
@@ -72,6 +83,8 @@ export interface QuestionBase {
   number?: string;
   hint?: string;
   topic?: string;
+  visual?: QuestionVisual;
+  solution?: string;
 }
 
 export interface ChoiceQuestion extends QuestionBase {
@@ -79,18 +92,38 @@ export interface ChoiceQuestion extends QuestionBase {
   options: string[];
 }
 
+export interface MultiChoiceQuestion extends QuestionBase {
+  type: 'multi_choice';
+  options: string[];
+}
+
 export interface NumberQuestion extends QuestionBase {
   type: 'number';
+}
+
+export interface NumberSetQuestion extends QuestionBase {
+  type: 'number_set';
 }
 
 export interface FractionQuestion extends QuestionBase {
   type: 'fraction';
 }
 
+export interface IntervalQuestion extends QuestionBase {
+  type: 'interval';
+  placeholder?: string;
+}
+
 export interface ExpressionQuestion extends QuestionBase {
   type: 'expression';
   placeholder?: string;
   variables?: string[];
+}
+
+export interface MatchingQuestion extends QuestionBase {
+  type: 'matching';
+  left: string[];
+  right: string[];
 }
 
 export interface OpenQuestionBase extends QuestionBase {
@@ -100,9 +133,13 @@ export interface OpenQuestionBase extends QuestionBase {
 
 export type LeafQuestion =
   | ChoiceQuestion
+  | MultiChoiceQuestion
   | NumberQuestion
+  | NumberSetQuestion
   | FractionQuestion
+  | IntervalQuestion
   | ExpressionQuestion
+  | MatchingQuestion
   | OpenQuestionBase;
 
 export interface QuestionGroup<TSub extends QuestionBase = LeafQuestion> extends QuestionBase {

@@ -5,6 +5,7 @@ import { Toast } from '@base-ui/react/toast';
 import {
   ArrowDown,
   ArrowUp,
+  Check,
   ListPlus,
   Plus,
   Search,
@@ -14,7 +15,12 @@ import {
 import { ApiError } from '../api';
 import { plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
-import { QUESTION_TYPE_LABELS } from './QuestionBankForm';
+import {
+  BANK_GRADES,
+  BANK_SUBJECT_SUGGESTIONS,
+  DIFFICULTY_LABELS,
+  QUESTION_TYPE_LABELS,
+} from './QuestionBankForm';
 import {
   createPlanItem,
   createTeacherAssignment,
@@ -22,14 +28,19 @@ import {
   fetchTeacherStudents,
 } from './teacherApi';
 import type {
+  BankLeafQuestion,
   QuestionBankItem,
   StudentSummary,
   StudyPlan,
   TeacherAssignment,
+  TeacherHomeworkQuestion,
+  TeacherLeafQuestion,
   TeacherQuestion,
 } from './teacherTypes';
 
 type BuilderGradingMode = 'auto' | 'hybrid' | 'manual';
+
+const PICKER_PAGE_SIZE = 30;
 
 const GRADING_MODE_OPTIONS: ReadonlyArray<{
   value: BuilderGradingMode;
@@ -53,8 +64,17 @@ const GRADING_MODE_OPTIONS: ReadonlyArray<{
   },
 ];
 
+function itemHasOpenQuestion(item: QuestionBankItem): boolean {
+  const q = item.question;
+  if (q.type === 'open') return true;
+  if (q.type === 'group' && Array.isArray(q.subquestions)) {
+    return q.subquestions.some((sub) => sub.type === 'open');
+  }
+  return false;
+}
+
 function defaultGradingMode(items: QuestionBankItem[]): BuilderGradingMode {
-  return items.some((item) => item.question.type === 'open') ? 'hybrid' : 'auto';
+  return items.some(itemHasOpenQuestion) ? 'hybrid' : 'auto';
 }
 
 function toServerGradingMode(mode: BuilderGradingMode): 'auto' | 'mixed' | 'manual' {
@@ -67,7 +87,7 @@ function toEndOfDayIso(dateStr: string): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-function questionMaxPoints(q: TeacherQuestion): number {
+function leafMaxPoints(q: { type: string; maxPoints?: number }): number {
   if (
     typeof q.maxPoints === 'number' &&
     Number.isInteger(q.maxPoints) &&
@@ -79,29 +99,62 @@ function questionMaxPoints(q: TeacherQuestion): number {
   return q.type === 'open' ? 2 : 1;
 }
 
-function buildHomeworkQuestion(
-  item: QuestionBankItem,
-  index: number,
-  customNumber?: string,
-): TeacherQuestion {
-  const q = item.question;
-  const topic = (q.topic || item.topic || '').trim().slice(0, 60);
-  const maxPoints = questionMaxPoints(q);
-  const cleanNum = typeof customNumber === 'string' ? customNumber.trim().slice(0, 24) : '';
+function questionMaxPoints(q: TeacherQuestion): number {
+  if (q.type === 'group' && Array.isArray(q.subquestions)) {
+    return q.subquestions.reduce((sum, sub) => sum + leafMaxPoints(sub), 0);
+  }
+  return leafMaxPoints(q);
+}
 
-  const base: TeacherQuestion = {
-    id: `q${index + 1}`,
+function countLeafQuestions(items: QuestionBankItem[]): number {
+  return items.reduce((sum, item) => {
+    if (item.question.type === 'group' && Array.isArray(item.question.subquestions)) {
+      return sum + Math.max(1, item.question.subquestions.length);
+    }
+    return sum + 1;
+  }, 0);
+}
+
+function buildLeafQuestionPayload(
+  q: BankLeafQuestion,
+  id: string,
+  customNumber?: string,
+  fallbackTopic?: string,
+): TeacherLeafQuestion {
+  const topic = (q.topic || fallbackTopic || '').trim().slice(0, 60);
+  const maxPoints = leafMaxPoints(q);
+  const cleanNum =
+    typeof customNumber === 'string' && customNumber.trim()
+      ? customNumber.trim().slice(0, 24)
+      : typeof q.number === 'string' && q.number.trim()
+        ? q.number.trim().slice(0, 24)
+        : '';
+
+  const base: TeacherLeafQuestion = {
+    id,
     type: q.type,
     prompt: q.prompt.trim(),
     maxPoints,
     ...(cleanNum ? { number: cleanNum } : {}),
     ...(topic ? { topic } : {}),
     ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
+    ...(q.visual ? { visual: q.visual } : {}),
+    ...(typeof q.solution === 'string' && q.solution.trim()
+      ? { solution: q.solution.trim() }
+      : {}),
   };
 
   if (q.type === 'choice') {
     const options = Array.isArray(q.options) ? q.options.map((opt) => opt.trim()) : [];
     const answer = typeof q.answer === 'string' ? q.answer.trim() : options[0] ?? '';
+    return { ...base, options, answer };
+  }
+
+  if (q.type === 'multi_choice') {
+    const options = Array.isArray(q.options) ? q.options.map((opt) => opt.trim()) : [];
+    const answer = Array.isArray(q.answer)
+      ? q.answer.filter((val): val is string => typeof val === 'string' && options.includes(val))
+      : [];
     return { ...base, options, answer };
   }
 
@@ -113,23 +166,59 @@ function buildHomeworkQuestion(
     return { ...base, answer: num };
   }
 
+  if (q.type === 'number_set') {
+    const nums = Array.isArray(q.answer)
+      ? q.answer.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+      : [];
+    return { ...base, answer: nums };
+  }
+
   if (q.type === 'fraction') {
     const answer =
-      q.answer && typeof q.answer === 'object' && 'numerator' in q.answer && 'denominator' in q.answer
+      q.answer &&
+      typeof q.answer === 'object' &&
+      !Array.isArray(q.answer) &&
+      'numerator' in q.answer &&
+      'denominator' in q.answer
         ? `${q.answer.numerator}/${q.answer.denominator}`
         : String(q.answer ?? '').trim();
     return { ...base, answer };
   }
 
-  if (q.type === 'expression') {
+  if (q.type === 'interval') {
     return {
       ...base,
       answer: typeof q.answer === 'string' ? q.answer.trim() : '',
       ...(typeof q.placeholder === 'string' && q.placeholder.trim()
         ? { placeholder: q.placeholder.trim() }
         : {}),
+    };
+  }
+
+  if (q.type === 'expression') {
+    return {
+      ...base,
+      answer:
+        typeof q.answer === 'string'
+          ? q.answer.trim()
+          : typeof q.correct === 'string'
+            ? q.correct.trim()
+            : '',
+      ...(typeof q.placeholder === 'string' && q.placeholder.trim()
+        ? { placeholder: q.placeholder.trim() }
+        : {}),
       ...(Array.isArray(q.variables) && q.variables.length > 0 ? { variables: q.variables } : {}),
     };
+  }
+
+  if (q.type === 'matching') {
+    const left = Array.isArray(q.left) ? q.left.map((item) => item.trim()) : [];
+    const right = Array.isArray(q.right) ? q.right.map((item) => item.trim()) : [];
+    const answerRecord =
+      q.answer && typeof q.answer === 'object' && !Array.isArray(q.answer)
+        ? (q.answer as Record<string, string>)
+        : {};
+    return { ...base, left, right, answer: answerRecord };
   }
 
   return {
@@ -139,10 +228,42 @@ function buildHomeworkQuestion(
   };
 }
 
+function buildHomeworkQuestion(
+  item: QuestionBankItem,
+  index: number,
+  customNumber?: string,
+): TeacherHomeworkQuestion {
+  const q = item.question;
+  const topId = `q${index + 1}`;
+  const topic = (q.topic || item.topic || '').trim().slice(0, 60);
+  const cleanNum = typeof customNumber === 'string' ? customNumber.trim().slice(0, 24) : '';
+
+  if (q.type === 'group') {
+    const subs = Array.isArray(q.subquestions) ? q.subquestions : [];
+    return {
+      id: topId,
+      type: 'group',
+      prompt: q.prompt.trim(),
+      ...(cleanNum ? { number: cleanNum } : q.number?.trim() ? { number: q.number.trim() } : {}),
+      ...(topic ? { topic } : {}),
+      ...(typeof q.hint === 'string' && q.hint.trim() ? { hint: q.hint.trim() } : {}),
+      ...(q.visual ? { visual: q.visual } : {}),
+      ...(typeof q.solution === 'string' && q.solution.trim()
+        ? { solution: q.solution.trim() }
+        : {}),
+      subquestions: subs.map((sub, subIdx) =>
+        buildLeafQuestionPayload(sub, `${topId}_${subIdx + 1}`, sub.number, topic),
+      ),
+    };
+  }
+
+  return buildLeafQuestionPayload(q as BankLeafQuestion, topId, cleanNum, topic);
+}
+
 async function createTeacherHomework(payload: {
   title: string;
   description?: string;
-  questions: TeacherQuestion[];
+  questions: TeacherHomeworkQuestion[];
   gradingMode: 'auto' | 'mixed' | 'manual';
   allowAttachments: boolean;
 }): Promise<{ id: string }> {
@@ -200,7 +321,7 @@ export interface HomeworkFromBankDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Pre-selected bank items in teacher's chosen order (from QuestionBankPanel). */
   initialItems?: QuestionBankItem[];
-  /** Already loaded bank items if available; fetched automatically on open otherwise. */
+  /** Optional already-loaded bank items for initial topic suggestions. */
   bankItems?: QuestionBankItem[];
   /** Pre-selected target student (when opened from StudentAssignPanel). */
   targetStudentId?: string;
@@ -229,13 +350,22 @@ export function HomeworkFromBankDialog({
   const [gradingModeTouched, setGradingModeTouched] = useState(false);
   const [allowAttachments, setAllowAttachments] = useState(true);
 
-  // Bank picker state (always shown if opened without initialItems, toggleable otherwise)
+  // Server-filtered, paginated bank picker state
   const [showBankPicker, setShowBankPicker] = useState(false);
-  const [fetchedBank, setFetchedBank] = useState<QuestionBankItem[]>([]);
+  const [pickerItems, setPickerItems] = useState<QuestionBankItem[]>([]);
+  const [pickerTotal, setPickerTotal] = useState(0);
   const [bankLoading, setBankLoading] = useState(false);
+  const [bankLoadingMore, setBankLoadingMore] = useState(false);
   const [bankError, setBankError] = useState<string | null>(null);
   const [bankSearch, setBankSearch] = useState('');
+  const [debouncedBankSearch, setDebouncedBankSearch] = useState('');
   const [bankTopicFilter, setBankTopicFilter] = useState('');
+  const [bankGradeFilter, setBankGradeFilter] = useState('');
+  const [bankSubjectFilter, setBankSubjectFilter] = useState('');
+  const [bankDiffFilter, setBankDiffFilter] = useState('');
+  const [bankTagFilter, setBankTagFilter] = useState('');
+  const [debouncedBankTag, setDebouncedBankTag] = useState('');
+  const [bankVerifiedOnly, setBankVerifiedOnly] = useState(false);
 
   // Optional immediate assignment state
   const [students, setStudents] = useState<StudentSummary[]>([]);
@@ -255,11 +385,21 @@ export function HomeworkFromBankDialog({
   const [createdHomeworkId, setCreatedHomeworkId] = useState<string | null>(null);
 
   const wasOpenRef = useRef(false);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
-  const allBankItems = useMemo(
-    () => (providedBankItems && providedBankItems.length > 0 ? providedBankItems : fetchedBank),
-    [providedBankItems, fetchedBank],
-  );
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedBankSearch(bankSearch.trim());
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [bankSearch]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedBankTag(bankTagFilter.trim());
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [bankTagFilter]);
 
   // Reset form state only on closed -> open transitions so parent re-renders never wipe edits
   useEffect(() => {
@@ -277,7 +417,14 @@ export function HomeworkFromBankDialog({
     setAllowAttachments(true);
     setShowBankPicker(initial.length === 0);
     setBankSearch('');
+    setDebouncedBankSearch('');
     setBankTopicFilter('');
+    setBankGradeFilter('');
+    setBankSubjectFilter('');
+    setBankDiffFilter('');
+    setBankTagFilter('');
+    setDebouncedBankTag('');
+    setBankVerifiedOnly(false);
     setStudentSearch('');
     setSelectedStudentIds(targetStudentId ? [targetStudentId] : []);
     setDueDate('');
@@ -295,61 +442,118 @@ export function HomeworkFromBankDialog({
     setGradingMode(defaultGradingMode(selectedItems));
   }, [open, selectedItems, gradingModeTouched]);
 
-  const loadDialogResources = useCallback(
-    async (signal?: AbortSignal) => {
-      const needBank = !providedBankItems || providedBankItems.length === 0;
-      if (needBank) {
-        setBankLoading(true);
-        setBankError(null);
-      }
-      setStudentsLoading(true);
-      setStudentsError(null);
-
-      const bankPromise = needBank
-        ? fetchQuestionBank(undefined, signal)
-            .then((items) => {
-              if (!signal?.aborted) setFetchedBank(items);
-            })
-            .catch((err) => {
-              if (err instanceof DOMException && err.name === 'AbortError') return;
-              if (!signal?.aborted) {
-                setBankError(
-                  err instanceof ApiError ? err.message : 'Не получилось загрузить банк заданий.',
-                );
-              }
-            })
-            .finally(() => {
-              if (!signal?.aborted) setBankLoading(false);
-            })
-        : Promise.resolve();
-
-      const studentsPromise = fetchTeacherStudents(signal)
-        .then((list) => {
-          if (!signal?.aborted) setStudents(list);
-        })
-        .catch((err) => {
-          if (err instanceof DOMException && err.name === 'AbortError') return;
-          if (!signal?.aborted) {
-            setStudentsError(
-              err instanceof ApiError ? err.message : 'Не получилось загрузить список учеников.',
-            );
-          }
-        })
-        .finally(() => {
-          if (!signal?.aborted) setStudentsLoading(false);
-        });
-
-      await Promise.all([bankPromise, studentsPromise]);
-    },
-    [providedBankItems],
-  );
-
+  // Load students when dialog opens
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    void loadDialogResources(controller.signal);
+    setStudentsLoading(true);
+    setStudentsError(null);
+
+    fetchTeacherStudents(controller.signal)
+      .then((list) => {
+        if (!controller.signal.aborted) setStudents(list);
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setStudentsError(
+            err instanceof ApiError ? err.message : 'Не получилось загрузить список учеников.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setStudentsLoading(false);
+      });
+
     return () => controller.abort();
-  }, [open, loadDialogResources]);
+  }, [open]);
+
+  const pickerQuery = useMemo(
+    () => ({
+      topic: bankTopicFilter || undefined,
+      grade: bankGradeFilter || undefined,
+      subject: bankSubjectFilter || undefined,
+      difficulty: bankDiffFilter || undefined,
+      tag: debouncedBankTag || undefined,
+      verified: bankVerifiedOnly ? true : undefined,
+      q: debouncedBankSearch || undefined,
+    }),
+    [
+      bankTopicFilter,
+      bankGradeFilter,
+      bankSubjectFilter,
+      bankDiffFilter,
+      debouncedBankTag,
+      bankVerifiedOnly,
+      debouncedBankSearch,
+    ],
+  );
+
+  // Load filtered bank page whenever dialog is open and picker is visible (or filter changes)
+  useEffect(() => {
+    if (!open || !showBankPicker) return;
+    const controller = new AbortController();
+    loadMoreAbortRef.current?.abort();
+    setBankLoading(true);
+    setBankLoadingMore(false);
+    setBankError(null);
+
+    fetchQuestionBank({ ...pickerQuery, limit: PICKER_PAGE_SIZE, offset: 0 }, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setPickerItems(res.items);
+          setPickerTotal(res.total);
+        }
+      })
+      .catch((err) => {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setBankError(
+            err instanceof ApiError ? err.message : 'Не получилось загрузить банк заданий.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBankLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [open, showBankPicker, pickerQuery]);
+
+  const handleLoadMorePicker = useCallback(async () => {
+    if (bankLoading || bankLoadingMore || pickerItems.length >= pickerTotal) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+    setBankLoadingMore(true);
+    try {
+      const res = await fetchQuestionBank(
+        { ...pickerQuery, limit: PICKER_PAGE_SIZE, offset: pickerItems.length },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setPickerItems((prev) => {
+          const seen = new Set(prev.map((it) => it.id));
+          const merged = [...prev];
+          for (const item of res.items) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setPickerTotal(res.total);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setBankError(
+        err instanceof ApiError ? err.message : 'Не получилось подгрузить задания банка.',
+      );
+    } finally {
+      if (!controller.signal.aborted) setBankLoadingMore(false);
+    }
+  }, [bankLoading, bankLoadingMore, pickerItems.length, pickerQuery, pickerTotal]);
 
   const selectedIdSet = useMemo(
     () => new Set(selectedItems.map((item) => item.id)),
@@ -358,31 +562,36 @@ export function HomeworkFromBankDialog({
 
   const bankTopics = useMemo(() => {
     const set = new Set<string>();
-    for (const item of allBankItems) {
-      const t = (item.topic || item.question.topic || '').trim();
-      if (t) set.add(t);
+    for (const source of [providedBankItems ?? [], pickerItems, selectedItems]) {
+      for (const item of source) {
+        const t = (item.topic || item.question.topic || '').trim();
+        if (t) set.add(t);
+      }
     }
+    if (bankTopicFilter.trim()) set.add(bankTopicFilter.trim());
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
-  }, [allBankItems]);
+  }, [providedBankItems, pickerItems, selectedItems, bankTopicFilter]);
 
-  const filteredBankItems = useMemo(() => {
-    const q = bankSearch.trim().toLowerCase();
-    return allBankItems.filter((item) => {
-      if (
-        bankTopicFilter &&
-        item.topic !== bankTopicFilter &&
-        item.question.topic !== bankTopicFilter
-      ) {
-        return false;
+  const bankSubjects = useMemo(() => {
+    const set = new Set<string>(BANK_SUBJECT_SUGGESTIONS);
+    for (const source of [providedBankItems ?? [], pickerItems, selectedItems]) {
+      for (const item of source) {
+        if (item.subject.trim()) set.add(item.subject.trim());
       }
-      if (q) {
-        const hay =
-          `${item.topic} ${item.question.prompt} ${item.question.hint ?? ''} ${item.question.rubric ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [allBankItems, bankSearch, bankTopicFilter]);
+    }
+    if (bankSubjectFilter.trim()) set.add(bankSubjectFilter.trim());
+    return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
+  }, [providedBankItems, pickerItems, selectedItems, bankSubjectFilter]);
+
+  const hasPickerFilters = Boolean(
+    bankSearch.trim() ||
+      bankTopicFilter ||
+      bankGradeFilter ||
+      bankSubjectFilter ||
+      bankDiffFilter ||
+      bankTagFilter.trim() ||
+      bankVerifiedOnly,
+  );
 
   const orderedStudents = useMemo(() => {
     const sorted = [...students].sort((a, b) => {
@@ -455,6 +664,10 @@ export function HomeworkFromBankDialog({
     }
     if (selectedItems.length > 100) {
       setFormError('В одной домашней работе может быть не больше 100 заданий.');
+      return;
+    }
+    if (countLeafQuestions(selectedItems) > 200) {
+      setFormError('С учётом подзаданий в работе может быть не больше 200 пунктов.');
       return;
     }
 
@@ -745,6 +958,10 @@ export function HomeworkFromBankDialog({
                   {selectedItems.map((item, idx) => {
                     const q = item.question;
                     const topic = (item.topic || q.topic || '').trim();
+                    const subCount =
+                      q.type === 'group' && Array.isArray(q.subquestions)
+                        ? q.subquestions.length
+                        : 0;
                     return (
                       <li key={item.id} className="hw-builder__selected-row">
                         {createdHomeworkId === null ? (
@@ -771,7 +988,22 @@ export function HomeworkFromBankDialog({
                             <span className="teacher-pill">
                               {QUESTION_TYPE_LABELS[q.type] ?? q.type}
                             </span>
+                            {subCount > 0 ? (
+                              <span className="teacher-pill num">
+                                {subCount}{' '}
+                                {plural(subCount, ['подзадание', 'подзадания', 'подзаданий'])}
+                              </span>
+                            ) : null}
                             {topic ? <span className="topic-tag">{topic}</span> : null}
+                            {item.grade !== null ? (
+                              <span className="teacher-pill num">{item.grade} кл.</span>
+                            ) : null}
+                            {item.verified ? (
+                              <span className="teacher-pill teacher-pill--verified">
+                                <Check size={12} aria-hidden="true" />
+                                <span>Проверено</span>
+                              </span>
+                            ) : null}
                             <span className="meta num">до {questionMaxPoints(q)} б.</span>
                           </div>
                           <div className="hw-builder__selected-prompt">
@@ -815,7 +1047,7 @@ export function HomeworkFromBankDialog({
                 </ol>
               )}
 
-              {/* Embedded searchable bank picker */}
+              {/* Embedded searchable, server-filtered, paginated bank picker */}
               {showBankPicker && createdHomeworkId === null ? (
                 <div className="hw-builder__picker" aria-label="Выбор заданий из банка">
                   <div className="hw-builder__picker-controls">
@@ -830,10 +1062,38 @@ export function HomeworkFromBankDialog({
                         type="search"
                         autoComplete="off"
                         value={bankSearch}
-                        placeholder="Поиск по условию или теме…"
+                        placeholder="Поиск по условию, теме или тегу…"
                         onChange={(event) => setBankSearch(event.target.value)}
                       />
                     </div>
+
+                    <select
+                      className="input teacher-select hw-builder__picker-compact"
+                      aria-label="Фильтр банка по классу"
+                      value={bankGradeFilter}
+                      onChange={(event) => setBankGradeFilter(event.target.value)}
+                    >
+                      <option value="">Все классы</option>
+                      {BANK_GRADES.map((g) => (
+                        <option key={g} value={String(g)}>
+                          {g} класс
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      className="input teacher-select hw-builder__picker-topic"
+                      aria-label="Фильтр банка по предмету"
+                      value={bankSubjectFilter}
+                      onChange={(event) => setBankSubjectFilter(event.target.value)}
+                    >
+                      <option value="">Все предметы</option>
+                      {bankSubjects.map((subj) => (
+                        <option key={subj} value={subj}>
+                          {subj}
+                        </option>
+                      ))}
+                    </select>
 
                     {bankTopics.length > 0 ? (
                       <select
@@ -850,58 +1110,169 @@ export function HomeworkFromBankDialog({
                         ))}
                       </select>
                     ) : null}
+
+                    <select
+                      className="input teacher-select hw-builder__picker-compact"
+                      aria-label="Фильтр банка по сложности"
+                      value={bankDiffFilter}
+                      onChange={(event) => setBankDiffFilter(event.target.value)}
+                    >
+                      <option value="">Сложность</option>
+                      {[1, 2, 3, 4, 5].map((lvl) => (
+                        <option key={lvl} value={String(lvl)}>
+                          {DIFFICULTY_LABELS[lvl]}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  {bankLoading && allBankItems.length === 0 ? (
+                  <div className="hw-builder__picker-secondary">
+                    <input
+                      className="input teacher-input-compact hw-builder__picker-tag"
+                      type="text"
+                      autoComplete="off"
+                      aria-label="Фильтр банка по тегу"
+                      value={bankTagFilter}
+                      placeholder="Тег (ОГЭ, ЕГЭ…)"
+                      onChange={(event) => setBankTagFilter(event.target.value)}
+                    />
+
+                    <label className="teacher-checkbox bank-verified-toggle">
+                      <input
+                        type="checkbox"
+                        checked={bankVerifiedOnly}
+                        onChange={(event) => setBankVerifiedOnly(event.target.checked)}
+                      />
+                      <span>Только проверенные</span>
+                    </label>
+
+                    {hasPickerFilters ? (
+                      <button
+                        type="button"
+                        className="btn btn--quiet teacher-btn-sm"
+                        onClick={() => {
+                          setBankSearch('');
+                          setBankTopicFilter('');
+                          setBankGradeFilter('');
+                          setBankSubjectFilter('');
+                          setBankDiffFilter('');
+                          setBankTagFilter('');
+                          setBankVerifiedOnly(false);
+                        }}
+                      >
+                        Сбросить
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {bankLoading && pickerItems.length === 0 ? (
                     <p className="meta" role="status">
                       Загружаем банк заданий…
                     </p>
-                  ) : bankError && allBankItems.length === 0 ? (
+                  ) : bankError && pickerItems.length === 0 ? (
                     <div className="notice notice--error" role="alert">
                       {bankError}
                     </div>
-                  ) : filteredBankItems.length === 0 ? (
+                  ) : pickerItems.length === 0 ? (
                     <p className="meta">
-                      {allBankItems.length === 0
-                        ? 'В банке пока нет заданий. Добавьте задачи во вкладке «Курсы и банк».'
-                        : 'По выбранным фильтрам задач не найдено.'}
+                      {hasPickerFilters
+                        ? 'По выбранным фильтрам задач не найдено.'
+                        : 'В банке пока нет заданий. Добавьте задачи во вкладке «Курсы и банк».'}
                     </p>
                   ) : (
-                    <ul className="hw-builder__picker-list">
-                      {filteredBankItems.map((item) => {
-                        const checked = selectedIdSet.has(item.id);
-                        const topic = (item.topic || item.question.topic || '').trim();
-                        return (
-                          <li key={item.id} className="hw-builder__picker-item">
-                            <label
-                              className={`hw-builder__picker-row${checked ? ' hw-builder__picker-row--checked' : ''}`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={submitting}
-                                onChange={() => toggleBankItem(item)}
-                              />
-                              <div className="hw-builder__picker-copy">
-                                <div className="hw-builder__selected-tags">
-                                  <span className="teacher-pill">
-                                    {QUESTION_TYPE_LABELS[item.question.type] ?? item.question.type}
-                                  </span>
-                                  {topic ? <span className="topic-tag">{topic}</span> : null}
-                                  <span className="meta num">
-                                    Сложность {item.difficulty}/5 · до{' '}
-                                    {questionMaxPoints(item.question)} б.
-                                  </span>
+                    <>
+                      <ul className="hw-builder__picker-list">
+                        {pickerItems.map((item) => {
+                          const checked = selectedIdSet.has(item.id);
+                          const q = item.question;
+                          const topic = (item.topic || q.topic || '').trim();
+                          const subCount =
+                            q.type === 'group' && Array.isArray(q.subquestions)
+                              ? q.subquestions.length
+                              : 0;
+                          return (
+                            <li key={item.id} className="hw-builder__picker-item">
+                              <label
+                                className={`hw-builder__picker-row${checked ? ' hw-builder__picker-row--checked' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={submitting}
+                                  onChange={() => toggleBankItem(item)}
+                                />
+                                <div className="hw-builder__picker-copy">
+                                  <div className="hw-builder__selected-tags">
+                                    <span className="teacher-pill">
+                                      {QUESTION_TYPE_LABELS[q.type] ?? q.type}
+                                    </span>
+                                    {subCount > 0 ? (
+                                      <span className="teacher-pill num">
+                                        {subCount}{' '}
+                                        {plural(subCount, [
+                                          'подзадание',
+                                          'подзадания',
+                                          'подзаданий',
+                                        ])}
+                                      </span>
+                                    ) : null}
+                                    {topic ? <span className="topic-tag">{topic}</span> : null}
+                                    {item.grade !== null ? (
+                                      <span className="teacher-pill num">{item.grade} кл.</span>
+                                    ) : null}
+                                    {item.subject ? (
+                                      <span className="teacher-pill">{item.subject}</span>
+                                    ) : null}
+                                    {item.verified ? (
+                                      <span className="teacher-pill teacher-pill--verified">
+                                        <Check size={12} aria-hidden="true" />
+                                        <span>Проверено</span>
+                                      </span>
+                                    ) : null}
+                                    <span className="meta num">
+                                      Сложность {item.difficulty}/5 · до {questionMaxPoints(q)} б.
+                                    </span>
+                                  </div>
+                                  <div className="hw-builder__picker-prompt">
+                                    <MathText text={q.prompt} />
+                                  </div>
+                                  {Array.isArray(item.tags) && item.tags.length > 0 ? (
+                                    <div className="bank-meta-pills">
+                                      {item.tags.slice(0, 4).map((tag) => (
+                                        <span key={tag} className="bank-tag-pill">
+                                          {tag}
+                                        </span>
+                                      ))}
+                                      {item.tags.length > 4 ? (
+                                        <span className="bank-tag-pill num">
+                                          +{item.tags.length - 4}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  ) : null}
                                 </div>
-                                <div className="hw-builder__picker-prompt">
-                                  <MathText text={item.question.prompt} />
-                                </div>
-                              </div>
-                            </label>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+
+                      <div className="bank-pagination bank-pagination--compact">
+                        <span className="meta num">
+                          Показано {pickerItems.length} из {pickerTotal}
+                        </span>
+                        {pickerItems.length < pickerTotal ? (
+                          <button
+                            type="button"
+                            className="btn btn--secondary teacher-btn-sm"
+                            disabled={bankLoadingMore}
+                            onClick={() => void handleLoadMorePicker()}
+                          >
+                            {bankLoadingMore ? 'Загружаем…' : 'Показать ещё'}
+                          </button>
+                        ) : null}
+                      </div>
+                    </>
                   )}
                 </div>
               ) : null}

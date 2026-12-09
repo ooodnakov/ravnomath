@@ -1,4 +1,113 @@
-import type { QuestionBase } from './types';
+import type { QuestionBase, QuestionType, QuestionVisual } from './types';
+
+export const LEAF_QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
+  choice: 'Выбор ответа',
+  multi_choice: 'Несколько вариантов',
+  number: 'Число',
+  number_set: 'Набор чисел',
+  fraction: 'Дробь',
+  interval: 'Промежуток',
+  expression: 'Выражение',
+  matching: 'Соответствие',
+  open: 'Развёрнутый ответ',
+};
+
+export const QUESTION_TYPE_LABELS: Record<QuestionType | 'group', string> = {
+  ...LEAF_QUESTION_TYPE_LABELS,
+  group: 'Группа заданий',
+};
+
+export type ParseNumberSetResult =
+  | { ok: true; values: number[]; error: null }
+  | { ok: false; values: number[]; error: string };
+
+const NUMBER_SET_TOKEN_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+const SINGLE_RU_DECIMAL_RE = /^(?:±|[+-])?\s*\d+,\d+$/;
+const NUMBER_SET_ERROR = 'Введите числа через точку с запятой, например -2; 5 или ±3';
+
+export function formatNumberSetValue(values: readonly number[]): string {
+  return values.map((n) => String(Object.is(n, -0) ? 0 : n).replace('.', ',')).join('; ');
+}
+
+export function parseNumberSetInput(raw: string): ParseNumberSetResult {
+  if (typeof raw !== 'string') {
+    return { ok: false, values: [], error: NUMBER_SET_ERROR };
+  }
+
+  const normalized = raw
+    .trim()
+    .replace(/[−–—]/g, '-')
+    .replace(/\\pm\b/gi, '±')
+    .replace(/\+-|-\+/g, '±');
+
+  if (!normalized) {
+    return { ok: false, values: [], error: 'Введите хотя бы одно число' };
+  }
+
+  let rawTokens: string[];
+  if (/[;\n]/.test(normalized)) {
+    rawTokens = normalized.split(/[;\n]+/);
+  } else if (SINGLE_RU_DECIMAL_RE.test(normalized)) {
+    rawTokens = [normalized];
+  } else if (/,\s+/.test(normalized)) {
+    rawTokens = normalized.split(/,\s+/);
+  } else if (normalized.includes(',')) {
+    rawTokens = normalized.split(',');
+  } else {
+    rawTokens = [normalized];
+  }
+
+  const values: number[] = [];
+  const pushUnique = (num: number) => {
+    const clean = Object.is(num, -0) || Math.abs(num) <= 1e-15 ? 0 : num;
+    if (!values.some((existing) => Math.abs(existing - clean) <= 1e-8)) {
+      values.push(clean);
+    }
+  };
+
+  for (const part of rawTokens) {
+    const token = part.trim();
+    if (!token) continue;
+
+    if (token.startsWith('±')) {
+      const rest = token.slice(1).trim().replace(',', '.');
+      if (!NUMBER_SET_TOKEN_RE.test(rest)) {
+        return { ok: false, values, error: NUMBER_SET_ERROR };
+      }
+      const parsed = Number(rest);
+      if (!Number.isFinite(parsed)) {
+        return { ok: false, values, error: NUMBER_SET_ERROR };
+      }
+      const absVal = Math.abs(parsed);
+      if (absVal <= 1e-15) {
+        pushUnique(0);
+      } else {
+        pushUnique(-absVal);
+        pushUnique(absVal);
+      }
+      continue;
+    }
+
+    const numText = token.replace(',', '.');
+    if (!NUMBER_SET_TOKEN_RE.test(numText)) {
+      return { ok: false, values, error: NUMBER_SET_ERROR };
+    }
+    const parsed = Number(numText);
+    if (!Number.isFinite(parsed)) {
+      return { ok: false, values, error: NUMBER_SET_ERROR };
+    }
+    pushUnique(parsed);
+  }
+
+  if (values.length === 0) {
+    return { ok: false, values: [], error: NUMBER_SET_ERROR };
+  }
+  if (values.length > 20) {
+    return { ok: false, values: values.slice(0, 20), error: 'Укажите не более 20 чисел' };
+  }
+
+  return { ok: true, values, error: null };
+}
 
 const SUB_LETTERS = [
   'а',
@@ -35,6 +144,7 @@ export type FlattenedQuestion<TLeaf extends QuestionBase> = TLeaf & {
   parentNumber?: string;
   parentPrompt?: string;
   parentHint?: string;
+  parentVisual?: QuestionVisual;
 };
 
 function cleanNumber(value: unknown): string {
@@ -84,6 +194,7 @@ export function flattenQuestions<TLeaf extends QuestionBase>(
         typeof item.topic === 'string' && item.topic.trim() ? item.topic.trim() : undefined;
       const parentHint =
         typeof item.hint === 'string' && item.hint.trim() ? item.hint.trim() : undefined;
+      const parentVisual = item.visual;
 
       for (let j = 0; j < subs.length; j += 1) {
         const sub = subs[j];
@@ -101,6 +212,7 @@ export function flattenQuestions<TLeaf extends QuestionBase>(
           parentNumber: topNum,
           parentPrompt: item.prompt,
           ...(parentHint ? { parentHint } : {}),
+          ...(parentVisual ? { parentVisual } : {}),
         });
       }
     } else {

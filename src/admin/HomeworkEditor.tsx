@@ -6,15 +6,41 @@ import { ArrowLeft, Plus, X } from 'lucide-react';
 import { ApiError, publishHomework, updateHomework } from '../api';
 import type { ContentApiMode } from '../api';
 import { parseExpression } from '../math/expression';
-import { MathText } from '../math/MathText';
-import { defaultSubNumber, isQuestionGroup } from '../questions';
-import type { AdminHomeworkRow, AdminLeafQuestion, AnswerValue, GradingMode } from '../types';
+import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
+import { MathFormula, MathText } from '../math/MathText';
+import {
+  QuestionSolutionBlock,
+  QuestionVisualBlock,
+  draftToVisual,
+  emptyVisualDraft,
+  previewVisualFromDraft,
+  visualToDraft,
+} from '../math/QuestionVisualBlock';
+import type { VisualDraft, VisualDraftKind } from '../math/QuestionVisualBlock';
+import {
+  LEAF_QUESTION_TYPE_LABELS,
+  QUESTION_TYPE_LABELS,
+  defaultSubNumber,
+  formatNumberSetValue,
+  isQuestionGroup,
+  parseNumberSetInput,
+} from '../questions';
+import type {
+  AdminHomeworkRow,
+  AdminLeafQuestion,
+  AnswerValue,
+  GradingMode,
+  QuestionType,
+  QuestionVisual,
+} from '../types';
 import './editor.css';
 
 const MAX_TITLE = 160;
 const MAX_NUMBER = 24;
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 10;
+const MIN_MATCH_ITEMS = 2;
+const MAX_MATCH_ITEMS = 12;
 const MAX_SUBQUESTIONS = 50;
 const GENERIC_PUBLISH_ERROR = 'Не получилось опубликовать работу. Попробуйте ещё раз.';
 const GENERIC_SAVE_ERROR = 'Не получилось сохранить работу. Попробуйте ещё раз.';
@@ -61,25 +87,22 @@ const EXAMPLE_HOMEWORK = {
   ],
 };
 
-type EditorLeafType = 'choice' | 'number' | 'fraction' | 'expression' | 'open';
+type EditorLeafType = QuestionType;
 type EditorQuestionType = EditorLeafType | 'group';
 
-const LEAF_TYPE_LABELS: Record<EditorLeafType, string> = {
-  choice: 'Выбор варианта',
-  number: 'Число',
-  fraction: 'Дробь',
-  expression: 'Выражение',
-  open: 'Развёрнутый ответ',
-};
+const LEAF_TYPE_LABELS: Record<EditorLeafType, string> = LEAF_QUESTION_TYPE_LABELS;
 
-const TOP_TYPE_LABELS: Record<EditorQuestionType, string> = {
-  ...LEAF_TYPE_LABELS,
-  group: 'Группа с подзаданиями',
-};
+const TOP_TYPE_LABELS: Record<EditorQuestionType, string> = QUESTION_TYPE_LABELS;
 
 interface OptionDraft {
   key: string;
   text: string;
+}
+
+interface MatchingLeftDraft {
+  key: string;
+  text: string;
+  rightKey: string;
 }
 
 interface LeafDraft {
@@ -90,14 +113,22 @@ interface LeafDraft {
   type: EditorLeafType;
   topic: string;
   hint: string;
+  solution: string;
+  visual: VisualDraft;
   options: OptionDraft[];
   answerId: string;
+  multiAnswerIds: string[];
   numberAnswer: string;
+  numberSetAnswer: string;
   numerator: string;
   denominator: string;
+  intervalAnswer: string;
+  intervalPlaceholder: string;
   expressionAnswer: string;
   variablesText: string;
   expressionPlaceholder: string;
+  matchLeft: MatchingLeftDraft[];
+  matchRight: OptionDraft[];
   openAnswer: string;
   rubric: string;
   maxPoints: string;
@@ -115,8 +146,12 @@ interface PublishLeafQuestion {
   number?: string;
   topic?: string;
   hint?: string;
+  solution?: string;
+  visual?: QuestionVisual;
   options?: string[];
-  answer?: string | number;
+  left?: string[];
+  right?: string[];
+  answer?: AnswerValue;
   variables?: string[];
   placeholder?: string;
   rubric?: string;
@@ -130,6 +165,8 @@ interface PublishGroupQuestion {
   number?: string;
   topic?: string;
   hint?: string;
+  solution?: string;
+  visual?: QuestionVisual;
   subquestions: PublishLeafQuestion[];
 }
 
@@ -155,8 +192,17 @@ function createOption(text = ''): OptionDraft {
   return { key: nextKey('option'), text };
 }
 
+function createMatchLeft(text = '', rightKey = ''): MatchingLeftDraft {
+  return { key: nextKey('match-left'), text, rightKey };
+}
+
 function createLeafDraft(type: EditorLeafType = 'number'): LeafDraft {
   const options = [createOption(), createOption()];
+  const matchRight = [createOption(), createOption()];
+  const matchLeft = [
+    createMatchLeft('', matchRight[0].key),
+    createMatchLeft('', matchRight[1].key),
+  ];
   return {
     key: nextKey('sub'),
     number: '',
@@ -164,14 +210,22 @@ function createLeafDraft(type: EditorLeafType = 'number'): LeafDraft {
     type,
     topic: '',
     hint: '',
+    solution: '',
+    visual: emptyVisualDraft(),
     options,
     answerId: options[0].key,
+    multiAnswerIds: [options[0].key],
     numberAnswer: '',
+    numberSetAnswer: '',
     numerator: '',
     denominator: '',
+    intervalAnswer: '',
+    intervalPlaceholder: '',
     expressionAnswer: '',
     variablesText: 'x',
     expressionPlaceholder: '',
+    matchLeft,
+    matchRight,
     openAnswer: '',
     rubric: '',
     maxPoints: '',
@@ -195,6 +249,7 @@ function parseFractionParts(answer: AnswerValue | undefined): {
   if (
     answer &&
     typeof answer === 'object' &&
+    !Array.isArray(answer) &&
     'numerator' in answer &&
     'denominator' in answer
   ) {
@@ -219,9 +274,13 @@ function parseFractionParts(answer: AnswerValue | undefined): {
 function leafToDraft(q: AdminLeafQuestion): LeafDraft {
   const validType: EditorLeafType =
     q.type === 'choice' ||
+    q.type === 'multi_choice' ||
     q.type === 'number' ||
+    q.type === 'number_set' ||
     q.type === 'fraction' ||
+    q.type === 'interval' ||
     q.type === 'expression' ||
+    q.type === 'matching' ||
     q.type === 'open'
       ? q.type
       : 'number';
@@ -240,6 +299,8 @@ function leafToDraft(q: AdminLeafQuestion): LeafDraft {
     prompt: typeof q.prompt === 'string' ? q.prompt : '',
     topic: typeof q.topic === 'string' ? q.topic : '',
     hint: typeof q.hint === 'string' ? q.hint : '',
+    solution: typeof q.solution === 'string' ? q.solution : '',
+    visual: visualToDraft(q.visual),
     maxPoints,
   };
 
@@ -255,15 +316,40 @@ function leafToDraft(q: AdminLeafQuestion): LeafDraft {
       options.find((opt) => opt.text.trim() === expected.trim());
     draft.options = options;
     draft.answerId = matched ? matched.key : options[0].key;
+  } else if (validType === 'multi_choice') {
+    const rawOptions = q.type === 'multi_choice' && Array.isArray(q.options) ? q.options : [];
+    const options = rawOptions.map((opt) => createOption(String(opt)));
+    while (options.length < MIN_OPTIONS) {
+      options.push(createOption());
+    }
+    const expectedSet = new Set(
+      Array.isArray(q.answer)
+        ? q.answer.filter((item): item is string => typeof item === 'string')
+        : [],
+    );
+    const matchedIds = options
+      .filter((opt) => expectedSet.has(opt.text) || expectedSet.has(opt.text.trim()))
+      .map((opt) => opt.key);
+    draft.options = options;
+    draft.multiAnswerIds = matchedIds.length > 0 ? matchedIds : [options[0].key];
   } else if (validType === 'number') {
     draft.numberAnswer =
       q.answer !== undefined && q.answer !== null && typeof q.answer !== 'object'
         ? String(q.answer)
         : '';
+  } else if (validType === 'number_set') {
+    if (Array.isArray(q.answer)) {
+      const nums = q.answer.filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+      draft.numberSetAnswer = formatNumberSetValue(nums);
+    }
   } else if (validType === 'fraction') {
     const { numerator, denominator } = parseFractionParts(q.answer);
     draft.numerator = numerator;
     draft.denominator = denominator;
+  } else if (validType === 'interval') {
+    draft.intervalAnswer = typeof q.answer === 'string' ? q.answer : '';
+    draft.intervalPlaceholder =
+      q.type === 'interval' && typeof q.placeholder === 'string' ? q.placeholder : '';
   } else if (validType === 'expression') {
     draft.expressionAnswer =
       typeof q.answer === 'string'
@@ -275,6 +361,29 @@ function leafToDraft(q: AdminLeafQuestion): LeafDraft {
       q.type === 'expression' && Array.isArray(q.variables) ? q.variables.join(', ') : '';
     draft.expressionPlaceholder =
       q.type === 'expression' && typeof q.placeholder === 'string' ? q.placeholder : '';
+  } else if (validType === 'matching') {
+    const rawRight = q.type === 'matching' && Array.isArray(q.right) ? q.right : [];
+    const rightDrafts = rawRight.map((text) => createOption(String(text)));
+    while (rightDrafts.length < MIN_MATCH_ITEMS) {
+      rightDrafts.push(createOption());
+    }
+    const rawLeft = q.type === 'matching' && Array.isArray(q.left) ? q.left : [];
+    const answerRecord =
+      q.answer && typeof q.answer === 'object' && !Array.isArray(q.answer)
+        ? (q.answer as Record<string, string>)
+        : {};
+    const leftDrafts = rawLeft.map((text) => {
+      const targetRightText = answerRecord[String(text)] ?? '';
+      const foundRight =
+        rightDrafts.find((r) => r.text === targetRightText) ??
+        rightDrafts.find((r) => r.text.trim() === targetRightText.trim());
+      return createMatchLeft(String(text), foundRight ? foundRight.key : rightDrafts[0].key);
+    });
+    while (leftDrafts.length < MIN_MATCH_ITEMS) {
+      leftDrafts.push(createMatchLeft('', rightDrafts[0].key));
+    }
+    draft.matchRight = rightDrafts;
+    draft.matchLeft = leftDrafts;
   } else if (validType === 'open') {
     draft.openAnswer =
       typeof q.answer === 'string'
@@ -306,6 +415,8 @@ export function homeworkToDrafts(data: AdminHomeworkRow['data']): QuestionDraft[
         prompt: typeof q.prompt === 'string' ? q.prompt : '',
         topic: typeof q.topic === 'string' ? q.topic : '',
         hint: typeof q.hint === 'string' ? q.hint : '',
+        solution: typeof q.solution === 'string' ? q.solution : '',
+        visual: visualToDraft(q.visual),
         subquestions: subs.length > 0 ? subs : [createLeafDraft('number')],
       };
     }
@@ -334,6 +445,16 @@ function validateAndBuildLeaf(
     nextErrors[`${draft.key}.customNumber`] = `Номер не длиннее ${MAX_NUMBER} символов.`;
   }
 
+  const visualResult = draftToVisual(draft.visual);
+  if (!visualResult.ok) {
+    nextErrors[`${draft.key}.visual`] = visualResult.error;
+  }
+
+  const solution = draft.solution.trim();
+  if (solution.length > 6000) {
+    nextErrors[`${draft.key}.solution`] = 'Пошаговое решение не длиннее 6000 символов.';
+  }
+
   const maxPointsPreserved = (() => {
     const raw = draft.maxPoints.trim();
     if (!raw || draft.type === 'open') return undefined;
@@ -348,6 +469,8 @@ function validateAndBuildLeaf(
     ...(cleanNumber ? { number: cleanNumber } : {}),
     ...(draft.topic.trim() ? { topic: draft.topic.trim() } : {}),
     ...(draft.hint.trim() ? { hint: draft.hint.trim() } : {}),
+    ...(solution ? { solution } : {}),
+    ...(visualResult.ok && visualResult.visual ? { visual: visualResult.visual } : {}),
     ...(maxPointsPreserved !== undefined ? { maxPoints: maxPointsPreserved } : {}),
   };
 
@@ -373,6 +496,31 @@ function validateAndBuildLeaf(
     };
   }
 
+  if (draft.type === 'multi_choice') {
+    const optionTexts = draft.options.map((option) => option.text.trim());
+    if (optionTexts.length < MIN_OPTIONS) {
+      nextErrors[`${draft.key}.options`] = 'Нужно не меньше двух вариантов.';
+    } else if (optionTexts.some((text) => !text)) {
+      nextErrors[`${draft.key}.options`] = 'Заполните все варианты ответа.';
+    } else if (new Set(optionTexts).size !== optionTexts.length) {
+      nextErrors[`${draft.key}.options`] = 'Варианты не должны повторяться.';
+    }
+
+    const selectedSet = new Set(draft.multiAnswerIds);
+    const chosen = draft.options
+      .filter((opt) => selectedSet.has(opt.key) && opt.text.trim())
+      .map((opt) => opt.text.trim());
+    if (chosen.length === 0) {
+      nextErrors[`${draft.key}.answer`] = 'Отметьте хотя бы один правильный вариант.';
+    }
+
+    return {
+      ...base,
+      options: optionTexts,
+      answer: chosen,
+    };
+  }
+
   if (draft.type === 'number') {
     const raw = draft.numberAnswer.trim();
     const normalized = raw.replace(',', '.');
@@ -386,6 +534,66 @@ function validateAndBuildLeaf(
       nextErrors[`${draft.key}.number`] = 'Ответ должен быть конечным числом.';
     }
     return { ...base, answer: parsed };
+  }
+
+  if (draft.type === 'number_set') {
+    const parsed = parseNumberSetInput(draft.numberSetAnswer);
+    if (!parsed.ok) {
+      nextErrors[`${draft.key}.numberSet`] = parsed.error;
+    }
+    return { ...base, answer: parsed.ok ? parsed.values : [] };
+  }
+
+  if (draft.type === 'interval') {
+    const raw = draft.intervalAnswer.trim();
+    const parsed = raw ? parseIntervalSet(raw) : null;
+    if (!raw || !parsed || !parsed.ok) {
+      nextErrors[`${draft.key}.interval`] =
+        parsed && !parsed.ok ? parsed.error : 'Укажите корректный числовой промежуток.';
+    }
+    return {
+      ...base,
+      answer: raw,
+      ...(draft.intervalPlaceholder.trim()
+        ? { placeholder: draft.intervalPlaceholder.trim() }
+        : {}),
+    };
+  }
+
+  if (draft.type === 'matching') {
+    const leftTexts = draft.matchLeft.map((item) => item.text.trim());
+    const rightTexts = draft.matchRight.map((item) => item.text.trim());
+    if (leftTexts.length < MIN_MATCH_ITEMS || leftTexts.some((t) => !t)) {
+      nextErrors[`${draft.key}.matching`] = 'Заполните не меньше двух пунктов слева.';
+    } else if (new Set(leftTexts).size !== leftTexts.length) {
+      nextErrors[`${draft.key}.matching`] = 'Пункты слева не должны повторяться.';
+    } else if (rightTexts.length < MIN_MATCH_ITEMS || rightTexts.some((t) => !t)) {
+      nextErrors[`${draft.key}.matching`] = 'Заполните не меньше двух вариантов справа.';
+    } else if (new Set(rightTexts).size !== rightTexts.length) {
+      nextErrors[`${draft.key}.matching`] = 'Варианты справа не должны повторяться.';
+    }
+
+    const rightByKey = new Map(draft.matchRight.map((r) => [r.key, r.text.trim()]));
+    const answerMap: Record<string, string> = {};
+    for (const leftItem of draft.matchLeft) {
+      const lText = leftItem.text.trim();
+      const rText = rightByKey.get(leftItem.rightKey) ?? '';
+      if (!lText || !rText) {
+        if (!nextErrors[`${draft.key}.matching`]) {
+          nextErrors[`${draft.key}.matching`] =
+            'Для каждого пункта слева выберите соответствие справа.';
+        }
+      } else {
+        answerMap[lText] = rText;
+      }
+    }
+
+    return {
+      ...base,
+      left: leftTexts,
+      right: rightTexts,
+      answer: answerMap,
+    };
   }
 
   if (draft.type === 'expression') {
@@ -446,6 +654,108 @@ function validateAndBuildLeaf(
   return { ...base, answer: `${numerator}/${denominator}` };
 }
 
+function VisualDraftSection({
+  idPrefix,
+  visual,
+  error,
+  onChange,
+}: {
+  idPrefix: string;
+  visual: VisualDraft;
+  error?: string;
+  onChange: (next: VisualDraft) => void;
+}) {
+  const preview = previewVisualFromDraft(visual);
+  return (
+    <div className="editor-visual-section">
+      <div className="editor-grid">
+        <Field.Root className="field">
+          <Field.Label htmlFor={`${idPrefix}-visual-kind`}>Иллюстрация</Field.Label>
+          <select
+            id={`${idPrefix}-visual-kind`}
+            className="input editor-select"
+            value={visual.kind}
+            onChange={(event) =>
+              onChange({ ...visual, kind: event.target.value as VisualDraftKind })
+            }
+          >
+            <option value="">Без иллюстрации</option>
+            <option value="plot">График функции (plot)</option>
+            <option value="geometry">Геометрический чертёж (geometry)</option>
+            <option value="image">Изображение по ссылке (image)</option>
+          </select>
+        </Field.Root>
+
+        {visual.kind ? (
+          <Field.Root className="field">
+            <Field.Label htmlFor={`${idPrefix}-visual-caption`}>Подпись (необяз.)</Field.Label>
+            <input
+              id={`${idPrefix}-visual-caption`}
+              className="input"
+              type="text"
+              maxLength={300}
+              value={visual.caption}
+              placeholder="Например: Рис. 1"
+              onChange={(event) => onChange({ ...visual, caption: event.target.value })}
+            />
+          </Field.Root>
+        ) : null}
+      </div>
+
+      {visual.kind === 'plot' || visual.kind === 'geometry' ? (
+        <Field.Root className="field">
+          <Field.Label htmlFor={`${idPrefix}-visual-spec`}>
+            {visual.kind === 'plot' ? 'Описание графика' : 'Описание чертежа'}
+          </Field.Label>
+          <textarea
+            id={`${idPrefix}-visual-spec`}
+            className="input editor-textarea editor-mono"
+            rows={4}
+            value={visual.spec}
+            placeholder={
+              visual.kind === 'plot'
+                ? 'x: -5..5\ny: -5..5\nfn: x^2 - 2'
+                : 'point: A 0 0\npoint: B 4 0\npoint: C 0 3\npolygon: A B C'
+            }
+            onChange={(event) => onChange({ ...visual, spec: event.target.value })}
+          />
+        </Field.Root>
+      ) : visual.kind === 'image' ? (
+        <div className="editor-grid">
+          <Field.Root className="field">
+            <Field.Label htmlFor={`${idPrefix}-visual-url`}>URL изображения</Field.Label>
+            <input
+              id={`${idPrefix}-visual-url`}
+              className="input"
+              type="text"
+              maxLength={1000}
+              value={visual.url}
+              placeholder="/uploads/diagram.png или https://..."
+              onChange={(event) => onChange({ ...visual, url: event.target.value })}
+            />
+          </Field.Root>
+
+          <Field.Root className="field">
+            <Field.Label htmlFor={`${idPrefix}-visual-alt`}>Описание alt (необяз.)</Field.Label>
+            <input
+              id={`${idPrefix}-visual-alt`}
+              className="input"
+              type="text"
+              maxLength={300}
+              value={visual.alt}
+              placeholder="Краткое описание изображения"
+              onChange={(event) => onChange({ ...visual, alt: event.target.value })}
+            />
+          </Field.Root>
+        </div>
+      ) : null}
+
+      {error ? <p className="field__error">{error}</p> : null}
+      {preview ? <QuestionVisualBlock visual={preview} /> : null}
+    </div>
+  );
+}
+
 function LeafAnswerFields({
   draft,
   errors,
@@ -466,44 +776,75 @@ function LeafAnswerFields({
   const optionsError = errors[`${draft.key}.options`];
   const answerError = errors[`${draft.key}.answer`];
   const numberError = errors[`${draft.key}.number`];
+  const numberSetError = errors[`${draft.key}.numberSet`];
   const numeratorError = errors[`${draft.key}.numerator`];
   const denominatorError = errors[`${draft.key}.denominator`];
+  const intervalError = errors[`${draft.key}.interval`];
+  const matchingError = errors[`${draft.key}.matching`];
   const expressionError = errors[`${draft.key}.expression`];
   const maxPointsError = errors[`${draft.key}.maxPoints`];
 
-  if (draft.type === 'choice') {
+  if (draft.type === 'choice' || draft.type === 'multi_choice') {
+    const selectedMulti = new Set(draft.multiAnswerIds);
     return (
       <>
         <fieldset className="editor-options">
-          <legend className="field__label">Варианты ответа</legend>
-          {draft.options.map((option, optionIndex) => (
-            <div className="editor-option" key={option.key}>
-              <div className="editor-option__field">
-                <input
-                  className="input"
-                  type="text"
-                  value={option.text}
-                  placeholder={`Вариант ${optionIndex + 1}`}
-                  aria-label={`Вариант ${optionIndex + 1}`}
-                  onChange={(event) => onOptionText(option.key, event.target.value)}
-                />
-                {option.text.includes('$') ? (
-                  <div className="editor-option__preview">
-                    <MathText className="editor-preview__value" text={option.text} />
-                  </div>
+          <legend className="field__label">
+            {draft.type === 'multi_choice'
+              ? 'Варианты ответа (отметьте все правильные)'
+              : 'Варианты ответа'}
+          </legend>
+          {draft.options.map((option, optionIndex) => {
+            const isChecked = selectedMulti.has(option.key);
+            return (
+              <div className="editor-option" key={option.key}>
+                {draft.type === 'multi_choice' ? (
+                  <label
+                    className="editor-option__check"
+                    title="Отметить как правильный вариант"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      aria-label={`Правильный вариант ${optionIndex + 1}`}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        const nextIds = checked
+                          ? [...draft.multiAnswerIds, option.key]
+                          : draft.multiAnswerIds.filter((k) => k !== option.key);
+                        onPatch({ multiAnswerIds: nextIds });
+                        onClearError(`${draft.key}.answer`);
+                      }}
+                    />
+                  </label>
                 ) : null}
+                <div className="editor-option__field">
+                  <input
+                    className="input"
+                    type="text"
+                    value={option.text}
+                    placeholder={`Вариант ${optionIndex + 1}`}
+                    aria-label={`Вариант ${optionIndex + 1}`}
+                    onChange={(event) => onOptionText(option.key, event.target.value)}
+                  />
+                  {option.text.includes('$') ? (
+                    <div className="editor-option__preview">
+                      <MathText className="editor-preview__value" text={option.text} />
+                    </div>
+                  ) : null}
+                </div>
+                <button
+                  className="btn btn--quiet editor-option__remove"
+                  type="button"
+                  aria-label={`Удалить вариант ${optionIndex + 1}`}
+                  onClick={() => onRemoveOption(option.key)}
+                  disabled={draft.options.length <= MIN_OPTIONS}
+                >
+                  <X size={16} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                className="btn btn--quiet editor-option__remove"
-                type="button"
-                aria-label={`Удалить вариант ${optionIndex + 1}`}
-                onClick={() => onRemoveOption(option.key)}
-                disabled={draft.options.length <= MIN_OPTIONS}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-          ))}
+            );
+          })}
           <button
             className="btn btn--secondary editor-option__add"
             type="button"
@@ -514,28 +855,33 @@ function LeafAnswerFields({
             Добавить вариант
           </button>
           {optionsError ? <p className="field__error">{optionsError}</p> : null}
+          {draft.type === 'multi_choice' && answerError ? (
+            <p className="field__error">{answerError}</p>
+          ) : null}
         </fieldset>
 
-        <Field.Root className="field">
-          <Field.Label htmlFor={`${draft.key}-answer`}>Правильный ответ</Field.Label>
-          <select
-            id={`${draft.key}-answer`}
-            className="input editor-select"
-            value={draft.answerId}
-            onChange={(event) => {
-              onPatch({ answerId: event.target.value });
-              onClearError(`${draft.key}.answer`);
-            }}
-            aria-invalid={answerError ? true : undefined}
-          >
-            {draft.options.map((option, optionIndex) => (
-              <option key={option.key} value={option.key}>
-                {option.text.trim() || `Вариант ${optionIndex + 1}`}
-              </option>
-            ))}
-          </select>
-          {answerError ? <p className="field__error">{answerError}</p> : null}
-        </Field.Root>
+        {draft.type === 'choice' ? (
+          <Field.Root className="field">
+            <Field.Label htmlFor={`${draft.key}-answer`}>Правильный ответ</Field.Label>
+            <select
+              id={`${draft.key}-answer`}
+              className="input editor-select"
+              value={draft.answerId}
+              onChange={(event) => {
+                onPatch({ answerId: event.target.value });
+                onClearError(`${draft.key}.answer`);
+              }}
+              aria-invalid={answerError ? true : undefined}
+            >
+              {draft.options.map((option, optionIndex) => (
+                <option key={option.key} value={option.key}>
+                  {option.text.trim() || `Вариант ${optionIndex + 1}`}
+                </option>
+              ))}
+            </select>
+            {answerError ? <p className="field__error">{answerError}</p> : null}
+          </Field.Root>
+        ) : null}
       </>
     );
   }
@@ -562,6 +908,215 @@ function LeafAnswerFields({
           <p className="field__hint">Например, 60 или 0,35.</p>
         )}
       </Field.Root>
+    );
+  }
+
+  if (draft.type === 'number_set') {
+    const parsed = draft.numberSetAnswer.trim()
+      ? parseNumberSetInput(draft.numberSetAnswer)
+      : null;
+    return (
+      <Field.Root className="field">
+        <Field.Label htmlFor={`${draft.key}-numset`}>Набор правильных чисел</Field.Label>
+        <input
+          id={`${draft.key}-numset`}
+          className="input num"
+          type="text"
+          value={draft.numberSetAnswer}
+          placeholder="Например: -2; 5 или ±3"
+          onChange={(event) => {
+            onPatch({ numberSetAnswer: event.target.value });
+            onClearError(`${draft.key}.numberSet`);
+          }}
+          aria-invalid={numberSetError ? true : undefined}
+        />
+        {parsed && parsed.ok ? (
+          <p className="field__hint num">
+            Распознано чисел ({parsed.values.length}): {formatNumberSetValue(parsed.values)}
+          </p>
+        ) : numberSetError ? (
+          <p className="field__error">{numberSetError}</p>
+        ) : (
+          <p className="field__hint">Порядок чисел при проверке не важен.</p>
+        )}
+      </Field.Root>
+    );
+  }
+
+  if (draft.type === 'interval') {
+    const parsed = draft.intervalAnswer.trim()
+      ? parseIntervalSet(draft.intervalAnswer.trim())
+      : null;
+    return (
+      <div className="editor-grid">
+        <Field.Root className="field">
+          <Field.Label htmlFor={`${draft.key}-interval`}>Эталонный промежуток</Field.Label>
+          <input
+            id={`${draft.key}-interval`}
+            className="input"
+            type="text"
+            value={draft.intervalAnswer}
+            placeholder="Например: (-∞; 2] ∪ (4; +∞)"
+            onChange={(event) => {
+              onPatch({ intervalAnswer: event.target.value });
+              onClearError(`${draft.key}.interval`);
+            }}
+            aria-invalid={intervalError ? true : undefined}
+          />
+          {parsed ? (
+            parsed.ok ? (
+              <div className="editor-preview">
+                <span className="meta">Запись</span>
+                <MathFormula value={formatIntervalLatex(parsed)} />
+              </div>
+            ) : (
+              <p className="field__error">{parsed.error}</p>
+            )
+          ) : intervalError ? (
+            <p className="field__error">{intervalError}</p>
+          ) : null}
+        </Field.Root>
+
+        <Field.Root className="field">
+          <Field.Label htmlFor={`${draft.key}-iv-placeholder`}>Пример ввода</Field.Label>
+          <input
+            id={`${draft.key}-iv-placeholder`}
+            className="input"
+            type="text"
+            maxLength={160}
+            value={draft.intervalPlaceholder}
+            placeholder="Необязательно"
+            onChange={(event) => onPatch({ intervalPlaceholder: event.target.value })}
+          />
+        </Field.Root>
+      </div>
+    );
+  }
+
+  if (draft.type === 'matching') {
+    return (
+      <div className="editor-fields">
+        <fieldset className="editor-options">
+          <legend className="field__label">Варианты справа (значения)</legend>
+          {draft.matchRight.map((rightItem, rIdx) => (
+            <div className="editor-option" key={rightItem.key}>
+              <div className="editor-option__field">
+                <input
+                  className="input"
+                  type="text"
+                  value={rightItem.text}
+                  placeholder={`Вариант справа ${rIdx + 1}`}
+                  aria-label={`Вариант справа ${rIdx + 1}`}
+                  onChange={(event) => {
+                    const nextRight = draft.matchRight.map((it) =>
+                      it.key === rightItem.key ? { ...it, text: event.target.value } : it,
+                    );
+                    onPatch({ matchRight: nextRight });
+                    onClearError(`${draft.key}.matching`);
+                  }}
+                />
+              </div>
+              <button
+                className="btn btn--quiet editor-option__remove"
+                type="button"
+                aria-label={`Удалить вариант справа ${rIdx + 1}`}
+                disabled={draft.matchRight.length <= MIN_MATCH_ITEMS}
+                onClick={() => {
+                  const nextRight = draft.matchRight.filter((it) => it.key !== rightItem.key);
+                  const fallbackKey = nextRight[0]?.key ?? '';
+                  const nextLeft = draft.matchLeft.map((l) =>
+                    l.rightKey === rightItem.key ? { ...l, rightKey: fallbackKey } : l,
+                  );
+                  onPatch({ matchRight: nextRight, matchLeft: nextLeft });
+                }}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          <button
+            className="btn btn--secondary editor-option__add"
+            type="button"
+            disabled={draft.matchRight.length >= MAX_MATCH_ITEMS}
+            onClick={() =>
+              onPatch({ matchRight: [...draft.matchRight, createOption()] })
+            }
+          >
+            <Plus size={16} aria-hidden="true" />
+            Добавить вариант справа
+          </button>
+        </fieldset>
+
+        <fieldset className="editor-options">
+          <legend className="field__label">Пункты слева и правильное соответствие</legend>
+          {draft.matchLeft.map((leftItem, lIdx) => (
+            <div className="editor-match-pair" key={leftItem.key}>
+              <input
+                className="input"
+                type="text"
+                value={leftItem.text}
+                placeholder={`Пункт слева ${lIdx + 1}`}
+                aria-label={`Пункт слева ${lIdx + 1}`}
+                onChange={(event) => {
+                  const nextLeft = draft.matchLeft.map((it) =>
+                    it.key === leftItem.key ? { ...it, text: event.target.value } : it,
+                  );
+                  onPatch({ matchLeft: nextLeft });
+                  onClearError(`${draft.key}.matching`);
+                }}
+              />
+              <select
+                className="input editor-select"
+                aria-label={`Соответствие для пункта ${lIdx + 1}`}
+                value={leftItem.rightKey}
+                onChange={(event) => {
+                  const nextLeft = draft.matchLeft.map((it) =>
+                    it.key === leftItem.key ? { ...it, rightKey: event.target.value } : it,
+                  );
+                  onPatch({ matchLeft: nextLeft });
+                  onClearError(`${draft.key}.matching`);
+                }}
+              >
+                {draft.matchRight.map((r, rIdx) => (
+                  <option key={r.key} value={r.key}>
+                    {r.text.trim() || `Вариант ${rIdx + 1}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn btn--quiet editor-option__remove"
+                type="button"
+                aria-label={`Удалить пункт слева ${lIdx + 1}`}
+                disabled={draft.matchLeft.length <= MIN_MATCH_ITEMS}
+                onClick={() =>
+                  onPatch({
+                    matchLeft: draft.matchLeft.filter((it) => it.key !== leftItem.key),
+                  })
+                }
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          <button
+            className="btn btn--secondary editor-option__add"
+            type="button"
+            disabled={draft.matchLeft.length >= MAX_MATCH_ITEMS}
+            onClick={() =>
+              onPatch({
+                matchLeft: [
+                  ...draft.matchLeft,
+                  createMatchLeft('', draft.matchRight[0]?.key ?? ''),
+                ],
+              })
+            }
+          >
+            <Plus size={16} aria-hidden="true" />
+            Добавить пункт слева
+          </button>
+          {matchingError ? <p className="field__error">{matchingError}</p> : null}
+        </fieldset>
+      </div>
     );
   }
 
@@ -794,7 +1349,8 @@ export function HomeworkEditor({
         if (draft.key !== questionKey || draft.options.length <= MIN_OPTIONS) return draft;
         const options = draft.options.filter((option) => option.key !== optionKey);
         const answerId = draft.answerId === optionKey ? options[0].key : draft.answerId;
-        return { ...draft, options, answerId };
+        const multiAnswerIds = draft.multiAnswerIds.filter((k) => k !== optionKey);
+        return { ...draft, options, answerId, multiAnswerIds };
       }),
     );
     clearError(`${questionKey}.options`);
@@ -852,7 +1408,8 @@ export function HomeworkEditor({
             if (sub.key !== subKey || sub.options.length <= MIN_OPTIONS) return sub;
             const options = sub.options.filter((opt) => opt.key !== optionKey);
             const answerId = sub.answerId === optionKey ? options[0].key : sub.answerId;
-            return { ...sub, options, answerId };
+            const multiAnswerIds = sub.multiAnswerIds.filter((k) => k !== optionKey);
+            return { ...sub, options, answerId, multiAnswerIds };
           }),
         };
       }),
@@ -961,6 +1518,14 @@ export function HomeworkEditor({
         if (cleanNumber.length > MAX_NUMBER) {
           nextErrors[`${draft.key}.customNumber`] = `Номер не длиннее ${MAX_NUMBER} символов.`;
         }
+        const groupVisualRes = draftToVisual(draft.visual);
+        if (!groupVisualRes.ok) {
+          nextErrors[`${draft.key}.visual`] = groupVisualRes.error;
+        }
+        const groupSolution = draft.solution.trim();
+        if (groupSolution.length > 6000) {
+          nextErrors[`${draft.key}.solution`] = 'Пошаговое решение не длиннее 6000 символов.';
+        }
         const subquestions = draft.subquestions.map((sub, subIdx) =>
           validateAndBuildLeaf(
             sub,
@@ -975,6 +1540,10 @@ export function HomeworkEditor({
           ...(cleanNumber ? { number: cleanNumber } : {}),
           ...(draft.topic.trim() ? { topic: draft.topic.trim() } : {}),
           ...(draft.hint.trim() ? { hint: draft.hint.trim() } : {}),
+          ...(groupSolution ? { solution: groupSolution } : {}),
+          ...(groupVisualRes.ok && groupVisualRes.visual
+            ? { visual: groupVisualRes.visual }
+            : {}),
           subquestions,
         };
       }
@@ -1334,6 +1903,39 @@ export function HomeworkEditor({
                     ) : null}
                   </Field.Root>
 
+                  <VisualDraftSection
+                    idPrefix={draft.key}
+                    visual={draft.visual}
+                    error={errors[`${draft.key}.visual`]}
+                    onChange={(nextVisual) => {
+                      updateDraft(draft.key, { visual: nextVisual });
+                      clearError(`${draft.key}.visual`);
+                    }}
+                  />
+
+                  <Field.Root className="field">
+                    <Field.Label htmlFor={`${draft.key}-solution`}>
+                      Пошаговое решение (необязательно)
+                    </Field.Label>
+                    <textarea
+                      id={`${draft.key}-solution`}
+                      className="input editor-textarea editor-textarea--short"
+                      value={draft.solution}
+                      placeholder="Разбор решения для показа после проверки…"
+                      onChange={(event) => {
+                        updateDraft(draft.key, { solution: event.target.value });
+                        clearError(`${draft.key}.solution`);
+                      }}
+                      rows={2}
+                    />
+                    {errors[`${draft.key}.solution`] ? (
+                      <p className="field__error">{errors[`${draft.key}.solution`]}</p>
+                    ) : null}
+                    {draft.solution.trim() ? (
+                      <QuestionSolutionBlock solution={draft.solution} />
+                    ) : null}
+                  </Field.Root>
+
                   <Field.Root className="field">
                     <Field.Label htmlFor={`${draft.key}-hint`}>Подсказка</Field.Label>
                     <textarea
@@ -1495,6 +2097,38 @@ export function HomeworkEditor({
                                   }
                                 />
 
+                                <VisualDraftSection
+                                  idPrefix={sub.key}
+                                  visual={sub.visual}
+                                  error={errors[`${sub.key}.visual`]}
+                                  onChange={(nextVisual) => {
+                                    updateSubDraft(draft.key, sub.key, { visual: nextVisual });
+                                    clearError(`${sub.key}.visual`);
+                                  }}
+                                />
+
+                                <Field.Root className="field">
+                                  <Field.Label htmlFor={`${sub.key}-solution`}>
+                                    Пошаговое решение (необяз.)
+                                  </Field.Label>
+                                  <textarea
+                                    id={`${sub.key}-solution`}
+                                    className="input editor-textarea editor-textarea--short"
+                                    rows={2}
+                                    placeholder="Разбор решения для показа после проверки…"
+                                    value={sub.solution}
+                                    onChange={(event) => {
+                                      updateSubDraft(draft.key, sub.key, {
+                                        solution: event.target.value,
+                                      });
+                                      clearError(`${sub.key}.solution`);
+                                    }}
+                                  />
+                                  {errors[`${sub.key}.solution`] ? (
+                                    <p className="field__error">{errors[`${sub.key}.solution`]}</p>
+                                  ) : null}
+                                </Field.Root>
+
                                 <Field.Root className="field">
                                   <Field.Label htmlFor={`${sub.key}-hint`}>
                                     Подсказка к пункту
@@ -1599,9 +2233,10 @@ export function HomeworkEditor({
               spellCheck={false}
             />
             <p className="field__hint" id={`${uid}-json-hint`}>
-              Типы заданий: choice, number, fraction, expression, open или group (с массивом
-              subquestions). У каждого задания и подзадания можно задать собственный номер в поле
-              number (до 24 символов, например «1.2», «а», «6.4*»).
+              Типы заданий: choice, multi_choice, number, number_set, fraction, interval,
+              expression, matching, open или group (с массивом subquestions). Поддерживаются
+              поля visual (plot, geometry, image), solution и собственный номер в поле number
+              (до 24 символов, например «1.2», «а», «6.4*»).
             </p>
             {jsonError ? (
               <p className="field__error" id={`${uid}-json-error`} role="alert">

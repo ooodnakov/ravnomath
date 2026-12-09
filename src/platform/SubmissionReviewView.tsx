@@ -9,13 +9,16 @@ import {
 import { Dialog } from '@base-ui/react/dialog';
 import { ApiError } from '../api';
 import { formatAnswer, formatDateTime, plural, topicOf } from '../format';
+import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
-import { MathText } from '../math/MathText';
+import { MathFormula, MathText } from '../math/MathText';
+import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
 import {
   defaultSubNumber,
   flattenQuestions,
   isQuestionGroup,
 } from '../questions';
+import type { AnswerValue } from '../types';
 import { formatFileSize, isImageMime } from './SolutionUploader';
 import { fetchSubmissionDetail } from './studentApi';
 import type {
@@ -337,6 +340,25 @@ function AnnotatedAttachmentBlock({ attachment }: { attachment: SubmissionAttach
   );
 }
 
+function renderTypedAnswer(type: PlatformLeafQuestion['type'], value: AnswerValue | undefined) {
+  if (type === 'interval' && typeof value === 'string' && value.trim()) {
+    const parsed = parseIntervalSet(value);
+    if (parsed.ok) {
+      return <MathFormula value={formatIntervalLatex(parsed)} />;
+    }
+    return <MathText text={value} />;
+  }
+  if (
+    type === 'choice' ||
+    type === 'multi_choice' ||
+    type === 'matching' ||
+    typeof value === 'string'
+  ) {
+    return <MathText text={formatAnswer(value)} />;
+  }
+  return <span className="num">{formatAnswer(value)}</span>;
+}
+
 export function SubmissionReviewView({
   submissionId,
   onBack,
@@ -618,6 +640,8 @@ export function SubmissionReviewView({
                           </div>
                         </div>
 
+                        {question.visual ? <QuestionVisualBlock visual={question.visual} /> : null}
+
                         <div className="review-q__answers">
                           <div className="review-answer-box">
                             <span className="review-answer-box__label meta">Ваш ответ</span>
@@ -632,10 +656,8 @@ export function SubmissionReviewView({
                                 ) : (
                                   <span className="meta">Нет ответа</span>
                                 )
-                              ) : question.type === 'choice' && typeof studentAnswer === 'string' ? (
-                                <MathText text={studentAnswer} />
                               ) : (
-                                <span className="num">{formatAnswer(studentAnswer)}</span>
+                                renderTypedAnswer(question.type, studentAnswer)
                               )}
                             </div>
                           </div>
@@ -644,15 +666,15 @@ export function SubmissionReviewView({
                             <div className="review-answer-box review-answer-box--ref">
                               <span className="review-answer-box__label meta">Эталонный ответ</span>
                               <div className="review-answer-box__val">
-                                {typeof question.answer === 'string' ? (
-                                  <MathText text={question.answer} />
-                                ) : (
-                                  <span className="num">{formatAnswer(question.answer)}</span>
-                                )}
+                                {renderTypedAnswer(question.type, question.answer)}
                               </div>
                             </div>
                           ) : null}
                         </div>
+
+                        {submission.answersVisible && question.solution ? (
+                          <QuestionSolutionBlock solution={question.solution} />
+                        ) : null}
 
                         {commentText ? (
                           <div className="review-comment-box">
@@ -699,6 +721,10 @@ export function SubmissionReviewView({
                               <MathText text={item.prompt} />
                             </p>
                           )}
+                          {item.visual ? <QuestionVisualBlock visual={item.visual} /> : null}
+                          {submission.answersVisible && item.solution ? (
+                            <QuestionSolutionBlock solution={item.solution} />
+                          ) : null}
                         </div>
                       </div>
                       <div className="question-group__items">

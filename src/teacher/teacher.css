@@ -477,6 +477,13 @@
   font-weight: 600;
 }
 
+.teacher-pill--verified {
+  border-color: rgba(20, 107, 69, 0.24);
+  background: var(--success-soft);
+  color: var(--success);
+  font-weight: 600;
+}
+
 .teacher-chip-btn {
   display: inline-flex;
   align-items: center;

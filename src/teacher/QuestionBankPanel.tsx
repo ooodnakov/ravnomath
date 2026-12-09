@@ -1,12 +1,16 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
-import { ListPlus, Pencil, Search, Trash2 } from 'lucide-react';
+import { Check, ListPlus, Pencil, Search, Trash2, X } from 'lucide-react';
 import { ApiError } from '../api';
-import { formatAnswer } from '../format';
+import { formatAnswer, plural } from '../format';
+import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
-import { MathText } from '../math/MathText';
+import { MathFormula, MathText } from '../math/MathText';
+import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
+import { defaultSubNumber } from '../questions';
 import {
+  BANK_GRADES,
   DIFFICULTY_LABELS,
   QUESTION_TYPE_LABELS,
   QuestionBankForm,
@@ -16,14 +20,29 @@ import {
 } from './QuestionBankForm';
 import type { BankFormState } from './QuestionBankForm';
 import { createBankQuestion, updateBankQuestion } from './teacherApi';
-import type { QuestionBankItem } from './teacherTypes';
+import type { QuestionBankItem, TeacherQuestion } from './teacherTypes';
+
+export interface BankPanelFilters {
+  q: string;
+  topic: string;
+  grade: string;
+  subject: string;
+  difficulty: string;
+  tag: string;
+  verifiedOnly: boolean;
+}
 
 export interface QuestionBankPanelProps {
   uid: string;
   items: QuestionBankItem[];
+  total: number;
   loading: boolean;
+  loadingMore: boolean;
   error: string | null;
+  filters: BankPanelFilters;
+  onFiltersChange: (updater: (prev: BankPanelFilters) => BankPanelFilters) => void;
   knownTopics: string[];
+  knownSubjects: string[];
   showForm: boolean;
   bankForm: BankFormState;
   bankFormError: string | null;
@@ -31,20 +50,42 @@ export interface QuestionBankPanelProps {
   onBankFormError: (err: string | null) => void;
   onShowFormChange: (open: boolean) => void;
   onReload: () => Promise<void>;
-  onItemsChange: (updater: (prev: QuestionBankItem[]) => QuestionBankItem[]) => void;
+  onLoadMore: () => void;
+  onItemCreated: (item: QuestionBankItem) => void;
+  onItemUpdated: (item: QuestionBankItem) => void;
   onRequestDeleteItem: (item: QuestionBankItem) => void;
   selectedIds: string[];
-  onToggleSelectItem: (id: string) => void;
+  onToggleSelectItem: (item: QuestionBankItem) => void;
   onClearSelection: () => void;
   onOpenHomeworkBuilder: () => void;
+}
+
+function questionPoints(q: TeacherQuestion): number {
+  if (q.type === 'group' && Array.isArray(q.subquestions)) {
+    return q.subquestions.reduce((sum, sub) => sum + (sub.maxPoints ?? (sub.type === 'open' ? 2 : 1)), 0);
+  }
+  return q.maxPoints ?? (q.type === 'open' ? 2 : 1);
+}
+
+function hasAnswerDisplay(q: TeacherQuestion): boolean {
+  if (q.type === 'group' || q.answer === undefined || q.answer === null) return false;
+  if (typeof q.answer === 'string') return q.answer.trim().length > 0;
+  if (Array.isArray(q.answer)) return q.answer.length > 0;
+  if (typeof q.answer === 'object') return Object.keys(q.answer).length > 0;
+  return true;
 }
 
 export function QuestionBankPanel({
   uid,
   items,
+  total,
   loading,
+  loadingMore,
   error,
+  filters,
+  onFiltersChange,
   knownTopics,
+  knownSubjects,
   showForm,
   bankForm,
   bankFormError,
@@ -52,7 +93,9 @@ export function QuestionBankPanel({
   onBankFormError,
   onShowFormChange,
   onReload,
-  onItemsChange,
+  onLoadMore,
+  onItemCreated,
+  onItemUpdated,
   onRequestDeleteItem,
   selectedIds,
   onToggleSelectItem,
@@ -60,10 +103,6 @@ export function QuestionBankPanel({
   onOpenHomeworkBuilder,
 }: QuestionBankPanelProps) {
   const toast = Toast.useToastManager();
-
-  const [bankQuery, setBankQuery] = useState('');
-  const [bankTopic, setBankTopic] = useState('');
-  const [bankDifficulty, setBankDifficulty] = useState('');
   const [savingBankItem, setSavingBankItem] = useState(false);
 
   const selectedOrderMap = useMemo(() => {
@@ -74,20 +113,15 @@ export function QuestionBankPanel({
     return map;
   }, [selectedIds]);
 
-  const filteredBank = useMemo(() => {
-    const q = bankQuery.trim().toLowerCase();
-    const diff = bankDifficulty ? Number(bankDifficulty) : null;
-    return items.filter((item) => {
-      if (bankTopic && item.topic !== bankTopic && item.question.topic !== bankTopic) return false;
-      if (diff !== null && item.difficulty !== diff) return false;
-      if (q) {
-        const hay =
-          `${item.topic} ${item.question.prompt} ${item.question.hint ?? ''} ${item.question.rubric ?? ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }, [items, bankQuery, bankTopic, bankDifficulty]);
+  const hasActiveFilters = Boolean(
+    filters.q.trim() ||
+      filters.topic ||
+      filters.grade ||
+      filters.subject ||
+      filters.difficulty ||
+      filters.tag.trim() ||
+      filters.verifiedOnly,
+  );
 
   const handleSaveBankItem = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -104,11 +138,11 @@ export function QuestionBankPanel({
     try {
       if (bankForm.editingId) {
         const updated = await updateBankQuestion(bankForm.editingId, built.payload);
-        onItemsChange((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+        onItemUpdated(updated);
         toast.add({ title: 'Задание обновлено', type: 'success', timeout: 3000 });
       } else {
         const created = await createBankQuestion(built.payload);
-        onItemsChange((prev) => [created, ...prev]);
+        onItemCreated(created);
         toast.add({ title: 'Задание добавлено в банк', type: 'success', timeout: 3000 });
       }
       onBankFormChange(() => emptyBankForm());
@@ -138,57 +172,160 @@ export function QuestionBankPanel({
         />
       ) : null}
 
-      <div className="queue-controls">
-        <div className="teacher-search-wrap">
-          <Search size={16} className="teacher-search-icon" aria-hidden="true" />
-          <label className="sr-only" htmlFor={`${uid}-bank-search`}>
-            Поиск в банке заданий
-          </label>
-          <input
-            id={`${uid}-bank-search`}
-            className="input teacher-search-input"
-            type="search"
-            autoComplete="off"
-            value={bankQuery}
-            placeholder="Поиск по условию или теме…"
-            onChange={(event) => setBankQuery(event.target.value)}
-          />
+      <div className="bank-filter-bar">
+        <div className="queue-controls">
+          <div className="teacher-search-wrap">
+            <Search size={16} className="teacher-search-icon" aria-hidden="true" />
+            <label className="sr-only" htmlFor={`${uid}-bank-search`}>
+              Поиск в банке заданий
+            </label>
+            <input
+              id={`${uid}-bank-search`}
+              className="input teacher-search-input"
+              type="search"
+              autoComplete="off"
+              value={filters.q}
+              placeholder="Поиск по условию, теме или тегу…"
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, q: event.target.value }))
+              }
+            />
+          </div>
+
+          <div className="queue-filters">
+            <label className="sr-only" htmlFor={`${uid}-bank-filter-grade`}>
+              Фильтр по классу
+            </label>
+            <select
+              id={`${uid}-bank-filter-grade`}
+              className="input teacher-select bank-select--compact"
+              value={filters.grade}
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, grade: event.target.value }))
+              }
+            >
+              <option value="">Все классы</option>
+              {BANK_GRADES.map((g) => (
+                <option key={g} value={String(g)}>
+                  {g} класс
+                </option>
+              ))}
+            </select>
+
+            <label className="sr-only" htmlFor={`${uid}-bank-filter-subject`}>
+              Фильтр по предмету
+            </label>
+            <select
+              id={`${uid}-bank-filter-subject`}
+              className="input teacher-select"
+              value={filters.subject}
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, subject: event.target.value }))
+              }
+            >
+              <option value="">Все предметы</option>
+              {knownSubjects.map((subj) => (
+                <option key={subj} value={subj}>
+                  {subj}
+                </option>
+              ))}
+            </select>
+
+            <label className="sr-only" htmlFor={`${uid}-bank-filter-topic`}>
+              Фильтр по теме
+            </label>
+            <select
+              id={`${uid}-bank-filter-topic`}
+              className="input teacher-select"
+              value={filters.topic}
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, topic: event.target.value }))
+              }
+            >
+              <option value="">Все темы</option>
+              {knownTopics.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+
+            <label className="sr-only" htmlFor={`${uid}-bank-filter-diff`}>
+              Фильтр по сложности
+            </label>
+            <select
+              id={`${uid}-bank-filter-diff`}
+              className="input teacher-select"
+              value={filters.difficulty}
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, difficulty: event.target.value }))
+              }
+            >
+              <option value="">Любая сложность</option>
+              {[1, 2, 3, 4, 5].map((lvl) => (
+                <option key={lvl} value={String(lvl)}>
+                  {DIFFICULTY_LABELS[lvl]}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <div className="queue-filters">
-          <label className="sr-only" htmlFor={`${uid}-bank-filter-topic`}>
-            Фильтр по теме
-          </label>
-          <select
-            id={`${uid}-bank-filter-topic`}
-            className="input teacher-select"
-            value={bankTopic}
-            onChange={(event) => setBankTopic(event.target.value)}
-          >
-            <option value="">Все темы</option>
-            {knownTopics.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
+        <div className="bank-filter-secondary">
+          <div className="bank-tag-input-wrap">
+            <label className="sr-only" htmlFor={`${uid}-bank-filter-tag`}>
+              Фильтр по тегу
+            </label>
+            <input
+              id={`${uid}-bank-filter-tag`}
+              className="input teacher-input-compact"
+              type="text"
+              autoComplete="off"
+              value={filters.tag}
+              placeholder="Тег, например ОГЭ или ЕГЭ…"
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, tag: event.target.value }))
+              }
+            />
+          </div>
 
-          <label className="sr-only" htmlFor={`${uid}-bank-filter-diff`}>
-            Фильтр по сложности
+          <label className="teacher-checkbox bank-verified-toggle">
+            <input
+              type="checkbox"
+              checked={filters.verifiedOnly}
+              onChange={(event) =>
+                onFiltersChange((prev) => ({ ...prev, verifiedOnly: event.target.checked }))
+              }
+            />
+            <span>Только проверенные</span>
           </label>
-          <select
-            id={`${uid}-bank-filter-diff`}
-            className="input teacher-select"
-            value={bankDifficulty}
-            onChange={(event) => setBankDifficulty(event.target.value)}
-          >
-            <option value="">Любая сложность</option>
-            {[1, 2, 3, 4, 5].map((lvl) => (
-              <option key={lvl} value={String(lvl)}>
-                {DIFFICULTY_LABELS[lvl]}
-              </option>
-            ))}
-          </select>
+
+          {hasActiveFilters ? (
+            <button
+              type="button"
+              className="btn btn--quiet teacher-btn-sm"
+              onClick={() =>
+                onFiltersChange(() => ({
+                  q: '',
+                  topic: '',
+                  grade: '',
+                  subject: '',
+                  difficulty: '',
+                  tag: '',
+                  verifiedOnly: false,
+                }))
+              }
+            >
+              <X size={15} aria-hidden="true" />
+              <span>Сбросить фильтры</span>
+            </button>
+          ) : null}
+
+          {!loading && total > 0 ? (
+            <span className="bank-filter-count meta num">
+              Показано {items.length} из {total}
+            </span>
+          ) : null}
         </div>
       </div>
 
@@ -224,95 +361,185 @@ export function QuestionBankPanel({
             Повторить
           </button>
         </div>
-      ) : filteredBank.length === 0 ? (
+      ) : items.length === 0 ? (
         <div className="sheet teacher-empty-card">
           <p className="teacher-empty-card__title">
-            {items.length === 0 ? 'Банк заданий пока пуст' : 'Подходящих заданий не найдено'}
+            {hasActiveFilters ? 'Подходящих заданий не найдено' : 'Банк заданий пока пуст'}
           </p>
           <p className="meta">
-            {items.length === 0
-              ? 'Добавляйте типовые задачи с формулами KaTeX и критериями проверки.'
-              : 'Попробуйте сбросить фильтры поиска.'}
+            {hasActiveFilters
+              ? 'Попробуйте изменить или сбросить фильтры поиска.'
+              : 'Добавляйте типовые задачи с формулами KaTeX, чертежами и пошаговым разбором.'}
           </p>
         </div>
       ) : (
-        <ul className="bank-list">
-          {filteredBank.map((item) => {
-            const q = item.question;
-            const selectedOrder = selectedOrderMap.get(item.id);
-            const isSelected = selectedOrder !== undefined;
-            return (
-              <li
-                key={item.id}
-                className={`sheet bank-card${isSelected ? ' bank-card--selected' : ''}`}
-              >
-                <div className="bank-card__head">
-                  <div className="bank-card__head-left">
-                    <label className="bank-card__select">
-                      <input
-                        type="checkbox"
-                        checked={isSelected}
-                        aria-label={`Выбрать задачу для домашней работы: ${q.prompt.slice(0, 60)}`}
-                        onChange={() => onToggleSelectItem(item.id)}
-                      />
-                    </label>
-                    <div className="bank-card__tags">
-                      {isSelected ? (
-                        <span className="teacher-pill teacher-pill--accent num">
-                          № {selectedOrder}
+        <>
+          <ul className="bank-list">
+            {items.map((item) => {
+              const q = item.question;
+              const selectedOrder = selectedOrderMap.get(item.id);
+              const isSelected = selectedOrder !== undefined;
+              const isGroup = q.type === 'group';
+              const subCount = isGroup && Array.isArray(q.subquestions) ? q.subquestions.length : 0;
+              const visibleTags = Array.isArray(item.tags) ? item.tags.slice(0, 6) : [];
+              const extraTagCount = Array.isArray(item.tags)
+                ? Math.max(0, item.tags.length - visibleTags.length)
+                : 0;
+
+              return (
+                <li
+                  key={item.id}
+                  className={`sheet bank-card${isSelected ? ' bank-card--selected' : ''}`}
+                >
+                  <div className="bank-card__head">
+                    <div className="bank-card__head-left">
+                      <label className="bank-card__select">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          aria-label={`Выбрать задачу для домашней работы: ${q.prompt.slice(0, 60)}`}
+                          onChange={() => onToggleSelectItem(item)}
+                        />
+                      </label>
+                      <div className="bank-card__tags">
+                        {isSelected ? (
+                          <span className="teacher-pill teacher-pill--accent num">
+                            № {selectedOrder}
+                          </span>
+                        ) : null}
+                        {item.topic ? <span className="topic-tag">{item.topic}</span> : null}
+                        <span className="teacher-pill">
+                          {QUESTION_TYPE_LABELS[q.type] ?? q.type}
                         </span>
-                      ) : null}
-                      {item.topic ? <span className="topic-tag">{item.topic}</span> : null}
-                      <span className="teacher-pill">{QUESTION_TYPE_LABELS[q.type] ?? q.type}</span>
-                      <span className="meta num">
-                        Сложность {item.difficulty}/5 · до {q.maxPoints ?? 1} б.
-                      </span>
+                        {isGroup && subCount > 0 ? (
+                          <span className="teacher-pill num">
+                            {subCount} {plural(subCount, ['подзадание', 'подзадания', 'подзаданий'])}
+                          </span>
+                        ) : null}
+                        {item.grade !== null ? (
+                          <span className="teacher-pill num">{item.grade} кл.</span>
+                        ) : null}
+                        {item.subject ? (
+                          <span className="teacher-pill">{item.subject}</span>
+                        ) : null}
+                        {item.verified ? (
+                          <span className="teacher-pill teacher-pill--verified">
+                            <Check size={13} aria-hidden="true" />
+                            <span>Проверено</span>
+                          </span>
+                        ) : null}
+                        <span className="meta num">
+                          Сложность {item.difficulty}/5 · до {questionPoints(q)} б.
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="bank-card__actions">
+                      <button
+                        type="button"
+                        className="annotator-icon-btn"
+                        aria-label="Редактировать задание"
+                        onClick={() => {
+                          onBankFormChange(() => bankFormFromItem(item));
+                          onBankFormError(null);
+                          onShowFormChange(true);
+                        }}
+                      >
+                        <Pencil size={15} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="annotator-item__delete"
+                        aria-label="Удалить задание из банка"
+                        onClick={() => onRequestDeleteItem(item)}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </button>
                     </div>
                   </div>
 
-                  <div className="bank-card__actions">
-                    <button
-                      type="button"
-                      className="annotator-icon-btn"
-                      aria-label="Редактировать задание"
-                      onClick={() => {
-                        onBankFormChange(() => bankFormFromItem(item));
-                        onBankFormError(null);
-                        onShowFormChange(true);
-                      }}
-                    >
-                      <Pencil size={15} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="annotator-item__delete"
-                      aria-label="Удалить задание из банка"
-                      onClick={() => onRequestDeleteItem(item)}
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                    </button>
+                  {visibleTags.length > 0 ? (
+                    <div className="bank-meta-pills">
+                      {visibleTags.map((tag) => (
+                        <span key={tag} className="bank-tag-pill">
+                          {tag}
+                        </span>
+                      ))}
+                      {extraTagCount > 0 ? (
+                        <span className="bank-tag-pill num">+{extraTagCount}</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div className="bank-card__prompt">
+                    <MathText text={q.prompt} />
                   </div>
-                </div>
 
-                <div className="bank-card__prompt">
-                  <MathText text={q.prompt} />
-                </div>
+                  {q.visual ? <QuestionVisualBlock visual={q.visual} /> : null}
 
-                {q.answer !== undefined && String(q.answer).trim() ? (
-                  <p className="bank-card__answer meta">
-                    Ответ: <MathText text={formatAnswer(q.answer)} />
-                  </p>
-                ) : null}
+                  {isGroup && Array.isArray(q.subquestions) && q.subquestions.length > 0 ? (
+                    <ol className="bank-card__sublist">
+                      {q.subquestions.map((sub, subIdx) => (
+                        <li key={sub.id || subIdx} className="bank-card__subitem">
+                          <span className="bank-card__subnum num">
+                            {sub.number?.trim() || defaultSubNumber(subIdx)}.
+                          </span>
+                          <span className="bank-card__subprompt">
+                            <MathText text={sub.prompt} />
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : null}
 
-                {q.rubric?.trim() ? (
-                  <div className="bank-card__rubric meta">
-                    <MathMarkdown content={q.rubric} className="teacher-md-compact" />
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                  {hasAnswerDisplay(q) ? (
+                    <div className="bank-card__answer meta">
+                      <span>Ответ: </span>
+                      {q.type === 'interval' && typeof q.answer === 'string' ? (
+                        (() => {
+                          const parsed = parseIntervalSet(q.answer);
+                          return parsed.ok ? (
+                            <MathFormula value={formatIntervalLatex(parsed)} />
+                          ) : (
+                            <MathText text={q.answer} />
+                          );
+                        })()
+                      ) : (
+                        <MathText text={formatAnswer(q.answer)} />
+                      )}
+                    </div>
+                  ) : null}
+
+                  {q.rubric?.trim() ? (
+                    <div className="bank-card__rubric meta">
+                      <MathMarkdown content={q.rubric} className="teacher-md-compact" />
+                    </div>
+                  ) : null}
+
+                  {q.solution?.trim() ? (
+                    <QuestionSolutionBlock solution={q.solution} />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className="bank-pagination">
+            <span className="meta num">
+              Показано {items.length} из {total}
+            </span>
+            {items.length < total ? (
+              <button
+                type="button"
+                className="btn btn--secondary teacher-btn-sm"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+              >
+                {loadingMore ? 'Загружаем…' : 'Показать ещё'}
+              </button>
+            ) : null}
+          </div>
+        </>
       )}
     </div>
   );

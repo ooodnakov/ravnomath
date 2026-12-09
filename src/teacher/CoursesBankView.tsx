@@ -1,17 +1,30 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { Plus } from 'lucide-react';
 import { ApiError } from '../api';
 import { CoursesPanel } from './CoursesPanel';
 import { HomeworkFromBankDialog } from './HomeworkFromBankDialog';
-import { emptyBankForm } from './QuestionBankForm';
+import { BANK_SUBJECT_SUGGESTIONS, emptyBankForm } from './QuestionBankForm';
 import type { BankFormState } from './QuestionBankForm';
 import { QuestionBankPanel } from './QuestionBankPanel';
+import type { BankPanelFilters } from './QuestionBankPanel';
 import { deleteBankQuestion, deleteCourse, fetchQuestionBank } from './teacherApi';
 import type { Course, QuestionBankItem } from './teacherTypes';
 
 type SubTab = 'courses' | 'bank';
+
+const BANK_PAGE_SIZE = 50;
+
+const EMPTY_BANK_FILTERS: BankPanelFilters = {
+  q: '',
+  topic: '',
+  grade: '',
+  subject: '',
+  difficulty: '',
+  tag: '',
+  verifiedOnly: false,
+};
 
 export interface CoursesBankViewProps {
   courses: Course[];
@@ -31,13 +44,19 @@ export function CoursesBankView({
 
   const [subTab, setSubTab] = useState<SubTab>('courses');
 
+  const [bankFilters, setBankFilters] = useState<BankPanelFilters>(EMPTY_BANK_FILTERS);
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [debouncedTag, setDebouncedTag] = useState('');
+
   const [bankItems, setBankItems] = useState<QuestionBankItem[]>([]);
+  const [bankTotal, setBankTotal] = useState(0);
   const [bankLoading, setBankLoading] = useState(true);
+  const [bankLoadingMore, setBankLoadingMore] = useState(false);
   const [bankError, setBankError] = useState<string | null>(null);
   const [showBankForm, setShowBankForm] = useState(false);
   const [bankForm, setBankForm] = useState<BankFormState>(emptyBankForm);
   const [bankFormError, setBankFormError] = useState<string | null>(null);
-  const [selectedBankIds, setSelectedBankIds] = useState<string[]>([]);
+  const [selectedBankItems, setSelectedBankItems] = useState<QuestionBankItem[]>([]);
   const [builderOpen, setBuilderOpen] = useState(false);
 
   const [pendingDelete, setPendingDelete] = useState<
@@ -46,26 +65,123 @@ export function CoursesBankView({
     | null
   >(null);
   const [deleting, setDeleting] = useState(false);
+  const loadMoreAbortRef = useRef<AbortController | null>(null);
 
-  const loadBank = useCallback(async (signal?: AbortSignal) => {
-    setBankLoading(true);
-    setBankError(null);
-    try {
-      const items = await fetchQuestionBank(undefined, signal);
-      setBankItems(items);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setBankError(err instanceof ApiError ? err.message : 'Не получилось загрузить банк заданий.');
-    } finally {
-      if (!signal?.aborted) setBankLoading(false);
-    }
-  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(bankFilters.q.trim());
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [bankFilters.q]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedTag(bankFilters.tag.trim());
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [bankFilters.tag]);
+
+  const activeQueryParams = useMemo(
+    () => ({
+      topic: bankFilters.topic || undefined,
+      grade: bankFilters.grade || undefined,
+      subject: bankFilters.subject || undefined,
+      difficulty: bankFilters.difficulty || undefined,
+      tag: debouncedTag || undefined,
+      verified: bankFilters.verifiedOnly ? true : undefined,
+      q: debouncedQuery || undefined,
+    }),
+    [
+      bankFilters.topic,
+      bankFilters.grade,
+      bankFilters.subject,
+      bankFilters.difficulty,
+      bankFilters.verifiedOnly,
+      debouncedTag,
+      debouncedQuery,
+    ],
+  );
+
+  const loadBank = useCallback(
+    async (signal?: AbortSignal) => {
+      loadMoreAbortRef.current?.abort();
+      setBankLoading(true);
+      setBankLoadingMore(false);
+      setBankError(null);
+      try {
+        const res = await fetchQuestionBank(
+          {
+            ...activeQueryParams,
+            limit: BANK_PAGE_SIZE,
+            offset: 0,
+          },
+          signal,
+        );
+        if (!signal?.aborted) {
+          setBankItems(res.items);
+          setBankTotal(res.total);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!signal?.aborted) {
+          setBankError(
+            err instanceof ApiError ? err.message : 'Не получилось загрузить банк заданий.',
+          );
+        }
+      } finally {
+        if (!signal?.aborted) setBankLoading(false);
+      }
+    },
+    [activeQueryParams],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
     void loadBank(controller.signal);
     return () => controller.abort();
   }, [loadBank]);
+
+  const handleLoadMoreBank = useCallback(async () => {
+    if (bankLoading || bankLoadingMore || bankItems.length >= bankTotal) return;
+    loadMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadMoreAbortRef.current = controller;
+    setBankLoadingMore(true);
+    try {
+      const res = await fetchQuestionBank(
+        {
+          ...activeQueryParams,
+          limit: BANK_PAGE_SIZE,
+          offset: bankItems.length,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setBankItems((prev) => {
+          const seen = new Set(prev.map((it) => it.id));
+          const merged = [...prev];
+          for (const item of res.items) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setBankTotal(res.total);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      toast.add({
+        title: 'Не получилось подгрузить задания',
+        description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
+        type: 'error',
+        timeout: 4000,
+      });
+    } finally {
+      if (!controller.signal.aborted) setBankLoadingMore(false);
+    }
+  }, [activeQueryParams, bankItems.length, bankLoading, bankLoadingMore, bankTotal, toast]);
 
   const knownTopics = useMemo(() => {
     const set = new Set<string>();
@@ -78,20 +194,24 @@ export function CoursesBankView({
       if (item.topic.trim()) set.add(item.topic.trim());
       if (item.question.topic?.trim()) set.add(item.question.topic.trim());
     }
+    if (bankFilters.topic.trim()) set.add(bankFilters.topic.trim());
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
-  }, [courses, bankItems]);
+  }, [courses, bankItems, bankFilters.topic]);
 
-  const selectedBankItems = useMemo(() => {
-    if (selectedBankIds.length === 0) return [];
-    const byId = new Map(bankItems.map((item) => [item.id, item]));
-    return selectedBankIds
-      .map((id) => byId.get(id))
-      .filter((item): item is QuestionBankItem => Boolean(item));
-  }, [bankItems, selectedBankIds]);
+  const knownSubjects = useMemo(() => {
+    const set = new Set<string>(BANK_SUBJECT_SUGGESTIONS);
+    for (const item of bankItems) {
+      if (item.subject.trim()) set.add(item.subject.trim());
+    }
+    if (bankFilters.subject.trim()) set.add(bankFilters.subject.trim());
+    return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
+  }, [bankItems, bankFilters.subject]);
 
-  const toggleSelectBankItem = useCallback((id: string) => {
-    setSelectedBankIds((prev) =>
-      prev.includes(id) ? prev.filter((existing) => existing !== id) : [...prev, id],
+  const toggleSelectBankItem = useCallback((item: QuestionBankItem) => {
+    setSelectedBankItems((prev) =>
+      prev.some((existing) => existing.id === item.id)
+        ? prev.filter((existing) => existing.id !== item.id)
+        : [...prev, item],
     );
   }, []);
 
@@ -106,7 +226,8 @@ export function CoursesBankView({
       } else {
         await deleteBankQuestion(pendingDelete.id);
         setBankItems((prev) => prev.filter((it) => it.id !== pendingDelete.id));
-        setSelectedBankIds((prev) => prev.filter((id) => id !== pendingDelete.id));
+        setBankTotal((prev) => Math.max(0, prev - 1));
+        setSelectedBankItems((prev) => prev.filter((it) => it.id !== pendingDelete.id));
         toast.add({ title: 'Задание удалено из банка', type: 'success', timeout: 3000 });
       }
       setPendingDelete(null);
@@ -144,7 +265,7 @@ export function CoursesBankView({
             onClick={() => setSubTab('bank')}
           >
             <span>Банк заданий</span>
-            <span className="teacher-segmented__count num">{bankItems.length}</span>
+            <span className="teacher-segmented__count num">{bankTotal}</span>
           </button>
         </div>
 
@@ -188,9 +309,14 @@ export function CoursesBankView({
         <QuestionBankPanel
           uid={uid}
           items={bankItems}
+          total={bankTotal}
           loading={bankLoading}
+          loadingMore={bankLoadingMore}
           error={bankError}
+          filters={bankFilters}
+          onFiltersChange={setBankFilters}
           knownTopics={knownTopics}
+          knownSubjects={knownSubjects}
           showForm={showBankForm}
           bankForm={bankForm}
           bankFormError={bankFormError}
@@ -198,7 +324,17 @@ export function CoursesBankView({
           onBankFormError={setBankFormError}
           onShowFormChange={setShowBankForm}
           onReload={() => loadBank()}
-          onItemsChange={setBankItems}
+          onLoadMore={() => void handleLoadMoreBank()}
+          onItemCreated={(created) => {
+            setBankItems((prev) => [created, ...prev]);
+            setBankTotal((prev) => prev + 1);
+          }}
+          onItemUpdated={(updated) => {
+            setBankItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+            setSelectedBankItems((prev) =>
+              prev.map((it) => (it.id === updated.id ? updated : it)),
+            );
+          }}
           onRequestDeleteItem={(item) =>
             setPendingDelete({
               kind: 'bank',
@@ -208,7 +344,7 @@ export function CoursesBankView({
           }
           selectedIds={selectedBankItems.map((it) => it.id)}
           onToggleSelectItem={toggleSelectBankItem}
-          onClearSelection={() => setSelectedBankIds([])}
+          onClearSelection={() => setSelectedBankItems([])}
           onOpenHomeworkBuilder={() => setBuilderOpen(true)}
         />
       )}
@@ -217,9 +353,8 @@ export function CoursesBankView({
         open={builderOpen}
         onOpenChange={setBuilderOpen}
         initialItems={selectedBankItems}
-        bankItems={bankItems}
         onCreated={() => {
-          setSelectedBankIds([]);
+          setSelectedBankItems([]);
           onHomeworkCreated?.();
         }}
       />
