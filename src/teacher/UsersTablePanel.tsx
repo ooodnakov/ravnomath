@@ -4,6 +4,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { Plus, Search, Trash2, Unlink } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { formatDate } from '../format';
 import {
   deleteAdminUser,
@@ -268,17 +269,18 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
           <label className="sr-only" htmlFor={`${uid}-users-role`}>
             Фильтр по роли
           </label>
-          <select
+          <AppSelect
             id={`${uid}-users-role`}
-            className="input teacher-select"
+            className="teacher-select"
             value={roleFilter}
-            onChange={(event) => setRoleFilter(event.target.value)}
-          >
-            <option value="">Все роли</option>
-            <option value="student">Ученики</option>
-            <option value="teacher">Преподаватели</option>
-            <option value="admin">Администраторы</option>
-          </select>
+            onValueChange={setRoleFilter}
+            options={[
+              { value: '', label: 'Все роли' },
+              { value: 'student', label: 'Ученики' },
+              { value: 'teacher', label: 'Преподаватели' },
+              { value: 'admin', label: 'Администраторы' },
+            ]}
+          />
         </div>
 
         <div className="teacher-table-wrap">
@@ -316,19 +318,20 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                       </div>
                     </td>
                     <td data-label="Роль">
-                      <select
-                        className="input teacher-select teacher-select--compact"
-                        aria-label={`Роль пользователя ${u.fullName}`}
+                      <AppSelect
+                        className="teacher-select teacher-select--compact"
+                        ariaLabel={`Роль пользователя ${u.fullName}`}
                         value={u.role}
                         disabled={isBusy || isSelf}
-                        onChange={(event) =>
-                          void handleRoleChange(u, event.target.value as UserRole)
+                        onValueChange={(nextValue) =>
+                          void handleRoleChange(u, nextValue as UserRole)
                         }
-                      >
-                        <option value="student">Ученик</option>
-                        <option value="teacher">Преподаватель</option>
-                        <option value="admin">Администратор</option>
-                      </select>
+                        options={[
+                          { value: 'student', label: 'Ученик' },
+                          { value: 'teacher', label: 'Преподаватель' },
+                          { value: 'admin', label: 'Администратор' },
+                        ]}
+                      />
                     </td>
                     <td data-label="Статус">
                       <button
@@ -377,36 +380,32 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
                 <label className="field__label" htmlFor={`${uid}-link-teacher`}>
                   Преподаватель
                 </label>
-                <select
+                <AppSelect
                   id={`${uid}-link-teacher`}
-                  className="input teacher-select"
+                  className="teacher-select"
                   value={linkTeacherId}
-                  onChange={(event) => setLinkTeacherId(event.target.value)}
-                >
-                  {teachers.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.fullName} ({ROLE_LABELS[t.role]})
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={setLinkTeacherId}
+                  options={teachers.map((t) => ({
+                    value: t.id,
+                    label: `${t.fullName} (${ROLE_LABELS[t.role]})`,
+                  }))}
+                />
               </div>
 
               <div className="field">
                 <label className="field__label" htmlFor={`${uid}-link-student`}>
                   Ученик
                 </label>
-                <select
+                <AppSelect
                   id={`${uid}-link-student`}
-                  className="input teacher-select"
+                  className="teacher-select"
                   value={linkStudentId}
-                  onChange={(event) => setLinkStudentId(event.target.value)}
-                >
-                  {students.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.fullName} ({s.email})
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={setLinkStudentId}
+                  options={students.map((s) => ({
+                    value: s.id,
+                    label: `${s.fullName} (${s.email})`,
+                  }))}
+                />
               </div>
 
               <div className="field">

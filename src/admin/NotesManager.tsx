@@ -4,6 +4,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
 import { Toast } from '@base-ui/react/toast';
 import { BookMarked, Download, ExternalLink, FileText, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
 import {
   ApiError,
   createNote,
@@ -944,54 +945,54 @@ export function NotesManager({
             topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
               <div className="admin-notes__filter-selects">
                 {gradeStats.grades.length > 0 ? (
-                  <select
-                    className="input admin-notes__filter-select"
-                    aria-label="Фильтр по классу"
+                  <AppSelect
+                    className="admin-notes__filter-select"
+                    ariaLabel="Фильтр по классу"
                     value={selectedGrade}
-                    onChange={(event) => setSelectedGrade(event.target.value)}
-                  >
-                    <option value={ALL_GRADES}>Все классы</option>
-                    {gradeStats.grades.map(({ grade, count }) => (
-                      <option key={grade} value={String(grade)}>
-                        {grade} класс ({count})
-                      </option>
-                    ))}
-                    {gradeStats.withoutGrade > 0 ? (
-                      <option value={NO_GRADE}>Без класса ({gradeStats.withoutGrade})</option>
-                    ) : null}
-                  </select>
+                    onValueChange={setSelectedGrade}
+                    options={[
+                      { value: ALL_GRADES, label: 'Все классы' },
+                      ...gradeStats.grades.map(({ grade, count }) => ({
+                        value: String(grade),
+                        label: `${grade} класс (${count})`,
+                      })),
+                      ...(gradeStats.withoutGrade > 0
+                        ? [{ value: NO_GRADE, label: `Без класса (${gradeStats.withoutGrade})` }]
+                        : []),
+                    ]}
+                  />
                 ) : null}
 
                 {subjectStats.length > 0 ? (
-                  <select
-                    className="input admin-notes__filter-select"
-                    aria-label="Фильтр по предмету"
+                  <AppSelect
+                    className="admin-notes__filter-select"
+                    ariaLabel="Фильтр по предмету"
                     value={selectedSubject}
-                    onChange={(event) => setSelectedSubject(event.target.value)}
-                  >
-                    <option value={ALL_SUBJECTS}>Все предметы</option>
-                    {subjectStats.map(({ subject, count }) => (
-                      <option key={subject} value={subject}>
-                        {subject} ({count})
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setSelectedSubject}
+                    options={[
+                      { value: ALL_SUBJECTS, label: 'Все предметы' },
+                      ...subjectStats.map(({ subject, count }) => ({
+                        value: subject,
+                        label: `${subject} (${count})`,
+                      })),
+                    ]}
+                  />
                 ) : null}
 
                 {topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
-                  <select
-                    className="input admin-notes__filter-select"
-                    aria-label="Фильтр по теме"
+                  <AppSelect
+                    className="admin-notes__filter-select"
+                    ariaLabel="Фильтр по теме"
                     value={selectedTopic}
-                    onChange={(event) => setSelectedTopic(event.target.value)}
-                  >
-                    <option value={ALL_TOPICS}>Все темы ({topicStats.length})</option>
-                    {topicStats.map(({ topic, count }) => (
-                      <option key={topic} value={topic}>
-                        {topic} ({count})
-                      </option>
-                    ))}
-                  </select>
+                    onValueChange={setSelectedTopic}
+                    options={[
+                      { value: ALL_TOPICS, label: `Все темы (${topicStats.length})` },
+                      ...topicStats.map(({ topic, count }) => ({
+                        value: topic,
+                        label: `${topic} (${count})`,
+                      })),
+                    ]}
+                  />
                 ) : null}
               </div>
             ) : null}

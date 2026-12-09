@@ -349,17 +349,27 @@
 
 .teacher-select {
   min-height: 46px;
-  padding: 9px 36px 9px 12px;
   background-color: var(--surface);
   color: var(--ink);
   cursor: pointer;
 }
 
+select.teacher-select {
+  padding: 9px 36px 9px 12px;
+}
+
 .teacher-select--compact {
   min-height: 44px;
   min-width: 158px;
-  padding: 8px 34px 8px 10px;
   font-size: var(--text-sm);
+}
+
+select.teacher-select--compact {
+  padding: 8px 34px 8px 10px;
+}
+
+.app-select__trigger.teacher-select--compact {
+  padding: 8px 10px;
 }
 
 .queue-controls > .teacher-select {

@@ -4,6 +4,7 @@ import '@fontsource-variable/golos-text';
 import '@fontsource-variable/literata';
 import 'katex/dist/katex.min.css';
 import './styles.css';
+import './components/app-select.css';
 import { App } from './App';
 
 const root = document.getElementById('root');

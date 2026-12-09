@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { ClipboardList, ExternalLink, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
 import { ApiError, deleteHomework } from '../api';
 import type { ContentApiMode } from '../api';
 import { TOPIC_FALLBACK, formatDate, plural, questionCountLabel } from '../format';
@@ -269,19 +270,19 @@ export function HomeworksManager({
 
       {topicStats.length > 1 ? (
         <>
-          <select
-            className="input admin-hw__topic-select"
-            aria-label="Фильтр по теме"
+          <AppSelect
+            className="admin-hw__topic-select"
+            ariaLabel="Фильтр по теме"
             value={selectedTopic}
-            onChange={(event) => setSelectedTopic(event.target.value)}
-          >
-            <option value={ALL_TOPICS}>Все темы ({homeworks.length})</option>
-            {topicStats.map(({ topic, count }) => (
-              <option key={topic} value={topic}>
-                {topic} ({count})
-              </option>
-            ))}
-          </select>
+            onValueChange={setSelectedTopic}
+            options={[
+              { value: ALL_TOPICS, label: `Все темы (${homeworks.length})` },
+              ...topicStats.map(({ topic, count }) => ({
+                value: topic,
+                label: `${topic} (${count})`,
+              })),
+            ]}
+          />
 
           <div className="admin-hw__topics" role="group" aria-label="Фильтр по темам">
             <button

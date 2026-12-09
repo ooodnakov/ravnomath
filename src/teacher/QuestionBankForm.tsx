@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
 import { formatAnswer, plural } from '../format';
 import { isDiagramKind } from '../math/diagram';
 import { expressionToLatex, parseExpression } from '../math/expression';
@@ -612,25 +613,25 @@ export function QuestionBankForm({
             <label className="field__label" htmlFor={`${uid}-bank-type`}>
               Тип задания
             </label>
-            <select
+            <AppSelect
               id={`${uid}-bank-type`}
-              className="input teacher-select"
+              className="teacher-select"
               value={form.type}
-              onChange={(event) =>
+              onValueChange={(nextValue) =>
                 onChange((prev) => ({
                   ...prev,
-                  type: event.target.value as ExtendedQuestionType,
+                  type: nextValue as ExtendedQuestionType,
                   maxPoints:
-                    event.target.value === 'open' && prev.maxPoints === '1' ? '2' : prev.maxPoints,
+                    nextValue === 'open' && prev.maxPoints === '1' ? '2' : prev.maxPoints,
                 }))
               }
-            >
-              {(Object.keys(LEAF_QUESTION_TYPE_LABELS) as ExtendedQuestionType[]).map((t) => (
-                <option key={t} value={t}>
-                  {LEAF_QUESTION_TYPE_LABELS[t]}
-                </option>
-              ))}
-            </select>
+              options={(Object.keys(LEAF_QUESTION_TYPE_LABELS) as ExtendedQuestionType[]).map(
+                (t) => ({
+                  value: t,
+                  label: LEAF_QUESTION_TYPE_LABELS[t],
+                }),
+              )}
+            />
           </div>
         )}
 
@@ -654,20 +655,18 @@ export function QuestionBankForm({
           <label className="field__label" htmlFor={`${uid}-bank-diff`}>
             Сложность
           </label>
-          <select
+          <AppSelect
             id={`${uid}-bank-diff`}
-            className="input teacher-select"
-            value={form.difficulty}
-            onChange={(event) =>
-              onChange((prev) => ({ ...prev, difficulty: Number(event.target.value) }))
+            className="teacher-select"
+            value={String(form.difficulty)}
+            onValueChange={(nextValue) =>
+              onChange((prev) => ({ ...prev, difficulty: Number(nextValue) }))
             }
-          >
-            {[1, 2, 3, 4, 5].map((lvl) => (
-              <option key={lvl} value={lvl}>
-                {DIFFICULTY_LABELS[lvl]}
-              </option>
-            ))}
-          </select>
+            options={[1, 2, 3, 4, 5].map((lvl) => ({
+              value: String(lvl),
+              label: DIFFICULTY_LABELS[lvl],
+            }))}
+          />
         </div>
 
         {!form.isGroup ? (
@@ -693,19 +692,19 @@ export function QuestionBankForm({
           <label className="field__label" htmlFor={`${uid}-bank-grade`}>
             Класс
           </label>
-          <select
+          <AppSelect
             id={`${uid}-bank-grade`}
-            className="input teacher-select"
+            className="teacher-select"
             value={form.grade}
-            onChange={(event) => onChange((prev) => ({ ...prev, grade: event.target.value }))}
-          >
-            <option value="">Не указан</option>
-            {BANK_GRADES.map((g) => (
-              <option key={g} value={String(g)}>
-                {g} класс
-              </option>
-            ))}
-          </select>
+            onValueChange={(nextValue) => onChange((prev) => ({ ...prev, grade: nextValue }))}
+            options={[
+              { value: '', label: 'Не указан' },
+              ...BANK_GRADES.map((g) => ({
+                value: String(g),
+                label: `${g} класс`,
+              })),
+            ]}
+          />
         </div>
 
         <div className="field field--medium">
@@ -907,23 +906,21 @@ export function QuestionBankForm({
                 <label className="field__label" htmlFor={`${uid}-bank-correct-choice`}>
                   Правильный вариант
                 </label>
-                <select
+                <AppSelect
                   id={`${uid}-bank-correct-choice`}
-                  className="input teacher-select"
-                  value={form.correctOptionIndex}
-                  onChange={(event) =>
+                  className="teacher-select"
+                  value={String(form.correctOptionIndex)}
+                  onValueChange={(nextValue) =>
                     onChange((prev) => ({
                       ...prev,
-                      correctOptionIndex: Number(event.target.value),
+                      correctOptionIndex: Number(nextValue),
                     }))
                   }
-                >
-                  {form.options.map((opt, idx) => (
-                    <option key={idx} value={idx}>
-                      {opt.trim() || `Вариант ${idx + 1}`}
-                    </option>
-                  ))}
-                </select>
+                  options={form.options.map((opt, idx) => ({
+                    value: String(idx),
+                    label: opt.trim() || `Вариант ${idx + 1}`,
+                  }))}
+                />
               </div>
             ) : null}
           </div>
@@ -1226,25 +1223,23 @@ export function QuestionBankForm({
                   }))
                 }
               />
-              <select
-                className="input teacher-select"
-                aria-label={`Соответствие для пункта ${lIdx + 1}`}
-                value={leftItem.rightIndex}
-                onChange={(event) =>
+              <AppSelect
+                className="teacher-select"
+                ariaLabel={`Соответствие для пункта ${lIdx + 1}`}
+                value={String(leftItem.rightIndex)}
+                onValueChange={(nextValue) =>
                   onChange((prev) => ({
                     ...prev,
                     matchLeft: prev.matchLeft.map((item, i) =>
-                      i === lIdx ? { ...item, rightIndex: Number(event.target.value) } : item,
+                      i === lIdx ? { ...item, rightIndex: Number(nextValue) } : item,
                     ),
                   }))
                 }
-              >
-                {form.matchRight.map((rText, rIdx) => (
-                  <option key={rIdx} value={rIdx}>
-                    {rText.trim() || `Вариант ${rIdx + 1}`}
-                  </option>
-                ))}
-              </select>
+                options={form.matchRight.map((rText, rIdx) => ({
+                  value: String(rIdx),
+                  label: rText.trim() || `Вариант ${rIdx + 1}`,
+                }))}
+              />
               <button
                 type="button"
                 className="annotator-item__delete"
@@ -1335,24 +1330,25 @@ export function QuestionBankForm({
             <label className="field__label" htmlFor={`${uid}-bank-visual-kind`}>
               Иллюстрация (необязательно)
             </label>
-            <select
+            <AppSelect
               id={`${uid}-bank-visual-kind`}
-              className="input teacher-select"
+              className="teacher-select"
               value={form.visual.kind}
-              onChange={(event) =>
+              onValueChange={(nextValue) =>
                 onChange((prev) => ({
                   ...prev,
-                  visual: { ...prev.visual, kind: event.target.value as VisualDraftKind },
+                  visual: { ...prev.visual, kind: nextValue as VisualDraftKind },
                 }))
               }
-            >
-              <option value="">Без иллюстрации</option>
-              <option value="plot">График функции (plot)</option>
-              <option value="geometry">Геометрический чертёж (geometry)</option>
-              <option value="numberline">Числовая прямая (numberline)</option>
-              <option value="chart">Диаграмма (chart)</option>
-              <option value="image">Изображение по ссылке (image)</option>
-            </select>
+              options={[
+                { value: '', label: 'Без иллюстрации' },
+                { value: 'plot', label: 'График функции (plot)' },
+                { value: 'geometry', label: 'Геометрический чертёж (geometry)' },
+                { value: 'numberline', label: 'Числовая прямая (numberline)' },
+                { value: 'chart', label: 'Диаграмма (chart)' },
+                { value: 'image', label: 'Изображение по ссылке (image)' },
+              ]}
+            />
           </div>
 
           {form.visual.kind ? (

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Flag, Sigma } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
 import { Radio } from '@base-ui/react/radio';
@@ -588,29 +589,32 @@ export function QuestionCard({
                             →
                           </span>
                           <div className="matching-row__control">
-                            <select
+                            <AppSelect
                               id={selectId}
-                              className="input matching-row__select"
+                              className="matching-row__select"
                               value={currentRight}
                               disabled={skipped}
-                              aria-invalid={invalid && !currentRight ? true : undefined}
-                              onChange={(event) =>
-                                handlePairChange(leftItem, event.target.value)
+                              ariaInvalid={invalid && !currentRight}
+                              triggerRef={idx === 0 ? registerControl : undefined}
+                              onValueChange={(nextValue) =>
+                                handlePairChange(leftItem, nextValue)
                               }
-                              ref={idx === 0 ? registerControl : undefined}
-                            >
-                              <option value="">Выберите вариант…</option>
-                              {question.right.map((rightItem, rIdx) => (
-                                <option key={rightItem} value={rightItem}>
-                                  {hasRightMath ? `${rIdx + 1}. ${rightItem}` : rightItem}
-                                </option>
-                              ))}
-                            </select>
-                            {currentRight && currentRight.includes('$') ? (
-                              <div className="matching-row__preview">
-                                <MathText text={currentRight} />
-                              </div>
-                            ) : null}
+                              options={[
+                                { value: '', label: 'Выберите вариант…' },
+                                ...question.right.map((rightItem, rIdx) => {
+                                  const displayText = hasRightMath
+                                    ? `${rIdx + 1}. ${rightItem}`
+                                    : rightItem;
+                                  return {
+                                    value: rightItem,
+                                    label: displayText,
+                                    node: hasRightMath ? (
+                                      <MathText text={displayText} />
+                                    ) : undefined,
+                                  };
+                                }),
+                              ]}
+                            />
                           </div>
                         </div>
                       );

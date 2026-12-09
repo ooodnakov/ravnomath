@@ -3,6 +3,7 @@ import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, Plus, X } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
 import { ApiError, publishHomework, updateHomework } from '../api';
 import type { ContentApiMode } from '../api';
 import { isDiagramKind } from '../math/diagram';
@@ -674,21 +675,22 @@ function VisualDraftSection({
       <div className="editor-grid">
         <Field.Root className="field">
           <Field.Label htmlFor={`${idPrefix}-visual-kind`}>Иллюстрация</Field.Label>
-          <select
+          <AppSelect
             id={`${idPrefix}-visual-kind`}
-            className="input editor-select"
+            className="editor-select"
             value={visual.kind}
-            onChange={(event) =>
-              onChange({ ...visual, kind: event.target.value as VisualDraftKind })
+            onValueChange={(nextValue) =>
+              onChange({ ...visual, kind: nextValue as VisualDraftKind })
             }
-          >
-            <option value="">Без иллюстрации</option>
-            <option value="plot">График функции (plot)</option>
-            <option value="geometry">Геометрический чертёж (geometry)</option>
-            <option value="numberline">Числовая прямая (numberline)</option>
-            <option value="chart">Диаграмма (chart)</option>
-            <option value="image">Изображение по ссылке (image)</option>
-          </select>
+            options={[
+              { value: '', label: 'Без иллюстрации' },
+              { value: 'plot', label: 'График функции (plot)' },
+              { value: 'geometry', label: 'Геометрический чертёж (geometry)' },
+              { value: 'numberline', label: 'Числовая прямая (numberline)' },
+              { value: 'chart', label: 'Диаграмма (chart)' },
+              { value: 'image', label: 'Изображение по ссылке (image)' },
+            ]}
+          />
         </Field.Root>
 
         {visual.kind ? (
@@ -878,22 +880,20 @@ function LeafAnswerFields({
         {draft.type === 'choice' ? (
           <Field.Root className="field">
             <Field.Label htmlFor={`${draft.key}-answer`}>Правильный ответ</Field.Label>
-            <select
+            <AppSelect
               id={`${draft.key}-answer`}
-              className="input editor-select"
+              className="editor-select"
               value={draft.answerId}
-              onChange={(event) => {
-                onPatch({ answerId: event.target.value });
+              onValueChange={(nextValue) => {
+                onPatch({ answerId: nextValue });
                 onClearError(`${draft.key}.answer`);
               }}
-              aria-invalid={answerError ? true : undefined}
-            >
-              {draft.options.map((option, optionIndex) => (
-                <option key={option.key} value={option.key}>
-                  {option.text.trim() || `Вариант ${optionIndex + 1}`}
-                </option>
-              ))}
-            </select>
+              ariaInvalid={Boolean(answerError)}
+              options={draft.options.map((option, optionIndex) => ({
+                value: option.key,
+                label: option.text.trim() || `Вариант ${optionIndex + 1}`,
+              }))}
+            />
             {answerError ? <p className="field__error">{answerError}</p> : null}
           </Field.Root>
         ) : null}
@@ -1080,24 +1080,22 @@ function LeafAnswerFields({
                   onClearError(`${draft.key}.matching`);
                 }}
               />
-              <select
-                className="input editor-select"
-                aria-label={`Соответствие для пункта ${lIdx + 1}`}
+              <AppSelect
+                className="editor-select"
+                ariaLabel={`Соответствие для пункта ${lIdx + 1}`}
                 value={leftItem.rightKey}
-                onChange={(event) => {
+                onValueChange={(nextValue) => {
                   const nextLeft = draft.matchLeft.map((it) =>
-                    it.key === leftItem.key ? { ...it, rightKey: event.target.value } : it,
+                    it.key === leftItem.key ? { ...it, rightKey: nextValue } : it,
                   );
                   onPatch({ matchLeft: nextLeft });
                   onClearError(`${draft.key}.matching`);
                 }}
-              >
-                {draft.matchRight.map((r, rIdx) => (
-                  <option key={r.key} value={r.key}>
-                    {r.text.trim() || `Вариант ${rIdx + 1}`}
-                  </option>
-                ))}
-              </select>
+                options={draft.matchRight.map((r, rIdx) => ({
+                  value: r.key,
+                  label: r.text.trim() || `Вариант ${rIdx + 1}`,
+                }))}
+              />
               <button
                 className="btn btn--quiet editor-option__remove"
                 type="button"
@@ -1923,12 +1921,12 @@ export function HomeworkEditor({
 
                     <Field.Root className="field">
                       <Field.Label htmlFor={`${draft.key}-type`}>Тип задания</Field.Label>
-                      <select
+                      <AppSelect
                         id={`${draft.key}-type`}
-                        className="input editor-select"
+                        className="editor-select"
                         value={draft.type}
-                        onChange={(event) => {
-                          const nextType = event.target.value as EditorQuestionType;
+                        onValueChange={(nextValue) => {
+                          const nextType = nextValue as EditorQuestionType;
                           updateDraft(draft.key, {
                             type: nextType,
                             ...(nextType === 'group' && draft.subquestions.length === 0
@@ -1937,13 +1935,13 @@ export function HomeworkEditor({
                           });
                           setErrors({});
                         }}
-                      >
-                        {(Object.keys(TOP_TYPE_LABELS) as EditorQuestionType[]).map((type) => (
-                          <option key={type} value={type}>
-                            {TOP_TYPE_LABELS[type]}
-                          </option>
-                        ))}
-                      </select>
+                        options={(Object.keys(TOP_TYPE_LABELS) as EditorQuestionType[]).map(
+                          (type) => ({
+                            value: type,
+                            label: TOP_TYPE_LABELS[type],
+                          }),
+                        )}
+                      />
                     </Field.Root>
 
                     <Field.Root className="field">
@@ -2102,25 +2100,23 @@ export function HomeworkEditor({
 
                                   <Field.Root className="field">
                                     <Field.Label htmlFor={`${sub.key}-type`}>Тип</Field.Label>
-                                    <select
+                                    <AppSelect
                                       id={`${sub.key}-type`}
-                                      className="input editor-select"
+                                      className="editor-select"
                                       value={sub.type}
-                                      onChange={(event) => {
+                                      onValueChange={(nextValue) => {
                                         updateSubDraft(draft.key, sub.key, {
-                                          type: event.target.value as EditorLeafType,
+                                          type: nextValue as EditorLeafType,
                                         });
                                         setErrors({});
                                       }}
-                                    >
-                                      {(Object.keys(LEAF_TYPE_LABELS) as EditorLeafType[]).map(
-                                        (type) => (
-                                          <option key={type} value={type}>
-                                            {LEAF_TYPE_LABELS[type]}
-                                          </option>
-                                        ),
-                                      )}
-                                    </select>
+                                      options={(
+                                        Object.keys(LEAF_TYPE_LABELS) as EditorLeafType[]
+                                      ).map((type) => ({
+                                        value: type,
+                                        label: LEAF_TYPE_LABELS[type],
+                                      }))}
+                                    />
                                   </Field.Root>
 
                                   <Field.Root className="field">

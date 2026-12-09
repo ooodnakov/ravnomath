@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
 import type { HomeworkFormat } from '../questions';
@@ -1072,63 +1073,63 @@ export function HomeworkFromBankDialog({
                       />
                     </div>
 
-                    <select
-                      className="input teacher-select hw-builder__picker-compact"
-                      aria-label="Фильтр банка по классу"
+                    <AppSelect
+                      className="teacher-select hw-builder__picker-compact"
+                      ariaLabel="Фильтр банка по классу"
                       value={bankGradeFilter}
-                      onChange={(event) => setBankGradeFilter(event.target.value)}
-                    >
-                      <option value="">Все классы</option>
-                      {BANK_GRADES.map((g) => (
-                        <option key={g} value={String(g)}>
-                          {g} класс
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={setBankGradeFilter}
+                      options={[
+                        { value: '', label: 'Все классы' },
+                        ...BANK_GRADES.map((g) => ({
+                          value: String(g),
+                          label: `${g} класс`,
+                        })),
+                      ]}
+                    />
 
-                    <select
-                      className="input teacher-select hw-builder__picker-topic"
-                      aria-label="Фильтр банка по предмету"
+                    <AppSelect
+                      className="teacher-select hw-builder__picker-topic"
+                      ariaLabel="Фильтр банка по предмету"
                       value={bankSubjectFilter}
-                      onChange={(event) => setBankSubjectFilter(event.target.value)}
-                    >
-                      <option value="">Все предметы</option>
-                      {bankSubjects.map((subj) => (
-                        <option key={subj} value={subj}>
-                          {subj}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={setBankSubjectFilter}
+                      options={[
+                        { value: '', label: 'Все предметы' },
+                        ...bankSubjects.map((subj) => ({
+                          value: subj,
+                          label: subj,
+                        })),
+                      ]}
+                    />
 
                     {bankTopics.length > 0 ? (
-                      <select
-                        className="input teacher-select hw-builder__picker-topic"
-                        aria-label="Фильтр банка по теме"
+                      <AppSelect
+                        className="teacher-select hw-builder__picker-topic"
+                        ariaLabel="Фильтр банка по теме"
                         value={bankTopicFilter}
-                        onChange={(event) => setBankTopicFilter(event.target.value)}
-                      >
-                        <option value="">Все темы</option>
-                        {bankTopics.map((topic) => (
-                          <option key={topic} value={topic}>
-                            {topic}
-                          </option>
-                        ))}
-                      </select>
+                        onValueChange={setBankTopicFilter}
+                        options={[
+                          { value: '', label: 'Все темы' },
+                          ...bankTopics.map((topic) => ({
+                            value: topic,
+                            label: topic,
+                          })),
+                        ]}
+                      />
                     ) : null}
 
-                    <select
-                      className="input teacher-select hw-builder__picker-compact"
-                      aria-label="Фильтр банка по сложности"
+                    <AppSelect
+                      className="teacher-select hw-builder__picker-compact"
+                      ariaLabel="Фильтр банка по сложности"
                       value={bankDiffFilter}
-                      onChange={(event) => setBankDiffFilter(event.target.value)}
-                    >
-                      <option value="">Сложность</option>
-                      {[1, 2, 3, 4, 5].map((lvl) => (
-                        <option key={lvl} value={String(lvl)}>
-                          {DIFFICULTY_LABELS[lvl]}
-                        </option>
-                      ))}
-                    </select>
+                      onValueChange={setBankDiffFilter}
+                      options={[
+                        { value: '', label: 'Сложность' },
+                        ...[1, 2, 3, 4, 5].map((lvl) => ({
+                          value: String(lvl),
+                          label: DIFFICULTY_LABELS[lvl],
+                        })),
+                      ]}
+                    />
                   </div>
 
                   <div className="hw-builder__picker-secondary">

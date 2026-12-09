@@ -6,6 +6,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
 import { RefreshCw, X } from 'lucide-react';
 import { AppHeader } from '../components/AppHeader';
+import { AppSelect } from '../components/AppSelect';
 import {
   ApiError,
   adminInit,
@@ -434,18 +435,19 @@ function AdminWorkspace({
           className="admin-tabs"
         >
           <div className="admin-tabbar">
-            <select
-              className="input admin-mobile-nav"
-              aria-label="Раздел панели администратора"
+            <AppSelect
+              className="admin-mobile-nav"
+              ariaLabel="Раздел панели администратора"
               value={activeTab}
-              onChange={(event) => setActiveTab(event.target.value as AdminTab)}
-            >
-              <option value="results">Ответы ({resultsCount})</option>
-              <option value="progress">Прогресс</option>
-              <option value="publish">Публикация</option>
-              <option value="homeworks">Задания ({homeworksCount})</option>
-              <option value="notes">Уроки ({notesCount})</option>
-            </select>
+              onValueChange={(nextValue) => setActiveTab(nextValue as AdminTab)}
+              options={[
+                { value: 'results', label: `Ответы (${resultsCount})` },
+                { value: 'progress', label: 'Прогресс' },
+                { value: 'publish', label: 'Публикация' },
+                { value: 'homeworks', label: `Задания (${homeworksCount})` },
+                { value: 'notes', label: `Уроки (${notesCount})` },
+              ]}
+            />
 
             <Tabs.List className="admin-tablist">
               <Tabs.Tab className="admin-tab" value="results">

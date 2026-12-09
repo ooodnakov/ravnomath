@@ -3,6 +3,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { ChevronRight, Paperclip, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { formatDateTime } from '../format';
 import { SUBMISSION_STATUS_LABELS } from './SplitReviewWorkbench';
 import { deleteTeacherSubmission } from './teacherApi';
@@ -172,38 +173,38 @@ export function ReviewQueueView({
           <label className="sr-only" htmlFor="queue-student-filter">
             Фильтр по ученику
           </label>
-          <select
+          <AppSelect
             id="queue-student-filter"
-            className="input teacher-select"
+            className="teacher-select"
             value={studentFilter}
-            onChange={(event) => setStudentFilter(event.target.value)}
-          >
-            <option value="">Все ученики</option>
-            {studentOptions.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </select>
+            onValueChange={setStudentFilter}
+            options={[
+              { value: '', label: 'Все ученики' },
+              ...studentOptions.map(([id, name]) => ({
+                value: id,
+                label: name,
+              })),
+            ]}
+          />
 
           {topicOptions.length > 0 ? (
             <>
               <label className="sr-only" htmlFor="queue-topic-filter">
                 Фильтр по теме
               </label>
-              <select
+              <AppSelect
                 id="queue-topic-filter"
-                className="input teacher-select"
+                className="teacher-select"
                 value={topicFilter}
-                onChange={(event) => setTopicFilter(event.target.value)}
-              >
-                <option value="">Все темы</option>
-                {topicOptions.map((topic) => (
-                  <option key={topic} value={topic}>
-                    {topic}
-                  </option>
-                ))}
-              </select>
+                onValueChange={setTopicFilter}
+                options={[
+                  { value: '', label: 'Все темы' },
+                  ...topicOptions.map((topic) => ({
+                    value: topic,
+                    label: topic,
+                  })),
+                ]}
+              />
             </>
           ) : null}
         </div>

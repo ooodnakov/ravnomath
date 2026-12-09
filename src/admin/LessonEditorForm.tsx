@@ -3,6 +3,7 @@ import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
 import { Field } from '@base-ui/react/field';
 import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, BookMarked, Download, Plus, Trash2, Upload } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
 import { ApiError, createNote, fetchTextbooks, updateNote } from '../api';
 import type { ContentApiMode } from '../api';
 import { sectionCountLabel, textbookCountLabel } from '../format';
@@ -512,23 +513,20 @@ export function LessonEditorForm({
 
           <Field.Root className="field">
             <Field.Label className="field__label">Класс</Field.Label>
-            <select
-              name="note-grade"
-              className="input"
+            <AppSelect
               value={typeof draft.grade === 'number' ? String(draft.grade) : ''}
-              aria-invalid={errors.grade ? true : undefined}
-              onChange={(event) => {
-                const raw = event.target.value;
+              ariaInvalid={Boolean(errors.grade)}
+              onValueChange={(raw) => {
                 updateField('grade', raw ? Number(raw) : null);
               }}
-            >
-              <option value="">Не указан</option>
-              {GRADE_OPTIONS.map((g) => (
-                <option key={g} value={String(g)}>
-                  {g} класс
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Не указан' },
+                ...GRADE_OPTIONS.map((g) => ({
+                  value: String(g),
+                  label: `${g} класс`,
+                })),
+              ]}
+            />
             {errors.grade ? (
               <p className="field__error" role="alert">
                 {errors.grade}
@@ -617,28 +615,28 @@ export function LessonEditorForm({
               return (
                 <div className="note-editor__source-row" key={index}>
                   {loadedCatalog.length > 0 ? (
-                    <select
-                      aria-label={`Учебник ${index + 1}`}
-                      className="input note-editor__source-select"
+                    <AppSelect
+                      ariaLabel={`Учебник ${index + 1}`}
+                      className="note-editor__source-select"
                       value={ref.textbookId}
                       disabled={saving}
-                      onChange={(event) =>
-                        updateTextbookRef(index, { textbookId: event.target.value })
+                      onValueChange={(nextValue) =>
+                        updateTextbookRef(index, { textbookId: nextValue })
                       }
-                    >
-                      <option value="">Выберите учебник</option>
-                      {!hasInCatalog && ref.textbookId ? (
-                        <option value={ref.textbookId}>{ref.textbookId}</option>
-                      ) : null}
-                      {loadedCatalog.map((tb) => {
-                        const suffix = [tb.authors, tb.grade].filter(Boolean).join(', ');
-                        return (
-                          <option key={tb.id} value={tb.id}>
-                            {suffix ? `${tb.title} (${suffix})` : tb.title}
-                          </option>
-                        );
-                      })}
-                    </select>
+                      options={[
+                        { value: '', label: 'Выберите учебник' },
+                        ...(!hasInCatalog && ref.textbookId
+                          ? [{ value: ref.textbookId, label: ref.textbookId }]
+                          : []),
+                        ...loadedCatalog.map((tb) => {
+                          const suffix = [tb.authors, tb.grade].filter(Boolean).join(', ');
+                          return {
+                            value: tb.id,
+                            label: suffix ? `${tb.title} (${suffix})` : tb.title,
+                          };
+                        }),
+                      ]}
+                    />
                   ) : (
                     <input
                       aria-label={`Идентификатор учебника ${index + 1}`}

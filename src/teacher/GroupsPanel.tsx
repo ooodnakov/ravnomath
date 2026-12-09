@@ -4,6 +4,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { Check, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { plural, questionCountLabel } from '../format';
 import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
@@ -641,18 +642,16 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
                             Домашняя работа для группы ({group.members.length}{' '}
                             {plural(group.members.length, ['ученик', 'ученика', 'учеников'])})
                           </label>
-                          <select
+                          <AppSelect
                             id={`${uid}-hw-${group.id}`}
-                            className="input teacher-select"
+                            className="teacher-select"
                             value={assignHwId}
-                            onChange={(e) => setAssignHwId(e.target.value)}
-                          >
-                            {homeworks.map((hw) => (
-                              <option key={hw.id} value={hw.id}>
-                                {hw.title} ({questionCountLabel(countGradableQuestions(hw.questions))})
-                              </option>
-                            ))}
-                          </select>
+                            onValueChange={setAssignHwId}
+                            options={homeworks.map((hw) => ({
+                              value: hw.id,
+                              label: `${hw.title} (${questionCountLabel(countGradableQuestions(hw.questions))})`,
+                            }))}
+                          />
                         </div>
 
                         <div className="teacher-form-row">

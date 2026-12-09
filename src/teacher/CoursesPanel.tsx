@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { plural } from '../format';
 import {
   createCourse,
@@ -274,16 +275,17 @@ export function CoursesPanel({
             <label className="field__label" htmlFor={`${uid}-course-status`}>
               Статус
             </label>
-            <select
+            <AppSelect
               id={`${uid}-course-status`}
-              className="input teacher-select"
+              className="teacher-select"
               value={courseStatus}
-              onChange={(event) => setCourseStatus(event.target.value as CourseStatus)}
-            >
-              <option value="active">Активный</option>
-              <option value="draft">Черновик</option>
-              <option value="archived">Архив</option>
-            </select>
+              onValueChange={(nextValue) => setCourseStatus(nextValue as CourseStatus)}
+              options={[
+                { value: 'active', label: 'Активный' },
+                { value: 'draft', label: 'Черновик' },
+                { value: 'archived', label: 'Архив' },
+              ]}
+            />
           </div>
         </div>
 

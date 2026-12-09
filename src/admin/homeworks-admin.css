@@ -296,7 +296,7 @@
 
 @media (max-width: 640px) {
   .admin-hw__topic-select {
-    display: block;
+    display: inline-flex;
     width: 100%;
   }
 

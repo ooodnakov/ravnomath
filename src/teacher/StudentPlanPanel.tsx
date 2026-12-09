@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
 import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { formatDate } from '../format';
 import type { Note } from '../types';
 import {
@@ -363,20 +364,21 @@ export function StudentPlanPanel({
                 <label className="field__label" htmlFor="plan-item-kind">
                   Тип шага
                 </label>
-                <select
+                <AppSelect
                   id="plan-item-kind"
-                  className="input teacher-select"
+                  className="teacher-select"
                   value={itemKind}
-                  onChange={(event) => {
-                    setItemKind(event.target.value as PlanItemKind);
+                  onValueChange={(nextValue) => {
+                    setItemKind(nextValue as PlanItemKind);
                     setItemLessonId('');
                     setItemAssignmentId('');
                   }}
-                >
-                  <option value="lesson">Урок</option>
-                  <option value="assignment">Задание</option>
-                  <option value="milestone">Этап</option>
-                </select>
+                  options={[
+                    { value: 'lesson', label: 'Урок' },
+                    { value: 'assignment', label: 'Задание' },
+                    { value: 'milestone', label: 'Этап' },
+                  ]}
+                />
               </div>
 
               {itemKind === 'lesson' ? (
@@ -384,25 +386,23 @@ export function StudentPlanPanel({
                   <label className="field__label" htmlFor="plan-item-lesson">
                     Урок
                   </label>
-                  <select
+                  <AppSelect
                     id="plan-item-lesson"
-                    className="input teacher-select"
+                    className="teacher-select"
                     value={itemLessonId}
-                    onChange={(event) => {
-                      const id = event.target.value;
+                    onValueChange={(id) => {
                       setItemLessonId(id);
                       const chosen = notes.find((n) => n.id === id);
                       if (chosen) setItemTitle(chosen.title);
                     }}
-                  >
-                    <option value="">Выберите урок…</option>
-                    {notes.map((n) => (
-                      <option key={n.id} value={n.id}>
-                        {n.topic ? `${n.topic}: ` : ''}
-                        {n.title}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: '', label: 'Выберите урок…' },
+                      ...notes.map((n) => ({
+                        value: n.id,
+                        label: `${n.topic ? `${n.topic}: ` : ''}${n.title}`,
+                      })),
+                    ]}
+                  />
                 </div>
               ) : null}
 
@@ -411,24 +411,23 @@ export function StudentPlanPanel({
                   <label className="field__label" htmlFor="plan-item-assignment">
                     Назначенная работа
                   </label>
-                  <select
+                  <AppSelect
                     id="plan-item-assignment"
-                    className="input teacher-select"
+                    className="teacher-select"
                     value={itemAssignmentId}
-                    onChange={(event) => {
-                      const id = event.target.value;
+                    onValueChange={(id) => {
                       setItemAssignmentId(id);
                       const chosen = assignments.find((a) => a.id === id);
                       if (chosen) setItemTitle(chosen.title);
                     }}
-                  >
-                    <option value="">Выберите задание…</option>
-                    {assignments.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.title}
-                      </option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: '', label: 'Выберите задание…' },
+                      ...assignments.map((a) => ({
+                        value: a.id,
+                        label: a.title,
+                      })),
+                    ]}
+                  />
                 </div>
               ) : null}
 

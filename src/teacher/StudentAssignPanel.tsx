@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
 import { ListPlus, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { formatDate, questionCountLabel } from '../format';
 import {
   HOMEWORK_FORMAT_LABELS,
@@ -146,26 +147,25 @@ export function StudentAssignPanel({
             <label className="field__label" htmlFor="assign-hw-select">
               Домашняя работа
             </label>
-            <select
+            <AppSelect
               id="assign-hw-select"
-              className="input teacher-select"
+              className="teacher-select"
               value={assignHwId}
-              onChange={(event) => setAssignHwId(event.target.value)}
-            >
-              {homeworks.map((hw) => {
+              onValueChange={setAssignHwId}
+              options={homeworks.map((hw) => {
                 const fmt = resolveHomeworkFormat({
                   gradingMode: hw.gradingMode,
                   allowAttachments: hw.allowAttachments,
                   questions: hw.questions,
                 });
-                return (
-                  <option key={hw.id} value={hw.id}>
-                    [{HOMEWORK_FORMAT_LABELS[fmt]}] {hw.title} (
-                    {questionCountLabel(countGradableQuestions(hw.questions))})
-                  </option>
-                );
+                return {
+                  value: hw.id,
+                  label: `[${HOMEWORK_FORMAT_LABELS[fmt]}] ${hw.title} (${questionCountLabel(
+                    countGradableQuestions(hw.questions),
+                  )})`,
+                };
               })}
-            </select>
+            />
           </div>
 
           <div className="teacher-form-row">

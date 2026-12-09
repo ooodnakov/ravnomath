@@ -888,7 +888,7 @@
     flex: none;
   }
 
-  .admin-notes__filter-select:last-child:nth-child(odd) {
+  .admin-notes__filter-select:last-of-type:nth-of-type(odd) {
     grid-column: 1 / -1;
   }
 

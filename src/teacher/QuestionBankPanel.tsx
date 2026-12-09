@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { Toast } from '@base-ui/react/toast';
 import { Check, ListPlus, Pencil, Search, Trash2, X } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { formatAnswer, plural } from '../format';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -196,78 +197,78 @@ export function QuestionBankPanel({
             <label className="sr-only" htmlFor={`${uid}-bank-filter-grade`}>
               Фильтр по классу
             </label>
-            <select
+            <AppSelect
               id={`${uid}-bank-filter-grade`}
-              className="input teacher-select bank-select--compact"
+              className="teacher-select bank-select--compact"
               value={filters.grade}
-              onChange={(event) =>
-                onFiltersChange((prev) => ({ ...prev, grade: event.target.value }))
+              onValueChange={(nextValue) =>
+                onFiltersChange((prev) => ({ ...prev, grade: nextValue }))
               }
-            >
-              <option value="">Все классы</option>
-              {BANK_GRADES.map((g) => (
-                <option key={g} value={String(g)}>
-                  {g} класс
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Все классы' },
+                ...BANK_GRADES.map((g) => ({
+                  value: String(g),
+                  label: `${g} класс`,
+                })),
+              ]}
+            />
 
             <label className="sr-only" htmlFor={`${uid}-bank-filter-subject`}>
               Фильтр по предмету
             </label>
-            <select
+            <AppSelect
               id={`${uid}-bank-filter-subject`}
-              className="input teacher-select"
+              className="teacher-select"
               value={filters.subject}
-              onChange={(event) =>
-                onFiltersChange((prev) => ({ ...prev, subject: event.target.value }))
+              onValueChange={(nextValue) =>
+                onFiltersChange((prev) => ({ ...prev, subject: nextValue }))
               }
-            >
-              <option value="">Все предметы</option>
-              {knownSubjects.map((subj) => (
-                <option key={subj} value={subj}>
-                  {subj}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Все предметы' },
+                ...knownSubjects.map((subj) => ({
+                  value: subj,
+                  label: subj,
+                })),
+              ]}
+            />
 
             <label className="sr-only" htmlFor={`${uid}-bank-filter-topic`}>
               Фильтр по теме
             </label>
-            <select
+            <AppSelect
               id={`${uid}-bank-filter-topic`}
-              className="input teacher-select"
+              className="teacher-select"
               value={filters.topic}
-              onChange={(event) =>
-                onFiltersChange((prev) => ({ ...prev, topic: event.target.value }))
+              onValueChange={(nextValue) =>
+                onFiltersChange((prev) => ({ ...prev, topic: nextValue }))
               }
-            >
-              <option value="">Все темы</option>
-              {knownTopics.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Все темы' },
+                ...knownTopics.map((t) => ({
+                  value: t,
+                  label: t,
+                })),
+              ]}
+            />
 
             <label className="sr-only" htmlFor={`${uid}-bank-filter-diff`}>
               Фильтр по сложности
             </label>
-            <select
+            <AppSelect
               id={`${uid}-bank-filter-diff`}
-              className="input teacher-select"
+              className="teacher-select"
               value={filters.difficulty}
-              onChange={(event) =>
-                onFiltersChange((prev) => ({ ...prev, difficulty: event.target.value }))
+              onValueChange={(nextValue) =>
+                onFiltersChange((prev) => ({ ...prev, difficulty: nextValue }))
               }
-            >
-              <option value="">Любая сложность</option>
-              {[1, 2, 3, 4, 5].map((lvl) => (
-                <option key={lvl} value={String(lvl)}>
-                  {DIFFICULTY_LABELS[lvl]}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: '', label: 'Любая сложность' },
+                ...[1, 2, 3, 4, 5].map((lvl) => ({
+                  value: String(lvl),
+                  label: DIFFICULTY_LABELS[lvl],
+                })),
+              ]}
+            />
           </div>
         </div>
 

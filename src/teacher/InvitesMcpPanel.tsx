@@ -4,6 +4,7 @@ import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
 import { Check, Copy, KeyRound, Link2, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
+import { AppSelect } from '../components/AppSelect';
 import { formatDate, formatDateTime } from '../format';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
@@ -258,15 +259,18 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
                 <label className="field__label" htmlFor={`${uid}-inv-role`}>
                   Роль
                 </label>
-                <select
+                <AppSelect
                   id={`${uid}-inv-role`}
-                  className="input teacher-select"
+                  className="teacher-select"
                   value={inviteRole}
-                  onChange={(event) => setInviteRole(event.target.value as 'student' | 'teacher')}
-                >
-                  <option value="student">Ученик</option>
-                  <option value="teacher">Преподаватель</option>
-                </select>
+                  onValueChange={(nextValue) =>
+                    setInviteRole(nextValue as 'student' | 'teacher')
+                  }
+                  options={[
+                    { value: 'student', label: 'Ученик' },
+                    { value: 'teacher', label: 'Преподаватель' },
+                  ]}
+                />
               </div>
             ) : null}
 
@@ -275,19 +279,19 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
                 <label className="field__label" htmlFor={`${uid}-inv-course`}>
                   Зачислить на курс
                 </label>
-                <select
+                <AppSelect
                   id={`${uid}-inv-course`}
-                  className="input teacher-select"
+                  className="teacher-select"
                   value={inviteCourseId}
-                  onChange={(event) => setInviteCourseId(event.target.value)}
-                >
-                  <option value="">Без курса</option>
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.title}
-                    </option>
-                  ))}
-                </select>
+                  onValueChange={setInviteCourseId}
+                  options={[
+                    { value: '', label: 'Без курса' },
+                    ...courses.map((c) => ({
+                      value: c.id,
+                      label: c.title,
+                    })),
+                  ]}
+                />
               </div>
             ) : null}
 
