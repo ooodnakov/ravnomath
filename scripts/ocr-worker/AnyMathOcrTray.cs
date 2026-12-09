@@ -50,17 +50,20 @@ namespace AnyMathOcrTrayApp
         private string _currentState = "stopped";
         private string _targetUrl = "http://localhost:8095";
 
-        public TrayContext(string explicitEnvFile, bool startPaused)
+        public TrayContext(string explicitWorkerDir, string explicitEnvFile, bool startPaused)
         {
-            _scriptDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+            string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+            string cfgEnvFile;
+            _scriptDir = ResolveWorkerDir(explicitWorkerDir, exeDir, out cfgEnvFile);
             _repoRoot = Path.GetFullPath(Path.Combine(_scriptDir, "..", ".."));
-            _envFile = string.IsNullOrEmpty(explicitEnvFile)
-                ? Path.Combine(_repoRoot, ".env.ocr-worker")
-                : explicitEnvFile;
+            if (!string.IsNullOrEmpty(explicitEnvFile)) _envFile = explicitEnvFile;
+            else if (!string.IsNullOrEmpty(cfgEnvFile)) _envFile = cfgEnvFile;
+            else _envFile = Path.Combine(_repoRoot, ".env.ocr-worker");
             _workerScript = Path.Combine(_scriptDir, "worker.py");
             _logFile = Path.Combine(_scriptDir, "worker.log");
             _statusFile = Path.Combine(_scriptDir, "status.json");
-            _iconFile = Path.Combine(_scriptDir, "anymath-ocr.ico");
+            string localIcon = Path.Combine(exeDir, "anymath-ocr.ico");
+            _iconFile = File.Exists(localIcon) ? localIcon : Path.Combine(_scriptDir, "anymath-ocr.ico");
             _pythonExe = ResolvePythonExe(_repoRoot);
 
             _icons = new Dictionary<string, Icon>
@@ -158,6 +161,51 @@ namespace AnyMathOcrTrayApp
                     catch { }
                 }
             }
+        }
+
+        private string ResolveWorkerDir(string explicitWorkerDir, string exeDir, out string cfgEnvFile)
+        {
+            cfgEnvFile = "";
+            string cfgPath = Path.Combine(exeDir, "config.json");
+            string cfgWorkerDir = "";
+            if (File.Exists(cfgPath))
+            {
+                try
+                {
+                    string raw = File.ReadAllText(cfgPath, Encoding.UTF8);
+                    var cfg = _json.Deserialize<Dictionary<string, object>>(raw);
+                    object v;
+                    if (cfg != null && cfg.TryGetValue("envFile", out v) && v != null)
+                    {
+                        string ef = Convert.ToString(v).Trim();
+                        if (!string.IsNullOrEmpty(ef)) cfgEnvFile = Path.GetFullPath(ef);
+                    }
+                    if (cfg != null && cfg.TryGetValue("workerDir", out v) && v != null)
+                    {
+                        string wd = Convert.ToString(v).Trim();
+                        if (!string.IsNullOrEmpty(wd)) cfgWorkerDir = Path.GetFullPath(wd);
+                    }
+                    else if (cfg != null && cfg.TryGetValue("repoRoot", out v) && v != null)
+                    {
+                        string rr = Convert.ToString(v).Trim();
+                        if (!string.IsNullOrEmpty(rr)) cfgWorkerDir = Path.GetFullPath(Path.Combine(rr, "scripts", "ocr-worker"));
+                    }
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrEmpty(explicitWorkerDir))
+                return Path.GetFullPath(explicitWorkerDir);
+            if (File.Exists(Path.Combine(exeDir, "worker.py")))
+                return exeDir;
+            if (!string.IsNullOrEmpty(cfgWorkerDir))
+                return cfgWorkerDir;
+
+            string envDir = Environment.GetEnvironmentVariable("ANYMATH_OCR_DIR");
+            if (!string.IsNullOrEmpty(envDir))
+                return Path.GetFullPath(envDir);
+
+            return exeDir;
         }
 
         private static string ResolvePythonExe(string repoRoot)
@@ -273,6 +321,16 @@ namespace AnyMathOcrTrayApp
         private void StartWorker()
         {
             if (IsWorkerRunning()) return;
+            if (!File.Exists(_workerScript))
+            {
+                _notifyIcon.ShowBalloonTip(
+                    4000,
+                    "AnyMath OCR",
+                    "Не найден worker.py: " + _workerScript,
+                    ToolTipIcon.Error
+                );
+                return;
+            }
             var envMap = LoadEnvFile(_envFile);
             string secret;
             if (!envMap.TryGetValue("OCR_WORKER_SECRET", out secret) || secret.Length < 32)
@@ -472,11 +530,16 @@ namespace AnyMathOcrTrayApp
                     return;
                 }
 
+                string workerDir = "";
                 string envFile = "";
                 bool paused = false;
                 for (int i = 0; i < args.Length; i++)
                 {
                     if (string.Equals(args[i], "--paused", StringComparison.OrdinalIgnoreCase)) paused = true;
+                    else if (string.Equals(args[i], "--worker-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                    {
+                        workerDir = args[++i];
+                    }
                     else if (string.Equals(args[i], "--env-file", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     {
                         envFile = args[++i];
@@ -485,7 +548,7 @@ namespace AnyMathOcrTrayApp
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new TrayContext(envFile, paused));
+                Application.Run(new TrayContext(workerDir, envFile, paused));
             }
         }
     }
