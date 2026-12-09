@@ -22,9 +22,11 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import zipfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
@@ -160,29 +162,121 @@ def clean(text: str) -> str:
 
 
 class Fetcher:
-    def __init__(self, delay: float = 0.35) -> None:
-        self.session = requests.Session()
-        self.session.headers.update(HEADERS)
+    def __init__(
+        self,
+        delay: float = 0.35,
+        *,
+        backoff_429: float = 20.0,
+        max_backoff_429: float = 120.0,
+        session_factory=None,
+        clock=None,
+        sleep_fn=None,
+    ) -> None:
+        self._session_factory = session_factory or self._default_session_factory
+        self._owner_tid = threading.get_ident()
+        self.session = self._session_factory()
+        self._local = threading.local()
+        self._local.session = self.session
         self.delay = delay
+        self.backoff_429 = backoff_429
+        self.max_backoff_429 = max_backoff_429
+        self._clock = clock
+        self._sleep_fn = sleep_fn
+        self._state_lock = threading.Lock()
+        self._cooldown_until = 0.0
+        self._consecutive_429 = 0
         self.count = 0
 
-    def get(self, url: str, *, binary: bool = False, tries: int = 3):
+    @staticmethod
+    def _default_session_factory() -> requests.Session:
+        session = requests.Session()
+        session.headers.update(HEADERS)
+        return session
+
+    def _get_session(self):
+        if threading.get_ident() == self._owner_tid:
+            return self.session
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = self._session_factory()
+            self._local.session = session
+        return session
+
+    def _now(self) -> float:
+        return self._clock() if self._clock is not None else time.monotonic()
+
+    def _sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            return
+        if self._sleep_fn is not None:
+            self._sleep_fn(seconds)
+        else:
+            time.sleep(seconds)
+
+    @staticmethod
+    def _parse_retry_after(value: str | None) -> float:
+        if not value:
+            return 0.0
+        try:
+            return max(0.0, min(float(value.strip()), 300.0))
+        except ValueError:
+            return 0.0
+
+    def _wait_for_cooldown(self) -> bool:
+        slept = False
+        while True:
+            with self._state_lock:
+                target = self._cooldown_until
+            remaining = target - self._now()
+            if remaining <= 0:
+                return slept
+            self._sleep(remaining)
+            slept = True
+            if self._now() < target:
+                with self._state_lock:
+                    if self._cooldown_until <= target:
+                        return slept
+
+    def _register_429(self, retry_after_header: str | None) -> float:
+        retry_after = self._parse_retry_after(retry_after_header)
+        with self._state_lock:
+            now = self._now()
+            if now >= self._cooldown_until:
+                self._consecutive_429 += 1
+            base_wait = min(self.backoff_429 * self._consecutive_429, self.max_backoff_429)
+            wait_sec = max(base_wait, retry_after)
+            target = now + wait_sec
+            if target > self._cooldown_until:
+                self._cooldown_until = target
+            return max(0.0, self._cooldown_until - now)
+
+    def get(self, url: str, *, binary: bool = False, tries: int = 5):
         last: Exception | None = None
+        session = self._get_session()
         for attempt in range(tries):
             try:
-                if self.count:
-                    time.sleep(self.delay)
-                response = self.session.get(url, timeout=45)
-                self.count += 1
+                slept_cooldown = self._wait_for_cooldown()
+                if not slept_cooldown and getattr(self._local, "has_requested", False) and self.delay > 0:
+                    self._sleep(self.delay)
+                    self._wait_for_cooldown()
+                self._local.has_requested = True
+                response = session.get(url, timeout=45)
+                with self._state_lock:
+                    self.count += 1
                 if response.status_code == 429:
-                    print(f"  429 {url}: пауза 20 с", file=sys.stderr)
-                    time.sleep(20)
+                    headers = getattr(response, "headers", None) or {}
+                    wait_sec = self._register_429(headers.get("Retry-After"))
+                    last = RuntimeError(f"HTTP 429 Too Many Requests ({url})")
+                    print(f"  429 {url}: общая пауза {wait_sec:.1f} с", file=sys.stderr)
                     continue
                 response.raise_for_status()
+                with self._state_lock:
+                    self._consecutive_429 = 0
                 return response.content if binary else response.text
             except Exception as exc:  # сеть, таймаут, 5xx
                 last = exc
-                time.sleep(2 * (attempt + 1))
+                if attempt + 1 < tries:
+                    self._sleep(min(2 * (attempt + 1), 10))
         raise RuntimeError(f"не удалось получить {url}: {last}")
 
 
@@ -731,6 +825,21 @@ def _load_existing_jsonl(path: Path) -> tuple[list[dict], set[str], Counter[str]
     return records, seen_ids, cat_counts
 
 
+def _write_jsonl_atomic(path: Path, records: list[dict]) -> None:
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as fp:
+        for obj in records:
+            fp.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    os.replace(tmp_path, path)
+
+
+def sdamgia_category_target(item_count: int, per_category: int) -> int:
+    """Целевое число задач на подтему: min(item_count, per_category) при item_count > 0."""
+    if item_count > 0:
+        return min(item_count, per_category)
+    return per_category
+
+
 def _format_legacy_problem_md(rec: dict) -> str:
     parts = [f"### Задача {rec['problem_id']}", "", f"Источник: {rec['url']}", "", rec["prompt"]]
     if rec.get("solution"):
@@ -749,6 +858,7 @@ def fetch_sdamgia_exam(
     skip_formula_svg: bool = True,
     resume: bool = False,
     legacy_md: bool = False,
+    concurrency: int = 1,
 ) -> dict[str, int]:
     meta = SDAMGIA_EXAMS[exam]
     base_url = meta["base_url"]
@@ -761,7 +871,7 @@ def fetch_sdamgia_exam(
     jsonl_path = exam_dir / "problems.jsonl"
     images_dir = exam_dir / "images"
 
-    print(f"sdamgia/{exam}: каталог ({base_url})")
+    print(f"sdamgia/{exam}: каталог ({base_url})", flush=True)
     themes = sdamgia_catalog(fetcher, base_url)
     catalog_lines = [
         f"# РЕШУ ({title}): каталог заданий",
@@ -769,139 +879,223 @@ def fetch_sdamgia_exam(
         f"Источник: {base_url}/prob_catalog",
         "",
     ]
-    total_subcats = 0
+    tasks: list[tuple[int, dict, dict]] = []
     for theme in themes:
         prefix = f"Т{theme['num']}. " if theme["num"] else ""
         catalog_lines += [f"## {prefix}{theme['name']}", ""]
         for item in theme["items"]:
-            total_subcats += 1
+            tasks.append((len(tasks), theme, item))
             catalog_lines.append(
                 f"- {item['name']} — {item['count']} заданий (category_id={item['id']})"
             )
         catalog_lines.append("")
+    total_subcats = len(tasks)
     write(exam_dir / "catalog.md", "\n".join(catalog_lines), out_dir)
     if exam == "egeb" and legacy_md:
         write(out_dir / "09-podgotovka-k-ege" / "sdamgia-katalog.md", "\n".join(catalog_lines), out_dir)
 
+    existing: list[dict] = []
     seen_ids: set[str] = set()
     cat_counts: Counter[str] = Counter()
     if resume and jsonl_path.exists():
         existing, seen_ids, cat_counts = _load_existing_jsonl(jsonl_path)
-        with jsonl_path.open("w", encoding="utf-8") as fp:
-            for obj in existing:
-                fp.write(json.dumps(obj, ensure_ascii=False) + "\n")
-        print(f"  resume: загружено {len(seen_ids)} существующих задач")
+        _write_jsonl_atomic(jsonl_path, existing)
+        print(f"  resume: загружено {len(seen_ids)} существующих задач", flush=True)
 
+    seen_by_cat_order: dict[str, int] = {pid: -1 for pid in seen_ids}
+    added_by_pid: dict[str, tuple[int, int, dict]] = {}
     mode = "a" if (resume and jsonl_path.exists()) else "w"
     added = 0
     skipped_cats = 0
+    done_subcats = 0
+    workers = max(1, int(concurrency))
+    state_lock = threading.Lock()
+    progress_step = 25 if total_subcats >= 25 else 0
 
     with jsonl_path.open(mode, encoding="utf-8") as fp:
-        for theme in themes:
-            for item in theme["items"]:
-                cat_id = str(item["id"])
-                if resume and cat_counts.get(cat_id, 0) >= per_category:
+        def process_subcategory(cat_order_idx: int, theme: dict, item: dict) -> None:
+            nonlocal added, skipped_cats, done_subcats
+            cat_id = str(item["id"])
+            item_count = int(item.get("count") or 0)
+            target = sdamgia_category_target(item_count, per_category)
+
+            with state_lock:
+                existing_in_cat = cat_counts.get(cat_id, 0)
+                if resume and existing_in_cat >= target:
                     skipped_cats += 1
-                    continue
+                    done_subcats += 1
+                    if progress_step and (done_subcats % progress_step == 0 or done_subcats == total_subcats):
+                        print(
+                            f"  [{exam}] {done_subcats}/{total_subcats} подтем "
+                            f"(пропущено={skipped_cats}, добавлено={added}, всего={len(seen_ids)})",
+                            flush=True,
+                        )
+                    return
 
-                collected_for_cat: list[dict] = []
-                seen_on_cat: set[str] = set()
-                page = 1
-                max_pages = max(1, per_category + 2)
+            collected_for_cat: list[dict] = []
+            seen_on_cat: set[str] = set()
+            page = 1
+            max_pages = max(1, target + 2)
+            seq_in_cat = 0
 
-                while len(seen_on_cat) < per_category and page <= max_pages:
-                    page_url = sdamgia_page_url(item["url"], page)
-                    try:
-                        html = fetcher.get(page_url)
-                    except Exception as exc:
-                        print(f"  [warn] {exam} cat={cat_id} p={page}: {exc}", file=sys.stderr)
+            while page <= max_pages:
+                with state_lock:
+                    cur_cat_count = cat_counts.get(cat_id, 0)
+                if len(seen_on_cat) >= target or cur_cat_count >= target:
+                    break
+
+                page_url = sdamgia_page_url(item["url"], page)
+                try:
+                    html = fetcher.get(page_url)
+                except Exception as exc:
+                    print(f"  [warn] {exam} cat={cat_id} p={page}: {exc}", file=sys.stderr, flush=True)
+                    break
+
+                parsed = parse_sdamgia_test_page(
+                    html,
+                    base_url=base_url,
+                    exam=exam,
+                    grade=grade,
+                    subject=subject,
+                    theme_num=theme["num"],
+                    theme_name=theme["name"],
+                    category_id=cat_id,
+                    category_name=item["name"],
+                    skip_formula_svg=skip_formula_svg,
+                    fetcher=None if skip_formula_svg else fetcher,
+                    images_dir=None if skip_formula_svg else images_dir,
+                )
+                if not parsed:
+                    break
+
+                new_on_page = 0
+                reached_target = False
+                for rec in parsed:
+                    pid = rec["problem_id"]
+                    if pid in seen_on_cat:
+                        continue
+                    seen_on_cat.add(pid)
+                    new_on_page += 1
+                    item_seq = seq_in_cat
+                    seq_in_cat += 1
+
+                    with state_lock:
+                        prev_owner = seen_by_cat_order.get(pid)
+                        should_fetch_or_write = prev_owner is None or cat_order_idx < prev_owner
+
+                    if should_fetch_or_write:
+                        if not rec["prompt"]:
+                            try:
+                                fb = _fetch_sdamgia_problem_fallback(
+                                    fetcher,
+                                    base_url=base_url,
+                                    exam=exam,
+                                    grade=grade,
+                                    subject=subject,
+                                    theme_num=theme["num"],
+                                    theme_name=theme["name"],
+                                    category_id=cat_id,
+                                    category_name=item["name"],
+                                    pid=pid,
+                                    skip_formula_svg=skip_formula_svg,
+                                    images_dir=None if skip_formula_svg else images_dir,
+                                )
+                                if fb and fb["prompt"]:
+                                    rec = fb
+                            except Exception as exc:
+                                print(f"  [warn] fallback {exam} id={pid}: {exc}", file=sys.stderr, flush=True)
+
+                        if rec["prompt"]:
+                            with state_lock:
+                                cur_owner = seen_by_cat_order.get(pid)
+                                if cur_owner is None:
+                                    seen_ids.add(pid)
+                                    seen_by_cat_order[pid] = cat_order_idx
+                                    cat_counts[cat_id] += 1
+                                    collected_for_cat.append(rec)
+                                    if workers > 1:
+                                        added_by_pid[pid] = (cat_order_idx, item_seq, rec)
+                                    fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                                    fp.flush()
+                                    added += 1
+                                elif workers > 1 and cat_order_idx < cur_owner:
+                                    old_entry = added_by_pid.get(pid)
+                                    if old_entry is not None:
+                                        old_cat_id = str(old_entry[2].get("category_id") or "")
+                                        if old_cat_id:
+                                            cat_counts[old_cat_id] = max(0, cat_counts[old_cat_id] - 1)
+                                    seen_by_cat_order[pid] = cat_order_idx
+                                    cat_counts[cat_id] += 1
+                                    collected_for_cat.append(rec)
+                                    added_by_pid[pid] = (cat_order_idx, item_seq, rec)
+
+                    with state_lock:
+                        cur_cat_count = cat_counts.get(cat_id, 0)
+                    if len(seen_on_cat) >= target or cur_cat_count >= target:
+                        reached_target = True
                         break
 
-                    parsed = parse_sdamgia_test_page(
-                        html,
-                        base_url=base_url,
-                        exam=exam,
-                        grade=grade,
-                        subject=subject,
-                        theme_num=theme["num"],
-                        theme_name=theme["name"],
-                        category_id=cat_id,
-                        category_name=item["name"],
-                        skip_formula_svg=skip_formula_svg,
-                        fetcher=None if skip_formula_svg else fetcher,
-                        images_dir=None if skip_formula_svg else images_dir,
-                    )
-                    if not parsed:
-                        break
+                if reached_target or new_on_page == 0:
+                    break
+                if item_count > 0 and len(seen_on_cat) >= item_count:
+                    break
+                page += 1
 
-                    new_on_page = 0
-                    for rec in parsed:
-                        pid = rec["problem_id"]
-                        if pid in seen_on_cat:
-                            continue
-                        seen_on_cat.add(pid)
-                        new_on_page += 1
-
-                        if pid not in seen_ids:
-                            if not rec["prompt"]:
-                                try:
-                                    fb = _fetch_sdamgia_problem_fallback(
-                                        fetcher,
-                                        base_url=base_url,
-                                        exam=exam,
-                                        grade=grade,
-                                        subject=subject,
-                                        theme_num=theme["num"],
-                                        theme_name=theme["name"],
-                                        category_id=cat_id,
-                                        category_name=item["name"],
-                                        pid=pid,
-                                        skip_formula_svg=skip_formula_svg,
-                                        images_dir=None if skip_formula_svg else images_dir,
-                                    )
-                                    if fb and fb["prompt"]:
-                                        rec = fb
-                                except Exception as exc:
-                                    print(f"  [warn] fallback {exam} id={pid}: {exc}", file=sys.stderr)
-
-                            if rec["prompt"]:
-                                seen_ids.add(pid)
-                                cat_counts[cat_id] += 1
-                                collected_for_cat.append(rec)
-                                fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                                fp.flush()
-                                added += 1
-
-                        if len(seen_on_cat) >= per_category:
-                            break
-
-                    if new_on_page == 0:
-                        break
-                    if item.get("count") and len(seen_on_cat) >= int(item["count"]):
-                        break
-                    page += 1
-
-                if legacy_md and collected_for_cat:
-                    folder = target_dir(theme["name"], item["name"])
-                    md_path = out_dir / folder / f"sdamgia-{exam}-t{theme['num']}-{slug(item['name'])}.md"
-                    if exam == "egeb":
-                        md_path = out_dir / folder / f"sdamgia-t{theme['num']}-{slug(item['name'])}.md"
-                    parts = [
-                        f"# Т{theme['num']}. {theme['name']} / {item['name']}",
-                        "",
-                        f"Источник: {item['url']}",
-                        "",
-                        f"Заданий в каталоге: {item['count']}; выгружено: {len(collected_for_cat)}.",
-                        "",
-                    ]
-                    parts += [_format_legacy_problem_md(rec) for rec in collected_for_cat]
+            if legacy_md and collected_for_cat:
+                folder = target_dir(theme["name"], item["name"])
+                md_path = out_dir / folder / f"sdamgia-{exam}-t{theme['num']}-{slug(item['name'])}.md"
+                if exam == "egeb":
+                    md_path = out_dir / folder / f"sdamgia-t{theme['num']}-{slug(item['name'])}.md"
+                parts = [
+                    f"# Т{theme['num']}. {theme['name']} / {item['name']}",
+                    "",
+                    f"Источник: {item['url']}",
+                    "",
+                    f"Заданий в каталоге: {item['count']}; выгружено: {len(collected_for_cat)}.",
+                    "",
+                ]
+                parts += [_format_legacy_problem_md(rec) for rec in collected_for_cat]
+                with state_lock:
                     write(md_path, "\n".join(parts), out_dir)
+
+            with state_lock:
+                done_subcats += 1
+                if progress_step and (done_subcats % progress_step == 0 or done_subcats == total_subcats):
+                    print(
+                        f"  [{exam}] {done_subcats}/{total_subcats} подтем "
+                        f"(пропущено={skipped_cats}, добавлено={added}, всего={len(seen_ids)})",
+                        flush=True,
+                    )
+
+        if workers == 1:
+            for cat_order_idx, theme, item in tasks:
+                process_subcategory(cat_order_idx, theme, item)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(process_subcategory, cat_order_idx, theme, item)
+                    for cat_order_idx, theme, item in tasks
+                ]
+                for fut in as_completed(futures):
+                    fut.result()
+
+    if workers > 1 and added_by_pid:
+        ordered_added = [
+            rec for _, _, rec in sorted(added_by_pid.values(), key=lambda entry: (entry[0], entry[1]))
+        ]
+        _write_jsonl_atomic(jsonl_path, existing + ordered_added)
 
     print(
         f"sdamgia/{exam}: подтем={total_subcats}, пропущено={skipped_cats}, "
-        f"добавлено={added}, всего в JSONL={len(seen_ids)}"
+        f"добавлено={added}, всего в JSONL={len(seen_ids)}",
+        flush=True,
     )
-    return {"subcategories": total_subcats, "added": added, "total": len(seen_ids)}
+    return {
+        "subcategories": total_subcats,
+        "skipped": skipped_cats,
+        "added": added,
+        "total": len(seen_ids),
+    }
 
 
 def fetch_sdamgia(
@@ -913,6 +1107,7 @@ def fetch_sdamgia(
     skip_formula_svg: bool = True,
     resume: bool = False,
     legacy_md: bool = False,
+    concurrency: int = 1,
 ) -> dict[str, dict[str, int]]:
     lib_dir = out_dir or OUT
     selected = exams or list(SDAMGIA_EXAM_ORDER)
@@ -930,6 +1125,7 @@ def fetch_sdamgia(
                 skip_formula_svg=skip_formula_svg,
                 resume=resume,
                 legacy_md=legacy_md,
+                concurrency=concurrency,
             )
         except Exception as exc:
             print(f"  [warn] sdamgia/{exam}: {exc}", file=sys.stderr)
@@ -1289,6 +1485,12 @@ def main() -> None:
     parser.add_argument("--problems", type=int, default=5, help="задач на подтему (по умолчанию 5)")
     parser.add_argument("--delay", type=float, default=0.35, help="пауза между запросами, с")
     parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="число параллельных воркеров по подтемам СДАМ ГИА (по умолчанию 1)",
+    )
+    parser.add_argument(
         "--skip-formula-svg",
         dest="skip_formula_svg",
         action="store_true",
@@ -1333,6 +1535,7 @@ def main() -> None:
             skip_formula_svg=args.skip_formula_svg,
             resume=args.resume,
             legacy_md=args.legacy_md,
+            concurrency=max(1, args.concurrency),
         )
     if "fipi" in wanted:
         fetch_fipi(fetcher)
