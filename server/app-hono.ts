@@ -21,6 +21,7 @@ import { registerMediaRoutes } from './modules/media.ts';
 import { registerReviewRoutes } from './modules/review.ts';
 import { registerMasteryRoutes } from './modules/mastery.ts';
 import { registerNotificationRoutes } from './modules/notifications.ts';
+import { registerChatRoutes } from './modules/chat.ts';
 import { registerBankRoutes } from './modules/bank.ts';
 import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
 import { registerOAuthRoutes } from './modules/oauth.ts';
@@ -309,6 +310,7 @@ export function createApp({
   registerReviewRoutes(app, deps);
   registerMasteryRoutes(app, deps);
   registerNotificationRoutes(app, deps);
+  registerChatRoutes(app, deps);
   registerBankRoutes(app, deps);
   registerLessonNotesRoutes(app, deps);
   const telegramBot = registerTelegramBotRoutes(app, deps);
