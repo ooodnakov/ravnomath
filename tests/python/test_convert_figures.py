@@ -616,6 +616,388 @@ class TestConvertFigures(unittest.TestCase):
         self.assertIs(rows[0]["dsl_valid"], True)
         self.assertEqual(rows[0]["attempts"], 2)
 
+    def test_balanced_by_exam_round_robin_and_cli_flags(self) -> None:
+        parser = cf.build_arg_parser()
+        parsed_args = parser.parse_args(["--balanced-by-exam", "--skip-low-yield", "--limit", "300", "--resume"])
+        self.assertTrue(parsed_args.balanced_by_exam)
+        self.assertTrue(parsed_args.skip_low_yield)
+        self.assertTrue(parsed_args.resume)
+        self.assertEqual(parsed_args.limit, 300)
+
+        img = self._write_png("shared_fig.png")
+        in_path = self.tmp_dir / "balanced_in.jsonl"
+        out_path = self.tmp_dir / "balanced_out.jsonl"
+
+        # Unbalanced JSONL order: all ege first, then oge, then vpr5..vpr8, egeb, and problems_ru
+        records: list[dict[str, Any]] = []
+        for idx in range(1, 5):
+            records.append(
+                _make_candidate(f"ege-{idx}", exam="ege", exercise_number=f"10{idx}", image_path=str(img))
+            )
+        for idx in range(1, 4):
+            records.append(
+                _make_candidate(f"oge-{idx}", exam="oge", exercise_number=f"20{idx}", image_path=str(img))
+            )
+        for exam in ("vpr8", "vpr6", "vpr5", "vpr7", "egeb"):
+            for idx in range(1, 3):
+                records.append(
+                    _make_candidate(f"{exam}-{idx}", exam=exam, exercise_number=f"30{idx}", image_path=str(img))
+                )
+        # Other source (no exam) with local image + a candidate with NO image that must be excluded
+        records.append(
+            _make_candidate("pr-1", source="problems_ru", exam="", exercise_number="401", image_path=str(img))
+        )
+        records.append(
+            _make_candidate("vpr5-noimg", exam="vpr5", exercise_number="9991")
+        )
+        self._write_jsonl(in_path, records)
+
+        seen_order: list[str] = []
+
+        def recording_transport(
+            url: str,
+            body: dict[str, Any],
+            headers: dict[str, str],
+            timeout: float,
+        ) -> dict[str, Any]:
+            return _mock_chat_response(
+                json.dumps(
+                    {
+                        "category": "diagram_dsl",
+                        "visual": {
+                            "kind": "geometry",
+                            "spec": "point: A 0 0\npoint: B 4 0\npoint: C 2 3\npolygon: A B C",
+                            "alt": "Треугольник ABC",
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        summary = cf.run_batch(
+            in_path=in_path,
+            out_path=out_path,
+            library_dir=self.lib_dir,
+            host="http://127.0.0.1:8080",
+            model="qwen4-vl-test",
+            workers=1,
+            limit=10,
+            balanced_by_exam=True,
+            transport=recording_transport,
+            validator=self.real_validator,
+        )
+
+        rows = self._read_jsonl(out_path)
+        seen_order = [r["candidate_id"] for r in rows]
+        self.assertEqual(summary["planned"], 10)
+        self.assertEqual(summary["processed"], 10)
+        self.assertEqual(summary["skipped_no_source"], 1)
+        self.assertEqual(summary["diagram_dsl_valid"], 10)
+        # Round 1 hits vpr5, vpr6, vpr7, vpr8, oge, ege, egeb, other:problems_ru in canonical order;
+        # Round 2 wraps around to vpr5, vpr6.
+        self.assertEqual(
+            seen_order,
+            [
+                "vpr5-1",
+                "vpr6-1",
+                "vpr7-1",
+                "vpr8-1",
+                "oge-1",
+                "ege-1",
+                "egeb-1",
+                "pr-1",
+                "vpr5-2",
+                "vpr6-2",
+            ],
+        )
+        self.assertEqual(summary["valid_by_kind"].get("geometry"), 10)
+        self.assertEqual(summary["valid_by_exam"].get("vpr5"), 2)
+        self.assertEqual(summary["valid_by_exam"].get("other:problems_ru"), 1)
+
+    def test_skip_low_yield_filters_maps_multi_grids_dirty_mismatch_and_missing(self) -> None:
+        img = self._write_png("clean_fig.png")
+        in_path = self.tmp_dir / "low_yield_in.jsonl"
+        out_path = self.tmp_dir / "low_yield_out.jsonl"
+
+        keep_geo = _make_candidate(
+            "keep-geo",
+            exam="oge",
+            exercise_number="1501",
+            image_path=str(img),
+            prompt="В треугольнике ABC угол C равен 90°. Найдите AB.",
+        )
+        keep_geo["source_ref"] = "Тип 15 № 1501"
+        keep_geo["topic_hint"] = "Прямоугольный треугольник"
+
+        keep_url_only = _make_candidate(
+            "keep-url",
+            exam="vpr6",
+            exercise_number="595",
+            prompt="Определите по столбчатой диаграмме разницу возрастов.",
+        )
+        keep_url_only["topic_hint"] = "Анализ столбчатых диаграмм"
+        keep_url_only["figure_urls"] = ["https://math6-vpr.sdamgia.ru/get_file?id=90062"]
+
+        skip_oge_map = _make_candidate(
+            "skip-oge-village",
+            exam="oge",
+            exercise_number="408182",
+            image_path=str(img),
+            prompt="Полина летом отдыхает у дедушки в деревне Ясная. По шоссе они едут в село Майское.",
+        )
+        skip_oge_map["source_ref"] = "Тип 1 № 408182"
+        skip_oge_map["topic_hint"] = "Путешествия"
+
+        skip_tire = _make_candidate(
+            "skip-tire",
+            exam="oge",
+            exercise_number="409001",
+            image_path=str(img),
+            prompt="Автомобильное колесо и маркировка шин завода.",
+        )
+        skip_tire["source_ref"] = "Тип 4 № 409001"
+        skip_tire["topic_hint"] = "Связь, шины, печки"
+
+        skip_paper = _make_candidate(
+            "skip-paper",
+            exam="oge",
+            exercise_number="409002",
+            image_path=str(img),
+            prompt="Общепринятые форматы листов бумаги обозначают буквой A и цифрой: A0, A1, A2.",
+        )
+        skip_paper["source_ref"] = "№ 409002"
+
+        skip_stove = _make_candidate(
+            "skip-stove",
+            exam="oge",
+            exercise_number="409003",
+            image_path=str(img),
+            prompt="Хозяин дачного участка строит баню с парным отделением и выбирает дровяную печь.",
+        )
+        skip_stove["source_ref"] = "№ 409003"
+
+        skip_multi_prompt = _make_candidate(
+            "skip-multi-prompt",
+            exam="vpr8",
+            exercise_number="7165",
+            image_path=str(img),
+            prompt="Установите соответствие между графиками функций и формулами. ГРАФИКИ А) Б) В) Г).",
+        )
+
+        skip_multi_urls = _make_candidate(
+            "skip-multi-urls",
+            exam="oge",
+            exercise_number="314567",
+            prompt="Выберите правильный вариант ответа.",
+        )
+        skip_multi_urls["figure_urls"] = [
+            "https://math-oge.sdamgia.ru/get_file?id=1",
+            "https://math-oge.sdamgia.ru/get_file?id=2",
+            "https://math-oge.sdamgia.ru/get_file?id=3",
+            "https://math-oge.sdamgia.ru/get_file?id=4",
+        ]
+
+        skip_dirty = _make_candidate("skip-dirty", exam="ege", exercise_number="1", image_path=str(img))
+        skip_dirty["has_dirty_ocr"] = True
+
+        skip_mismatch = _make_candidate("skip-mismatch", exam="ege", exercise_number="2", image_path=str(img))
+        skip_mismatch["sympy_status"] = "mismatch"
+
+        skip_no_img = _make_candidate("skip-no-img", exam="ege", exercise_number="3")
+
+        skip_stereo = _make_candidate("skip-stereo", exam="ege", exercise_number="4", image_path=str(img))
+        skip_stereo["topic_hint"] = "Пирамида"
+
+        self._write_jsonl(
+            in_path,
+            [
+                keep_geo,
+                keep_url_only,
+                skip_oge_map,
+                skip_tire,
+                skip_paper,
+                skip_stove,
+                skip_multi_prompt,
+                skip_multi_urls,
+                skip_dirty,
+                skip_mismatch,
+                skip_no_img,
+                skip_stereo,
+            ],
+        )
+
+        dry = cf.run_batch(
+            in_path=in_path,
+            out_path=out_path,
+            library_dir=self.lib_dir,
+            host="http://127.0.0.1:8080",
+            model="qwen4-vl-test",
+            dry_run=True,
+            fetch_urls=True,
+            balanced_by_exam=True,
+            skip_low_yield=True,
+            validator=self.real_validator,
+        )
+
+        self.assertEqual(dry["has_figure"], 12)
+        self.assertEqual(dry["planned"], 2)
+        self.assertEqual(dry["with_images"], 2)
+        self.assertEqual(dry["missing_images"], 0)
+        self.assertEqual(dry["skipped_low_yield"], 10)
+        self.assertEqual(dry["planned_by_exam"], {"vpr6": 1, "oge": 1})
+        reasons = dry["skipped_low_yield_reasons"]
+        self.assertEqual(reasons.get("dirty_ocr"), 1)
+        self.assertEqual(reasons.get("sympy_mismatch"), 1)
+        self.assertEqual(reasons.get("no_image_source"), 1)
+        self.assertEqual(reasons.get("multi_figure_grid"), 2)
+        self.assertEqual(reasons.get("stereo_or_pie"), 1)
+        self.assertEqual(reasons.get("oge_practical_1_5", 0) + reasons.get("practical_map", 0), 4)
+
+    def test_resume_with_balanced_by_exam_fills_to_total_limit_and_balances_deficits(self) -> None:
+        img = self._write_png("resume_bal.png")
+        in_path = self.tmp_dir / "resume_in.jsonl"
+        out_path = self.tmp_dir / "resume_out.jsonl"
+
+        records: list[dict[str, Any]] = []
+        for exam in ("vpr5", "oge", "ege"):
+            for idx in range(1, 5):
+                records.append(
+                    _make_candidate(
+                        f"{exam}-{idx}",
+                        exam=exam,
+                        exercise_number=f"{exam}{idx}",
+                        image_path=str(img),
+                    )
+                )
+        self._write_jsonl(in_path, records)
+
+        # Pre-populate --out with 2 already-converted `oge` records (skewed prior state)
+        self._write_jsonl(
+            out_path,
+            [
+                {
+                    "candidate_id": "oge-1",
+                    "source": "sdamgia",
+                    "source_id": "sdamgia-oge",
+                    "exam": "oge",
+                    "category": "diagram_dsl",
+                    "dsl_valid": True,
+                    "attempts": 1,
+                },
+                {
+                    "candidate_id": "oge-2",
+                    "source": "sdamgia",
+                    "source_id": "sdamgia-oge",
+                    "exam": "oge",
+                    "category": "complex_raster",
+                    "fallback": "webp",
+                    "dsl_valid": False,
+                    "attempts": 1,
+                },
+            ],
+        )
+
+        called_ids: list[str] = []
+
+        def fake_transport(
+            url: str,
+            body: dict[str, Any],
+            headers: dict[str, str],
+            timeout: float,
+        ) -> dict[str, Any]:
+            return _mock_chat_response(
+                json.dumps(
+                    {
+                        "category": "diagram_dsl",
+                        "visual": {
+                            "kind": "numberline",
+                            "spec": "range: -5..5\npoint: 1 closed \"A\"",
+                            "alt": "Точка на прямой",
+                        },
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+        # Resume with --limit 6 and --balanced-by-exam:
+        # 2 already in --out (both oge) -> must process exactly 4 more (2 vpr5 + 2 ege) to hit 6 total!
+        res1 = cf.run_batch(
+            in_path=in_path,
+            out_path=out_path,
+            library_dir=self.lib_dir,
+            host="http://127.0.0.1:8080",
+            model="qwen4-vl-test",
+            workers=2,
+            limit=6,
+            resume=True,
+            balanced_by_exam=True,
+            skip_low_yield=True,
+            transport=fake_transport,
+            validator=self.real_validator,
+        )
+
+        self.assertEqual(res1["already_completed"], 2)
+        self.assertEqual(res1["skipped_resume"], 2)
+        self.assertEqual(res1["planned"], 4)
+        self.assertEqual(res1["processed"], 4)
+        self.assertEqual(res1["total_output_records"], 6)
+        self.assertEqual(res1["planned_by_exam"], {"vpr5": 2, "ege": 2})
+
+        rows_after_1 = self._read_jsonl(out_path)
+        called_ids = [r["candidate_id"] for r in rows_after_1]
+        self.assertEqual(len(called_ids), 6)
+        self.assertEqual(len(set(called_ids)), 6)
+        self.assertEqual(called_ids, ["oge-1", "oge-2", "vpr5-1", "ege-1", "vpr5-2", "ege-2"])
+
+        # Re-running with the same --limit 6 must do ZERO additional work
+        def fail_transport(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise AssertionError("Transport must not be called once --limit is already satisfied")
+
+        res2 = cf.run_batch(
+            in_path=in_path,
+            out_path=out_path,
+            library_dir=self.lib_dir,
+            host="http://127.0.0.1:8080",
+            model="qwen4-vl-test",
+            workers=2,
+            limit=6,
+            resume=True,
+            balanced_by_exam=True,
+            skip_low_yield=True,
+            transport=fail_transport,
+            validator=self.real_validator,
+        )
+        self.assertEqual(res2["already_completed"], 6)
+        self.assertEqual(res2["planned"], 0)
+        self.assertEqual(res2["processed"], 0)
+        self.assertEqual(res2["total_output_records"], 6)
+        self.assertEqual(len(self._read_jsonl(out_path)), 6)
+
+        # Raising --limit to 9 adds 1 more of each exam (vpr5-3, oge-3, ege-3) for 3/3/3 balance
+        res3 = cf.run_batch(
+            in_path=in_path,
+            out_path=out_path,
+            library_dir=self.lib_dir,
+            host="http://127.0.0.1:8080",
+            model="qwen4-vl-test",
+            workers=1,
+            limit=9,
+            resume=True,
+            balanced_by_exam=True,
+            skip_low_yield=True,
+            transport=fake_transport,
+            validator=self.real_validator,
+        )
+        self.assertEqual(res3["planned"], 3)
+        self.assertEqual(res3["processed"], 3)
+        self.assertEqual(res3["total_output_records"], 9)
+        self.assertEqual(res3["planned_by_exam"], {"vpr5": 1, "oge": 1, "ege": 1})
+        final_ids = [r["candidate_id"] for r in self._read_jsonl(out_path)]
+        self.assertEqual(
+            final_ids,
+            ["oge-1", "oge-2", "vpr5-1", "ege-1", "vpr5-2", "ege-2", "vpr5-3", "oge-3", "ege-3"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

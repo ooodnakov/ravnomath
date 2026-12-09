@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 import hashlib
 import io
@@ -64,6 +65,61 @@ DEFAULT_MODEL = "qwen-vl"
 
 VALID_DIAGRAM_KINDS = frozenset({"plot", "geometry", "numberline", "chart"})
 VALID_CATEGORIES = frozenset({"diagram_dsl", "formula_katex", "complex_raster"})
+
+EXAM_ROUND_ROBIN_ORDER: tuple[str, ...] = (
+    "vpr5",
+    "vpr6",
+    "vpr7",
+    "vpr8",
+    "oge",
+    "ege",
+    "egeb",
+)
+
+OGE_PRACTICAL_TYPE_RE = re.compile(
+    r"^Тип\s+(?:[1-5]|Д1[89]|Д2[012])(?:\s|№|$)",
+    re.IGNORECASE,
+)
+OGE_PRACTICAL_THEME_NUMS = frozenset(
+    {"1", "2", "3", "4", "5", "Д18", "Д19", "Д20", "Д21", "Д22"}
+)
+LOW_YIELD_PRACTICAL_TOPIC_RE = re.compile(
+    r"путешеств|квартир|садов\w*\s+участ|шин[аы]|печк|печь|лист\w*\s+бумаг|"
+    r"формат\w*\s+бумаг|осаго|теплиц|зонтик|тариф|террас|план\s+местност|"
+    r"задачи\s+на\s+карте|оценка\s+размеров\s+объект",
+    re.IGNORECASE,
+)
+LOW_YIELD_PRACTICAL_PROMPT_RE = re.compile(
+    r"на\s+плане\s+изображ[её]н\w*.*(?:участ\w*|домохозяйств|квартир\w*|местност|деревн|дорог)"
+    r"|домохозяйств|садов\w*\s+участ\w*|план\w*\s+квартир|план\w*\s+участка|план\w*\s+деревн"
+    r"|(?:деревн[еяию]|сел[оаеу]|пос[её]л(?:ок|ке|ка))\s+[А-ЯЁA-Z].{0,240}(?:шоссе|прос[её]л|велосипед|дорог)"
+    r"|автомобильн\w*\s+шин|маркировк\w*\s+шин|завод\s+производит.{0,80}шин|диаметр\w*\s+колеса.{0,80}шин"
+    r"|общепринят\w*\s+формат\w*\s+лист\w*\s+бумаг|лист\w*\s+бумаг\w*.{0,40}формат\w*\s+a\d|формат\w*\s+a0"
+    r"|хозяин\s+дачного\s+участка\s+строит\s+бан|парного\s+отделения|дровян\w*\s+печ|электрическ\w*\s+печ"
+    r"|строит\s+теплиц|зонт\w*.{0,80}клинь|страхов\w*\s+полис\w*\s+осаго|горных\s+районах.{0,80}террас",
+    re.IGNORECASE | re.DOTALL,
+)
+LOW_YIELD_MULTI_FIGURE_PROMPT_RE = re.compile(
+    r"установите\s+соответствие\s+между\s+(?:график|функци)"
+    r"|на\s+каком\s+(?:из\s+)?рисунк"
+    r"|на\s+одном\s+из\s+рисунков"
+    r"|укажите\s+решение\s+(?:неравенств|систем)"
+    r"|графики\s+а\)\s*б\)"
+    r"|рисунк\w*\s+1\)\s*2\)"
+    r"|изображ[её]н\w*\s+график\w*\s+функц\w*.{0,120}а\)\s*б\)\s*в\)",
+    re.IGNORECASE | re.DOTALL,
+)
+LOW_YIELD_STEREO_OR_PIE_TOPIC_RE = re.compile(
+    r"кругов\w*\s+диаграмм|пирамид|призм|конус|цилиндр|\bшар\b|\bкуб\b|"
+    r"многогранник|комбинации\s+тел|параллелепипед|фигуры\s+из\s+кубиков|"
+    r"круглые\s+тела|стереометр",
+    re.IGNORECASE,
+)
+LOW_YIELD_PHOTO_PUZZLE_RE = re.compile(
+    r"см\.\s*фото|из\s+(?:двенадцати|четыр[её]х|нескольких|\d+)\s+спичек|"
+    r"составленн\w*\s+из\s+спичек|переложите\s+одну\s+спичку",
+    re.IGNORECASE,
+)
 
 MAX_VISUAL_SPEC_LEN = 8000
 MAX_VISUAL_TEXT_LEN = 300
@@ -600,12 +656,19 @@ def _download_cached_url(url: str, cache_dir: Path, timeout: float = 15.0) -> tu
             "Accept": "image/svg+xml,image/png,image/jpeg,image/webp,image/*,*/*;q=0.8",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_IMAGE_BYTES + 1)
-            ct = (resp.headers.get("Content-Type") or "").lower()
-    except Exception:
-        return None
+    raw = b""
+    ct = ""
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read(MAX_IMAGE_BYTES + 1)
+                ct = (resp.headers.get("Content-Type") or "").lower()
+            break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+            return None
 
     if not raw or len(raw) > MAX_IMAGE_BYTES:
         return None
@@ -636,18 +699,32 @@ def _download_cached_url(url: str, cache_dir: Path, timeout: float = 15.0) -> tu
     return raw, dest
 
 
-def resolve_candidate_images(
+def _list_probe_dir_images(
+    img_dir: Path,
+    probe_cache: dict[Path, list[Path]] | None = None,
+) -> list[Path]:
+    if probe_cache is not None and img_dir in probe_cache:
+        return probe_cache[img_dir]
+    if not img_dir.is_dir():
+        files: list[Path] = []
+    else:
+        files = []
+        for ext in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.svg"):
+            files.extend(sorted(img_dir.glob(ext)))
+    if probe_cache is not None:
+        probe_cache[img_dir] = files
+    return files
+
+
+def inspect_candidate_figure_sources(
     candidate: dict[str, Any],
     *,
     library_dir: Path,
     input_dir: Path | None = None,
-    fetch_urls: bool = False,
-) -> list[tuple[bytes, str, str]]:
-    """Resolve figure image(s) for a candidate record, normalizing SVG/transparent formats to PNG/JPEG.
-
-    Checks local paths first; when `fetch_urls=True`, politely downloads and caches `https://`
-    `figure_urls` under `<library-dir>/figure-cache/`.
-    """
+    fetch_urls: bool = True,
+    probe_cache: dict[Path, list[Path]] | None = None,
+) -> dict[str, Any]:
+    """Inspect available local image files, remote HTTPS URLs, and optional PDF page without I/O downloads."""
     search_roots: list[Path] = []
     if input_dir is not None:
         search_roots.append(input_dir)
@@ -664,7 +741,12 @@ def resolve_candidate_images(
     for key in ("image_path", "figure_path"):
         val = candidate.get(key)
         if isinstance(val, str) and val.strip():
-            refs.append(val.strip())
+            s = val.strip()
+            if s.startswith("https://"):
+                if s not in remote_urls:
+                    remote_urls.append(s)
+            else:
+                refs.append(s)
     for key in ("figure_paths", "image_paths", "images", "figure_urls"):
         val = candidate.get(key)
         if isinstance(val, list):
@@ -706,19 +788,158 @@ def resolve_candidate_images(
         elif source == "problems_ru":
             probe_dirs.append(library_dir / "00-programma-i-karta-tem" / "problems-ru" / "images")
         for img_dir in probe_dirs:
-            if not img_dir.is_dir():
-                continue
-            for ext in ("*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.svg"):
-                for match in sorted(img_dir.glob(ext)):
-                    if ex_num in match.stem:
-                        key_path = match.resolve()
-                        if key_path not in seen:
-                            seen.add(key_path)
-                            found_paths.append(match)
-                            if len(found_paths) >= 4:
-                                break
-                if len(found_paths) >= 4:
-                    break
+            for match in _list_probe_dir_images(img_dir, probe_cache):
+                if ex_num in match.stem:
+                    key_path = match.resolve()
+                    if key_path not in seen:
+                        seen.add(key_path)
+                        found_paths.append(match)
+
+    # Lookup SDAMGIA `figure_urls` from raw problems.jsonl if candidate lacked them
+    if not found_paths and not remote_urls and source == "sdamgia" and exam and ex_num:
+        remote_urls = _lookup_sdamgia_figure_urls(library_dir, exam, ex_num)
+
+    # Check optional textbook PDF page presence without opening PyMuPDF
+    pdf_page: tuple[Path, int] | None = None
+    if not found_paths and not (fetch_urls and remote_urls) and source == "textbook_ocr":
+        source_id = str(candidate.get("source_id") or "").strip()
+        source_ref = str(candidate.get("source_ref") or "")
+        page_m = PAGE_REF_RE.search(source_ref)
+        if source_id and page_m:
+            slug = re.sub(r"-gpu-ocr$", "", source_id)
+            pdf_path = library_dir / "01-uchebniki" / f"{slug}.pdf"
+            page_num = int(page_m.group(1))
+            if pdf_path.is_file() and page_num >= 1:
+                pdf_page = (pdf_path, page_num)
+
+    usable_remote = remote_urls if fetch_urls else []
+    has_direct_source = bool(found_paths) or bool(usable_remote)
+    direct_count = len(found_paths) if found_paths else len(usable_remote)
+    return {
+        "local_paths": found_paths,
+        "remote_urls": remote_urls,
+        "usable_remote_urls": usable_remote,
+        "pdf_page": pdf_page,
+        "direct_count": direct_count,
+        "has_direct_source": has_direct_source,
+        "has_any_source": has_direct_source or (pdf_page is not None),
+    }
+
+
+def exam_bucket_of(candidate: dict[str, Any]) -> str:
+    """Return canonical exam/source bucket key for balanced round-robin selection."""
+    exam = str(candidate.get("exam") or "").strip().lower()
+    if exam:
+        return exam
+    source_id = str(candidate.get("source_id") or "").strip().lower()
+    if source_id.startswith("sdamgia-"):
+        suffix = source_id.split("sdamgia-", 1)[1].strip()
+        if suffix:
+            return suffix
+    source = str(candidate.get("source") or "").strip().lower()
+    if source:
+        return f"other:{source}"
+    return "other"
+
+
+def low_yield_reason(
+    candidate: dict[str, Any],
+    *,
+    image_count: int | None = None,
+    has_image_source: bool | None = None,
+) -> str | None:
+    """Return a skip reason if the candidate is low-yield for MathDiagram DSL conversion."""
+    if candidate.get("has_dirty_ocr") is True:
+        return "dirty_ocr"
+    if str(candidate.get("sympy_status") or "").strip().lower() == "mismatch":
+        return "sympy_mismatch"
+    if has_image_source is False:
+        return "no_image_source"
+    if image_count is not None and image_count >= 3:
+        return "multi_figure_grid"
+
+    exam = str(candidate.get("exam") or "").strip().lower()
+    source_ref = str(candidate.get("source_ref") or "").strip()
+    theme_num = str(candidate.get("theme_num") or "").strip().upper()
+    topic = str(candidate.get("topic_hint") or "").strip()
+    prompt = str(candidate.get("prompt") or "").strip()
+
+    if exam == "oge" and (
+        OGE_PRACTICAL_TYPE_RE.match(source_ref) or theme_num in OGE_PRACTICAL_THEME_NUMS
+    ):
+        return "oge_practical_1_5"
+    if LOW_YIELD_PRACTICAL_TOPIC_RE.search(topic) or LOW_YIELD_PRACTICAL_PROMPT_RE.search(prompt):
+        return "practical_map"
+    if LOW_YIELD_MULTI_FIGURE_PROMPT_RE.search(prompt):
+        return "multi_figure_grid"
+    if LOW_YIELD_STEREO_OR_PIE_TOPIC_RE.search(topic):
+        return "stereo_or_pie"
+    if LOW_YIELD_PHOTO_PUZZLE_RE.search(prompt):
+        return "photo_or_puzzle"
+    return None
+
+
+def select_balanced_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    limit: int = 0,
+    completed_counts_by_bucket: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Order candidates round-robin across exams (`vpr5..egeb`, then other sources), balancing existing counts."""
+    buckets: dict[str, deque[dict[str, Any]]] = {}
+    for cand in candidates:
+        bucket = exam_bucket_of(cand)
+        if bucket not in buckets:
+            buckets[bucket] = deque()
+        buckets[bucket].append(cand)
+
+    if not buckets:
+        return []
+
+    ordered_keys = [k for k in EXAM_ROUND_ROBIN_ORDER if k in buckets]
+    ordered_keys.extend(sorted(k for k in buckets if k not in EXAM_ROUND_ROBIN_ORDER))
+    priority = {k: idx for idx, k in enumerate(ordered_keys)}
+
+    counts: dict[str, int] = {
+        k: max(0, int((completed_counts_by_bucket or {}).get(k, 0)))
+        for k in ordered_keys
+    }
+    target = len(candidates) if limit <= 0 else min(limit, len(candidates))
+
+    selected: list[dict[str, Any]] = []
+    active_keys = [k for k in ordered_keys if buckets[k]]
+    while len(selected) < target and active_keys:
+        chosen = min(active_keys, key=lambda k: (counts[k], priority[k]))
+        selected.append(buckets[chosen].popleft())
+        counts[chosen] += 1
+        if not buckets[chosen]:
+            active_keys.remove(chosen)
+    return selected
+
+
+def resolve_candidate_images(
+    candidate: dict[str, Any],
+    *,
+    library_dir: Path,
+    input_dir: Path | None = None,
+    fetch_urls: bool = False,
+    probe_cache: dict[Path, list[Path]] | None = None,
+) -> list[tuple[bytes, str, str]]:
+    """Resolve figure image(s) for a candidate record, normalizing SVG/transparent formats to PNG/JPEG.
+
+    Checks local paths first; when `fetch_urls=True`, politely downloads and caches `https://`
+    `figure_urls` under `<library-dir>/figure-cache/`.
+    """
+    info = inspect_candidate_figure_sources(
+        candidate,
+        library_dir=library_dir,
+        input_dir=input_dir,
+        fetch_urls=fetch_urls,
+        probe_cache=probe_cache,
+    )
+    found_paths: list[Path] = info["local_paths"]
+    usable_remote_urls: list[str] = info["usable_remote_urls"]
+    pdf_page: tuple[Path, int] | None = info["pdf_page"]
 
     results: list[tuple[bytes, str, str]] = []
     for path in found_paths[:4]:
@@ -730,14 +951,10 @@ def resolve_candidate_images(
         if norm is not None:
             results.append((norm[0], norm[1], str(path)))
 
-    # Lookup SDAMGIA `figure_urls` from raw problems.jsonl if candidate lacked them
-    if not results and not remote_urls and source == "sdamgia" and exam and ex_num:
-        remote_urls = _lookup_sdamgia_figure_urls(library_dir, exam, ex_num)
-
     # Cached HTTPS figure fetch (SVG rasterized automatically via PyMuPDF)
-    if not results and remote_urls and fetch_urls:
+    if not results and usable_remote_urls and fetch_urls:
         cache_dir = library_dir / "figure-cache"
-        for url in remote_urls[:4]:
+        for url in usable_remote_urls[:4]:
             dl = _download_cached_url(url, cache_dir)
             if dl is None:
                 continue
@@ -747,25 +964,18 @@ def resolve_candidate_images(
                 results.append((norm[0], norm[1], url))
 
     # Optional textbook PDF page render when textbook_ocr has page number and PDF exists
-    if not results and source == "textbook_ocr":
-        source_id = str(candidate.get("source_id") or "").strip()
-        source_ref = str(candidate.get("source_ref") or "")
-        page_m = PAGE_REF_RE.search(source_ref)
-        if source_id and page_m:
-            slug = re.sub(r"-gpu-ocr$", "", source_id)
-            pdf_path = library_dir / "01-uchebniki" / f"{slug}.pdf"
-            page_num = int(page_m.group(1))
-            if pdf_path.is_file() and page_num >= 1:
-                try:
-                    import pymupdf  # Lazy import so offline tests work without pymupdf
+    if not results and pdf_page is not None:
+        pdf_path, page_num = pdf_page
+        try:
+            import pymupdf  # Lazy import so offline tests work without pymupdf
 
-                    with pymupdf.open(str(pdf_path)) as doc:
-                        if page_num <= doc.page_count:
-                            pix = doc[page_num - 1].get_pixmap(dpi=180)
-                            img_bytes = pix.tobytes("jpeg", jpg_quality=90)
-                            results.append((img_bytes, "image/jpeg", f"{pdf_path}#page={page_num}"))
-                except Exception:
-                    pass
+            with pymupdf.open(str(pdf_path)) as doc:
+                if page_num <= doc.page_count:
+                    pix = doc[page_num - 1].get_pixmap(dpi=180)
+                    img_bytes = pix.tobytes("jpeg", jpg_quality=90)
+                    results.append((img_bytes, "image/jpeg", f"{pdf_path}#page={page_num}"))
+        except Exception:
+            pass
 
     return results
 
@@ -820,6 +1030,7 @@ def convert_single_candidate(
         "source": candidate.get("source"),
         "source_id": candidate.get("source_id") or (f"{candidate.get('source')}-{candidate.get('exam')}" if candidate.get("exam") else None),
         "source_ref": candidate.get("source_ref") or (f"Тип {candidate.get('theme_num')} № {candidate.get('problem_id')}" if candidate.get("problem_id") else None),
+        **({"exam": str(candidate.get("exam")).strip()} if isinstance(candidate.get("exam"), str) and str(candidate.get("exam")).strip() else {}),
         "model": model,
     }
 
@@ -1208,8 +1419,8 @@ def load_candidates(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def load_completed_ids(path: Path) -> set[str]:
-    done: set[str] = set()
+def load_completed_records(path: Path) -> dict[str, dict[str, Any]]:
+    done: dict[str, dict[str, Any]] = {}
     if not path.is_file():
         return done
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1223,8 +1434,12 @@ def load_completed_ids(path: Path) -> set[str]:
         if isinstance(obj, dict):
             cid = obj.get("candidate_id")
             if isinstance(cid, str) and cid.strip():
-                done.add(cid.strip())
+                done[cid.strip()] = obj
     return done
+
+
+def load_completed_ids(path: Path) -> set[str]:
+    return set(load_completed_records(path).keys())
 
 
 def run_batch(
@@ -1240,6 +1455,8 @@ def run_batch(
     resume: bool = False,
     dry_run: bool = False,
     fetch_urls: bool = False,
+    balanced_by_exam: bool = False,
+    skip_low_yield: bool = False,
     max_retries: int = 1,
     timeout: float = 180.0,
     validate_cmd: str | list[str] | None = None,
@@ -1250,45 +1467,128 @@ def run_batch(
     t_start = time.monotonic()
     all_records = load_candidates(in_path)
     figure_candidates = [r for r in all_records if bool(r.get("has_figure"))]
-    completed_ids = load_completed_ids(out_path) if resume else set()
+    completed_records = load_completed_records(out_path) if resume else {}
+    completed_ids = set(completed_records.keys())
 
-    pending = [
+    input_dir = in_path.parent
+    probe_cache: dict[Path, list[Path]] = {}
+    id_to_bucket: dict[str, str] = {}
+    for rec in figure_candidates:
+        cid = candidate_id_of(rec)
+        if cid:
+            id_to_bucket[cid] = exam_bucket_of(rec)
+
+    not_completed = [
         r
         for r in figure_candidates
         if candidate_id_of(r) not in completed_ids
     ]
-    if limit > 0:
-        pending = pending[:limit]
+    skipped_resume = len(figure_candidates) - len(not_completed)
 
-    input_dir = in_path.parent
-    allow_fetch = bool(fetch_urls) and not dry_run
-    resolved_list: list[tuple[dict[str, Any], list[tuple[bytes, str, str]]]] = [
-        (
-            cand,
-            resolve_candidate_images(
+    skipped_low_yield = 0
+    skipped_low_yield_reasons: dict[str, int] = {}
+    skipped_no_source = 0
+    eligible: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    if skip_low_yield or balanced_by_exam:
+        for cand in not_completed:
+            info = inspect_candidate_figure_sources(
                 cand,
                 library_dir=library_dir,
                 input_dir=input_dir,
-                fetch_urls=allow_fetch,
-            ),
-        )
-        for cand in pending
-    ]
-    with_images = sum(1 for _, imgs in resolved_list if imgs)
-    missing_images = len(resolved_list) - with_images
+                fetch_urls=bool(fetch_urls),
+                probe_cache=probe_cache,
+            )
+            if skip_low_yield:
+                reason = low_yield_reason(
+                    cand,
+                    image_count=int(info["direct_count"]),
+                    has_image_source=bool(info["has_direct_source"]),
+                )
+                if reason is not None:
+                    skipped_low_yield += 1
+                    skipped_low_yield_reasons[reason] = skipped_low_yield_reasons.get(reason, 0) + 1
+                    continue
+            elif balanced_by_exam and not info["has_any_source"]:
+                skipped_no_source += 1
+                continue
+            eligible.append((cand, info))
+    else:
+        for cand in not_completed:
+            eligible.append((cand, {}))
+
+    if balanced_by_exam:
+        completed_by_bucket: dict[str, int] = {}
+        for cid, rec in completed_records.items():
+            bucket = id_to_bucket.get(cid) or exam_bucket_of(rec)
+            completed_by_bucket[bucket] = completed_by_bucket.get(bucket, 0) + 1
+
+        effective_limit = 0
+        if limit > 0:
+            effective_limit = max(0, limit - len(completed_ids)) if resume else limit
+            if effective_limit == 0:
+                pending_cands: list[dict[str, Any]] = []
+            else:
+                pending_cands = select_balanced_candidates(
+                    [c for c, _ in eligible],
+                    limit=effective_limit,
+                    completed_counts_by_bucket=completed_by_bucket,
+                )
+        else:
+            pending_cands = select_balanced_candidates(
+                [c for c, _ in eligible],
+                limit=0,
+                completed_counts_by_bucket=completed_by_bucket,
+            )
+        info_by_obj_id = {id(c): info for c, info in eligible}
+        pending_pairs = [(c, info_by_obj_id[id(c)]) for c in pending_cands]
+    else:
+        if limit > 0:
+            pending_pairs = eligible[:limit]
+        else:
+            pending_pairs = eligible
+
+    planned_by_exam: dict[str, int] = {}
+    with_images = 0
+    missing_images = 0
+    for cand, info in pending_pairs:
+        bucket = exam_bucket_of(cand)
+        planned_by_exam[bucket] = planned_by_exam.get(bucket, 0) + 1
+        if not info:
+            info = inspect_candidate_figure_sources(
+                cand,
+                library_dir=library_dir,
+                input_dir=input_dir,
+                fetch_urls=bool(fetch_urls),
+                probe_cache=probe_cache,
+            )
+        has_src = bool(info["has_direct_source"]) if skip_low_yield else bool(info["has_any_source"])
+        if has_src:
+            with_images += 1
+        else:
+            missing_images += 1
 
     summary: dict[str, Any] = {
         "total_input": len(all_records),
         "has_figure": len(figure_candidates),
-        "skipped_resume": len(figure_candidates) - len(
-            [r for r in figure_candidates if candidate_id_of(r) not in completed_ids]
-        ),
-        "planned": len(resolved_list),
+        "already_completed": len(completed_ids),
+        "skipped_resume": skipped_resume,
+        "skipped_low_yield": skipped_low_yield,
+        "skipped_low_yield_reasons": skipped_low_yield_reasons,
+        "skipped_no_source": skipped_no_source,
+        "balanced_by_exam": bool(balanced_by_exam),
+        "skip_low_yield": bool(skip_low_yield),
+        "planned": len(pending_pairs),
+        "planned_by_exam": planned_by_exam,
         "with_images": with_images,
         "missing_images": missing_images,
         "processed": 0,
+        "total_output_records": len(completed_ids),
         "diagram_dsl_valid": 0,
         "diagram_dsl_invalid": 0,
+        "self_repair_saves": 0,
+        "valid_by_kind": {},
+        "valid_by_exam": {},
         "formula_katex": 0,
         "complex_raster": 0,
         "kv_cache_hits": 0,
@@ -1299,6 +1599,13 @@ def run_batch(
     }
 
     if dry_run:
+        return summary
+
+    if not pending_pairs:
+        if not out_path.exists():
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text("", encoding="utf-8")
+        summary["elapsed_s"] = round(time.monotonic() - t_start, 2)
         return summary
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1312,13 +1619,52 @@ def run_batch(
     worker_count = max(1, int(workers))
     write_lock = threading.Lock()
     tok_speeds: list[float] = []
+    allow_fetch = bool(fetch_urls)
+    actual_with_images = 0
+    actual_missing_images = 0
 
-    def _record_stats(res: dict[str, Any]) -> None:
+    def _resolve_and_convert(cand: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        imgs = resolve_candidate_images(
+            cand,
+            library_dir=library_dir,
+            input_dir=input_dir,
+            fetch_urls=allow_fetch,
+            probe_cache=probe_cache,
+        )
+        res = convert_single_candidate(
+            cand,
+            images=imgs,
+            endpoint_url=endpoint_url,
+            model=model,
+            headers=headers,
+            validator=active_validator,
+            max_retries=max_retries,
+            timeout=timeout,
+            transport=transport,
+        )
+        return res, bool(imgs)
+
+    def _record_stats(res: dict[str, Any], had_img: bool, cand: dict[str, Any]) -> None:
+        nonlocal actual_with_images, actual_missing_images
+        if had_img:
+            actual_with_images += 1
+        else:
+            actual_missing_images += 1
         summary["processed"] += 1
+        summary["total_output_records"] = len(completed_ids) + summary["processed"]
         cat = res.get("category")
         if cat == "diagram_dsl":
             if res.get("dsl_valid") is True:
                 summary["diagram_dsl_valid"] += 1
+                if int(res.get("attempts") or 1) > 1:
+                    summary["self_repair_saves"] += 1
+                visual = res.get("visual")
+                if isinstance(visual, dict):
+                    kind = str(visual.get("kind") or "").strip()
+                    if kind:
+                        summary["valid_by_kind"][kind] = summary["valid_by_kind"].get(kind, 0) + 1
+                bucket = exam_bucket_of(cand)
+                summary["valid_by_exam"][bucket] = summary["valid_by_exam"].get(bucket, 0) + 1
             else:
                 summary["diagram_dsl_invalid"] += 1
         elif cat == "formula_katex":
@@ -1337,49 +1683,45 @@ def run_batch(
             if isinstance(tps, (int, float)) and tps > 0:
                 tok_speeds.append(float(tps))
 
+        done_n = summary["processed"]
+        total_n = len(pending_pairs)
+        if total_n >= 20 and (done_n % 10 == 0 or done_n == total_n):
+            elapsed = max(0.01, time.monotonic() - t_start)
+            rate = elapsed / done_n
+            print(
+                f"[progress] {done_n}/{total_n} (total={summary['total_output_records']}) | "
+                f"dsl={summary['diagram_dsl_valid']} repair={summary['self_repair_saves']} "
+                f"katex={summary['formula_katex']} raster={summary['complex_raster']} "
+                f"invalid={summary['diagram_dsl_invalid']} | kv_hits={summary['kv_cache_hits']} "
+                f"| {rate:.2f}s/fig",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    pending_only = [cand for cand, _ in pending_pairs]
+
     with out_path.open(mode, encoding="utf-8", newline="\n") as fh:
-        if worker_count == 1 or len(resolved_list) <= 1:
-            for cand, imgs in resolved_list:
-                res = convert_single_candidate(
-                    cand,
-                    images=imgs,
-                    endpoint_url=endpoint_url,
-                    model=model,
-                    headers=headers,
-                    validator=active_validator,
-                    max_retries=max_retries,
-                    timeout=timeout,
-                    transport=transport,
-                )
+        if worker_count == 1 or len(pending_only) <= 1:
+            for cand in pending_only:
+                res, had_img = _resolve_and_convert(cand)
                 fh.write(json.dumps(res, ensure_ascii=False) + "\n")
                 fh.flush()
-                _record_stats(res)
+                _record_stats(res, had_img, cand)
         else:
             # Ordered flush while maintaining parallel in-flight requests for llama-server `-np N`
             next_write_idx = 0
-            buffered: dict[int, dict[str, Any]] = {}
-            in_flight: dict[Future[dict[str, Any]], int] = {}
+            buffered: dict[int, tuple[dict[str, Any], bool, dict[str, Any]]] = {}
+            in_flight: dict[Future[tuple[dict[str, Any], bool]], tuple[int, dict[str, Any]]] = {}
             max_queued = worker_count * 2
-            idx_iter = iter(enumerate(resolved_list))
+            idx_iter = iter(enumerate(pending_only))
 
             def _submit_next(pool: ThreadPoolExecutor) -> bool:
                 try:
-                    idx, (cand, imgs) = next(idx_iter)
+                    idx, cand = next(idx_iter)
                 except StopIteration:
                     return False
-                fut = pool.submit(
-                    convert_single_candidate,
-                    cand,
-                    images=imgs,
-                    endpoint_url=endpoint_url,
-                    model=model,
-                    headers=headers,
-                    validator=active_validator,
-                    max_retries=max_retries,
-                    timeout=timeout,
-                    transport=transport,
-                )
-                in_flight[fut] = idx
+                fut = pool.submit(_resolve_and_convert, cand)
+                in_flight[fut] = (idx, cand)
                 return True
 
             with ThreadPoolExecutor(max_workers=worker_count) as pool:
@@ -1389,18 +1731,21 @@ def run_batch(
                 while in_flight:
                     done_futs, _ = wait(in_flight.keys(), return_when=FIRST_COMPLETED)
                     for fut in done_futs:
-                        idx = in_flight.pop(fut)
-                        buffered[idx] = fut.result()
+                        idx, cand = in_flight.pop(fut)
+                        res, had_img = fut.result()
+                        buffered[idx] = (res, had_img, cand)
                         _submit_next(pool)
 
                     with write_lock:
                         while next_write_idx in buffered:
-                            res = buffered.pop(next_write_idx)
+                            res, had_img, cand = buffered.pop(next_write_idx)
                             fh.write(json.dumps(res, ensure_ascii=False) + "\n")
                             fh.flush()
-                            _record_stats(res)
+                            _record_stats(res, had_img, cand)
                             next_write_idx += 1
 
+    summary["with_images"] = actual_with_images
+    summary["missing_images"] = actual_missing_images
     if tok_speeds:
         summary["avg_tok_per_sec"] = round(sum(tok_speeds) / len(tok_speeds), 2)
     summary["elapsed_s"] = round(time.monotonic() - t_start, 2)
@@ -1455,6 +1800,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--workers", type=int, default=2, help="число параллельных воркеров (по умолчанию 2)")
     parser.add_argument("--limit", type=int, default=0, help="максимум заданий для обработки (0 = без лимита)")
     parser.add_argument("--resume", action="store_true", help="пропускать candidate_id, уже записанные в --out")
+    parser.add_argument(
+        "--balanced-by-exam",
+        action="store_true",
+        help="группировать кандидатов с доступными рисунками по экзаменам (vpr5..egeb, затем прочие) и выбирать в round-robin порядке",
+    )
+    parser.add_argument(
+        "--skip-low-yield",
+        action="store_true",
+        help="пропускать низкоэффективные для MathDiagram DSL задания (ОГЭ №1-5, сетки из 3-4 рисунков, грязный OCR, sympy mismatch, без картинок)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="только проверить план и наличие картинок без запросов")
     parser.add_argument(
         "--no-fetch-urls",
@@ -1518,6 +1873,8 @@ def main(argv: list[str] | None = None) -> int:
             resume=args.resume,
             dry_run=args.dry_run,
             fetch_urls=not args.no_fetch_urls,
+            balanced_by_exam=args.balanced_by_exam,
+            skip_low_yield=args.skip_low_yield,
             max_retries=args.max_retries,
             timeout=args.timeout,
             validate_cmd=args.validate_cmd or None,
