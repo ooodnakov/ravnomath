@@ -1,6 +1,14 @@
 import katex from 'katex';
-import { isQuestionGroup, validateHomework, type LeafQuestion } from '../../lib.ts';
+import {
+  isQuestionGroup,
+  validateHomework,
+  type HomeworkQuestion,
+  type LeafQuestion,
+  type QuestionVisual,
+} from '../../lib.ts';
+import { parseDiagram } from '../../src/math/diagram.ts';
 import { expressionsEquivalent, parseExpression } from '../../src/math/expression.ts';
+import { intervalsEquivalent, parseIntervalSet } from '../../src/math/interval.ts';
 import {
   computePromptFingerprint,
   isEnrichedBankRecord,
@@ -172,7 +180,7 @@ export function detectOrphanFigureRef(text: string): string | null {
   return match ? match[0] : null;
 }
 
-function validateTextField(
+export function validateTextField(
   field: string,
   value: string,
   issues: ValidationIssue[],
@@ -278,11 +286,173 @@ function validateTextField(
   }
 }
 
+function validateVisualContent(
+  visual: QuestionVisual | undefined,
+  fieldPrefix: string,
+  issues: ValidationIssue[],
+): void {
+  if (!visual || typeof visual !== 'object') return;
+  if ((visual.kind === 'plot' || visual.kind === 'geometry') && typeof visual.spec === 'string') {
+    if (visual.spec.includes('!')) {
+      issues.push({
+        code: 'exclamation_forbidden',
+        field: `${fieldPrefix}.spec`,
+        message: `Поле ${fieldPrefix}.spec не должно содержать восклицательный знак.`,
+      });
+    }
+    if (hasEmoji(visual.spec)) {
+      issues.push({
+        code: 'emoji_forbidden',
+        field: `${fieldPrefix}.spec`,
+        message: `Поле ${fieldPrefix}.spec не должно содержать эмодзи.`,
+      });
+    }
+    const diag = parseDiagram(visual.kind, visual.spec);
+    if (!diag.ok) {
+      issues.push({
+        code: 'invalid_visual_diagram',
+        field: `${fieldPrefix}.spec`,
+        message: `Некорректная схема ${visual.kind} в ${fieldPrefix}: ${diag.error}`,
+        detail: visual.spec.slice(0, 140),
+      });
+    }
+  }
+  if (typeof visual.alt === 'string' && visual.alt.trim()) {
+    validateTextField(`${fieldPrefix}.alt`, visual.alt, issues, { checkFigureRef: false });
+  }
+  if (typeof visual.caption === 'string' && visual.caption.trim()) {
+    validateTextField(`${fieldPrefix}.caption`, visual.caption, issues, { checkFigureRef: false });
+  }
+}
+
+function validateLeafContent(
+  q: LeafQuestion,
+  fieldPrefix: string,
+  issues: ValidationIssue[],
+  hasVisualContext: boolean,
+): void {
+  const hasVisual = hasVisualContext || Boolean(q.visual);
+
+  // Expression engine verification (`parseExpression` + self-equivalence, incl. `\log_a` and degrees)
+  if (q.type === 'expression') {
+    const expected = typeof q.answer === 'string' ? q.answer : typeof q.correct === 'string' ? q.correct : '';
+    const variables = Array.isArray(q.variables)
+      ? q.variables.filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
+      : undefined;
+    const exprOpts = variables && variables.length > 0 ? { variables } : undefined;
+
+    const parsed = parseExpression(expected, exprOpts);
+    if (!parsed.ok) {
+      issues.push({
+        code: 'expression_parse_error',
+        field: `${fieldPrefix}.answer`,
+        message: `Выражение не распознано парсером expression.ts: ${parsed.error}`,
+        detail: expected.slice(0, 120),
+      });
+    } else if (!expressionsEquivalent(expected, expected, exprOpts)) {
+      issues.push({
+        code: 'expression_not_self_equivalent',
+        field: `${fieldPrefix}.answer`,
+        message: 'Выражение не проходит проверку самоэквивалентности в expression.ts (возможно, пустая область определения).',
+        detail: expected.slice(0, 120),
+      });
+    }
+  }
+
+  // Interval engine verification (`parseIntervalSet` + self-equivalence)
+  if (q.type === 'interval') {
+    const expected = typeof q.answer === 'string' ? q.answer : '';
+    const parsed = parseIntervalSet(expected);
+    if (!parsed.ok) {
+      issues.push({
+        code: 'interval_parse_error',
+        field: `${fieldPrefix}.answer`,
+        message: `Промежуток не распознан парсером interval.ts: ${parsed.error}`,
+        detail: expected.slice(0, 120),
+      });
+    } else if (!intervalsEquivalent(expected, expected)) {
+      issues.push({
+        code: 'interval_not_self_equivalent',
+        field: `${fieldPrefix}.answer`,
+        message: 'Промежуток не проходит проверку самоэквивалентности в interval.ts.',
+        detail: expected.slice(0, 120),
+      });
+    }
+  }
+
+  // Visual diagram & caption validation
+  validateVisualContent(q.visual, `${fieldPrefix}.visual`, issues);
+
+  // Math delimiters, KaTeX rendering, copy invariants, OCR hygiene, figure refs
+  if (typeof q.prompt === 'string') {
+    validateTextField(`${fieldPrefix}.prompt`, q.prompt, issues, { checkFigureRef: !hasVisual });
+  }
+  if (typeof q.answer === 'string') {
+    validateTextField(`${fieldPrefix}.answer`, q.answer, issues, { checkFigureRef: false });
+  }
+  if (typeof q.hint === 'string') {
+    validateTextField(`${fieldPrefix}.hint`, q.hint, issues, { checkFigureRef: !hasVisual });
+  }
+  if (typeof q.solution === 'string' && q.solution.trim()) {
+    validateTextField(`${fieldPrefix}.solution`, q.solution, issues, { checkFigureRef: false });
+  }
+  if (typeof q.rubric === 'string') {
+    validateTextField(`${fieldPrefix}.rubric`, q.rubric, issues, { checkFigureRef: false });
+  }
+  if (typeof q.modelAnswer === 'string') {
+    validateTextField(`${fieldPrefix}.modelAnswer`, q.modelAnswer, issues, { checkFigureRef: false });
+  }
+  if (typeof q.placeholder === 'string') {
+    validateTextField(`${fieldPrefix}.placeholder`, q.placeholder, issues, { checkFigureRef: false });
+  }
+  if (typeof q.topic === 'string') {
+    if (q.topic.includes('!')) {
+      issues.push({
+        code: 'exclamation_forbidden',
+        field: `${fieldPrefix}.topic`,
+        message: `Поле ${fieldPrefix}.topic не должно содержать восклицательный знак.`,
+      });
+    }
+    if (hasEmoji(q.topic)) {
+      issues.push({
+        code: 'emoji_forbidden',
+        field: `${fieldPrefix}.topic`,
+        message: `Поле ${fieldPrefix}.topic не должно содержать эмодзи.`,
+      });
+    }
+  }
+  if (Array.isArray(q.options)) {
+    for (let i = 0; i < q.options.length; i += 1) {
+      const opt = q.options[i];
+      if (typeof opt === 'string') {
+        validateTextField(`${fieldPrefix}.options[${i}]`, opt, issues, { checkFigureRef: !hasVisual });
+      }
+    }
+  }
+  if (Array.isArray(q.left)) {
+    for (let i = 0; i < q.left.length; i += 1) {
+      const entry = q.left[i];
+      if (typeof entry === 'string') {
+        validateTextField(`${fieldPrefix}.left[${i}]`, entry, issues, { checkFigureRef: !hasVisual });
+      }
+    }
+  }
+  if (Array.isArray(q.right)) {
+    for (let i = 0; i < q.right.length; i += 1) {
+      const entry = q.right[i];
+      if (typeof entry === 'string') {
+        validateTextField(`${fieldPrefix}.right[${i}]`, entry, issues, { checkFigureRef: !hasVisual });
+      }
+    }
+  }
+}
+
 /**
  * Authoritative AnyMath validation gate for a single `BankOutputItem`.
- * Verifies flat leaf structure, `validateHomework`, `expression.ts` parse & self-equivalence,
- * strict KaTeX rendering, Russian copy invariants (no prose `!`, no emoji), OCR hygiene,
- * and absence of orphan figure references.
+ * Verifies all 9 leaf types + `QuestionGroup`, rich bank metadata (`grade`, `subject`, `tags`,
+ * `source`, `fingerprint`, `verified`), `validateHomework`, `expression.ts` (incl. `\log_a`/degrees),
+ * `interval.ts`, `diagram.ts`, strict KaTeX rendering (incl. `solution`, `left`, `right`, subquestions),
+ * Russian copy invariants (no prose `!`, no emoji), OCR hygiene, and orphan figure references.
  */
 export function validateBankItem(rawItem: unknown): ItemValidationResult {
   const issues: ValidationIssue[] = [];
@@ -345,6 +515,145 @@ export function validateBankItem(rawItem: unknown): ItemValidationResult {
     });
   }
 
+  // Optional rich bank metadata checks matching `server/modules/bank-seed.ts` & `shared/contracts/bank.ts`
+  let normalizedGrade: number | null | undefined;
+  if (rawItem.grade !== undefined && rawItem.grade !== null) {
+    if (
+      typeof rawItem.grade !== 'number' ||
+      !Number.isInteger(rawItem.grade) ||
+      rawItem.grade < 5 ||
+      rawItem.grade > 11
+    ) {
+      issues.push({
+        code: 'invalid_grade',
+        field: 'grade',
+        message: `Поле grade должно быть целым числом от 5 до 11 или null (получено: ${String(rawItem.grade)}).`,
+      });
+    } else {
+      normalizedGrade = rawItem.grade;
+    }
+  } else if (rawItem.grade === null) {
+    normalizedGrade = null;
+  }
+
+  let normalizedSubject: string | undefined;
+  if (rawItem.subject !== undefined) {
+    if (typeof rawItem.subject !== 'string' || rawItem.subject.trim().length > 80) {
+      issues.push({
+        code: 'invalid_subject',
+        field: 'subject',
+        message: 'Поле subject должно быть строкой длиной до 80 символов.',
+      });
+    } else {
+      const s = rawItem.subject.trim();
+      if (s.includes('!')) {
+        issues.push({
+          code: 'exclamation_forbidden',
+          field: 'subject',
+          message: 'Поле subject не должно содержать восклицательный знак.',
+        });
+      }
+      if (hasEmoji(s)) {
+        issues.push({
+          code: 'emoji_forbidden',
+          field: 'subject',
+          message: 'Поле subject не должно содержать эмодзи.',
+        });
+      }
+      normalizedSubject = s;
+    }
+  }
+
+  let normalizedTags: string[] | undefined;
+  if (rawItem.tags !== undefined) {
+    if (!Array.isArray(rawItem.tags) || rawItem.tags.length > 20) {
+      issues.push({
+        code: 'invalid_tags',
+        field: 'tags',
+        message: 'Поле tags должно быть массивом не более чем из 20 строк.',
+      });
+    } else {
+      const cleanTags: string[] = [];
+      for (let i = 0; i < rawItem.tags.length; i += 1) {
+        const t = rawItem.tags[i];
+        if (typeof t !== 'string' || !t.trim() || t.trim().length > 40) {
+          issues.push({
+            code: 'invalid_tags',
+            field: `tags[${i}]`,
+            message: 'Каждый тег должен быть непустой строкой длиной до 40 символов.',
+          });
+          continue;
+        }
+        const trimmed = t.trim();
+        if (trimmed.includes('!')) {
+          issues.push({
+            code: 'exclamation_forbidden',
+            field: `tags[${i}]`,
+            message: 'Тег не должен содержать восклицательный знак.',
+          });
+        }
+        if (hasEmoji(trimmed)) {
+          issues.push({
+            code: 'emoji_forbidden',
+            field: `tags[${i}]`,
+            message: 'Тег не должен содержать эмодзи.',
+          });
+        }
+        cleanTags.push(trimmed);
+      }
+      normalizedTags = cleanTags;
+    }
+  }
+
+  let normalizedSource: string | undefined;
+  if (rawItem.source !== undefined) {
+    if (typeof rawItem.source !== 'string' || rawItem.source.trim().length > 60) {
+      issues.push({
+        code: 'invalid_source',
+        field: 'source',
+        message: 'Поле source должно быть строкой длиной до 60 символов.',
+      });
+    } else {
+      const src = rawItem.source.trim();
+      if (hasEmoji(src)) {
+        issues.push({
+          code: 'emoji_forbidden',
+          field: 'source',
+          message: 'Поле source не должно содержать эмодзи.',
+        });
+      }
+      normalizedSource = src;
+    }
+  }
+
+  let normalizedFingerprint: string | null | undefined;
+  if (rawItem.fingerprint !== undefined && rawItem.fingerprint !== null) {
+    if (typeof rawItem.fingerprint !== 'string' || rawItem.fingerprint.trim().length > 80) {
+      issues.push({
+        code: 'invalid_fingerprint',
+        field: 'fingerprint',
+        message: 'Поле fingerprint должно быть строкой длиной до 80 символов или null.',
+      });
+    } else {
+      normalizedFingerprint = rawItem.fingerprint.trim() || null;
+    }
+  } else if (rawItem.fingerprint === null) {
+    normalizedFingerprint = null;
+  }
+
+  let normalizedVerified: boolean | undefined;
+  if (rawItem.verified !== undefined) {
+    if (typeof rawItem.verified !== 'boolean') {
+      issues.push({
+        code: 'invalid_verified',
+        field: 'verified',
+        message: 'Поле verified должно быть логическим значением boolean.',
+      });
+    } else {
+      normalizedVerified = rawItem.verified;
+    }
+  }
+
   if (!isRecord(rawItem.question)) {
     issues.push({
       code: 'missing_question',
@@ -354,22 +663,12 @@ export function validateBankItem(rawItem: unknown): ItemValidationResult {
     return { ok: false, item: null, issues };
   }
 
-  const rawQuestion = rawItem.question;
+  const rawQuestion = rawItem.question as unknown as HomeworkQuestion;
 
-  // 1. Flat bank compatibility: reject QuestionGroup
-  if (isQuestionGroup(rawQuestion)) {
-    issues.push({
-      code: 'question_group_forbidden',
-      field: 'question',
-      message: 'Элемент банка должен быть одиночным заданием, а не группой подзаданий.',
-    });
-    return { ok: false, item: null, issues };
-  }
-
-  // 2. Authoritative lib.ts homework schema validation
+  // Authoritative lib.ts homework schema validation (supports all 9 leaf types + QuestionGroup)
   const hwErr = validateHomework({
     title: 'bank-gate',
-    questions: [rawQuestion as unknown as LeafQuestion],
+    questions: [rawQuestion],
   });
   if (hwErr) {
     issues.push({
@@ -379,76 +678,44 @@ export function validateBankItem(rawItem: unknown): ItemValidationResult {
     });
   }
 
-  const q = rawQuestion as unknown as LeafQuestion;
-
-  // 3. Expression engine verification (`parseExpression` + self-equivalence)
-  if (q.type === 'expression') {
-    const expected = typeof q.answer === 'string' ? q.answer : typeof q.correct === 'string' ? q.correct : '';
-    const variables = Array.isArray(q.variables)
-      ? q.variables.filter((v): v is string => typeof v === 'string' && Boolean(v.trim()))
-      : undefined;
-    const exprOpts = variables && variables.length > 0 ? { variables } : undefined;
-
-    const parsed = parseExpression(expected, exprOpts);
-    if (!parsed.ok) {
-      issues.push({
-        code: 'expression_parse_error',
-        field: 'question.answer',
-        message: `Выражение не распознано парсером expression.ts: ${parsed.error}`,
-        detail: expected.slice(0, 120),
-      });
-    } else if (!expressionsEquivalent(expected, expected, exprOpts)) {
-      issues.push({
-        code: 'expression_not_self_equivalent',
-        field: 'question.answer',
-        message: 'Выражение не проходит проверку самоэквивалентности в expression.ts (возможно, пустая область определения).',
-        detail: expected.slice(0, 120),
-      });
+  if (isQuestionGroup(rawQuestion)) {
+    const hasGroupVisual = Boolean(rawQuestion.visual);
+    validateVisualContent(rawQuestion.visual, 'question.visual', issues);
+    if (typeof rawQuestion.prompt === 'string') {
+      validateTextField('question.prompt', rawQuestion.prompt, issues, { checkFigureRef: !hasGroupVisual });
     }
-  }
-
-  // 4, 5, 6. Math delimiters, KaTeX rendering, copy invariants, OCR hygiene, figure refs
-  if (typeof q.prompt === 'string') {
-    validateTextField('question.prompt', q.prompt, issues, { checkFigureRef: true });
-  }
-  if (typeof q.answer === 'string') {
-    validateTextField('question.answer', q.answer, issues, { checkFigureRef: false });
-  }
-  if (typeof q.hint === 'string') {
-    validateTextField('question.hint', q.hint, issues, { checkFigureRef: true });
-  }
-  if (typeof q.rubric === 'string') {
-    validateTextField('question.rubric', q.rubric, issues, { checkFigureRef: false });
-  }
-  if (typeof q.modelAnswer === 'string') {
-    validateTextField('question.modelAnswer', q.modelAnswer, issues, { checkFigureRef: false });
-  }
-  if (typeof q.placeholder === 'string') {
-    validateTextField('question.placeholder', q.placeholder, issues, { checkFigureRef: false });
-  }
-  if (typeof q.topic === 'string') {
-    if (q.topic.includes('!')) {
-      issues.push({
-        code: 'exclamation_forbidden',
-        field: 'question.topic',
-        message: 'Поле question.topic не должно содержать восклицательный знак.',
-      });
+    if (typeof rawQuestion.hint === 'string') {
+      validateTextField('question.hint', rawQuestion.hint, issues, { checkFigureRef: !hasGroupVisual });
     }
-    if (hasEmoji(q.topic)) {
-      issues.push({
-        code: 'emoji_forbidden',
-        field: 'question.topic',
-        message: 'Поле question.topic не должно содержать эмодзи.',
-      });
+    if (typeof rawQuestion.solution === 'string' && rawQuestion.solution.trim()) {
+      validateTextField('question.solution', rawQuestion.solution, issues, { checkFigureRef: false });
     }
-  }
-  if (Array.isArray(q.options)) {
-    for (let i = 0; i < q.options.length; i += 1) {
-      const opt = q.options[i];
-      if (typeof opt === 'string') {
-        validateTextField(`question.options[${i}]`, opt, issues, { checkFigureRef: true });
+    if (typeof rawQuestion.topic === 'string') {
+      if (rawQuestion.topic.includes('!')) {
+        issues.push({
+          code: 'exclamation_forbidden',
+          field: 'question.topic',
+          message: 'Поле question.topic не должно содержать восклицательный знак.',
+        });
+      }
+      if (hasEmoji(rawQuestion.topic)) {
+        issues.push({
+          code: 'emoji_forbidden',
+          field: 'question.topic',
+          message: 'Поле question.topic не должно содержать эмодзи.',
+        });
       }
     }
+    if (Array.isArray(rawQuestion.subquestions)) {
+      for (let i = 0; i < rawQuestion.subquestions.length; i += 1) {
+        const sub = rawQuestion.subquestions[i];
+        if (sub && typeof sub === 'object' && !isQuestionGroup(sub)) {
+          validateLeafContent(sub, `question.subquestions[${i}]`, issues, hasGroupVisual);
+        }
+      }
+    }
+  } else {
+    validateLeafContent(rawQuestion, 'question', issues, false);
   }
 
   if (issues.length > 0) {
@@ -459,13 +726,25 @@ export function validateBankItem(rawItem: unknown): ItemValidationResult {
     id: rawId,
     topic: rawTopic,
     difficulty: difficulty as number,
-    question: q,
+    ...(normalizedGrade !== undefined ? { grade: normalizedGrade } : {}),
+    ...(normalizedSubject !== undefined && normalizedSubject !== '' ? { subject: normalizedSubject } : {}),
+    ...(normalizedTags !== undefined && normalizedTags.length > 0 ? { tags: normalizedTags } : {}),
+    ...(normalizedSource !== undefined && normalizedSource !== '' ? { source: normalizedSource } : {}),
+    ...(normalizedFingerprint !== undefined ? { fingerprint: normalizedFingerprint } : {}),
+    ...(normalizedVerified !== undefined ? { verified: normalizedVerified } : {}),
+    question: rawQuestion,
   };
   return { ok: true, item: normalizedItem, issues: [] };
 }
 
 function bump(map: Record<string, number>, key: string): void {
   map[key] = (map[key] ?? 0) + 1;
+}
+
+function computeQuestionPromptForDedup(q: HomeworkQuestion): string {
+  if (!isQuestionGroup(q)) return q.prompt;
+  const subPrompts = Array.isArray(q.subquestions) ? q.subquestions.map((s) => s.prompt).join(' | ') : '';
+  return `${q.prompt} :: ${subPrompts}`;
 }
 
 /**
@@ -487,6 +766,7 @@ export function validateBankBatch(
   const summary: ValidationSummary = {
     total: records.length,
     valid: 0,
+    verified: 0,
     rejected: 0,
     byReason: {},
     byType: {},
@@ -495,6 +775,7 @@ export function validateBankBatch(
     bySource: {},
     byGrade: {},
     bySubject: {},
+    byTag: {},
   };
 
   for (let i = 0; i < records.length; i += 1) {
@@ -520,7 +801,7 @@ export function validateBankBatch(
         });
       }
 
-      const promptFp = computePromptFingerprint(res.item.question.prompt);
+      const promptFp = computePromptFingerprint(computeQuestionPromptForDedup(res.item.question));
       if (seenPromptFingerprints.has(promptFp)) {
         issues.push({
           code: 'duplicate_prompt_fingerprint',
@@ -529,7 +810,7 @@ export function validateBankBatch(
         });
       }
 
-      const metaFp = enriched?.meta.fingerprint?.trim() || '';
+      const metaFp = enriched?.meta.fingerprint?.trim() || res.item.fingerprint?.trim() || '';
       if (options.dedupeByMetaFingerprint && metaFp && seenMetaFingerprints.has(metaFp)) {
         issues.push({
           code: 'duplicate_meta_fingerprint',
@@ -548,23 +829,23 @@ export function validateBankBatch(
               item: res.item,
               meta: {
                 ...enriched.meta,
-                fingerprint: enriched.meta.fingerprint || promptFp,
+                fingerprint: enriched.meta.fingerprint || res.item.fingerprint || promptFp,
               },
             }
           : {
               item: res.item,
               meta: {
                 candidate_id: res.item.id,
-                source: 'bank_json',
-                source_id: 'bank_json',
+                source: res.item.source || 'bank_json',
+                source_id: res.item.source || 'bank_json',
                 source_ref: res.item.id,
-                grade: null,
-                grades: [],
-                subject: '',
+                grade: res.item.grade ?? null,
+                grades: typeof res.item.grade === 'number' ? [res.item.grade] : [],
+                subject: res.item.subject || '',
                 exam: null,
-                solution: null,
-                sympy_status: 'skipped',
-                fingerprint: promptFp,
+                solution: res.item.question.solution ?? null,
+                sympy_status: res.item.verified ? 'verified' : 'skipped',
+                fingerprint: res.item.fingerprint || promptFp,
                 rephrased: false,
               },
             };
@@ -573,18 +854,26 @@ export function validateBankBatch(
         enrichedValid.push(finalRecord);
 
         summary.valid += 1;
-        bump(summary.byType, res.item.question.type);
+        if (res.item.verified) {
+          summary.verified += 1;
+        }
+        const qType = isQuestionGroup(res.item.question) ? 'group' : res.item.question.type;
+        bump(summary.byType, qType);
         summary.byDifficulty[res.item.difficulty] = (summary.byDifficulty[res.item.difficulty] ?? 0) + 1;
         bump(summary.byTopic, res.item.topic);
-        bump(summary.bySource, finalRecord.meta.source || 'unknown');
+        bump(summary.bySource, res.item.source || finalRecord.meta.source || 'unknown');
+        const effectiveGrade = res.item.grade ?? finalRecord.meta.grade;
         const gradeKey =
-          finalRecord.meta.grade !== null && finalRecord.meta.grade !== undefined
-            ? String(finalRecord.meta.grade)
+          effectiveGrade !== null && effectiveGrade !== undefined
+            ? String(effectiveGrade)
             : finalRecord.meta.grades.length > 0
               ? finalRecord.meta.grades.join(',')
               : 'unknown';
         bump(summary.byGrade, gradeKey);
-        bump(summary.bySubject, finalRecord.meta.subject || 'unknown');
+        bump(summary.bySubject, res.item.subject || finalRecord.meta.subject || 'unknown');
+        for (const tag of res.item.tags ?? []) {
+          bump(summary.byTag, tag);
+        }
         continue;
       }
     }

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isQuestionGroup } from '../../lib.ts';
 import { loadLessonEnv, type EnvRecord } from '../lessons/env.ts';
 import {
   LLM_PROVIDER_PRESETS,
@@ -28,6 +29,7 @@ interface ParsedCliArgs {
 const VALUE_FLAGS = new Set([
   'in',
   'input',
+  'out',
   'out-dir',
   'library-dir',
   'provider',
@@ -154,6 +156,7 @@ function printHelp(): void {
 
 Опции normalize:
   --in <file>               Входной verified.jsonl (по умолчанию <lib>/bank-staging/verified.jsonl)
+  --out <file>              Путь к выходному valid-bank.json (соседние файлы пишутся рядом)
   --out-dir <dir>           Каталог вывода (по умолчанию <lib>/bank-staging)
   --library-dir <dir>       Каталог library/ (или переменная ANYMATH_LIBRARY_DIR)
   --deterministic-only      Собрать банк без вызовов LLM-API
@@ -252,7 +255,12 @@ async function runNormalizeCommand(
       positional[0] ||
       path.join(libraryDir, 'bank-staging', 'verified.jsonl'),
   );
-  const outDir = path.resolve(getStringFlag(flags, 'out-dir') || path.join(libraryDir, 'bank-staging'));
+  const outFileFlag = getStringFlag(flags, 'out');
+  const outDir = path.resolve(
+    getStringFlag(flags, 'out-dir') ||
+      (outFileFlag ? path.dirname(path.resolve(outFileFlag)) : path.join(libraryDir, 'bank-staging')),
+  );
+  const validBankPath = outFileFlag ? path.resolve(outFileFlag) : path.join(outDir, 'valid-bank.json');
 
   if (!existsSync(inputFile)) {
     console.error(`Входной файл кандидатов не найден: ${inputFile}`);
@@ -326,11 +334,11 @@ async function runNormalizeCommand(
   }));
   const allRejected: RejectedBankRecord[] = [...filteredRejected, ...validation.rejected];
 
-  const validBankPath = path.join(outDir, 'valid-bank.json');
   const validEnrichedPath = path.join(outDir, 'valid-enriched.jsonl');
   const rejectedPath = path.join(outDir, 'rejected.jsonl');
   const statsPath = path.join(outDir, 'bank-stats.json');
 
+  mkdirSync(path.dirname(validBankPath), { recursive: true });
   writeFileSync(validBankPath, `${JSON.stringify(validation.valid, null, 2)}\n`, 'utf8');
   writeFileSync(
     validEnrichedPath,
@@ -369,12 +377,13 @@ async function runNormalizeCommand(
   writeFileSync(statsPath, `${JSON.stringify(bankStats, null, 2)}\n`, 'utf8');
 
   console.log(
-    `Нормализация (${result.mode}) завершена: вход=${candidates.length}, отфильтровано=${result.filtered.length}, валидно=${validation.summary.valid}, отклонено шлюзом=${validation.summary.rejected}.`,
+    `Нормализация (${result.mode}) завершена: вход=${candidates.length}, отфильтровано=${result.filtered.length}, валидно=${validation.summary.valid} (verified=${validation.summary.verified}), отклонено шлюзом=${validation.summary.rejected}.`,
   );
+  for (const line of formatBreakdown('По типам', validation.summary.byType)) console.log(line);
   if (result.promptTokens > 0 || result.completionTokens > 0) {
     console.log(`Токены LLM: prompt=${result.promptTokens}, completion=${result.completionTokens}.`);
   }
-  console.log(`Файлы записаны в ${outDir}: valid-bank.json, valid-enriched.jsonl, rejected.jsonl, bank-stats.json.`);
+  console.log(`Файлы записаны: ${validBankPath}, valid-enriched.jsonl, rejected.jsonl, bank-stats.json.`);
 
   if (result.errors.length > 0) {
     console.error(`Ошибки батчей (${result.errors.length}):`);
@@ -397,7 +406,7 @@ function runValidateCommand(positional: string[], flags: Record<string, string |
   const result = validateBankBatch(records);
 
   console.log(
-    `Проверка ${path.relative(process.cwd(), path.resolve(target)) || target}: всего=${result.summary.total}, валидно=${result.summary.valid}, отклонено=${result.summary.rejected}.`,
+    `Проверка ${path.relative(process.cwd(), path.resolve(target)) || target}: всего=${result.summary.total}, валидно=${result.summary.valid} (verified=${result.summary.verified}), отклонено=${result.summary.rejected}.`,
   );
   for (const line of formatBreakdown('По типам', result.summary.byType)) console.log(line);
   for (const line of formatBreakdown('По сложности', result.summary.byDifficulty as Record<string, number>)) {
@@ -421,12 +430,14 @@ function runValidateCommand(positional: string[], flags: Record<string, string |
 
 interface StatsBuckets {
   total: number;
+  verified: number;
   bySource: Record<string, number>;
   byGrade: Record<string, number>;
   bySubject: Record<string, number>;
   byTopic: Record<string, number>;
   byType: Record<string, number>;
   byDifficulty: Record<string, number>;
+  byTag: Record<string, number>;
 }
 
 function bump(map: Record<string, number>, key: string): void {
@@ -436,29 +447,36 @@ function bump(map: Record<string, number>, key: string): void {
 function computeStatsFromRecords(records: readonly unknown[]): StatsBuckets {
   const buckets: StatsBuckets = {
     total: records.length,
+    verified: 0,
     bySource: {},
     byGrade: {},
     bySubject: {},
     byTopic: {},
     byType: {},
     byDifficulty: {},
+    byTag: {},
   };
 
   for (const entry of records) {
     if (isEnrichedBankRecord(entry)) {
       const rec = entry as EnrichedBankRecord;
-      bump(buckets.bySource, rec.meta.source || 'unknown');
+      if (rec.item.verified || rec.meta.sympy_status === 'verified') buckets.verified += 1;
+      bump(buckets.bySource, rec.item.source || rec.meta.source || 'unknown');
       const g =
-        rec.meta.grade !== null && rec.meta.grade !== undefined
-          ? String(rec.meta.grade)
-          : rec.meta.grades.length > 0
-            ? rec.meta.grades.join(',')
-            : 'unknown';
+        rec.item.grade !== null && rec.item.grade !== undefined
+          ? String(rec.item.grade)
+          : rec.meta.grade !== null && rec.meta.grade !== undefined
+            ? String(rec.meta.grade)
+            : rec.meta.grades.length > 0
+              ? rec.meta.grades.join(',')
+              : 'unknown';
       bump(buckets.byGrade, g);
-      bump(buckets.bySubject, rec.meta.subject || 'unknown');
+      bump(buckets.bySubject, rec.item.subject || rec.meta.subject || 'unknown');
       bump(buckets.byTopic, rec.item.topic || 'unknown');
-      bump(buckets.byType, rec.item.question?.type || 'unknown');
+      const qType = isQuestionGroup(rec.item.question) ? 'group' : rec.item.question?.type || 'unknown';
+      bump(buckets.byType, qType);
       bump(buckets.byDifficulty, String(rec.item.difficulty ?? 'unknown'));
+      for (const tag of rec.item.tags ?? []) bump(buckets.byTag, tag);
       continue;
     }
 
@@ -466,16 +484,20 @@ function computeStatsFromRecords(records: readonly unknown[]): StatsBuckets {
       const obj = entry as Record<string, unknown>;
       if (obj.question && typeof obj.question === 'object') {
         const item = obj as unknown as BankOutputItem;
-        bump(buckets.bySource, 'bank_json');
-        bump(buckets.byGrade, 'unknown');
-        bump(buckets.bySubject, 'unknown');
+        if (item.verified) buckets.verified += 1;
+        bump(buckets.bySource, item.source || 'bank_json');
+        bump(buckets.byGrade, typeof item.grade === 'number' ? String(item.grade) : 'unknown');
+        bump(buckets.bySubject, item.subject || 'unknown');
         bump(buckets.byTopic, item.topic || 'unknown');
-        bump(buckets.byType, item.question.type || 'unknown');
+        const qType = isQuestionGroup(item.question) ? 'group' : item.question.type || 'unknown';
+        bump(buckets.byType, qType);
         bump(buckets.byDifficulty, String(item.difficulty ?? 'unknown'));
+        for (const tag of item.tags ?? []) bump(buckets.byTag, tag);
         continue;
       }
       // StagedCandidate JSONL fallback
       const cand = obj as unknown as Partial<StagedCandidate>;
+      if (cand.sympy_status === 'verified') buckets.verified += 1;
       bump(buckets.bySource, String(cand.source || 'unknown'));
       const g =
         typeof cand.grade === 'number'
@@ -529,12 +551,14 @@ function runStatsCommand(positional: string[], flags: Record<string, string | bo
       const s = (parsed as { summary: Record<string, unknown> }).summary;
       stats = {
         total: Number(s.valid ?? s.total ?? 0),
+        verified: Number(s.verified ?? 0),
         bySource: (s.bySource as Record<string, number>) ?? {},
         byGrade: (s.byGrade as Record<string, number>) ?? {},
         bySubject: (s.bySubject as Record<string, number>) ?? {},
         byTopic: (s.byTopic as Record<string, number>) ?? {},
         byType: (s.byType as Record<string, number>) ?? {},
         byDifficulty: (s.byDifficulty as Record<string, number>) ?? {},
+        byTag: (s.byTag as Record<string, number>) ?? {},
       };
     } else {
       console.error(`Неизвестный формат файла статистики: ${resolved}`);
@@ -548,11 +572,14 @@ function runStatsCommand(positional: string[], flags: Record<string, string | bo
   }
 
   const maxTopics = flags['all-topics'] ? 1000 : 30;
-  console.log(`Статистика банка (${path.relative(process.cwd(), resolved) || resolved}): всего заданий ${stats.total}`);
+  console.log(
+    `Статистика банка (${path.relative(process.cwd(), resolved) || resolved}): всего заданий ${stats.total} (verified=${stats.verified})`,
+  );
   for (const block of [
     formatBreakdown('По источникам', stats.bySource),
     formatBreakdown('По классам', stats.byGrade),
     formatBreakdown('По предметам', stats.bySubject),
+    formatBreakdown('По тегам', stats.byTag),
     formatBreakdown('По типам', stats.byType),
     formatBreakdown('По сложности', stats.byDifficulty),
     formatBreakdown('По темам', stats.byTopic, maxTopics),

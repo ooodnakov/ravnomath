@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { LeafQuestion, QuestionType } from '../../lib.ts';
+import type { AnswerValue, HomeworkQuestion, QuestionType, QuestionVisual } from '../../lib.ts';
 
 export type StagedCandidateSource =
   | 'textbook_ocr'
@@ -33,13 +33,16 @@ export interface StagedCandidate {
   prompt: string;
   raw_answer: string;
   options: string[] | null;
+  left?: string[] | null;
+  right?: string[] | null;
+  visual?: QuestionVisual | null;
   hint: string | null;
   solution: string | null;
   has_figure: boolean;
   has_dirty_ocr: boolean;
   needs_llm_math_cleanup: boolean;
   inferred_type: QuestionType | null;
-  normalized_answer: string | number | null;
+  normalized_answer: AnswerValue | null;
   variables: string[];
   sympy_status: SympyStatus;
   sympy_note: string | null;
@@ -53,7 +56,13 @@ export interface BankOutputItem {
   id: string;
   topic: string;
   difficulty: number;
-  question: LeafQuestion;
+  grade?: number | null;
+  subject?: string;
+  tags?: string[];
+  source?: string;
+  fingerprint?: string | null;
+  verified?: boolean;
+  question: HomeworkQuestion;
 }
 
 export interface BankRecordMeta {
@@ -93,6 +102,7 @@ export interface RejectedBankRecord {
 export interface ValidationSummary {
   total: number;
   valid: number;
+  verified: number;
   rejected: number;
   byReason: Record<string, number>;
   byType: Record<string, number>;
@@ -101,6 +111,44 @@ export interface ValidationSummary {
   bySource: Record<string, number>;
   byGrade: Record<string, number>;
   bySubject: Record<string, number>;
+  byTag: Record<string, number>;
+}
+
+const EXAM_TAG_MAP: Readonly<Record<string, string>> = {
+  vpr5: 'ВПР 5',
+  vpr6: 'ВПР 6',
+  vpr7: 'ВПР 7',
+  vpr8: 'ВПР 8',
+  oge: 'ОГЭ',
+  ege: 'ЕГЭ Профиль',
+  egeb: 'ЕГЭ База',
+};
+
+export function deriveExamTags(exam: string | null | undefined): string[] {
+  const key = String(exam || '').trim().toLowerCase();
+  if (!key) return [];
+  const mapped = EXAM_TAG_MAP[key];
+  return mapped ? [mapped] : [];
+}
+
+/**
+ * Normalizes a candidate's grade to the AnyMath bank range `5..11`, or `null` if outside range.
+ */
+export function normalizeBankGrade(
+  grade: number | null | undefined,
+  grades?: readonly number[],
+): number | null {
+  if (typeof grade === 'number' && Number.isInteger(grade) && grade >= 5 && grade <= 11) {
+    return grade;
+  }
+  if (Array.isArray(grades)) {
+    for (const g of grades) {
+      if (typeof g === 'number' && Number.isInteger(g) && g >= 5 && g <= 11) {
+        return g;
+      }
+    }
+  }
+  return null;
 }
 
 export function isEnrichedBankRecord(value: unknown): value is EnrichedBankRecord {
@@ -137,13 +185,16 @@ const SOURCE_SLUG_MAP: Record<string, string> = {
 /**
  * Builds a deterministic, valid AnyMath bank ID (`qb-<source>-<hash>`, <= 80 chars).
  */
-export function buildDeterministicBankId(candidate: Pick<StagedCandidate, 'source' | 'candidate_id' | 'fingerprint' | 'prompt'>): string {
+export function buildDeterministicBankId(
+  candidate: Pick<StagedCandidate, 'source' | 'candidate_id' | 'fingerprint' | 'prompt'>,
+): string {
   const rawSlug = SOURCE_SLUG_MAP[candidate.source] ?? String(candidate.source || 'item');
-  const sourceSlug = rawSlug
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 20) || 'item';
+  const sourceSlug =
+    rawSlug
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 20) || 'item';
 
   const hashInput = `${candidate.source}|${candidate.candidate_id || ''}|${candidate.fingerprint || computePromptFingerprint(candidate.prompt)}`;
   const digest = createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 12);

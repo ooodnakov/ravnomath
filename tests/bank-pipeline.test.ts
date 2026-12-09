@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { isQuestionGroup } from '../lib.ts';
 import { runBankCli } from '../scripts/bank/cli.ts';
 import {
   LLM_PROVIDER_PRESETS,
@@ -85,6 +86,7 @@ function makeBankItem(overrides: Partial<BankOutputItem> = {}): BankOutputItem {
   const id = overrides.id ?? 'qb-test-001';
   const topic = overrides.topic ?? 'Выражения и линейные уравнения';
   return {
+    ...overrides,
     id,
     topic,
     difficulty: overrides.difficulty ?? 2,
@@ -100,12 +102,17 @@ function makeBankItem(overrides: Partial<BankOutputItem> = {}): BankOutputItem {
 }
 
 describe('validateBankItem and validateBankBatch', () => {
-  test('accepts all 5 valid AnyMath leaf question types', () => {
+  test('accepts all 9 leaf question types plus QuestionGroup, visual, solution, and rich metadata', () => {
     const items: BankOutputItem[] = [
       makeBankItem({
         id: 'qb-type-choice',
         topic: 'Рациональные числа',
         difficulty: 1,
+        grade: 6,
+        subject: 'Математика',
+        tags: ['ВПР 6'],
+        source: 'sdamgia',
+        verified: false,
         question: {
           id: 'qb-type-choice',
           type: 'choice',
@@ -117,22 +124,61 @@ describe('validateBankItem and validateBankBatch', () => {
         },
       }),
       makeBankItem({
+        id: 'qb-type-multi-choice',
+        topic: 'Делимость чисел',
+        difficulty: 2,
+        grade: 5,
+        subject: 'Математика',
+        question: {
+          id: 'qb-type-multi-choice',
+          type: 'multi_choice',
+          topic: 'Делимость чисел',
+          prompt: 'Выберите все простые числа из списка.',
+          options: ['$2$', '$9$', '$11$', '$15$'],
+          answer: ['$2$', '$11$'],
+          hint: 'Простое число имеет ровно два делителя.',
+        },
+      }),
+      makeBankItem({
         id: 'qb-type-number',
         topic: 'Квадратные уравнения',
         difficulty: 2,
+        grade: 8,
+        subject: 'Алгебра',
+        verified: true,
         question: {
           id: 'qb-type-number',
           type: 'number',
           topic: 'Квадратные уравнения',
           prompt: 'Найдите сумму корней уравнения $x^2 - 7x + 10 = 0$.',
           answer: 7,
+          solution: 'По теореме Виета $x_1 + x_2 = 7$.',
           hint: 'Примените теорему Виета.',
+        },
+      }),
+      makeBankItem({
+        id: 'qb-type-number-set',
+        topic: 'Квадратные уравнения',
+        difficulty: 2,
+        grade: 8,
+        subject: 'Алгебра',
+        verified: true,
+        question: {
+          id: 'qb-type-number-set',
+          type: 'number_set',
+          topic: 'Квадратные уравнения',
+          prompt: 'Решите уравнение $x^2 - 3x - 10 = 0$.',
+          answer: [-2, 5],
+          solution: 'Корни уравнения равны $-2$ и $5$.',
+          hint: 'Найдите дискриминант $D = 49$.',
         },
       }),
       makeBankItem({
         id: 'qb-type-fraction',
         topic: 'Обыкновенные дроби',
         difficulty: 1,
+        grade: 5,
+        subject: 'Математика',
         question: {
           id: 'qb-type-fraction',
           type: 'fraction',
@@ -143,71 +189,227 @@ describe('validateBankItem and validateBankBatch', () => {
         },
       }),
       makeBankItem({
+        id: 'qb-type-interval',
+        topic: 'Неравенства и метод интервалов',
+        difficulty: 3,
+        grade: 9,
+        subject: 'Алгебра',
+        tags: ['ОГЭ'],
+        verified: true,
+        question: {
+          id: 'qb-type-interval',
+          type: 'interval',
+          topic: 'Неравенства и метод интервалов',
+          prompt: 'Решите неравенство $(x - 2)(x - 5) > 0$.',
+          answer: '(-\\infty; 2) \\cup (5; +\\infty)',
+          hint: 'Отметьте нули $2$ и $5$ на числовой прямой.',
+        },
+      }),
+      makeBankItem({
         id: 'qb-type-expression',
-        topic: 'Формулы сокращённого умножения',
-        difficulty: 2,
+        topic: 'Логарифмы',
+        difficulty: 3,
+        grade: 10,
+        subject: 'Алгебра и начала математического анализа',
+        tags: ['ЕГЭ Профиль'],
         question: {
           id: 'qb-type-expression',
           type: 'expression',
-          topic: 'Формулы сокращённого умножения',
-          prompt: 'Раскройте скобки в выражении $(2x + 3)^2$.',
-          answer: '4x^2 + 12x + 9',
+          topic: 'Логарифмы',
+          prompt: 'Запишите значение выражения $\\log_2(x) + \\sin(30^\\circ)$.',
+          answer: '\\log_2(x) + sin(30^\\circ)',
           variables: ['x'],
-          placeholder: 'Введите многочлен от x',
-          hint: 'Используйте формулу $(a + b)^2 = a^2 + 2ab + b^2$.',
+          placeholder: 'Введите выражение через x',
+          hint: 'Учтите, что $\\sin(30^\\circ) = \\frac{1}{2}$.',
+        },
+      }),
+      makeBankItem({
+        id: 'qb-type-matching',
+        topic: 'Функции и графики',
+        difficulty: 2,
+        grade: 9,
+        subject: 'Алгебра',
+        question: {
+          id: 'qb-type-matching',
+          type: 'matching',
+          topic: 'Функции и графики',
+          prompt: 'Установите соответствие между функциями и их графиками.',
+          left: ['$y = 2x$', '$y = x^2$'],
+          right: ['Прямая', 'Парабола'],
+          answer: {
+            '$y = 2x$': 'Прямая',
+            '$y = x^2$': 'Парабола',
+          },
+          visual: {
+            kind: 'plot',
+            spec: 'x: -3..3\ny: -3..5\nfn: x^2 "Парабола"',
+            caption: 'График квадратичной функции $y = x^2$.',
+          },
+          hint: 'Линейная функция задаёт прямую.',
         },
       }),
       makeBankItem({
         id: 'qb-type-open',
         topic: 'Треугольники',
         difficulty: 4,
+        grade: 7,
+        subject: 'Геометрия',
         question: {
           id: 'qb-type-open',
           type: 'open',
           topic: 'Треугольники',
-          prompt: 'Докажите, что в равнобедренном треугольнике медиана, проведённая к основанию, является высотой.',
-          answer: 'Рассмотрим два треугольника, образованные медианой: они равны по трём сторонам, следовательно углы при основании медианы равны и в сумме дают $180^\\circ$.',
+          prompt: 'Докажите, что в равнобедренном треугольнике на рисунке медиана к основанию является высотой.',
+          visual: {
+            kind: 'geometry',
+            spec: 'point: A 0 0\npoint: B 4 0\npoint: C 2 3\npolygon: A B C',
+            alt: 'Равнобедренный треугольник ABC',
+          },
+          answer: 'Треугольники равны по трём сторонам, следовательно углы при основании медианы равны и в сумме дают $180^\\circ$.',
           rubric: '1 балл — доказано равенство треугольников; 1 балл — сделан вывод о прямом угле.',
           maxPoints: 2,
           hint: 'Воспользуйтесь третьим признаком равенства треугольников.',
+        },
+      }),
+      makeBankItem({
+        id: 'qb-type-group',
+        topic: 'Действия с натуральными числами',
+        difficulty: 1,
+        grade: 5,
+        subject: 'Математика',
+        question: {
+          id: 'qb-type-group',
+          type: 'group',
+          topic: 'Действия с натуральными числами',
+          prompt: 'Вычислите значения выражений:',
+          solution: 'Выполните сложение и умножение отдельно в каждом пункте.',
+          subquestions: [
+            {
+              id: 'qb-type-group-a',
+              type: 'number',
+              prompt: '$2 + 3$',
+              answer: 5,
+            },
+            {
+              id: 'qb-type-group-b',
+              type: 'interval',
+              prompt: 'Запишите отрезок от $1$ до $4$.',
+              answer: '[1; 4]',
+            },
+          ],
         },
       }),
     ];
 
     const res = validateBankBatch(items);
     expect(res.rejected).toEqual([]);
-    expect(res.valid).toHaveLength(5);
+    expect(res.valid).toHaveLength(10);
+    expect(res.summary.verified).toBe(3);
     expect(res.summary.byType).toEqual({
       choice: 1,
+      multi_choice: 1,
       number: 1,
+      number_set: 1,
       fraction: 1,
+      interval: 1,
       expression: 1,
+      matching: 1,
       open: 1,
+      group: 1,
+    });
+    expect(res.summary.byTag).toEqual({
+      'ВПР 6': 1,
+      'ОГЭ': 1,
+      'ЕГЭ Профиль': 1,
     });
   });
 
-  test('rejects QuestionGroup items for flat bank compatibility', () => {
-    const groupItem = {
-      id: 'qb-group-1',
-      topic: 'Дроби',
-      difficulty: 2,
+  test('validates QuestionGroup subquestions, interval, matching, solution, visual, and rich metadata strictly', () => {
+    // Bad KaTeX inside group subquestion
+    const badGroupSub = makeBankItem({
+      id: 'qb-group-bad-sub',
       question: {
-        id: 'qb-group-1',
+        id: 'qb-group-bad-sub',
         type: 'group',
-        prompt: 'Выполните действия:',
+        prompt: 'Решите подзадания:',
         subquestions: [
-          {
-            id: 'qb-group-1a',
-            type: 'number',
-            prompt: '$2 + 2$',
-            answer: 4,
-          },
+          { id: 'qb-group-bad-sub-a', type: 'number', prompt: 'Вычислите $\\frac{1}{$.', answer: 1 },
         ],
       },
-    };
-    const res = validateBankItem(groupItem);
-    expect(res.ok).toBe(false);
-    expect(res.issues.some((i) => i.code === 'question_group_forbidden')).toBe(true);
+    });
+    expect(validateBankItem(badGroupSub).issues.some((i) => i.code === 'katex_error')).toBe(true);
+
+    // Inverted interval & closed infinity rejected
+    for (const badIv of ['[5; 2]', '[-\\infty; 1]', '(2; 2)', 'не промежуток']) {
+      const ivItem = makeBankItem({
+        id: 'qb-iv-bad',
+        question: { id: 'qb-iv-bad', type: 'interval', prompt: 'Решите неравенство.', answer: badIv },
+      });
+      const res = validateBankItem(ivItem);
+      expect(res.ok).toBe(false);
+      expect(
+        res.issues.some((i) => i.code === 'interval_parse_error' || i.code === 'lib_validate_homework'),
+      ).toBe(true);
+    }
+
+    // Bad KaTeX in matching left/right
+    const badMatching = makeBankItem({
+      id: 'qb-match-bad',
+      question: {
+        id: 'qb-match-bad',
+        type: 'matching',
+        prompt: 'Сопоставьте.',
+        left: ['$\\frac{1}{$', '$x^2$'],
+        right: ['A', 'B'],
+        answer: { '$\\frac{1}{$': 'A', '$x^2$': 'B' },
+      },
+    });
+    expect(validateBankItem(badMatching).issues.some((i) => i.code === 'katex_error')).toBe(true);
+
+    // Bad KaTeX & prose exclamation in solution
+    const badSol = makeBankItem({
+      id: 'qb-sol-bad',
+      question: {
+        id: 'qb-sol-bad',
+        type: 'number',
+        prompt: 'Вычислите $2 + 2$.',
+        answer: 4,
+        solution: 'Ответ готов! И формула $\\unknowncmd{x}$.',
+      },
+    });
+    const solRes = validateBankItem(badSol);
+    expect(solRes.ok).toBe(false);
+    expect(solRes.issues.some((i) => i.code === 'exclamation_forbidden')).toBe(true);
+    expect(solRes.issues.some((i) => i.code === 'katex_error')).toBe(true);
+
+    // Invalid visual diagram spec and unsafe image URL
+    const badVisualPlot = makeBankItem({
+      id: 'qb-vis-plot-bad',
+      question: {
+        id: 'qb-vis-plot-bad',
+        type: 'number',
+        prompt: 'Найдите значение.',
+        answer: 1,
+        visual: { kind: 'plot', spec: 'x: 5..1' },
+      },
+    });
+    expect(validateBankItem(badVisualPlot).issues.some((i) => i.code === 'invalid_visual_diagram')).toBe(true);
+
+    const badVisualImg = makeBankItem({
+      id: 'qb-vis-img-bad',
+      question: {
+        id: 'qb-vis-img-bad',
+        type: 'number',
+        prompt: 'Найдите значение.',
+        answer: 1,
+        visual: { kind: 'image', url: 'javascript:alert(1)' },
+      },
+    });
+    expect(validateBankItem(badVisualImg).issues.some((i) => i.code === 'lib_validate_homework')).toBe(true);
+
+    // Invalid rich metadata bounds (grade 4, tag with !, source > 60)
+    expect(validateBankItem(makeBankItem({ grade: 4 })).issues.some((i) => i.code === 'invalid_grade')).toBe(true);
+    expect(validateBankItem(makeBankItem({ tags: ['ОГЭ!'] })).issues.some((i) => i.code === 'exclamation_forbidden')).toBe(true);
+    expect(validateBankItem(makeBankItem({ source: 's'.repeat(61) })).issues.some((i) => i.code === 'invalid_source')).toBe(true);
   });
 
   test('rejects validateHomework schema failures across question types and metadata bounds', () => {
@@ -348,21 +550,27 @@ describe('validateBankItem and validateBankBatch', () => {
     expect(validateBankItem(emojiItem).issues.some((i) => i.code === 'emoji_forbidden')).toBe(true);
   });
 
-  test('enforces expression.ts compatibility: accepts valid algebraic answers, rejects intervals, multi-roots, and empty domains', () => {
-    const validExpr = makeBankItem({
-      id: 'qb-expr-ok',
-      topic: 'Многочлены и разложение на множители',
-      question: {
+  test('enforces expression.ts compatibility: accepts valid algebraic answers (incl. \\log_a and degrees), rejects intervals, multi-roots, unsupported syntax, and empty domains', () => {
+    for (const okExpr of [
+      { answer: 'x^2 + 3x', variables: ['x'] },
+      { answer: '\\log_2(x)', variables: ['x'] },
+      { answer: 'sin(30^\\circ) + cos(60°)', variables: [] },
+    ]) {
+      const validExpr = makeBankItem({
         id: 'qb-expr-ok',
-        type: 'expression',
-        prompt: 'Упростите выражение $2x^2 + 3x - x^2$.',
-        answer: 'x^2 + 3x',
-        variables: ['x'],
-      },
-    });
-    expect(validateBankItem(validExpr).ok).toBe(true);
+        topic: 'Многочлены и разложение на множители',
+        question: {
+          id: 'qb-expr-ok',
+          type: 'expression',
+          prompt: 'Упростите выражение.',
+          answer: okExpr.answer,
+          ...(okExpr.variables.length > 0 ? { variables: okExpr.variables } : {}),
+        },
+      });
+      expect(validateBankItem(validExpr).ok).toBe(true);
+    }
 
-    for (const badExpr of ['(-\\infty; 2]', '-3; 5', '±2', 'x > 2', '\\log_2(x)', '30^\\circ']) {
+    for (const badExpr of ['(-\\infty; 2]', '-3; 5', '±2', 'x > 2', '\\int x dx', 'x_1']) {
       const item = makeBankItem({
         id: 'qb-expr-bad',
         question: {
@@ -606,6 +814,8 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
         inferred_type: 'number',
         normalized_answer: 4,
         raw_answer: '4',
+        exam: 'vpr7',
+        solution: 'Перенесём $6$ в правую часть: $2x = 8$, откуда $x = 4$!',
       }),
       makeCandidate({
         candidate_id: 'cand-frac-1',
@@ -620,26 +830,53 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
       }),
       makeCandidate({
         candidate_id: 'cand-expr-1',
-        grade: 7,
-        grades: [7],
-        subject: 'Алгебра',
-        topic_hint: 'Одночлены и многочлены',
-        prompt: 'Упростите выражение $2x^2 + 3x - x^2$.',
+        grade: 10,
+        grades: [10],
+        subject: 'Алгебра и начала математического анализа',
+        exam: 'ege',
+        topic_hint: 'Логарифмы',
+        prompt: 'Упростите выражение $\\log_2(x) + 30^\\circ$.',
         inferred_type: 'expression',
-        normalized_answer: 'x^2 + 3x',
-        raw_answer: '$x^2 + 3x$',
+        normalized_answer: '\\log_2(x) + 30^\\circ',
+        raw_answer: '$\\log_2(x) + 30^\\circ$',
         variables: ['x'],
       }),
       makeCandidate({
-        candidate_id: 'cand-open-1',
+        candidate_id: 'cand-interval-1',
+        grade: 9,
+        grades: [9],
+        subject: 'Алгебра',
+        exam: 'oge',
+        topic_hint: 'Неравенства и метод интервалов',
+        prompt: 'Решите неравенство $x \\le 2$.',
+        inferred_type: 'interval',
+        normalized_answer: '(-\\infty; 2]',
+        raw_answer: '(-\\infty; 2]',
+        sympy_status: 'verified',
+      }),
+      makeCandidate({
+        candidate_id: 'cand-numset-1',
         grade: 8,
         grades: [8],
+        subject: 'Алгебра',
+        topic_hint: 'Квадратные уравнения',
+        prompt: 'Найдите корни уравнения $x^2 - 9 = 0$.',
+        inferred_type: 'number_set',
+        normalized_answer: [3, -3],
+        raw_answer: '-3; 3',
+        sympy_status: 'verified',
+      }),
+      makeCandidate({
+        candidate_id: 'cand-open-1',
+        grade: 4,
+        grades: [4],
         subject: 'Геометрия',
         topic_hint: 'Четырёхугольники',
         prompt: 'Докажите, что диагонали прямоугольника равны.',
         inferred_type: 'open',
         normalized_answer: null,
         raw_answer: 'Прямоугольные треугольники равны по двум катетам.',
+        solution: 'Сломанный LaTeX $\\frac{1}{$ должен быть безопасно пропущен.',
         sympy_status: 'skipped',
       }),
       makeCandidate({
@@ -672,7 +909,7 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
     });
 
     expect(res.mode).toBe('deterministic');
-    expect(res.records).toHaveLength(4);
+    expect(res.records).toHaveLength(6);
     expect(res.filtered.map((f) => `${f.candidate_id}:${f.reason}`)).toEqual([
       'cand-drop-fig:has_figure',
       'cand-drop-dirty:has_dirty_ocr',
@@ -680,24 +917,45 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
       'cand-drop-cleanup:needs_llm_math_cleanup',
     ]);
 
-    // Prompt normalization check: \(...\) -> $...$, prose ! cleaned, parent_prompt prepended
+    // Prompt normalization + rich metadata + cleaned solution check
     const numRec = res.records[0];
     expect(numRec.item.id).toBe(buildDeterministicBankId(candidates[0]));
     expect(numRec.item.id.length).toBeLessThanOrEqual(80);
     expect(numRec.item.question.prompt).toBe('Решите уравнение: $2x + 6 = 14$.');
     expect(numRec.item.question.hint).toBeTruthy();
+    expect(numRec.item.question.solution).toBe('Перенесём $6$ в правую часть: $2x = 8$, откуда $x = 4$.');
+    expect(numRec.item.grade).toBe(7);
+    expect(numRec.item.subject).toBe('Алгебра');
+    expect(numRec.item.tags).toEqual(['ВПР 7']);
+    expect(numRec.item.source).toBe('textbook_ocr');
+    expect(numRec.item.fingerprint).toBeTruthy();
+    expect(numRec.item.verified).toBe(true);
     expect(numRec.meta.rephrased).toBe(false);
 
-    // Open item gets rubric and maxPoints: 2
-    const openRec = res.records[3];
-    expect(openRec.item.question.type).toBe('open');
-    expect(openRec.item.question.maxPoints).toBe(2);
-    expect(openRec.item.question.rubric).toBeTruthy();
+    // Interval & number_set preserved as auto-graded leaf types with exam tags
+    const ivRec = res.records[3];
+    expect(!isQuestionGroup(ivRec.item.question) && ivRec.item.question.type).toBe('interval');
+    expect(ivRec.item.tags).toEqual(['ОГЭ']);
+    const nsRec = res.records[4];
+    expect(!isQuestionGroup(nsRec.item.question) && nsRec.item.question.type).toBe('number_set');
+    expect(!isQuestionGroup(nsRec.item.question) && nsRec.item.question.answer).toEqual([-3, 3]);
+
+    // Open item gets rubric, maxPoints: 2, out-of-range grade 4 omitted cleanly, broken solution omitted cleanly
+    const openRec = res.records[5];
+    expect(isQuestionGroup(openRec.item.question)).toBe(false);
+    if (!isQuestionGroup(openRec.item.question)) {
+      expect(openRec.item.question.type).toBe('open');
+      expect(openRec.item.question.maxPoints).toBe(2);
+      expect(openRec.item.question.rubric).toBeTruthy();
+      expect(openRec.item.question.solution).toBeUndefined();
+    }
+    expect(openRec.item.grade).toBeUndefined();
+    expect(openRec.item.verified).toBe(false);
 
     // Every deterministically normalized record passes the authoritative validation gate
     const gate = validateBankBatch(res.records);
     expect(gate.rejected).toEqual([]);
-    expect(gate.valid).toHaveLength(4);
+    expect(gate.valid).toHaveLength(6);
 
     // With includeNeedsCleanup: true, cand-drop-cleanup is included too
     const withCleanup = await normalizeCandidates(candidates, {
@@ -705,7 +963,7 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
       includeNeedsCleanup: true,
       starterBankPath: null,
     });
-    expect(withCleanup.records).toHaveLength(5);
+    expect(withCleanup.records).toHaveLength(7);
     expect(validateBankBatch(withCleanup.records).rejected).toEqual([]);
   });
 
@@ -870,7 +1128,7 @@ describe('normalizeCandidates deterministic and LLM modes', () => {
 
     expect(callCount).toBe(2); // 1 retry after 429 + 1 success
     expect(run1.records).toHaveLength(1);
-    expect(run1.records[0].item.question.answer).toBe(3); // SymPy verified answer preserved
+    expect(!isQuestionGroup(run1.records[0].item.question) && run1.records[0].item.question.answer).toBe(3); // SymPy verified answer preserved
     expect(run1.records[0].meta.rephrased).toBe(true);
     expect(run1.promptTokens).toBe(320);
     expect(existsSync(checkpointPath)).toBe(true);
@@ -934,17 +1192,17 @@ describe('bank CLI end-to-end smoke flow', () => {
     ];
     writeFileSync(inputPath, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, 'utf8');
 
+    const validBankPath = path.join(outDir, 'custom-bank.json');
     const normCode = await runBankCli([
       'normalize',
       '--deterministic-only',
       '--in',
       inputPath,
-      '--out-dir',
-      outDir,
+      '--out',
+      validBankPath,
     ]);
     expect(normCode).toBe(0);
 
-    const validBankPath = path.join(outDir, 'valid-bank.json');
     const validEnrichedPath = path.join(outDir, 'valid-enriched.jsonl');
     const rejectedPath = path.join(outDir, 'rejected.jsonl');
     const statsPath = path.join(outDir, 'bank-stats.json');

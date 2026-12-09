@@ -1,15 +1,19 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import type { LeafQuestion, QuestionType } from '../../lib.ts';
+import type { AnswerValue, LeafQuestion, QuestionType } from '../../lib.ts';
 import { expressionsEquivalent, parseExpression } from '../../src/math/expression.ts';
+import { intervalsEquivalent, parseIntervalSet } from '../../src/math/interval.ts';
 import { loadLessonEnv, type EnvRecord } from '../lessons/env.ts';
 import {
   buildDeterministicBankId,
   computePromptFingerprint,
+  deriveExamTags,
   isEnrichedBankRecord,
+  normalizeBankGrade,
   type BankOutputItem,
   type EnrichedBankRecord,
   type StagedCandidate,
+  type ValidationIssue,
 } from './schema.ts';
 import {
   listCanonicalTopics,
@@ -17,6 +21,7 @@ import {
   sanitizeTopicLabel,
   type LoadTopicCatalogOptions,
 } from './topics.ts';
+import { validateTextField } from './validate.ts';
 
 export type BankLlmProviderName = 'polza' | 'routerai' | 'deepseek' | 'zai' | 'openrouter' | 'local';
 
@@ -326,6 +331,53 @@ function parseCanonicalFraction(value: unknown): string | null {
   return null;
 }
 
+function parseNumberSet(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 20) return null;
+  const nums: number[] = [];
+  for (const item of value) {
+    const n = parseFiniteNumber(item);
+    if (n === null) return null;
+    nums.push(n);
+  }
+  nums.sort((a, b) => a - b);
+  const deduped: number[] = [];
+  for (const n of nums) {
+    if (deduped.length === 0 || Math.abs(n - deduped[deduped.length - 1]) > 1e-8) {
+      deduped.push(Object.is(n, -0) ? 0 : n);
+    }
+  }
+  return deduped.length >= 1 && deduped.length <= 20 ? deduped : null;
+}
+
+function parseCanonicalInterval(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = stripOuterMath(value).trim();
+  if (!cleaned || cleaned.length > 500) return null;
+  const parsed = parseIntervalSet(cleaned);
+  if (!parsed.ok) return null;
+  if (!intervalsEquivalent(cleaned, cleaned)) return null;
+  return cleaned;
+}
+
+function sanitizeSubject(subject: string | null | undefined): string {
+  return String(subject || '')
+    .replace(EMOJI_RE, '')
+    .replace(/!/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+    .trim();
+}
+
+function buildCleanSolution(rawSolution: string | null | undefined): string | undefined {
+  if (!rawSolution || !String(rawSolution).trim()) return undefined;
+  const cleaned = normalizeCopyAndMath(rawSolution);
+  if (!cleaned || cleaned.length > 6000) return undefined;
+  const probeIssues: ValidationIssue[] = [];
+  validateTextField('solution', cleaned, probeIssues, { checkFigureRef: false });
+  return probeIssues.length === 0 ? cleaned : undefined;
+}
+
 function combinePromptWithParent(parentPrompt: string | null | undefined, prompt: string): string {
   const cleanPrompt = normalizeCopyAndMath(prompt);
   const cleanParent = parentPrompt ? normalizeCopyAndMath(parentPrompt) : '';
@@ -364,6 +416,22 @@ export function generateRuleBasedHint(
 
   if (type === 'choice') {
     return 'Выполните ключевой шаг вычисления или проверки свойств и исключите неподходящие варианты ответа.';
+  }
+
+  if (type === 'multi_choice') {
+    return 'Проверьте каждое утверждение отдельно и отметьте все верные варианты ответа.';
+  }
+
+  if (type === 'number_set') {
+    return 'Найдите все корни или подходящие числа и запишите их через точку с запятой.';
+  }
+
+  if (type === 'interval') {
+    return 'Найдите граничные точки, проверьте знаки на каждом промежутке и учтите строгие и нестрогие неравенства.';
+  }
+
+  if (type === 'matching') {
+    return 'Сопоставьте ключевые свойства или значения слева с соответствующими элементами справа.';
   }
 
   if (type === 'open') {
@@ -407,7 +475,8 @@ function buildQuestionFromCandidate(
     hint?: string;
     rubric?: string;
     options?: string[];
-    answer?: string | number;
+    answer?: AnswerValue;
+    solution?: string;
   },
 ): LeafQuestion | null {
   const prompt = overrides?.prompt
@@ -422,33 +491,54 @@ function buildQuestionFromCandidate(
       ? candidate.normalized_answer
       : candidate.raw_answer;
 
-  const cleanOptions = (opts: string[] | null | undefined): string[] | null => {
-    if (!Array.isArray(opts)) return null;
+  const cleanList = (items: string[] | null | undefined, minLen: number, maxLen: number): string[] | null => {
+    if (!Array.isArray(items)) return null;
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const o of opts) {
-      const cleaned = normalizeCopyAndMath(String(o ?? '')).slice(0, 300);
+    for (const entry of items) {
+      const cleaned = normalizeCopyAndMath(String(entry ?? '')).slice(0, 300);
       if (!cleaned || seen.has(cleaned)) continue;
       seen.add(cleaned);
       out.push(cleaned);
     }
-    return out.length >= 2 && out.length <= 10 ? out : null;
+    return out.length >= minLen && out.length <= maxLen ? out : null;
   };
 
   let effectiveType: QuestionType | null = rawType;
-  const opts = cleanOptions(overrides?.options ?? candidate.options);
+  const opts = cleanList(overrides?.options ?? candidate.options, 2, 10);
+  const leftItems = cleanList(candidate.left, 2, 12);
+  const rightItems = cleanList(candidate.right, 2, 12);
 
   if (!effectiveType) {
-    if (opts && typeof candidateAns === 'string' && opts.includes(normalizeCopyAndMath(candidateAns))) {
+    if (opts && Array.isArray(candidateAns) && candidateAns.every((v) => typeof v === 'string')) {
+      effectiveType = 'multi_choice';
+    } else if (opts && typeof candidateAns === 'string' && opts.includes(normalizeCopyAndMath(candidateAns))) {
       effectiveType = 'choice';
+    } else if (leftItems && rightItems && isRecord(candidateAns)) {
+      effectiveType = 'matching';
+    } else if (parseNumberSet(candidateAns)) {
+      effectiveType = 'number_set';
     } else if (parseCanonicalFraction(candidateAns)) {
       effectiveType = 'fraction';
     } else if (parseFiniteNumber(candidateAns) !== null) {
       effectiveType = 'number';
+    } else if (parseCanonicalInterval(candidateAns)) {
+      effectiveType = 'interval';
     } else if (typeof candidateAns === 'string' && stripOuterMath(candidateAns)) {
       const stripped = stripOuterMath(candidateAns);
-      const parsed = parseExpression(stripped, candidate.variables.length ? { variables: candidate.variables } : undefined);
-      if (parsed.ok && parsed.variables.length > 0 && expressionsEquivalent(stripped, stripped, candidate.variables.length ? { variables: candidate.variables } : undefined)) {
+      const parsed = parseExpression(
+        stripped,
+        candidate.variables.length ? { variables: candidate.variables } : undefined,
+      );
+      if (
+        parsed.ok &&
+        parsed.variables.length > 0 &&
+        expressionsEquivalent(
+          stripped,
+          stripped,
+          candidate.variables.length ? { variables: candidate.variables } : undefined,
+        )
+      ) {
         effectiveType = 'expression';
       } else {
         effectiveType = 'open';
@@ -461,6 +551,12 @@ function buildQuestionFromCandidate(
   const rawHint = overrides?.hint ?? candidate.hint ?? '';
   const cleanedHint = rawHint ? normalizeCopyAndMath(rawHint) : '';
   const hint = cleanedHint || generateRuleBasedHint(effectiveType, topic, prompt);
+  const solution = buildCleanSolution(overrides?.solution ?? candidate.solution);
+  const visual = candidate.visual ?? undefined;
+  const commonExtras = {
+    ...(visual ? { visual } : {}),
+    ...(solution ? { solution } : {}),
+  };
 
   if (effectiveType === 'choice') {
     const rawChoiceAnswer =
@@ -478,7 +574,76 @@ function buildQuestionFromCandidate(
         options: opts,
         answer: rawChoiceAnswer,
         hint,
+        ...commonExtras,
       };
+    }
+    effectiveType = 'open';
+  }
+
+  if (effectiveType === 'multi_choice') {
+    const rawArr = Array.isArray(candidateAns)
+      ? candidateAns
+      : Array.isArray(overrides?.answer)
+        ? overrides.answer
+        : null;
+    if (opts && rawArr) {
+      const seen = new Set<string>();
+      const validAnswers: string[] = [];
+      for (const entry of rawArr) {
+        if (typeof entry !== 'string') continue;
+        const cleaned = normalizeCopyAndMath(entry);
+        if (opts.includes(cleaned) && !seen.has(cleaned)) {
+          seen.add(cleaned);
+          validAnswers.push(cleaned);
+        }
+      }
+      if (validAnswers.length >= 1 && validAnswers.length <= opts.length) {
+        return {
+          id,
+          type: 'multi_choice',
+          topic,
+          prompt,
+          options: opts,
+          answer: validAnswers,
+          hint,
+          ...commonExtras,
+        };
+      }
+    }
+    effectiveType = 'open';
+  }
+
+  if (effectiveType === 'matching') {
+    const rawMap = isRecord(candidateAns)
+      ? candidateAns
+      : isRecord(overrides?.answer)
+        ? overrides.answer
+        : null;
+    if (leftItems && rightItems && rawMap) {
+      const cleanMap: Record<string, string> = {};
+      let allMatched = true;
+      for (const leftKey of leftItems) {
+        const direct = rawMap[leftKey];
+        const val = typeof direct === 'string' ? normalizeCopyAndMath(direct) : '';
+        if (!val || !rightItems.includes(val)) {
+          allMatched = false;
+          break;
+        }
+        cleanMap[leftKey] = val;
+      }
+      if (allMatched && Object.keys(cleanMap).length === leftItems.length) {
+        return {
+          id,
+          type: 'matching',
+          topic,
+          prompt,
+          left: leftItems,
+          right: rightItems,
+          answer: cleanMap,
+          hint,
+          ...commonExtras,
+        };
+      }
     }
     effectiveType = 'open';
   }
@@ -493,6 +658,24 @@ function buildQuestionFromCandidate(
         prompt,
         answer: num,
         hint,
+        ...commonExtras,
+      };
+    }
+    effectiveType = 'open';
+  }
+
+  if (effectiveType === 'number_set') {
+    const numSet = parseNumberSet(candidateAns) ?? parseNumberSet(overrides?.answer);
+    if (numSet) {
+      return {
+        id,
+        type: 'number_set',
+        topic,
+        prompt,
+        answer: numSet,
+        placeholder: 'Введите числа через точку с запятой',
+        hint,
+        ...commonExtras,
       };
     }
     effectiveType = 'open';
@@ -508,6 +691,24 @@ function buildQuestionFromCandidate(
         prompt,
         answer: frac,
         hint,
+        ...commonExtras,
+      };
+    }
+    effectiveType = 'open';
+  }
+
+  if (effectiveType === 'interval') {
+    const iv = parseCanonicalInterval(candidateAns) ?? parseCanonicalInterval(overrides?.answer);
+    if (iv) {
+      return {
+        id,
+        type: 'interval',
+        topic,
+        prompt,
+        answer: iv,
+        placeholder: 'Например: (-inf; 2] U (5; +inf)',
+        hint,
+        ...commonExtras,
       };
     }
     effectiveType = 'open';
@@ -536,6 +737,7 @@ function buildQuestionFromCandidate(
         ...(vars.length > 0 ? { variables: vars } : {}),
         placeholder: vars.length > 0 ? `Введите выражение через ${vars.join(', ')}` : 'Введите математическое выражение',
         hint,
+        ...commonExtras,
       };
     }
     effectiveType = 'open';
@@ -549,7 +751,9 @@ function buildQuestionFromCandidate(
         ? candidateAns
         : typeof candidateAns === 'number'
           ? String(candidateAns)
-          : candidate.solution || '';
+          : Array.isArray(candidateAns)
+            ? candidateAns.join('; ')
+            : solution || '';
   const openAns = openAnsRaw ? normalizeCopyAndMath(openAnsRaw).slice(0, 4000) : '';
   const rubricRaw = overrides?.rubric ? normalizeCopyAndMath(overrides.rubric).slice(0, 2000) : '';
   const rubric = rubricRaw || DEFAULT_OPEN_RUBRIC;
@@ -563,6 +767,7 @@ function buildQuestionFromCandidate(
     rubric,
     maxPoints: 2,
     hint: cleanedHint || generateRuleBasedHint('open', topic, prompt),
+    ...commonExtras,
   };
 }
 
@@ -1018,6 +1223,34 @@ function buildEnrichedRecord(
   };
 }
 
+function buildBankOutputItem(
+  candidate: StagedCandidate,
+  id: string,
+  topic: string,
+  difficulty: number,
+  question: LeafQuestion,
+): BankOutputItem {
+  const grade = normalizeBankGrade(candidate.grade, candidate.grades);
+  const subject = sanitizeSubject(candidate.subject);
+  const tags = deriveExamTags(candidate.exam);
+  const source = String(candidate.source || '').trim().slice(0, 60);
+  const fingerprint = (candidate.fingerprint || computePromptFingerprint(question.prompt)).trim().slice(0, 80);
+  const verified = candidate.sympy_status === 'verified';
+
+  return {
+    id,
+    topic,
+    difficulty,
+    ...(grade !== null ? { grade } : {}),
+    ...(subject ? { subject } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(source ? { source } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+    verified,
+    question,
+  };
+}
+
 function buildDeterministicRecord(
   candidate: StagedCandidate,
   topicOpts: LoadTopicCatalogOptions,
@@ -1037,12 +1270,13 @@ function buildDeterministicRecord(
   const question = buildQuestionFromCandidate(candidate, id, topic);
   if (!question) return null;
 
-  const item: BankOutputItem = {
+  const item = buildBankOutputItem(
+    candidate,
     id,
     topic,
-    difficulty: clampDifficulty(candidate.difficulty_hint, 2),
+    clampDifficulty(candidate.difficulty_hint, 2),
     question,
-  };
+  );
   return buildEnrichedRecord(candidate, item, false);
 }
 
@@ -1251,12 +1485,13 @@ export async function normalizeCandidates(
             continue;
           }
 
-          const item: BankOutputItem = {
+          const item = buildBankOutputItem(
+            cand,
             id,
             topic,
-            difficulty: clampDifficulty(llmEntry.difficulty ?? cand.difficulty_hint, 2),
+            clampDifficulty(llmEntry.difficulty ?? cand.difficulty_hint, 2),
             question,
-          };
+          );
           produced.push(buildEnrichedRecord(cand, item, true));
         }
 
