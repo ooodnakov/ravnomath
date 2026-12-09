@@ -6,6 +6,8 @@ import { RefreshCw, UserRound, X } from 'lucide-react';
 import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
 import { HomeworksManager } from '../admin/HomeworksManager';
 import { NotesManager } from '../admin/NotesManager';
+import { AppSelect } from '../components/AppSelect';
+import type { AppSelectOption } from '../components/AppSelect';
 import {
   decodeRouteSegment,
   isPlainLeftClick,
@@ -587,30 +589,38 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               <label className="sr-only" htmlFor="teacher-mobile-section">
                 Раздел кабинета
               </label>
-              <select
+              <AppSelect
                 id="teacher-mobile-section"
-                className="input teacher-select"
+                className="teacher-select"
+                ariaLabel="Раздел кабинета"
                 value={route.tab}
-                onChange={(event) => handleTabChange(event.target.value as TeacherTab)}
-              >
-                <option value="queue">
-                  {pendingCount > 0 ? `Проверка (${pendingCount})` : 'Проверка'}
-                </option>
-                <option value="students">Ученики</option>
-                <option value="messages">
-                  {unreadMessages > 0 ? `Сообщения (${unreadMessages})` : 'Сообщения'}
-                </option>
-                <option value="homeworks">Задания</option>
-                <option value="lessons">Уроки</option>
-                <option value="courses">Курсы и банк</option>
-                <option value="invites">Инвайты и MCP</option>
-                <option value="ocr">
-                  {ocrStatus && ocrStatus.onlineWorkersCount > 0
-                    ? `OCR (${ocrStatus.onlineWorkersCount})`
-                    : 'OCR'}
-                </option>
-                {isAdmin ? <option value="users">Пользователи</option> : null}
-              </select>
+                onValueChange={(nextValue) => handleTabChange(nextValue as TeacherTab)}
+                options={
+                  [
+                    {
+                      value: 'queue',
+                      label: pendingCount > 0 ? `Проверка (${pendingCount})` : 'Проверка',
+                    },
+                    { value: 'students', label: 'Ученики' },
+                    {
+                      value: 'messages',
+                      label: unreadMessages > 0 ? `Сообщения (${unreadMessages})` : 'Сообщения',
+                    },
+                    { value: 'homeworks', label: 'Задания' },
+                    { value: 'lessons', label: 'Уроки' },
+                    { value: 'courses', label: 'Курсы и банк' },
+                    { value: 'invites', label: 'Инвайты и MCP' },
+                    {
+                      value: 'ocr',
+                      label:
+                        ocrStatus && ocrStatus.onlineWorkersCount > 0
+                          ? `OCR (${ocrStatus.onlineWorkersCount})`
+                          : 'OCR',
+                    },
+                    ...(isAdmin ? [{ value: 'users', label: 'Пользователи' }] : []),
+                  ] satisfies AppSelectOption[]
+                }
+              />
             </div>
 
             <Tabs.List className="teacher-tablist" aria-label="Разделы кабинета преподавателя">
