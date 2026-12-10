@@ -99,17 +99,34 @@ function formatGroup(row: DbRow, members: GroupMember[] = []): StudentGroup {
   };
 }
 
-async function hydrateGroups(sql: SqlClient, groupRows: DbRow[]): Promise<StudentGroup[]> {
+async function hydrateGroups(
+  sql: SqlClient,
+  groupRows: DbRow[],
+  options: { isAdmin?: boolean } = {},
+): Promise<StudentGroup[]> {
   if (!groupRows.length) return [];
   const groupIds = groupRows.map((g) => g.id as string);
-  const memberRows = await sql`
-    SELECT m.group_id, m.student_id, m.added_at, u.full_name, u.email, u.grade
-    FROM student_group_members m
-    JOIN users u ON u.id = m.student_id
-    WHERE m.group_id = ANY(${groupIds}::text[])
-      AND u.active = true
-    ORDER BY u.full_name ASC, m.added_at ASC
-  `;
+  const memberRows = options.isAdmin
+    ? await sql`
+        SELECT m.group_id, m.student_id, m.added_at, u.full_name, u.email, u.grade
+        FROM student_group_members m
+        JOIN users u ON u.id = m.student_id
+        WHERE m.group_id = ANY(${groupIds}::text[])
+          AND u.role = 'student'
+          AND u.active = true
+        ORDER BY u.full_name ASC, m.added_at ASC
+      `
+    : await sql`
+        SELECT m.group_id, m.student_id, m.added_at, u.full_name, u.email, u.grade
+        FROM student_group_members m
+        JOIN student_groups g ON g.id = m.group_id
+        JOIN users u ON u.id = m.student_id
+        JOIN teacher_students ts ON ts.teacher_id = g.teacher_id AND ts.student_id = u.id
+        WHERE m.group_id = ANY(${groupIds}::text[])
+          AND u.role = 'student'
+          AND u.active = true
+        ORDER BY u.full_name ASC, m.added_at ASC
+      `;
   const byGroup = new Map<string, GroupMember[]>();
   for (const row of memberRows) {
     const list = byGroup.get(row.group_id) || [];
@@ -213,7 +230,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
             ORDER BY created_at DESC
             LIMIT 200
           `;
-      const groups = await hydrateGroups(sql, groupRows);
+      const groups = await hydrateGroups(sql, groupRows, { isAdmin });
       return c.json({ groups }, 200);
     })
     .openapi({ ...createTeacherGroupRoute, middleware: staffOnly }, async (c) => {
@@ -266,7 +283,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
         return rows[0];
       });
 
-      const [group] = await hydrateGroups(sql, [createdRow]);
+      const [group] = await hydrateGroups(sql, [createdRow], { isAdmin });
       await writeAuditLog(sql, {
         actorId: user?.id || null,
         action: 'group.create',
@@ -310,7 +327,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
         WHERE id = ${id}
         RETURNING *
       `;
-      const [group] = await hydrateGroups(sql, updated);
+      const [group] = await hydrateGroups(sql, updated, { isAdmin: isAdminActor(c) });
       await writeAuditLog(sql, {
         actorId: c.get('user')?.id || null,
         action: 'group.update',
@@ -380,7 +397,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
         }
       });
 
-      const [group] = await hydrateGroups(sql, [loaded.group]);
+      const [group] = await hydrateGroups(sql, [loaded.group], { isAdmin });
       await writeAuditLog(sql, {
         actorId: user?.id || null,
         action: 'group.members_add',
@@ -404,7 +421,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
         WHERE group_id = ${id} AND student_id = ${studentId}
       `;
 
-      const [group] = await hydrateGroups(sql, [loaded.group]);
+      const [group] = await hydrateGroups(sql, [loaded.group], { isAdmin: isAdminActor(c) });
       await writeAuditLog(sql, {
         actorId: c.get('user')?.id || null,
         action: 'group.member_remove',

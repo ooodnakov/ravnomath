@@ -731,7 +731,7 @@ test('GET /api/chat/messages paginates chronologically with before cursor and cl
     assert.equal(clampedMax.json.hasMore, false);
 
     // Invalid before timestamps do not throw 500
-    for (const badBefore of ['not-a-date', '12345', '2026-02-31T00:00:00Z']) {
+    for (const badBefore of ['not-a-date', '12345', '2026-02-31T00:00:00Z', 'bad|cursor', 'not_base64!']) {
       const res = await req(
         'GET',
         `/api/chat/messages?peerId=${encodeURIComponent(student1.id)}&before=${encodeURIComponent(badBefore)}`,
@@ -740,6 +740,91 @@ test('GET /api/chat/messages paginates chronologically with before cursor and cl
       assert.equal(res.status, 200);
       assert.equal(res.json.messages.length, 5);
     }
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('GET /api/chat/messages keyset pagination preserves all messages sharing identical timestamps', async () => {
+  const env = await makeEnv();
+  try {
+    const { req, sql, seedUsers } = env;
+    const { teacherA, student1 } = await seedUsers();
+
+    // Insert 5 messages with the exact same sub-millisecond created_at and strictly ordered IDs
+    const sharedTs = '2026-06-01T12:00:00.123456Z';
+    const ids = ['m-01', 'm-02', 'm-03', 'm-04', 'm-05'];
+    for (let i = 0; i < ids.length; i += 1) {
+      await sql`
+        INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, created_at)
+        VALUES (${ids[i]}, ${teacherA.id}, ${student1.id}, ${teacherA.id}, ${`Одновременно ${i + 1}`}, ${sharedTs}::timestamptz)
+      `;
+    }
+
+    // Page 1: [m-04, m-05]
+    const page1 = await req(
+      'GET',
+      `/api/chat/messages?peerId=${encodeURIComponent(student1.id)}&limit=2`,
+      { cookie: teacherA.cookie },
+    );
+    assert.equal(page1.status, 200);
+    assert.equal(page1.json.hasMore, true);
+    assert.equal(typeof page1.json.nextCursor, 'string');
+    assert.deepEqual(
+      page1.json.messages.map((m: { id: string }) => m.id),
+      ['m-04', 'm-05'],
+    );
+
+    // Page 2 using keyset nextCursor: [m-02, m-03] (must NOT skip m-02/m-03 despite identical timestamp)
+    const page2 = await req(
+      'GET',
+      `/api/chat/messages?peerId=${encodeURIComponent(student1.id)}&limit=2&before=${encodeURIComponent(page1.json.nextCursor)}`,
+      { cookie: teacherA.cookie },
+    );
+    assert.equal(page2.status, 200);
+    assert.equal(page2.json.hasMore, true);
+    assert.equal(typeof page2.json.nextCursor, 'string');
+    assert.deepEqual(
+      page2.json.messages.map((m: { id: string }) => m.id),
+      ['m-02', 'm-03'],
+    );
+
+    // Page 3 using keyset nextCursor: [m-01], hasMore: false, nextCursor: null
+    const page3 = await req(
+      'GET',
+      `/api/chat/messages?peerId=${encodeURIComponent(student1.id)}&limit=2&before=${encodeURIComponent(page2.json.nextCursor)}`,
+      { cookie: teacherA.cookie },
+    );
+    assert.equal(page3.status, 200);
+    assert.equal(page3.json.hasMore, false);
+    assert.equal(page3.json.nextCursor, null);
+    assert.deepEqual(
+      page3.json.messages.map((m: { id: string }) => m.id),
+      ['m-01'],
+    );
+
+    // Backward-compatible pipe cursor and beforeId query parameter also work
+    const pipePage2 = await req(
+      'GET',
+      `/api/chat/messages?peerId=${encodeURIComponent(student1.id)}&limit=2&before=${encodeURIComponent(`${sharedTs}|m-04`)}`,
+      { cookie: teacherA.cookie },
+    );
+    assert.equal(pipePage2.status, 200);
+    assert.deepEqual(
+      pipePage2.json.messages.map((m: { id: string }) => m.id),
+      ['m-02', 'm-03'],
+    );
+
+    const splitParamPage2 = await req(
+      'GET',
+      `/api/chat/messages?peerId=${encodeURIComponent(student1.id)}&limit=2&before=${encodeURIComponent(sharedTs)}&beforeId=m-04`,
+      { cookie: teacherA.cookie },
+    );
+    assert.equal(splitParamPage2.status, 200);
+    assert.deepEqual(
+      splitParamPage2.json.messages.map((m: { id: string }) => m.id),
+      ['m-02', 'm-03'],
+    );
   } finally {
     await env.cleanup();
   }

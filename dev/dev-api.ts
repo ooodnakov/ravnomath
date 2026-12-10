@@ -127,6 +127,55 @@ function isFileInsideDir(filePath: string, dirPath: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+export interface ContentWatcherLike {
+  add(paths: string | string[]): unknown;
+  on(event: 'add' | 'change' | 'unlink' | 'unlinkDir', listener: (filePath: string) => void): unknown;
+}
+
+export function attachContentWatcher(
+  watcher: ContentWatcherLike,
+  {
+    notesDir,
+    textbooksPath,
+    contentSync,
+    isReady = () => true,
+  }: {
+    notesDir: string;
+    textbooksPath: string;
+    contentSync: Pick<DebouncedContentSyncController, 'schedule'>;
+    isReady?: () => boolean;
+  },
+): void {
+  const resolvedTextbooksPath = path.resolve(textbooksPath);
+
+  const handleFileEvent = (filePath: string) => {
+    if (!filePath || !isReady()) return;
+    const resolvedFile = path.resolve(filePath);
+    if (resolvedFile.toLowerCase() === resolvedTextbooksPath.toLowerCase()) {
+      contentSync.schedule('textbooks');
+      return;
+    }
+    if (isFileInsideDir(resolvedFile, notesDir) && /\.md$/i.test(resolvedFile)) {
+      contentSync.schedule('notes');
+    }
+  };
+
+  const handleDirUnlink = (dirPath: string) => {
+    if (!dirPath || !isReady()) return;
+    const resolvedDir = path.resolve(dirPath);
+    if (isFileInsideDir(resolvedDir, notesDir)) {
+      contentSync.schedule('notes');
+    }
+  };
+
+  watcher.add(notesDir);
+  watcher.add(textbooksPath);
+  watcher.on('add', handleFileEvent);
+  watcher.on('change', handleFileEvent);
+  watcher.on('unlink', handleFileEvent);
+  watcher.on('unlinkDir', handleDirUnlink);
+}
+
 export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
   return {
     name: 'anymath-dev-api',
@@ -138,7 +187,6 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
       const initialHomeworkPath = resolveInitialHomeworkPath(env);
       const starterBankPath = resolveStarterBankPath(env);
       const textbooksPath = resolveTextbooksPath(env);
-      const resolvedTextbooksPath = path.resolve(textbooksPath);
 
       function ensure(): Promise<DevApiContext> {
         if (!ready) {
@@ -195,8 +243,10 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
           const { sql, app } = await ready;
           await app.ensureInitialized();
           const result = await syncRepoNotes({ sql, notesDir });
-          if (result.inserted || result.updated) {
-            console.log(`[dev-api] content/notes synced (+${result.inserted}, ~${result.updated})`);
+          if (result.inserted || result.updated || result.deleted) {
+            console.log(
+              `[dev-api] content/notes synced (+${result.inserted}, ~${result.updated}, -${result.deleted})`,
+            );
           }
         },
         onError: (e) => {
@@ -204,22 +254,12 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
         },
       });
 
-      const handleWatcherEvent = (filePath: string) => {
-        if (!filePath || !ready) return;
-        const resolvedFile = path.resolve(filePath);
-        if (resolvedFile.toLowerCase() === resolvedTextbooksPath.toLowerCase()) {
-          contentSync.schedule('textbooks');
-          return;
-        }
-        if (isFileInsideDir(resolvedFile, notesDir) && /\.md$/i.test(resolvedFile)) {
-          contentSync.schedule('notes');
-        }
-      };
-
-      server.watcher.add(notesDir);
-      server.watcher.add(textbooksPath);
-      server.watcher.on('add', handleWatcherEvent);
-      server.watcher.on('change', handleWatcherEvent);
+      attachContentWatcher(server.watcher, {
+        notesDir,
+        textbooksPath,
+        contentSync,
+        isReady: () => Boolean(ready),
+      });
       server.httpServer?.once('close', () => {
         contentSync.dispose();
       });

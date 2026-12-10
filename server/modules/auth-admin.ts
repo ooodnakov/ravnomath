@@ -64,6 +64,28 @@ type PatchUserResult =
   | { ok: false; status: 400 | 404; error: string }
   | { ok: true; user: UserProfile };
 
+async function unlinkTeacherStudent(
+  sql: SqlClient,
+  teacherId: string,
+  studentId: string,
+): Promise<boolean> {
+  return runInTx(sql, async (txSql) => {
+    const rows = await txSql`
+      DELETE FROM teacher_students
+      WHERE teacher_id = ${teacherId} AND student_id = ${studentId}
+      RETURNING teacher_id
+    `;
+    await txSql`
+      DELETE FROM student_group_members
+      WHERE student_id = ${studentId}
+        AND group_id IN (
+          SELECT id FROM student_groups WHERE teacher_id = ${teacherId}
+        )
+    `;
+    return rows.length > 0;
+  });
+}
+
 function isGrammaticalGender(value: unknown): value is GrammaticalGender {
   return typeof value === 'string' && VALID_GENDERS.has(value);
 }
@@ -552,7 +574,7 @@ export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
 
       const mode = (query.mode || '').trim().toLowerCase();
       if (mode === 'unlink') {
-        if (user?.id) await sql`DELETE FROM teacher_students WHERE teacher_id = ${user.id} AND student_id = ${studentId}`;
+        if (user?.id) await unlinkTeacherStudent(sql, user.id, studentId);
         await writeAuditLog({
           actorId: user?.id || null,
           action: 'teacher.student.unlink',
@@ -579,7 +601,7 @@ export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
         return c.json({ ok: true as const, mode: 'deleted' as const, deletedUserId: studentId }, 200);
       }
 
-      await sql`DELETE FROM teacher_students WHERE teacher_id = ${user!.id} AND student_id = ${studentId}`;
+      await unlinkTeacherStudent(sql, user!.id, studentId);
       await writeAuditLog({
         actorId: user?.id || null,
         action: 'teacher.student.unlink',
@@ -686,12 +708,8 @@ export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
       if (!teacherId || !studentId) {
         return c.json({ error: 'Укажите teacherId и studentId' }, 400);
       }
-      const rows = await sql`
-        DELETE FROM teacher_students
-        WHERE teacher_id = ${teacherId} AND student_id = ${studentId}
-        RETURNING teacher_id
-      `;
-      if (!rows.length) return c.json({ error: 'Связь не найдена' }, 404);
+      const unlinked = await unlinkTeacherStudent(sql, teacherId, studentId);
+      if (!unlinked) return c.json({ error: 'Связь не найдена' }, 404);
       return c.json({ ok: true as const }, 200);
     });
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import {
@@ -38,12 +38,14 @@ export interface LoadedMarkdownNote extends NoteHashInput {
 export interface SyncRepoNotesInput {
   sql: SqlClient;
   notesDir?: string;
+  loadNotes?: (notesDir: string) => LoadedMarkdownNote[];
 }
 
 export interface SyncRepoNotesResult {
   scanned: number;
   inserted: number;
   updated: number;
+  deleted: number;
 }
 
 function walkMarkdownFiles(dir: string, baseDir = dir): Array<{ full: string; rel: string }> {
@@ -329,21 +331,35 @@ async function batchUpdateRepoNotes(sql: SqlClient, batch: LoadedMarkdownNote[])
   return rows.length;
 }
 
+async function batchDeleteRepoNotes(sql: SqlClient, ids: string[]): Promise<number> {
+  if (!ids.length) return 0;
+  const rows = await sql<{ id: string }>`
+    DELETE FROM notes
+    WHERE id = ANY(${ids}::text[])
+      AND source = 'repo'
+    RETURNING id
+  `;
+  return rows.length;
+}
+
 /**
  * Idempotently syncs `.md` files from `content/notes` into the `notes` table.
- * - Uses 3 bulk prefetch queries + batched inserts/updates instead of per-file SQL loops.
+ * - Uses 3 bulk prefetch queries + batched inserts/updates/deletes instead of per-file SQL loops.
  * - Inserts missing files (unless that exact file hash was deleted via UI/API).
  * - Updates existing `source = 'repo'` rows when `content_hash` changes.
- * - Never overwrites rows manually edited (`source = 'db'`).
+ * - Removes stale `source = 'repo'` rows whose Markdown files were deleted after a successful directory scan.
+ * - Never overwrites or removes rows manually created/edited (`source = 'db'`).
  */
 export async function syncRepoNotes({
   sql,
   notesDir = resolveNotesDir(),
+  loadNotes = loadMarkdownNotes,
 }: SyncRepoNotesInput): Promise<SyncRepoNotesResult> {
-  const rawFiles = loadMarkdownNotes(notesDir);
-  if (!rawFiles.length) {
-    return { scanned: 0, inserted: 0, updated: 0 };
+  if (!existsSync(notesDir) || !statSync(notesDir).isDirectory()) {
+    return { scanned: 0, inserted: 0, updated: 0, deleted: 0 };
   }
+
+  const rawFiles = loadNotes(notesDir);
 
   // Deduplicate by note ID so batch statements never encounter conflicting duplicate keys
   const seenIds = new Set<string>();
@@ -357,6 +373,20 @@ export async function syncRepoNotes({
     files.push(note);
   }
 
+  if (!files.length) {
+    const staleRepoRows = await sql<{ id: string }>`
+      SELECT id
+      FROM notes
+      WHERE source = 'repo'
+    `;
+    let deleted = 0;
+    const staleIds = staleRepoRows.map((row) => String(row.id));
+    for (let i = 0; i < staleIds.length; i += SYNC_BATCH_SIZE) {
+      deleted += await batchDeleteRepoNotes(sql, staleIds.slice(i, i + SYNC_BATCH_SIZE));
+    }
+    return { scanned: 0, inserted: 0, updated: 0, deleted };
+  }
+
   const ids = files.map((note) => note.id);
   const deletedKeys = ids.map((id) => `deleted_repo_note:${id}`);
 
@@ -364,7 +394,7 @@ export async function syncRepoNotes({
     sql<{ id: string; source: string; content_hash: string | null }>`
       SELECT id, source, content_hash
       FROM notes
-      WHERE id = ANY(${ids}::text[])
+      WHERE id = ANY(${ids}::text[]) OR source = 'repo'
     `,
     sql<{ key: string; value: string }>`
       SELECT key, value
@@ -381,6 +411,14 @@ export async function syncRepoNotes({
   const existingById = new Map(existingRows.map((row) => [String(row.id), row]));
   const deletedByKey = new Map(deletedRows.map((row) => [String(row.key), String(row.value)]));
   const linkedNoteIds = new Set(linkedRows.map((row) => String(row.note_id)));
+
+  const toDeleteIds: string[] = [];
+  for (const row of existingRows) {
+    const rowId = String(row.id);
+    if (row.source === 'repo' && !seenIds.has(rowId)) {
+      toDeleteIds.push(rowId);
+    }
+  }
 
   const toInsert: LoadedMarkdownNote[] = [];
   const toUpdate: LoadedMarkdownNote[] = [];
@@ -413,6 +451,11 @@ export async function syncRepoNotes({
 
   let inserted = 0;
   let updated = 0;
+  let deleted = 0;
+
+  for (let i = 0; i < toDeleteIds.length; i += SYNC_BATCH_SIZE) {
+    deleted += await batchDeleteRepoNotes(sql, toDeleteIds.slice(i, i + SYNC_BATCH_SIZE));
+  }
 
   for (let i = 0; i < toInsert.length; i += SYNC_BATCH_SIZE) {
     inserted += await batchInsertRepoNotes(sql, toInsert.slice(i, i + SYNC_BATCH_SIZE));
@@ -430,5 +473,5 @@ export async function syncRepoNotes({
     await replaceNoteTextbooks(sql, note.id, note.textbooks);
   }
 
-  return { scanned: files.length, inserted, updated };
+  return { scanned: files.length, inserted, updated, deleted };
 }

@@ -195,6 +195,59 @@ export function parseIsoTimestamp(raw: string | undefined): string | null {
   return trimmed;
 }
 
+export interface ChatPaginationCursor {
+  createdAt: string;
+  id: string | null;
+}
+
+/**
+ * Encodes a `(createdAt, id)` keyset cursor for `GET /api/chat/messages?before=...`.
+ */
+export function encodeChatCursor(createdAt: string, id: string): string {
+  return Buffer.from(JSON.stringify({ createdAt, id }), 'utf8').toString('base64url');
+}
+
+/**
+ * Parses either a composite keyset cursor (base64url JSON or `<iso>|<id>` or
+ * ISO timestamp + `beforeId`) or a legacy timestamp-only ISO string.
+ */
+export function parseChatCursor(
+  rawBefore: string | undefined,
+  rawBeforeId?: string | undefined,
+): ChatPaginationCursor | null {
+  const trimmed = typeof rawBefore === 'string' ? rawBefore.trim() : '';
+  if (!trimmed) return null;
+
+  const trimmedId = typeof rawBeforeId === 'string' ? rawBeforeId.trim() : '';
+  const directIso = parseIsoTimestamp(trimmed);
+  if (directIso) {
+    return { createdAt: directIso, id: trimmedId || null };
+  }
+
+  const pipeIdx = trimmed.indexOf('|');
+  if (pipeIdx > 0) {
+    const leftIso = parseIsoTimestamp(trimmed.slice(0, pipeIdx));
+    const rightId = trimmed.slice(pipeIdx + 1).trim();
+    if (leftIso && rightId) {
+      return { createdAt: leftIso, id: rightId };
+    }
+    return null;
+  }
+
+  if (!/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  try {
+    const decoded = Buffer.from(trimmed, 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded) as { createdAt?: unknown; id?: unknown };
+    if (!parsed || typeof parsed !== 'object') return null;
+    const createdAt = typeof parsed.createdAt === 'string' ? parseIsoTimestamp(parsed.createdAt) : null;
+    const id = typeof parsed.id === 'string' ? parsed.id.trim() : '';
+    if (!createdAt || !id) return null;
+    return { createdAt, id };
+  } catch {
+    return null;
+  }
+}
+
 function isUploadedFile(value: unknown): value is UploadedFileLike {
   return (
     Boolean(value) &&
@@ -858,32 +911,58 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     const limit = parseLimit(c.req.query('limit'));
-    const beforeIso = parseIsoTimestamp(c.req.query('before'));
+    const cursor = parseChatCursor(c.req.query('before'), c.req.query('beforeId'));
     const fetchLimit = limit + 1;
 
-    const rows = beforeIso
-      ? await sql`
-          SELECT
-            cm.id,
-            cm.teacher_id,
-            cm.student_id,
-            cm.sender_id,
-            u.full_name AS sender_name,
-            u.role AS sender_role,
-            cm.body,
-            cm.reply_to_id,
-            cm.edited_at,
-            cm.deleted_at,
-            cm.read_at,
-            cm.created_at
-          FROM chat_messages cm
-          JOIN users u ON u.id = cm.sender_id
-          WHERE cm.teacher_id = ${pair.teacherId}
-            AND cm.student_id = ${pair.studentId}
-            AND cm.created_at < ${beforeIso}::timestamptz
-          ORDER BY cm.created_at DESC, cm.id DESC
-          LIMIT ${fetchLimit}
-        `
+    const rows = cursor
+      ? cursor.id !== null
+        ? await sql`
+            SELECT
+              cm.id,
+              cm.teacher_id,
+              cm.student_id,
+              cm.sender_id,
+              u.full_name AS sender_name,
+              u.role AS sender_role,
+              cm.body,
+              cm.reply_to_id,
+              cm.edited_at,
+              cm.deleted_at,
+              cm.read_at,
+              cm.created_at,
+              to_char(cm.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
+            FROM chat_messages cm
+            JOIN users u ON u.id = cm.sender_id
+            WHERE cm.teacher_id = ${pair.teacherId}
+              AND cm.student_id = ${pair.studentId}
+              AND cm.created_at <= ${cursor.createdAt}::timestamptz
+              AND (cm.created_at < ${cursor.createdAt}::timestamptz OR cm.id < ${cursor.id})
+            ORDER BY cm.created_at DESC, cm.id DESC
+            LIMIT ${fetchLimit}
+          `
+        : await sql`
+            SELECT
+              cm.id,
+              cm.teacher_id,
+              cm.student_id,
+              cm.sender_id,
+              u.full_name AS sender_name,
+              u.role AS sender_role,
+              cm.body,
+              cm.reply_to_id,
+              cm.edited_at,
+              cm.deleted_at,
+              cm.read_at,
+              cm.created_at,
+              to_char(cm.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
+            FROM chat_messages cm
+            JOIN users u ON u.id = cm.sender_id
+            WHERE cm.teacher_id = ${pair.teacherId}
+              AND cm.student_id = ${pair.studentId}
+              AND cm.created_at < ${cursor.createdAt}::timestamptz
+            ORDER BY cm.created_at DESC, cm.id DESC
+            LIMIT ${fetchLimit}
+          `
       : await sql`
           SELECT
             cm.id,
@@ -897,7 +976,8 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             cm.edited_at,
             cm.deleted_at,
             cm.read_at,
-            cm.created_at
+            cm.created_at,
+            to_char(cm.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
           FROM chat_messages cm
           JOIN users u ON u.id = cm.sender_id
           WHERE cm.teacher_id = ${pair.teacherId}
@@ -910,6 +990,16 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     pageRows.reverse();
 
+    const nextCursor =
+      hasMore && pageRows.length > 0
+        ? encodeChatCursor(
+            typeof pageRows[0].created_at_cursor === 'string'
+              ? pageRows[0].created_at_cursor
+              : toIso(pageRows[0].created_at),
+            String(pageRows[0].id),
+          )
+        : null;
+
     const messages = await hydrateMessages(sql, pageRows, user.id);
 
     return c.json(
@@ -919,6 +1009,7 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         studentId: pair.studentId,
         messages,
         hasMore,
+        nextCursor,
       },
       200,
     );
