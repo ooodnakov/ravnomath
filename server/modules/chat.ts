@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { toIso, toIsoOrNull } from '../../shared/contracts/common.ts';
-import { readJsonBody } from '../shared/http.ts';
+import { deleteStorageKeys, readJsonBody, runInTx } from '../shared/http.ts';
 import { extractClientIp, rateLimit } from '../shared/rate-limit.ts';
 import type { AppDeps, AppEnv, AuthRole, AuthUser, DbRow, SqlClient } from '../types.ts';
 import { detectAllowedMedia, MAX_UPLOAD_BYTES, type UploadedFileLike } from './media.ts';
@@ -18,6 +18,7 @@ const MAX_LIMIT = 100;
 const MAX_BODY_LENGTH = 4000;
 const MAX_NOTIFICATION_BODY_LENGTH = 140;
 const MAX_ATTACHMENTS_PER_MESSAGE = 6;
+export const MAX_CHAT_TOTAL_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 export const CHAT_REACTION_KEYS = [
   'like',
@@ -156,7 +157,7 @@ function parseLimit(raw: string | undefined): number {
   return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, parsed));
 }
 
-function parseIsoTimestamp(raw: string | undefined): string | null {
+export function parseIsoTimestamp(raw: string | undefined): string | null {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
   if (!trimmed) return null;
   const match = ISO_TS_RE.exec(trimmed);
@@ -807,6 +808,27 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     message: 'Слишком частые реакции. Подождите немного.',
   });
 
+  const deleteMessageLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 60,
+    keyGenerator: (c) => `chat-delete:${c.get('user')?.id || extractClientIp(c)}`,
+    message: 'Слишком много запросов на удаление. Подождите немного.',
+  });
+
+  const attachmentDownloadLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 120,
+    keyGenerator: (c) => `chat-file:${c.get('user')?.id || extractClientIp(c)}`,
+    message: 'Слишком много запросов на скачивание файлов. Подождите немного.',
+  });
+
+  const markReadLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 60,
+    keyGenerator: (c) => `chat-read:${c.get('user')?.id || extractClientIp(c)}`,
+    message: 'Слишком много запросов. Подождите немного.',
+  });
+
   // GET /api/chat/threads
   app.get('/api/chat/threads', requireUser, async (c) => {
     const user = c.get('user')!;
@@ -905,14 +927,14 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   // POST /api/chat/messages (supports JSON and multipart/form-data with files)
   app.post('/api/chat/messages', requireUser, sendMessageLimiter, async (c) => {
     const user = c.get('user')!;
-    const contentType = (c.req.header('content-type') || '').toLowerCase();
+    const contentType = (c.req.header('content-type') || '').trim().toLowerCase();
 
     let peerId = '';
     let trimmedBody = '';
     let replyToId: string | null = null;
     const uploadedFiles: UploadedFileLike[] = [];
 
-    if (contentType.includes('multipart/form-data')) {
+    if (/^multipart\/form-data(?:\s*;|$)/.test(contentType)) {
       let form: FormData;
       try {
         form = await c.req.formData();
@@ -985,102 +1007,126 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       }
     }
 
-    interface PreparedFile {
+    interface PreparedAttachment {
       id: string;
       storageKey: string;
       originalName: string;
       mimeType: string;
       sizeBytes: number;
       sortOrder: number;
-      buffer: Buffer;
     }
 
-    const preparedFiles: PreparedFile[] = [];
-    const safePairSeg = `${pair.teacherId}_${pair.studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-
-    for (let i = 0; i < uploadedFiles.length; i += 1) {
-      const file = uploadedFiles[i];
-      if (typeof file.size === 'number' && file.size > MAX_UPLOAD_BYTES) {
-        return c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413);
+    let declaredTotalBytes = 0;
+    for (const file of uploadedFiles) {
+      if (typeof file.size === 'number') {
+        if (file.size > MAX_UPLOAD_BYTES) {
+          return c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413);
+        }
+        declaredTotalBytes += file.size;
+        if (declaredTotalBytes > MAX_CHAT_TOTAL_UPLOAD_BYTES) {
+          return c.json({ error: 'Общий размер вложений не должен превышать 20 МБ' }, 413);
+        }
       }
-      const read = await readFileBounded(file, MAX_UPLOAD_BYTES);
-      if (read.tooLarge) {
-        return c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413);
-      }
-      const buffer = read.buffer;
-      if (buffer.length === 0) {
-        return c.json({ error: 'Файл пустой' }, 400);
-      }
-      const detected = detectAllowedMedia(buffer);
-      if (!detected) {
-        return c.json({ error: 'Допускаются только файлы JPEG, PNG, WebP или PDF' }, 400);
-      }
-      const attId = randomUUID();
-      preparedFiles.push({
-        id: attId,
-        storageKey: `chat/${safePairSeg}/${attId}.${detected.ext}`,
-        originalName: sanitizeChatFilename(file.name, detected.ext),
-        mimeType: detected.mimeType,
-        sizeBytes: buffer.length,
-        sortOrder: i,
-        buffer,
-      });
     }
 
+    const preparedFiles: PreparedAttachment[] = [];
     const uploadedKeys: string[] = [];
+    const safePairSeg = `${pair.teacherId}_${pair.studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    let totalAttachmentBytes = 0;
+
     try {
-      for (const file of preparedFiles) {
-        await storage.put(file.storageKey, file.buffer, { contentType: file.mimeType });
-        uploadedKeys.push(file.storageKey);
+      for (let i = 0; i < uploadedFiles.length; i += 1) {
+        const file = uploadedFiles[i];
+        const remainingBudget = MAX_CHAT_TOTAL_UPLOAD_BYTES - totalAttachmentBytes;
+        if (remainingBudget <= 0) {
+          await deleteStorageKeys(storage, uploadedKeys);
+          return c.json({ error: 'Общий размер вложений не должен превышать 20 МБ' }, 413);
+        }
+        const perFileCap = Math.min(MAX_UPLOAD_BYTES, remainingBudget);
+        const read = await readFileBounded(file, perFileCap);
+        if (read.tooLarge) {
+          await deleteStorageKeys(storage, uploadedKeys);
+          const hitTotalLimit = remainingBudget < MAX_UPLOAD_BYTES;
+          return c.json(
+            {
+              error: hitTotalLimit
+                ? 'Общий размер вложений не должен превышать 20 МБ'
+                : 'Размер файла не должен превышать 15 МБ',
+            },
+            413,
+          );
+        }
+        const buffer = read.buffer;
+        if (buffer.length === 0) {
+          await deleteStorageKeys(storage, uploadedKeys);
+          return c.json({ error: 'Файл пустой' }, 400);
+        }
+        totalAttachmentBytes += buffer.length;
+        const detected = detectAllowedMedia(buffer);
+        if (!detected) {
+          await deleteStorageKeys(storage, uploadedKeys);
+          return c.json({ error: 'Допускаются только файлы JPEG, PNG, WebP или PDF' }, 400);
+        }
+        const attId = randomUUID();
+        const storageKey = `chat/${safePairSeg}/${attId}.${detected.ext}`;
+        await storage.put(storageKey, buffer, { contentType: detected.mimeType });
+        uploadedKeys.push(storageKey);
+        preparedFiles.push({
+          id: attId,
+          storageKey,
+          originalName: sanitizeChatFilename(file.name, detected.ext),
+          mimeType: detected.mimeType,
+          sizeBytes: buffer.length,
+          sortOrder: i,
+        });
       }
     } catch (err) {
-      for (const key of uploadedKeys) {
-        await storage.delete(key).catch(() => {});
-      }
+      await deleteStorageKeys(storage, uploadedKeys);
       throw err;
     }
 
     const id = generateMessageId();
     let insertedRows: DbRow[];
     try {
-      insertedRows = await sql`
-        INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, reply_to_id)
-        VALUES (${id}, ${pair.teacherId}, ${pair.studentId}, ${user.id}, ${trimmedBody}, ${replyToId})
-        RETURNING
-          id,
-          teacher_id,
-          student_id,
-          sender_id,
-          body,
-          reply_to_id,
-          edited_at,
-          deleted_at,
-          read_at,
-          created_at
-      `;
-
-      for (const file of preparedFiles) {
-        await sql`
-          INSERT INTO chat_attachments (
-            id, message_id, uploader_id, storage_key, original_name, mime_type, size_bytes, sort_order
-          )
-          VALUES (
-            ${file.id},
-            ${id},
-            ${user.id},
-            ${file.storageKey},
-            ${file.originalName},
-            ${file.mimeType},
-            ${file.sizeBytes},
-            ${file.sortOrder}
-          )
+      insertedRows = await runInTx(sql, async (txSql) => {
+        const rows = await txSql`
+          INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, reply_to_id)
+          VALUES (${id}, ${pair.teacherId}, ${pair.studentId}, ${user.id}, ${trimmedBody}, ${replyToId})
+          RETURNING
+            id,
+            teacher_id,
+            student_id,
+            sender_id,
+            body,
+            reply_to_id,
+            edited_at,
+            deleted_at,
+            read_at,
+            created_at
         `;
-      }
+
+        for (const file of preparedFiles) {
+          await txSql`
+            INSERT INTO chat_attachments (
+              id, message_id, uploader_id, storage_key, original_name, mime_type, size_bytes, sort_order
+            )
+            VALUES (
+              ${file.id},
+              ${id},
+              ${user.id},
+              ${file.storageKey},
+              ${file.originalName},
+              ${file.mimeType},
+              ${file.sizeBytes},
+              ${file.sortOrder}
+            )
+          `;
+        }
+
+        return rows;
+      });
     } catch (err) {
-      for (const key of uploadedKeys) {
-        await storage.delete(key).catch(() => {});
-      }
-      await sql`DELETE FROM chat_messages WHERE id = ${id}`.catch(() => {});
+      await deleteStorageKeys(storage, uploadedKeys);
       throw err;
     }
 
@@ -1152,34 +1198,56 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ error: 'Текст сообщения должен содержать не более 4000 символов' }, 400);
     }
 
-    const attCountRows = await sql`
-      SELECT COUNT(*)::int AS cnt FROM chat_attachments WHERE message_id = ${id}
-    `;
-    const attCount = Number(attCountRows[0]?.cnt || 0);
-    if (attCount === 0 && trimmedBody.length < 1) {
-      return c.json({ error: 'Текст сообщения не может быть пустым' }, 400);
-    }
+    const txResult = await runInTx(sql, async (txSql) => {
+      const locked = await txSql`
+        SELECT id, deleted_at
+        FROM chat_messages
+        WHERE id = ${id} AND sender_id = ${user.id}
+        FOR UPDATE
+      `;
+      if (!locked.length || locked[0].deleted_at) {
+        return { ok: false as const, error: 'Нельзя редактировать удалённое сообщение' };
+      }
 
-    const updated = await sql`
-      UPDATE chat_messages
-      SET body = ${trimmedBody}, edited_at = now()
-      WHERE id = ${id}
-      RETURNING
-        id,
-        teacher_id,
-        student_id,
-        sender_id,
-        body,
-        reply_to_id,
-        edited_at,
-        deleted_at,
-        read_at,
-        created_at
-    `;
+      const attCountRows = await txSql`
+        SELECT COUNT(*)::int AS cnt FROM chat_attachments WHERE message_id = ${id}
+      `;
+      const attCount = Number(attCountRows[0]?.cnt || 0);
+      if (attCount === 0 && trimmedBody.length < 1) {
+        return { ok: false as const, error: 'Текст сообщения не может быть пустым' };
+      }
+
+      const updated = await txSql`
+        UPDATE chat_messages
+        SET body = ${trimmedBody}, edited_at = now()
+        WHERE id = ${id}
+          AND sender_id = ${user.id}
+          AND deleted_at IS NULL
+        RETURNING
+          id,
+          teacher_id,
+          student_id,
+          sender_id,
+          body,
+          reply_to_id,
+          edited_at,
+          deleted_at,
+          read_at,
+          created_at
+      `;
+      if (!updated.length) {
+        return { ok: false as const, error: 'Нельзя редактировать удалённое сообщение' };
+      }
+      return { ok: true as const, row: updated[0] };
+    });
+
+    if (!txResult.ok) {
+      return c.json({ error: txResult.error }, 400);
+    }
 
     const [message] = await hydrateMessages(
       sql,
-      [{ ...updated[0], sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
+      [{ ...txResult.row, sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
       user.id,
     );
 
@@ -1187,7 +1255,7 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   });
 
   // DELETE /api/chat/messages/:id
-  app.delete('/api/chat/messages/:id', requireUser, async (c) => {
+  app.delete('/api/chat/messages/:id', requireUser, deleteMessageLimiter, async (c) => {
     const user = c.get('user')!;
     const id = (c.req.param('id') || '').trim();
     if (!id) {
@@ -1208,38 +1276,69 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ ok: true as const, message }, 200);
     }
 
-    const attachments = await sql`
-      SELECT storage_key FROM chat_attachments WHERE message_id = ${id}
-    `;
-    await sql`DELETE FROM chat_attachments WHERE message_id = ${id}`;
-    await sql`DELETE FROM chat_reactions WHERE message_id = ${id}`;
-    const updated = await sql`
-      UPDATE chat_messages
-      SET body = '', deleted_at = now(), edited_at = NULL
-      WHERE id = ${id}
-      RETURNING
-        id,
-        teacher_id,
-        student_id,
-        sender_id,
-        body,
-        reply_to_id,
-        edited_at,
-        deleted_at,
-        read_at,
-        created_at
-    `;
-
-    for (const att of attachments) {
-      const key = typeof att.storage_key === 'string' ? att.storage_key : '';
-      if (key) {
-        await storage.delete(key).catch(() => {});
+    const txResult = await runInTx(sql, async (txSql) => {
+      const locked = await txSql`
+        SELECT
+          id,
+          teacher_id,
+          student_id,
+          sender_id,
+          body,
+          reply_to_id,
+          edited_at,
+          deleted_at,
+          read_at,
+          created_at
+        FROM chat_messages
+        WHERE id = ${id} AND sender_id = ${user.id}
+        FOR UPDATE
+      `;
+      if (!locked.length) {
+        return { missing: true as const };
       }
+      if (locked[0].deleted_at) {
+        return { missing: false as const, row: locked[0], storageKeys: [] as string[] };
+      }
+
+      const attachments = await txSql<{ storage_key: string }>`
+        SELECT storage_key FROM chat_attachments WHERE message_id = ${id}
+      `;
+      await txSql`DELETE FROM chat_attachments WHERE message_id = ${id}`;
+      await txSql`DELETE FROM chat_reactions WHERE message_id = ${id}`;
+      const updated = await txSql`
+        UPDATE chat_messages
+        SET body = '', deleted_at = now(), edited_at = NULL
+        WHERE id = ${id}
+          AND sender_id = ${user.id}
+          AND deleted_at IS NULL
+        RETURNING
+          id,
+          teacher_id,
+          student_id,
+          sender_id,
+          body,
+          reply_to_id,
+          edited_at,
+          deleted_at,
+          read_at,
+          created_at
+      `;
+      return {
+        missing: false as const,
+        row: updated[0] ?? locked[0],
+        storageKeys: attachments.map((att) => String(att.storage_key || '')).filter(Boolean),
+      };
+    });
+
+    if (txResult.missing) {
+      return c.json({ error: MESSAGE_NOT_FOUND_ERROR }, 404);
     }
+
+    await deleteStorageKeys(storage, txResult.storageKeys);
 
     const [message] = await hydrateMessages(
       sql,
-      [{ ...updated[0], sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
+      [{ ...txResult.row, sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
       user.id,
     );
 
@@ -1269,31 +1368,62 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ error: 'Нельзя поставить реакцию на удалённое сообщение' }, 400);
     }
 
-    const removed = await sql`
-      DELETE FROM chat_reactions
-      WHERE message_id = ${id} AND user_id = ${user.id} AND reaction = ${reaction}
-      RETURNING reaction
-    `;
-    if (removed.length === 0) {
-      await sql`
-        INSERT INTO chat_reactions (message_id, user_id, reaction)
-        VALUES (${id}, ${user.id}, ${reaction})
-        ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+    const txResult = await runInTx(sql, async (txSql) => {
+      const locked = await txSql`
+        SELECT id, deleted_at
+        FROM chat_messages
+        WHERE id = ${id}
+        FOR UPDATE
       `;
+      if (!locked.length) {
+        return {
+          ok: false as const,
+          status: 404 as ContentfulStatusCode,
+          error: MESSAGE_NOT_FOUND_ERROR,
+        };
+      }
+      if (locked[0].deleted_at) {
+        return {
+          ok: false as const,
+          status: 400 as ContentfulStatusCode,
+          error: 'Нельзя поставить реакцию на удалённое сообщение',
+        };
+      }
+
+      const removed = await txSql`
+        DELETE FROM chat_reactions
+        WHERE message_id = ${id} AND user_id = ${user.id} AND reaction = ${reaction}
+        RETURNING reaction
+      `;
+      if (removed.length === 0) {
+        await txSql`
+          INSERT INTO chat_reactions (message_id, user_id, reaction)
+          SELECT cm.id, ${user.id}::text, ${reaction}::text
+          FROM chat_messages cm
+          WHERE cm.id = ${id} AND cm.deleted_at IS NULL
+          ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+        `;
+      }
+
+      const reactionRows = await txSql`
+        SELECT message_id, user_id, reaction
+        FROM chat_reactions
+        WHERE message_id = ${id}
+      `;
+      return { ok: true as const, reactionRows };
+    });
+
+    if (!txResult.ok) {
+      return c.json({ error: txResult.error }, txResult.status);
     }
 
-    const reactionRows = await sql`
-      SELECT message_id, user_id, reaction
-      FROM chat_reactions
-      WHERE message_id = ${id}
-    `;
-    const reactions = aggregateReactions(reactionRows, user.id).get(id) ?? [];
+    const reactions = aggregateReactions(txResult.reactionRows, user.id).get(id) ?? [];
 
     return c.json({ ok: true as const, messageId: id, reactions }, 200);
   });
 
   // GET /api/chat/attachments/:id/file
-  app.get('/api/chat/attachments/:id/file', requireUser, async (c) => {
+  app.get('/api/chat/attachments/:id/file', requireUser, attachmentDownloadLimiter, async (c) => {
     const user = c.get('user')!;
     const id = (c.req.param('id') || '').trim();
     if (!id) {
@@ -1348,7 +1478,7 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   });
 
   // POST /api/chat/read
-  app.post('/api/chat/read', requireUser, async (c) => {
+  app.post('/api/chat/read', requireUser, markReadLimiter, async (c) => {
     const user = c.get('user')!;
     const rawBody = await readJsonBody(c);
     if (!rawBody) {

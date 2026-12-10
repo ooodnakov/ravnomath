@@ -833,7 +833,7 @@
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
-  padding-inline: 8px;
+  padding-inline: 10px;
   color: var(--ink-2);
   font-size: var(--text-sm);
   font-weight: 600;
@@ -846,6 +846,12 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.note-toc__list:has(.note-toc__item:not(.note-toc__item--sub) .note-toc__marker)
+  .note-toc__item:not(.note-toc__item--sub)
+  .note-toc__link:not(:has(.note-toc__marker)) {
+  padding-left: 38px;
 }
 
 .note-toc__item--sub .note-toc__link {
@@ -1627,7 +1633,7 @@
     position: sticky;
     top: 24px;
     align-self: start;
-    max-height: calc(100vh - 108px);
+    max-height: calc(100dvh - 108px);
     overflow-y: auto;
     scrollbar-width: thin;
     margin-bottom: 0;

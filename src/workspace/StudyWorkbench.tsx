@@ -54,6 +54,7 @@ import {
   moveTabByOffset,
   openTabInList,
   parseItemKey,
+  promoteTabsByKeys,
   readPersistedState,
   reorderTabs,
   routeToActiveKey,
@@ -488,14 +489,29 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return { status: 'loading', note: null, error: '' };
   };
 
-  // Track localStorage drafts live
+  // Track localStorage drafts live and promote preview tabs with unsaved work
   useEffect(() => {
-    const bump = () => setDraftVersion((version) => version + 1);
-    window.addEventListener(DRAFT_CHANGE_EVENT, bump);
-    window.addEventListener('storage', bump);
+    const onDraftChange = (event: Event) => {
+      setDraftVersion((version) => version + 1);
+      if (event instanceof CustomEvent && typeof event.detail === 'string') {
+        const storageId = event.detail;
+        if (!hasHomeworkDraft(storageId)) return;
+        if (storageId.startsWith('asgn-')) {
+          const assignmentId = storageId.slice('asgn-'.length);
+          if (assignmentId) {
+            setTabs((current) => keepPreviewTab(current, 'assignment', assignmentId));
+          }
+        } else if (storageId) {
+          setTabs((current) => keepPreviewTab(current, 'homework', storageId));
+        }
+      }
+    };
+    const onStorage = () => setDraftVersion((version) => version + 1);
+    window.addEventListener(DRAFT_CHANGE_EVENT, onDraftChange);
+    window.addEventListener('storage', onStorage);
     return () => {
-      window.removeEventListener(DRAFT_CHANGE_EVENT, bump);
-      window.removeEventListener('storage', bump);
+      window.removeEventListener(DRAFT_CHANGE_EVENT, onDraftChange);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -507,6 +523,28 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     }
     return set;
   }, [homeworksState.items, draftVersion]);
+
+  const draftItemKeys = useMemo(() => {
+    void draftVersion;
+    const keys = new Set<ItemKey>();
+    for (const id of draftIds) {
+      keys.add(makeItemKey('homework', id));
+    }
+    for (const assignment of assignmentsState.items) {
+      if (hasHomeworkDraft(`asgn-${assignment.id}`)) {
+        keys.add(makeItemKey('assignment', assignment.id));
+      }
+    }
+    return keys;
+  }, [draftIds, assignmentsState.items, draftVersion]);
+
+  const draftItemKeysRef = useRef<ReadonlySet<ItemKey>>(draftItemKeys);
+  draftItemKeysRef.current = draftItemKeys;
+
+  useEffect(() => {
+    if (draftItemKeys.size === 0) return;
+    setTabs((current) => promoteTabsByKeys(current, draftItemKeys));
+  }, [draftItemKeys]);
 
   const homeworkMap = useMemo(() => {
     const map = new Map<string, Homework>();
@@ -547,7 +585,9 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       key,
       ...recentKeysRef.current.filter((entry) => entry !== key),
     ];
-    setTabs((current) => openTabInList(current, activeItem));
+    setTabs((current) =>
+      openTabInList(current, activeItem, { protectedKeys: draftItemKeysRef.current }),
+    );
   }, [activeItem?.kind, activeItem?.id]);
 
   useEffect(() => {
@@ -675,7 +715,12 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const openItem = useCallback(
     (kind: ItemKind, id: string, options?: { keep?: boolean }) => {
       const item: WorkbenchTab = { kind, id };
-      setTabs((current) => openTabInList(current, item, options));
+      setTabs((current) =>
+        openTabInList(current, item, {
+          keep: options?.keep,
+          protectedKeys: draftItemKeysRef.current,
+        }),
+      );
       navigateWorkbench(itemPath(item));
     },
     [navigateWorkbench],

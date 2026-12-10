@@ -22,7 +22,7 @@ import { registerMediaRoutes } from './modules/media.ts';
 import { registerReviewRoutes } from './modules/review.ts';
 import { registerMasteryRoutes } from './modules/mastery.ts';
 import { registerNotificationRoutes } from './modules/notifications.ts';
-import { registerChatRoutes } from './modules/chat.ts';
+import { MAX_CHAT_TOTAL_UPLOAD_BYTES, registerChatRoutes } from './modules/chat.ts';
 import { registerBankRoutes } from './modules/bank.ts';
 import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
 import { registerOAuthRoutes } from './modules/oauth.ts';
@@ -210,7 +210,7 @@ export function createApp({
   app.ensureInitialized = ensureInitialized;
   app.registerModule = (registerFn: AppModuleRegisterFn) => registerModule(app, registerFn, deps);
 
-  // Body size limits: 16 MB for media uploads, 200 KB for MCP, 512 KB for JSON API
+  // Body size limits: 16 MB for media uploads, 22 MB for chat multipart uploads, 2 MB for OCR worker, 512 KB for JSON API
   const jsonBodyLimit = bodyLimit({
     maxSize: 512 * 1024,
     onError: (c) => c.json({ error: 'Слишком большое тело запроса' }, 413),
@@ -218,6 +218,10 @@ export function createApp({
   const uploadBodyLimit = bodyLimit({
     maxSize: 16 * 1024 * 1024,
     onError: (c) => c.json({ error: 'Размер файла не должен превышать 15 МБ' }, 413),
+  });
+  const chatUploadBodyLimit = bodyLimit({
+    maxSize: MAX_CHAT_TOTAL_UPLOAD_BYTES + 2 * 1024 * 1024,
+    onError: (c) => c.json({ error: 'Общий размер вложений не должен превышать 20 МБ' }, 413),
   });
   const ocrWorkerBodyLimit = bodyLimit({
     maxSize: 2 * 1024 * 1024,
@@ -244,13 +248,20 @@ export function createApp({
 
   app.use('/api/*', async (c, next) => {
     const p = c.req.path;
+    const method = c.req.method;
+    const contentType = (c.req.header('content-type') || '').trim().toLowerCase();
     if (
-      p === '/api/media/upload' ||
-      /^\/api\/media\/qr\/[^/]+\/upload$/.test(p) ||
-      (p === '/api/chat/messages' &&
-        (c.req.header('content-type') || '').toLowerCase().includes('multipart/form-data'))
+      method === 'POST' &&
+      (p === '/api/media/upload' || /^\/api\/media\/qr\/[^/]+\/upload$/.test(p))
     ) {
       return uploadBodyLimit(c, next);
+    }
+    if (
+      method === 'POST' &&
+      p === '/api/chat/messages' &&
+      /^multipart\/form-data(?:\s*;|$)/.test(contentType)
+    ) {
+      return chatUploadBodyLimit(c, next);
     }
     if (p.startsWith('/api/worker/ocr/')) {
       return ocrWorkerBodyLimit(c, next);

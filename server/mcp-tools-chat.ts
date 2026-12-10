@@ -7,9 +7,11 @@ import {
   getUnreadTotal,
   hydrateMessages,
   listThreads,
+  parseIsoTimestamp,
   resolveChatPair,
   resolveMessageAccess,
 } from './modules/chat.ts';
+import { deleteStorageKeys, runInTx } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { AuthUser } from './types.ts';
 
@@ -100,9 +102,7 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
 
       const pageLimit = Math.min(100, Math.max(1, limit ?? 50));
       const fetchLimit = pageLimit + 1;
-      const beforeDate = before ? new Date(before) : null;
-      const beforeIso =
-        beforeDate && !Number.isNaN(beforeDate.getTime()) ? beforeDate.toISOString() : null;
+      const beforeIso = parseIsoTimestamp(before);
 
       const rows = beforeIso
         ? await sql`
@@ -214,7 +214,8 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
       const user = await resolveMcpChatUser(ctx);
       if (!user) return errResult('Пользователь чата не найден.');
 
-      const access = await resolveMessageAccess(sql, user, message_id.trim());
+      const id = message_id.trim();
+      const access = await resolveMessageAccess(sql, user, id);
       if (!access.ok) return errResult(access.error);
       if (String(access.row.sender_id) !== user.id) {
         return errResult('Можно редактировать только свои сообщения.');
@@ -224,21 +225,41 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
       }
 
       const trimmed = body.trim();
-      const attRows = await sql`SELECT COUNT(*)::int AS cnt FROM chat_attachments WHERE message_id = ${message_id.trim()}`;
-      if (Number(attRows[0]?.cnt || 0) === 0 && trimmed.length < 1) {
-        return errResult('Текст сообщения не может быть пустым.');
-      }
+      const txResult = await runInTx(sql, async (txSql) => {
+        const locked = await txSql`
+          SELECT id, deleted_at
+          FROM chat_messages
+          WHERE id = ${id} AND sender_id = ${user.id}
+          FOR UPDATE
+        `;
+        if (!locked.length || locked[0].deleted_at) {
+          return { ok: false as const, error: 'Нельзя редактировать удалённое сообщение.' };
+        }
+        const attRows = await txSql`
+          SELECT COUNT(*)::int AS cnt FROM chat_attachments WHERE message_id = ${id}
+        `;
+        if (Number(attRows[0]?.cnt || 0) === 0 && trimmed.length < 1) {
+          return { ok: false as const, error: 'Текст сообщения не может быть пустым.' };
+        }
+        const updated = await txSql`
+          UPDATE chat_messages
+          SET body = ${trimmed}, edited_at = now()
+          WHERE id = ${id}
+            AND sender_id = ${user.id}
+            AND deleted_at IS NULL
+          RETURNING
+            id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
+        `;
+        if (!updated.length) {
+          return { ok: false as const, error: 'Нельзя редактировать удалённое сообщение.' };
+        }
+        return { ok: true as const, row: updated[0] };
+      });
+      if (!txResult.ok) return errResult(txResult.error);
 
-      const updated = await sql`
-        UPDATE chat_messages
-        SET body = ${trimmed}, edited_at = now()
-        WHERE id = ${message_id.trim()}
-        RETURNING
-          id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-      `;
       const [message] = await hydrateMessages(
         sql,
-        [{ ...updated[0], sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
+        [{ ...txResult.row, sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
         user.id,
       );
       return okResult('Сообщение отредактировано.', { message });
@@ -265,27 +286,56 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
       if (String(access.row.sender_id) !== user.id) {
         return errResult('Можно удалять только свои сообщения.');
       }
-
-      const atts = await sql`SELECT storage_key FROM chat_attachments WHERE message_id = ${id}`;
-      await sql`DELETE FROM chat_attachments WHERE message_id = ${id}`;
-      await sql`DELETE FROM chat_reactions WHERE message_id = ${id}`;
-      const updated = await sql`
-        UPDATE chat_messages
-        SET body = '', deleted_at = now(), edited_at = NULL
-        WHERE id = ${id}
-        RETURNING
-          id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-      `;
-      if (storage) {
-        for (const att of atts) {
-          if (typeof att.storage_key === 'string' && att.storage_key) {
-            await storage.delete(att.storage_key).catch(() => {});
-          }
-        }
+      if (access.row.deleted_at) {
+        const [message] = await hydrateMessages(sql, [access.row], user.id);
+        return okResult('Сообщение удалено.', { message });
       }
+
+      const txResult = await runInTx(sql, async (txSql) => {
+        const locked = await txSql`
+          SELECT
+            id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
+          FROM chat_messages
+          WHERE id = ${id} AND sender_id = ${user.id}
+          FOR UPDATE
+        `;
+        if (!locked.length) {
+          return { missing: true as const };
+        }
+        if (locked[0].deleted_at) {
+          return { missing: false as const, row: locked[0], storageKeys: [] as string[] };
+        }
+
+        const atts = await txSql<{ storage_key: string }>`
+          SELECT storage_key FROM chat_attachments WHERE message_id = ${id}
+        `;
+        await txSql`DELETE FROM chat_attachments WHERE message_id = ${id}`;
+        await txSql`DELETE FROM chat_reactions WHERE message_id = ${id}`;
+        const updated = await txSql`
+          UPDATE chat_messages
+          SET body = '', deleted_at = now(), edited_at = NULL
+          WHERE id = ${id}
+            AND sender_id = ${user.id}
+            AND deleted_at IS NULL
+          RETURNING
+            id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
+        `;
+        return {
+          missing: false as const,
+          row: updated[0] ?? locked[0],
+          storageKeys: atts.map((att) => String(att.storage_key || '')).filter(Boolean),
+        };
+      });
+
+      if (txResult.missing) {
+        return errResult('Сообщение не найдено.');
+      }
+
+      await deleteStorageKeys(storage, txResult.storageKeys);
+
       const [message] = await hydrateMessages(
         sql,
-        [{ ...updated[0], sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
+        [{ ...txResult.row, sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
         user.id,
       );
       return okResult('Сообщение удалено.', { message });
@@ -314,23 +364,44 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         return errResult('Нельзя поставить реакцию на удалённое сообщение.');
       }
 
-      const removed = await sql`
-        DELETE FROM chat_reactions
-        WHERE message_id = ${id} AND user_id = ${user.id} AND reaction = ${reaction}
-        RETURNING reaction
-      `;
-      if (removed.length === 0) {
-        await sql`
-          INSERT INTO chat_reactions (message_id, user_id, reaction)
-          VALUES (${id}, ${user.id}, ${reaction})
-          ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+      const txResult = await runInTx(sql, async (txSql) => {
+        const locked = await txSql`
+          SELECT id, deleted_at
+          FROM chat_messages
+          WHERE id = ${id}
+          FOR UPDATE
         `;
-      }
-      const rows = await sql`
-        SELECT message_id, user_id, reaction FROM chat_reactions WHERE message_id = ${id}
-      `;
-      const reactions = aggregateReactions(rows, user.id).get(id) ?? [];
-      return okResult(removed.length > 0 ? 'Реакция снята.' : 'Реакция добавлена.', {
+        if (!locked.length) {
+          return { ok: false as const, error: 'Сообщение не найдено.' };
+        }
+        if (locked[0].deleted_at) {
+          return { ok: false as const, error: 'Нельзя поставить реакцию на удалённое сообщение.' };
+        }
+
+        const removed = await txSql`
+          DELETE FROM chat_reactions
+          WHERE message_id = ${id} AND user_id = ${user.id} AND reaction = ${reaction}
+          RETURNING reaction
+        `;
+        if (removed.length === 0) {
+          await txSql`
+            INSERT INTO chat_reactions (message_id, user_id, reaction)
+            SELECT cm.id, ${user.id}::text, ${reaction}::text
+            FROM chat_messages cm
+            WHERE cm.id = ${id} AND cm.deleted_at IS NULL
+            ON CONFLICT (message_id, user_id, reaction) DO NOTHING
+          `;
+        }
+
+        const rows = await txSql`
+          SELECT message_id, user_id, reaction FROM chat_reactions WHERE message_id = ${id}
+        `;
+        return { ok: true as const, removed: removed.length > 0, rows };
+      });
+      if (!txResult.ok) return errResult(txResult.error);
+
+      const reactions = aggregateReactions(txResult.rows, user.id).get(id) ?? [];
+      return okResult(txResult.removed ? 'Реакция снята.' : 'Реакция добавлена.', {
         messageId: id,
         reactions,
       });

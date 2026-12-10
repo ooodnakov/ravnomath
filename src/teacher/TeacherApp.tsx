@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { Toast } from '@base-ui/react/toast';
@@ -314,6 +314,25 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dashboardRefreshToken, setDashboardRefreshToken] = useState(0);
+  const tabListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const listEl = tabListRef.current;
+    if (!listEl) return;
+    const scrollActiveTab = () => {
+      const activeTab =
+        listEl.querySelector<HTMLElement>('[aria-selected="true"]') ??
+        listEl.querySelector<HTMLElement>('[data-active]');
+      activeTab?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    };
+    scrollActiveTab();
+    const rafId = window.requestAnimationFrame(scrollActiveTab);
+    window.addEventListener('resize', scrollActiveTab);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scrollActiveTab);
+    };
+  }, [route.tab, isAdmin]);
 
   const navigateLocal = useCallback(
     (to: string) => {
@@ -638,7 +657,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               />
             </div>
 
-            <Tabs.List className="teacher-tablist" aria-label="Разделы кабинета преподавателя">
+            <Tabs.List
+              ref={tabListRef}
+              className="teacher-tablist"
+              aria-label="Разделы кабинета преподавателя"
+            >
               <Tabs.Tab className="teacher-tab" value="overview">
                 <span>Обзор</span>
               </Tabs.Tab>

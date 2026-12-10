@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { toIsoOrNull } from '../../shared/contracts/common.ts';
 import type { AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
+import { getUnreadTotal } from './chat.ts';
 
 const SHORT_MONTHS = [
   'янв',
@@ -314,12 +315,15 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
 
   // GET /api/teacher/analytics?days=7|30|90 — teacher/admin dashboard with charts
   app.get('/api/teacher/analytics', staffOnly, async (c) => {
-    const user = c.get('user')!;
-    const isAdmin = user.role === 'admin' || Boolean(c.get('isAdminSecret'));
+    const user = c.get('user') ?? null;
+    const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
+    if (!isAdmin && !user) {
+      return c.json({ error: 'Требуется вход в систему' }, 401);
+    }
     const days = parseDaysParam(c.req.query('days'));
     const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
 
-    const scopedIds = await resolveScopedStudentIds(sql, user.id, isAdmin);
+    const scopedIds = await resolveScopedStudentIds(sql, user?.id ?? '', isAdmin);
     const hasNoScopedStudents = scopedIds !== null && scopedIds.length === 0;
 
     const [
@@ -328,7 +332,7 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
       submissionRows,
       periodLessonRows,
       periodChatRows,
-      unreadChatRows,
+      unreadMessages,
       masteryRows,
       notesByGradeRows,
       bankByGradeRows,
@@ -403,7 +407,7 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
             FROM chat_messages
             WHERE deleted_at IS NULL AND created_at >= ${sinceIso}::timestamptz
           `
-        : hasNoScopedStudents
+        : hasNoScopedStudents || !user
           ? Promise.resolve([] as DbRow[])
           : sql`
               SELECT created_at
@@ -413,14 +417,9 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
                 AND deleted_at IS NULL
                 AND created_at >= ${sinceIso}::timestamptz
             `,
-      sql`
-        SELECT COUNT(*)::int AS cnt
-        FROM chat_messages
-        WHERE teacher_id = ${user.id}
-          AND sender_id <> ${user.id}
-          AND read_at IS NULL
-          AND deleted_at IS NULL
-      `,
+      user && (user.role === 'teacher' || user.role === 'admin')
+        ? getUnreadTotal(sql, user)
+        : Promise.resolve(0),
       scopedIds === null
         ? sql`
             SELECT user_id, topic, mastery_score, attempts
@@ -453,7 +452,15 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
           SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END)::int AS active_courses
         FROM courses
       `,
-      sql`SELECT COUNT(*)::int AS cnt FROM enrollments WHERE status = 'active'`,
+      scopedIds === null
+        ? sql`SELECT COUNT(*)::int AS cnt FROM enrollments WHERE status = 'active'`
+        : hasNoScopedStudents
+          ? Promise.resolve([{ cnt: 0 }] as DbRow[])
+          : sql`
+              SELECT COUNT(*)::int AS cnt
+              FROM enrollments
+              WHERE status = 'active' AND user_id = ANY(${scopedIds}::text[])
+            `,
     ]);
 
     const dayKeys = buildRecentDayKeys(days);
@@ -721,7 +728,7 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
           avgScorePct,
           lessonsCompletedInPeriod: periodLessonRows.length,
           chatMessagesInPeriod: periodChatRows.length,
-          unreadMessages: Number(unreadChatRows[0]?.cnt || 0),
+          unreadMessages,
           totalNotes,
           totalBankItems,
           verifiedBankItems,

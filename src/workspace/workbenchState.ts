@@ -143,35 +143,63 @@ export function dedupeTabs(items: WorkbenchTab[]): WorkbenchTab[] {
   return result;
 }
 
+export interface OpenTabOptions {
+  keep?: boolean;
+  protectedKeys?: ReadonlySet<ItemKey>;
+}
+
+export function promoteTabsByKeys(
+  tabs: WorkbenchTab[],
+  keys: ReadonlySet<ItemKey>,
+): WorkbenchTab[] {
+  if (keys.size === 0) return tabs;
+  let changed = false;
+  const next = tabs.map((tab) => {
+    if (tab.preview && !tab.pinned && keys.has(makeItemKey(tab.kind, tab.id))) {
+      changed = true;
+      return { kind: tab.kind, id: tab.id };
+    }
+    return tab;
+  });
+  return changed ? next : tabs;
+}
+
 export function openTabInList(
   tabs: WorkbenchTab[],
   item: { kind: ItemKind; id: string },
-  options?: { keep?: boolean },
+  options?: OpenTabOptions,
 ): WorkbenchTab[] {
   const keep = Boolean(options?.keep);
-  const existingIndex = tabs.findIndex((tab) => tab.kind === item.kind && tab.id === item.id);
+  const protectedKeys = options?.protectedKeys;
+  const itemKey = makeItemKey(item.kind, item.id);
+  const keepItem = keep || Boolean(protectedKeys?.has(itemKey));
+
+  const safeTabs =
+    protectedKeys && protectedKeys.size > 0 ? promoteTabsByKeys(tabs, protectedKeys) : tabs;
+
+  const existingIndex = safeTabs.findIndex((tab) => tab.kind === item.kind && tab.id === item.id);
   if (existingIndex !== -1) {
-    const existing = tabs[existingIndex];
-    if (keep && existing.preview && !existing.pinned) {
-      const next = [...tabs];
+    const existing = safeTabs[existingIndex];
+    if (keepItem && existing.preview && !existing.pinned) {
+      const next = [...safeTabs];
       next[existingIndex] = { kind: existing.kind, id: existing.id };
       return next;
     }
-    return tabs;
+    return safeTabs;
   }
 
-  if (keep) {
-    return [...tabs, { kind: item.kind, id: item.id }];
+  if (keepItem) {
+    return [...safeTabs, { kind: item.kind, id: item.id }];
   }
 
-  const previewIndex = tabs.findIndex((tab) => tab.preview && !tab.pinned);
+  const previewIndex = safeTabs.findIndex((tab) => tab.preview && !tab.pinned);
   const nextTab: WorkbenchTab = { kind: item.kind, id: item.id, preview: true };
   if (previewIndex !== -1) {
-    const next = [...tabs];
+    const next = [...safeTabs];
     next[previewIndex] = nextTab;
     return next;
   }
-  return [...tabs, nextTab];
+  return [...safeTabs, nextTab];
 }
 
 export function keepPreviewTab(

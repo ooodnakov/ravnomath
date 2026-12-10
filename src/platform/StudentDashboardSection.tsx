@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Target,
 } from 'lucide-react';
+import { ApiError } from '../api';
 import {
   ActivityBarChart,
   HorizontalBarChart,
@@ -30,10 +31,13 @@ export function StudentDashboardSection({
 }: StudentDashboardSectionProps) {
   const [data, setData] = useState<StudentDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setError('');
     fetchMyDashboard(controller.signal)
       .then((res) => {
         if (!controller.signal.aborted) {
@@ -41,17 +45,67 @@ export function StudentDashboardSection({
           setLoading(false);
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (!controller.signal.aborted) {
+          setError(
+            err instanceof ApiError
+              ? err.message
+              : 'Не получилось загрузить обзор прогресса.',
+          );
           setLoading(false);
         }
       });
     return () => controller.abort();
-  }, [userId]);
+  }, [userId, reloadNonce]);
 
   if (loading && !data) {
-    return null;
+    return (
+      <section
+        className="dash-section dash-student-wrap"
+        aria-label="Обзор прогресса"
+        aria-busy="true"
+      >
+        <span className="sr-only" role="status">
+          Загружаем обзор прогресса…
+        </span>
+        <div className="dash-kpi-grid" aria-hidden="true">
+          {[0, 1, 2, 3].map((idx) => (
+            <div key={idx} className="dash-kpi dash-kpi--skeleton">
+              <span className="dash-skel dash-skel--label" />
+              <span className="dash-skel dash-skel--value" />
+              <span className="dash-skel dash-skel--sub" />
+            </div>
+          ))}
+        </div>
+        <div className="dash-charts-grid" aria-hidden="true">
+          {[0, 1].map((idx) => (
+            <div key={idx} className="sheet dash-card dash-card--skeleton">
+              <span className="dash-skel dash-skel--title" />
+              <span className="dash-skel dash-skel--chart" />
+            </div>
+          ))}
+        </div>
+      </section>
+    );
   }
+
+  if (error && !data) {
+    return (
+      <section className="dash-section dash-student-wrap" aria-label="Обзор прогресса">
+        <div className="notice notice--error dash-inline-error" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="btn btn--quiet dash-inline-error__action"
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            Повторить
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   if (!data) {
     return null;
   }

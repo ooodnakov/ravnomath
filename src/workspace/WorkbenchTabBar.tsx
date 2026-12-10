@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent, MouseEvent, RefObject } from 'react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   ClipboardList,
   Columns2,
@@ -109,14 +111,28 @@ export function WorkbenchTabBar({
   const tabTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const tabItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const overviewNavRef = useRef<HTMLElement | null>(null);
+  const railRef = useRef<HTMLDivElement | null>(null);
   const draggedKeyRef = useRef<ItemKey | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerKeyRef = useRef<ItemKey | null>(null);
 
   const [draggingKey, setDraggingKey] = useState<ItemKey | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
+  const [railOverflow, setRailOverflow] = useState({ left: false, right: false });
 
   const showDocumentTabs = !isMobileDrawerMode && tabs.length > 0;
+
+  const updateRailOverflow = useCallback(() => {
+    const el = railRef.current;
+    if (!el || !showDocumentTabs) {
+      setRailOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setRailOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, [showDocumentTabs]);
 
   useEffect(() => {
     const activeOverview = overviewNavRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
@@ -131,7 +147,36 @@ export function WorkbenchTabBar({
   }, [showDocumentTabs, activeItem?.kind, activeItem?.id, tabs.length]);
 
   useEffect(() => {
+    const el = railRef.current;
+    if (!el || !showDocumentTabs) {
+      setRailOverflow({ left: false, right: false });
+      return;
+    }
+    updateRailOverflow();
+    const rafId = window.requestAnimationFrame(updateRailOverflow);
+    el.addEventListener('scroll', updateRailOverflow, { passive: true });
+    window.addEventListener('resize', updateRailOverflow);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateRailOverflow);
+      observer.observe(el);
+      if (el.firstElementChild) observer.observe(el.firstElementChild);
+    }
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      el.removeEventListener('scroll', updateRailOverflow);
+      window.removeEventListener('resize', updateRailOverflow);
+      observer?.disconnect();
+    };
+  }, [showDocumentTabs, tabs.length, updateRailOverflow]);
+
+  useEffect(() => {
     if (!contextMenu) return;
+    const focusRaf = window.requestAnimationFrame(() => {
+      const firstItem = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+      firstItem?.focus();
+    });
+
     const onPointerDown = (event: PointerEvent) => {
       if (menuRef.current?.contains(event.target as Node)) return;
       setContextMenu(null);
@@ -140,6 +185,10 @@ export function WorkbenchTabBar({
       if (event.key === 'Escape') {
         event.preventDefault();
         setContextMenu(null);
+        const returnKey = menuTriggerKeyRef.current;
+        if (returnKey) {
+          window.requestAnimationFrame(() => tabTriggerRefs.current[returnKey]?.focus());
+        }
       }
     };
     const onDismiss = () => setContextMenu(null);
@@ -149,12 +198,46 @@ export function WorkbenchTabBar({
     window.addEventListener('blur', onDismiss);
     window.addEventListener('resize', onDismiss);
     return () => {
+      window.cancelAnimationFrame(focusRaf);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('blur', onDismiss);
       window.removeEventListener('resize', onDismiss);
     };
   }, [contextMenu]);
+
+  const openContextMenuForTab = (tab: WorkbenchTab, anchor: HTMLElement, clientX?: number) => {
+    const menuWidth = 248;
+    const menuHeight = 264;
+    const rect = anchor.getBoundingClientRect();
+    const rawX = clientX ?? rect.left;
+    const x = Math.max(8, Math.min(rawX, window.innerWidth - menuWidth - 8));
+    const anchorY = rect.bottom + 4;
+    const y = Math.max(8, Math.min(anchorY, window.innerHeight - menuHeight - 8));
+    menuTriggerKeyRef.current = makeItemKey(tab.kind, tab.id);
+    setContextMenu({ tab, x, y });
+  };
+
+  const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const menuEl = menuRef.current;
+    if (!menuEl) return;
+    const items = Array.from(menuEl.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((el) => el === document.activeElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
 
   const handleNavLinkClick = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (!isPlainLeftClick(event)) return;
@@ -163,6 +246,34 @@ export function WorkbenchTabBar({
   };
 
   const handleTabListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (tabs.length === 0) return;
+    const keys = tabs.map((tab) => makeItemKey(tab.kind, tab.id));
+    const currentIndex = keys.findIndex(
+      (key) => tabTriggerRefs.current[key] === document.activeElement,
+    );
+    if (currentIndex === -1) return;
+
+    const currentTab = tabs[currentIndex];
+    const currentKey = keys[currentIndex];
+
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      event.preventDefault();
+      const anchor = tabItemRefs.current[currentKey] ?? tabTriggerRefs.current[currentKey];
+      if (anchor) openContextMenuForTab(currentTab, anchor);
+      return;
+    }
+
+    if (
+      (event.key === 'Enter' || event.key === ' ') &&
+      activeKey === currentKey &&
+      Boolean(currentTab.preview) &&
+      !currentTab.pinned
+    ) {
+      event.preventDefault();
+      onKeepTab(currentTab.kind, currentTab.id);
+      return;
+    }
+
     if (tabs.length < 2) return;
     if (
       event.key !== 'ArrowRight' &&
@@ -173,16 +284,9 @@ export function WorkbenchTabBar({
       return;
     }
 
-    const keys = tabs.map((tab) => makeItemKey(tab.kind, tab.id));
-    const currentIndex = keys.findIndex(
-      (key) => tabTriggerRefs.current[key] === document.activeElement,
-    );
-    if (currentIndex === -1) return;
-
     event.preventDefault();
 
     if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      const currentKey = keys[currentIndex];
       onMoveTab(currentKey, event.key === 'ArrowLeft' ? -1 : 1);
       requestAnimationFrame(() => {
         tabTriggerRefs.current[currentKey]?.focus();
@@ -299,16 +403,16 @@ export function WorkbenchTabBar({
 
   const handleTabContextMenu = (tab: WorkbenchTab) => (event: MouseEvent<HTMLDivElement>) => {
     event.preventDefault();
-    const menuWidth = 236;
-    const menuHeight = 256;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8));
-    const anchorY = rect.bottom + 4;
-    const y = Math.max(8, Math.min(anchorY, window.innerHeight - menuHeight - 8));
-    setContextMenu({ tab, x, y });
+    openContextMenuForTab(tab, event.currentTarget, event.clientX);
   };
 
-  const hasClosableTabs = tabs.some((tab) => !tab.pinned);
+  const closableTabsCount = tabs.filter((tab) => !tab.pinned).length;
+  const hasClosableTabs = closableTabsCount > 0;
+  const hasPinnedTabs = tabs.some((tab) => tab.pinned);
+  const activeTabIndex = tabs.findIndex(
+    (tab) => makeItemKey(tab.kind, tab.id) === activeKey,
+  );
+  const rovingTabIndex = activeTabIndex !== -1 ? activeTabIndex : 0;
 
   const hasOtherClosableTabs = contextMenu
     ? tabs.some(
@@ -401,8 +505,23 @@ export function WorkbenchTabBar({
 
       {showDocumentTabs ? <span className="wb-topbar__sep" aria-hidden="true" /> : null}
 
+      {showDocumentTabs && railOverflow.left ? (
+        <button
+          type="button"
+          className="wb-icon-btn wb-topbar__scroll-btn"
+          aria-label="Прокрутить вкладки влево"
+          title="Прокрутить вкладки влево"
+          onClick={() => railRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+        >
+          <ChevronLeft size={16} aria-hidden="true" />
+        </button>
+      ) : null}
+
       <div
+        ref={railRef}
         className="wb-topbar__rail"
+        data-overflow-left={railOverflow.left || undefined}
+        data-overflow-right={railOverflow.right || undefined}
         onDragOver={handleTabsRailDragOver}
         onDrop={handleTabsRailDrop}
       >
@@ -418,7 +537,7 @@ export function WorkbenchTabBar({
               }
             }}
           >
-            {tabs.map((tab) => {
+            {tabs.map((tab, idx) => {
               const key = makeItemKey(tab.kind, tab.id);
               const isActive = activeKey === key;
               const isPinned = Boolean(tab.pinned);
@@ -458,13 +577,14 @@ export function WorkbenchTabBar({
                     }}
                     type="button"
                     role="tab"
+                    tabIndex={idx === rovingTabIndex ? 0 : -1}
                     aria-selected={isActive}
                     className="wb-tab__trigger"
                     title={
                       isPinned
                         ? `${label} (закреплена)`
                         : isPreview
-                          ? `${label} (предпросмотр — двойной клик, чтобы оставить открытой)`
+                          ? `${label} — предпросмотр (двойной клик или Enter, чтобы оставить открытой)`
                           : label
                     }
                     onClick={() => onOpenItem(tab.kind, tab.id)}
@@ -483,12 +603,19 @@ export function WorkbenchTabBar({
                   >
                     {renderTabIcon(tab.kind, 'wb-tab__icon')}
                     <span className="wb-tab__title">{label}</span>
+                    {isPreview ? (
+                      <span className="sr-only">
+                        {' '}
+                        (предпросмотр, нажмите Enter чтобы оставить открытой)
+                      </span>
+                    ) : null}
                     {hasDraft ? <span className="wb-draft-dot" aria-hidden="true" /> : null}
                   </button>
 
                   <button
                     type="button"
                     draggable={false}
+                    tabIndex={isActive ? 0 : -1}
                     className="wb-tab__pin"
                     aria-pressed={isPinned}
                     aria-label={
@@ -512,6 +639,7 @@ export function WorkbenchTabBar({
                     <button
                       type="button"
                       draggable={false}
+                      tabIndex={isActive ? 0 : -1}
                       className="wb-tab__close"
                       aria-label={`Закрыть вкладку «${label}»`}
                       onDragStart={(event) => {
@@ -532,17 +660,36 @@ export function WorkbenchTabBar({
         ) : null}
       </div>
 
-      {showDocumentTabs && hasClosableTabs ? (
+      {showDocumentTabs && railOverflow.right ? (
         <button
           type="button"
-          className="wb-icon-btn wb-topbar__close-all"
-          aria-label="Закрыть все открытые вкладки"
-          title="Закрыть все открытые вкладки"
+          className="wb-icon-btn wb-topbar__scroll-btn"
+          aria-label="Прокрутить вкладки вправо"
+          title="Прокрутить вкладки вправо"
+          onClick={() => railRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+        >
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
+      ) : null}
+
+      {showDocumentTabs && closableTabsCount >= 2 ? (
+        <button
+          type="button"
+          className="wb-topbar__close-all"
+          aria-label={
+            hasPinnedTabs
+              ? 'Закрыть все незакреплённые вкладки'
+              : 'Закрыть все открытые вкладки'
+          }
+          title={
+            hasPinnedTabs
+              ? 'Закрыть все незакреплённые вкладки'
+              : 'Закрыть все открытые вкладки'
+          }
           onClick={onCloseAllTabs}
         >
-          <span className="wb-hit-visual">
-            <X size={15} aria-hidden="true" />
-          </span>
+          <X size={14} aria-hidden="true" />
+          <span>Закрыть все</span>
         </button>
       ) : null}
 
@@ -553,6 +700,7 @@ export function WorkbenchTabBar({
           role="menu"
           aria-label="Действия со вкладкой"
           style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          onKeyDown={handleMenuKeyDown}
         >
           {contextMenu.tab.preview && !contextMenu.tab.pinned ? (
             <button
@@ -565,7 +713,8 @@ export function WorkbenchTabBar({
               }}
             >
               <Check size={15} aria-hidden="true" />
-              <span>Оставить открытой</span>
+              <span className="wb-tab-menu__label">Оставить открытой</span>
+              <span className="wb-tab-menu__hint">Enter</span>
             </button>
           ) : null}
 
@@ -647,7 +796,7 @@ export function WorkbenchTabBar({
               }}
             >
               <X size={15} aria-hidden="true" />
-              <span>Закрыть все вкладки</span>
+              <span>{hasPinnedTabs ? 'Закрыть незакреплённые' : 'Закрыть все вкладки'}</span>
             </button>
           ) : null}
         </div>

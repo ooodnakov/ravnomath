@@ -43,6 +43,7 @@ export function TeacherDashboardView({
   const [data, setData] = useState<TeacherAnalyticsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,7 +66,7 @@ export function TeacherDashboardView({
         setLoading(false);
       });
     return () => controller.abort();
-  }, [days, refreshToken]);
+  }, [days, refreshToken, reloadNonce]);
 
   if (loading && !data) {
     return (
@@ -77,8 +78,15 @@ export function TeacherDashboardView({
 
   if (error && !data) {
     return (
-      <div className="notice notice--error" role="alert">
-        {error}
+      <div className="notice notice--error dash-inline-error" role="alert">
+        <span>{error}</span>
+        <button
+          type="button"
+          className="btn btn--quiet dash-inline-error__action"
+          onClick={() => setReloadNonce((n) => n + 1)}
+        >
+          Повторить
+        </button>
       </div>
     );
   }
@@ -144,10 +152,12 @@ export function TeacherDashboardView({
         },
   );
 
-  const periodLabel = days === 7 ? 'за 7 дней' : days === 90 ? 'за 90 дней' : 'за 30 дней';
+  const displayedDays = data.days;
+  const periodLabel =
+    displayedDays === 7 ? 'за 7 дней' : displayedDays === 90 ? 'за 90 дней' : 'за 30 дней';
 
   return (
-    <div className="dash-section">
+    <div className="dash-section" aria-busy={loading}>
       <div className="dash-head">
         <div>
           <h2 className="dash-head__title">
@@ -157,6 +167,12 @@ export function TeacherDashboardView({
             {isAdmin
               ? `Сводка по всем ученикам, проверкам, чату и банку заданий ${periodLabel}`
               : `Сводка по вашим ученикам, работам и урокам ${periodLabel}`}
+            {loading ? (
+              <span className="dash-head__status" role="status">
+                {' '}
+                · Обновляем…
+              </span>
+            ) : null}
           </p>
         </div>
 
@@ -174,6 +190,19 @@ export function TeacherDashboardView({
           ))}
         </div>
       </div>
+
+      {error ? (
+        <div className="notice notice--error dash-inline-error" role="alert">
+          <span>{error}</span>
+          <button
+            type="button"
+            className="btn btn--quiet dash-inline-error__action"
+            onClick={() => setReloadNonce((n) => n + 1)}
+          >
+            Повторить
+          </button>
+        </div>
+      ) : null}
 
       <div className="dash-kpi-grid dash-kpi-grid--3">
         <div className="dash-kpi">
@@ -364,6 +393,11 @@ export function TeacherDashboardView({
             items={gradeItems}
             primaryLabel={gradeMode === 'notes' ? 'Уроков' : 'Проверено задач'}
             secondaryLabel={gradeMode === 'bank' ? 'Остальные задачи' : undefined}
+            emptyText={
+              gradeMode === 'notes'
+                ? 'Уроков по классам пока нет.'
+                : 'Заданий по классам пока нет.'
+            }
             ariaLabel="Распределение уроков и банка заданий по 5–11 классам"
           />
         </div>

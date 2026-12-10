@@ -929,3 +929,217 @@ test('rich chat: multipart image/PDF upload with CSP, cross-thread attachment RB
     await env.cleanup();
   }
 });
+
+test('chat body limits enforce POST multipart total 20 MB cap and block spoofed content-type or non-POST oversized bodies (SEC-3)', async () => {
+  const env = await makeEnv();
+  try {
+    const { app, sql, seedUsers } = env;
+    const { teacherA, student1 } = await seedUsers();
+
+    // 1. Spoofed Content-Type containing "multipart/form-data" as a parameter must NOT bypass 512 KB JSON limit
+    const oversizedJson = JSON.stringify({
+      peerId: teacherA.id,
+      body: 'а'.repeat(600 * 1024),
+    });
+    const spoofedRes = await app.fetch(
+      new Request('http://localhost/api/chat/messages', {
+        method: 'POST',
+        headers: {
+          Cookie: student1.cookie,
+          'Content-Type': 'application/json; comment=multipart/form-data',
+        },
+        body: oversizedJson,
+      }),
+    );
+    assert.equal(spoofedRes.status, 413);
+
+    // 2. Non-POST request with multipart/form-data header must NOT get the upload body limit
+    const nonPostRes = await app.fetch(
+      new Request('http://localhost/api/chat/messages', {
+        method: 'PUT',
+        headers: {
+          Cookie: student1.cookie,
+          'Content-Type': 'multipart/form-data; boundary=test',
+        },
+        body: 'x'.repeat(600 * 1024),
+      }),
+    );
+    assert.equal(nonPostRes.status, 413);
+
+    const makePng = (sizeBytes: number) => {
+      const buf = new Uint8Array(sizeBytes);
+      buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+      return buf;
+    };
+
+    // 3. Two 9 MB valid PNGs (18 MB total <= 20 MB) succeed despite exceeding the 16 MB single-file upload limit
+    const okForm = new FormData();
+    okForm.set('peerId', teacherA.id);
+    okForm.set('body', 'Два фото по 9 МБ');
+    okForm.append('files', new File([makePng(9 * 1024 * 1024)], 'page1.png', { type: 'image/png' }));
+    okForm.append('files', new File([makePng(9 * 1024 * 1024)], 'page2.png', { type: 'image/png' }));
+    const okRes = await app.fetch(
+      new Request('http://localhost/api/chat/messages', {
+        method: 'POST',
+        headers: { Cookie: student1.cookie },
+        body: okForm,
+      }),
+    );
+    assert.equal(okRes.status, 201);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const okJson: any = await okRes.json();
+    assert.equal(okJson.message.attachments.length, 2);
+
+    // 4. Two 10.5 MB valid PNGs (21 MB total > 20 MB cap, under 22 MB HTTP limit) -> 413 with Russian error
+    const tooBigForm = new FormData();
+    tooBigForm.set('peerId', teacherA.id);
+    tooBigForm.set('body', '');
+    tooBigForm.append('files', new File([makePng(10.5 * 1024 * 1024)], 'big1.png', { type: 'image/png' }));
+    tooBigForm.append('files', new File([makePng(10.5 * 1024 * 1024)], 'big2.png', { type: 'image/png' }));
+    const tooBigRes = await app.fetch(
+      new Request('http://localhost/api/chat/messages', {
+        method: 'POST',
+        headers: { Cookie: student1.cookie },
+        body: tooBigForm,
+      }),
+    );
+    assert.equal(tooBigRes.status, 413);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const tooBigJson: any = await tooBigRes.json();
+    assert.equal(tooBigJson.error, 'Общий размер вложений не должен превышать 20 МБ');
+    assert.ok(!tooBigJson.error.includes('!'));
+
+    // 5. Multipart body exceeding 22 MB HTTP limit is cut off by chatUploadBodyLimit with Russian 413
+    const hugeForm = new FormData();
+    hugeForm.set('peerId', teacherA.id);
+    hugeForm.set('body', '');
+    hugeForm.append('files', new File([makePng(12 * 1024 * 1024)], 'huge1.png', { type: 'image/png' }));
+    hugeForm.append('files', new File([makePng(12 * 1024 * 1024)], 'huge2.png', { type: 'image/png' }));
+    const hugeRes = await app.fetch(
+      new Request('http://localhost/api/chat/messages', {
+        method: 'POST',
+        headers: { Cookie: student1.cookie },
+        body: hugeForm,
+      }),
+    );
+    assert.equal(hugeRes.status, 413);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hugeJson: any = await hugeRes.json();
+    assert.equal(hugeJson.error, 'Общий размер вложений не должен превышать 20 МБ');
+
+    // Ensure no extra attachments were persisted from the rejected requests
+    const attRows = await sql`SELECT id FROM chat_attachments`;
+    assert.equal(attRows.length, 2);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('concurrent PATCH, POST reactions, and DELETE keep soft-deleted messages clean in DB (SEC-5)', async () => {
+  const env = await makeEnv();
+  try {
+    const { req, sql, seedUsers } = env;
+    const { teacherA, student1 } = await seedUsers();
+
+    // 1. Sequential: after DELETE, PATCH and POST reactions fail with 400 and DB remains wiped
+    const send1 = await req('POST', '/api/chat/messages', {
+      cookie: teacherA.cookie,
+      body: { peerId: student1.id, body: 'Исходный текст' },
+    });
+    assert.equal(send1.status, 201);
+    const id1 = send1.json.message.id as string;
+
+    const del1 = await req('DELETE', `/api/chat/messages/${id1}`, { cookie: teacherA.cookie });
+    assert.equal(del1.status, 200);
+    assert.ok(del1.json.message.deletedAt);
+
+    const patchAfterDel = await req('PATCH', `/api/chat/messages/${id1}`, {
+      cookie: teacherA.cookie,
+      body: { body: 'Попытка редактирования после удаления' },
+    });
+    assert.equal(patchAfterDel.status, 400);
+    assert.equal(patchAfterDel.json.error, 'Нельзя редактировать удалённое сообщение');
+
+    const reactAfterDel = await req('POST', `/api/chat/messages/${id1}/reactions`, {
+      cookie: student1.cookie,
+      body: { reaction: 'like' },
+    });
+    assert.equal(reactAfterDel.status, 400);
+    assert.equal(reactAfterDel.json.error, 'Нельзя поставить реакцию на удалённое сообщение');
+
+    // 2. Concurrent PATCH + POST reactions + DELETE on the same message
+    const send2 = await req('POST', '/api/chat/messages', {
+      cookie: teacherA.cookie,
+      body: { peerId: student1.id, body: 'Гонка мутаций' },
+    });
+    assert.equal(send2.status, 201);
+    const id2 = send2.json.message.id as string;
+
+    const [patchRes, reactRes, delRes] = await Promise.all([
+      req('PATCH', `/api/chat/messages/${id2}`, {
+        cookie: teacherA.cookie,
+        body: { body: 'Новый текст в гонке' },
+      }),
+      req('POST', `/api/chat/messages/${id2}/reactions`, {
+        cookie: student1.cookie,
+        body: { reaction: 'heart' },
+      }),
+      req('DELETE', `/api/chat/messages/${id2}`, { cookie: teacherA.cookie }),
+    ]);
+
+    assert.equal(delRes.status, 200);
+    assert.ok(patchRes.status === 200 || patchRes.status === 400);
+    assert.ok(reactRes.status === 200 || reactRes.status === 400);
+
+    // Final DB state must be completely clean: deleted_at set, body empty, edited_at null, 0 reactions
+    const [row2] = await sql`
+      SELECT body, edited_at, deleted_at FROM chat_messages WHERE id = ${id2}
+    `;
+    assert.ok(row2.deleted_at);
+    assert.equal(row2.body, '');
+    assert.equal(row2.edited_at, null);
+
+    const reactions2 = await sql`
+      SELECT reaction FROM chat_reactions WHERE message_id = ${id2}
+    `;
+    assert.equal(reactions2.length, 0);
+
+    // 3. Reverse concurrency order: DELETE starts first while PATCH & POST reactions race right behind it
+    const send3 = await req('POST', '/api/chat/messages', {
+      cookie: teacherA.cookie,
+      body: { peerId: student1.id, body: 'Гонка в обратном порядке' },
+    });
+    assert.equal(send3.status, 201);
+    const id3 = send3.json.message.id as string;
+
+    const [delRes3, patchRes3, reactRes3] = await Promise.all([
+      req('DELETE', `/api/chat/messages/${id3}`, { cookie: teacherA.cookie }),
+      req('PATCH', `/api/chat/messages/${id3}`, {
+        cookie: teacherA.cookie,
+        body: { body: 'Позднее редактирование' },
+      }),
+      req('POST', `/api/chat/messages/${id3}/reactions`, {
+        cookie: student1.cookie,
+        body: { reaction: 'like' },
+      }),
+    ]);
+
+    assert.equal(delRes3.status, 200);
+    assert.equal(patchRes3.status, 400);
+    assert.equal(reactRes3.status, 400);
+
+    const [row3] = await sql`
+      SELECT body, edited_at, deleted_at FROM chat_messages WHERE id = ${id3}
+    `;
+    assert.ok(row3.deleted_at);
+    assert.equal(row3.body, '');
+    assert.equal(row3.edited_at, null);
+
+    const reactions3 = await sql`
+      SELECT reaction FROM chat_reactions WHERE message_id = ${id3}
+    `;
+    assert.equal(reactions3.length, 0);
+  } finally {
+    await env.cleanup();
+  }
+});
