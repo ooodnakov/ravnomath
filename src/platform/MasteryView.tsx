@@ -72,8 +72,11 @@ export function MasteryView({
     [topics],
   );
 
-  const sortedTopics = useMemo(
-    () => [...topics].sort((a, b) => a.masteryScore - b.masteryScore),
+  const otherTopics = useMemo(
+    () =>
+      topics
+        .filter((t) => !t.dueForReview)
+        .sort((a, b) => a.masteryScore - b.masteryScore),
     [topics],
   );
 
@@ -239,11 +242,14 @@ export function MasteryView({
                     <header className="plan-group__head">
                       <h2 className="plan-group__title">Пора повторить</h2>
                       <span className="plan-group__rule" aria-hidden="true" />
-                      <span className="meta num">{dueTopics.length}</span>
+                      <span className="plan-group__count num">{dueTopics.length}</span>
                     </header>
                     <div className="sheet mastery-due-list">
                       {dueTopics.map((item) => {
-                        const score = Math.round(item.masteryScore);
+                        const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
+                        const accuracyPct = Math.round(
+                          item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
+                        );
                         const matchedNote = findNoteForTopic(item.topic);
                         const isBusy = generatingKey === item.topic;
                         return (
@@ -258,12 +264,14 @@ export function MasteryView({
                                 <span className="mastery-due-row__topic">{item.topic}</span>
                                 <span className="mastery-score-tag num">{score}%</span>
                               </div>
+                              <div className="mastery-bar mastery-bar--due" aria-hidden="true">
+                                <div
+                                  className="mastery-bar__fill mastery-bar__fill--warn"
+                                  style={{ width: `${score}%` }}
+                                />
+                              </div>
                               <p className="meta num">
-                                Точность{' '}
-                                {Math.round(
-                                  item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
-                                )}
-                                % · {attemptCountLabel(item.attempts)}
+                                Точность {accuracyPct}% · {attemptCountLabel(item.attempts)}
                               </p>
                             </div>
                             <div className="mastery-due-row__actions">
@@ -292,63 +300,65 @@ export function MasteryView({
                   </section>
                 ) : null}
 
-                <section className="plan-group" aria-label="Все темы">
-                  <header className="plan-group__head">
-                    <h2 className="plan-group__title">Все темы</h2>
-                    <span className="plan-group__rule" aria-hidden="true" />
-                    <span className="meta num">{sortedTopics.length}</span>
-                  </header>
-                  <div className="sheet mastery-list">
-                    {sortedTopics.map((item) => {
-                      const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
-                      const accuracyPct = Math.round(
-                        item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
-                      );
-                      const strong = score >= 80 && !item.dueForReview;
-                      const nextDate = item.nextReviewAt ? formatDate(item.nextReviewAt) : '';
-                      const isBusy = generatingKey === item.topic;
+                {otherTopics.length > 0 ? (
+                  <section
+                    className="plan-group"
+                    aria-label={dueTopics.length > 0 ? 'Остальные темы' : 'Все темы'}
+                  >
+                    <header className="plan-group__head">
+                      <h2 className="plan-group__title">
+                        {dueTopics.length > 0 ? 'Остальные темы' : 'Все темы'}
+                      </h2>
+                      <span className="plan-group__rule" aria-hidden="true" />
+                      <span className="plan-group__count num">{otherTopics.length}</span>
+                    </header>
+                    <div className="sheet mastery-list">
+                      {otherTopics.map((item) => {
+                        const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
+                        const accuracyPct = Math.round(
+                          item.accuracy <= 1 ? item.accuracy * 100 : item.accuracy,
+                        );
+                        const strong = score >= 80;
+                        const nextDate = item.nextReviewAt ? formatDate(item.nextReviewAt) : '';
+                        const isBusy = generatingKey === item.topic;
 
-                      return (
-                        <div key={item.topic} className="mastery-row">
-                          <div className="mastery-row__top">
-                            <div className="mastery-row__name-wrap">
-                              <span className="mastery-row__topic">{item.topic}</span>
-                              {item.dueForReview ? (
-                                <span className="status-pill status-pill--warn">
-                                  Пора повторить
-                                </span>
-                              ) : null}
+                        return (
+                          <div key={item.topic} className="mastery-row">
+                            <div className="mastery-row__top">
+                              <div className="mastery-row__name-wrap">
+                                <span className="mastery-row__topic">{item.topic}</span>
+                              </div>
+                              <div className="mastery-row__right">
+                                <span className="mastery-row__score num">{score}%</span>
+                                <button
+                                  type="button"
+                                  className="btn btn--quiet mastery-row__repeat"
+                                  disabled={generatingKey !== null}
+                                  onClick={() => handleStartPractice(item.topic)}
+                                >
+                                  <RefreshCw size={14} aria-hidden="true" />
+                                  <span>{isBusy ? 'Создаём…' : 'Повторить'}</span>
+                                </button>
+                              </div>
                             </div>
-                            <div className="mastery-row__right">
-                              <span className="mastery-row__score num">{score}%</span>
-                              <button
-                                type="button"
-                                className="btn btn--quiet mastery-row__repeat"
-                                disabled={generatingKey !== null}
-                                onClick={() => handleStartPractice(item.topic)}
-                              >
-                                <RefreshCw size={14} aria-hidden="true" />
-                                <span>{isBusy ? 'Создаём…' : 'Повторить'}</span>
-                              </button>
+                            <div className="mastery-bar" aria-hidden="true">
+                              <div
+                                className={`mastery-bar__fill${strong ? ' mastery-bar__fill--strong' : ''}`}
+                                style={{ width: `${score}%` }}
+                              />
+                            </div>
+                            <div className="mastery-row__meta meta num">
+                              <span>
+                                Точность {accuracyPct}% · {attemptCountLabel(item.attempts)}
+                              </span>
+                              {nextDate ? <span>Повторение {nextDate}</span> : null}
                             </div>
                           </div>
-                          <div className="mastery-bar" aria-hidden="true">
-                            <div
-                              className={`mastery-bar__fill${strong ? ' mastery-bar__fill--strong' : ''}`}
-                              style={{ width: `${score}%` }}
-                            />
-                          </div>
-                          <div className="mastery-row__meta meta num">
-                            <span>
-                              Точность {accuracyPct}% · {attemptCountLabel(item.attempts)}
-                            </span>
-                            {nextDate ? <span>Повторение {nextDate}</span> : null}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ) : null}
               </>
             )}
           </div>

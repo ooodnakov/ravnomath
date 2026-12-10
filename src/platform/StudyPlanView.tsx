@@ -321,7 +321,7 @@ export function StudyPlanView({
         <header className="plan-group__head">
           <h2 className="plan-group__title">{heading}</h2>
           <span className="plan-group__rule" aria-hidden="true" />
-          <span className="meta num">{entries.length}</span>
+          <span className="plan-group__count num">{entries.length}</span>
         </header>
         <div className="sheet plan-list">
           {entries.map((entry) => {
@@ -434,11 +434,25 @@ export function StudyPlanView({
             </p>
           )}
           {plan && totalSteps > 0 ? (
-            <div className="plan-progress-track" aria-hidden="true">
+            <div className="plan-progress">
               <div
-                className="plan-progress-fill"
-                style={{ width: `${Math.round((doneCount / totalSteps) * 100)}%` }}
-              />
+                className="plan-progress-track"
+                role="progressbar"
+                aria-label="Прогресс по учебному плану"
+                aria-valuenow={doneCount}
+                aria-valuemin={0}
+                aria-valuemax={totalSteps}
+              >
+                <div
+                  className={`plan-progress-fill${
+                    doneCount >= totalSteps ? ' plan-progress-fill--complete' : ''
+                  }`}
+                  style={{ width: `${Math.round((doneCount / totalSteps) * 100)}%` }}
+                />
+              </div>
+              <span className="plan-progress__pct num">
+                {Math.round((doneCount / totalSteps) * 100)}%
+              </span>
             </div>
           ) : null}
         </header>
@@ -510,7 +524,7 @@ export function StudyPlanView({
             <header className="plan-group__head">
               <h2 className="plan-group__title">Назначенные задания</h2>
               <span className="plan-group__rule" aria-hidden="true" />
-              <span className="meta num">{unplannedAssignments.length}</span>
+              <span className="plan-group__count num">{unplannedAssignments.length}</span>
             </header>
             <div className="sheet plan-list">
               {unplannedAssignments.map((assignment) => {

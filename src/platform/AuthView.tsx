@@ -634,13 +634,20 @@ export function AuthView({
             <div className="auth-signed">
               <h1 className="auth-title">Вы уже вошли</h1>
               <p className="auth-subtitle">
-                {currentUser.fullName} · {ROLE_LABELS[currentUser.role]} (
-                {isSyntheticTelegramEmail(currentUser.email)
-                  ? currentUser.telegramUsername
-                    ? `@${currentUser.telegramUsername}`
-                    : 'Telegram'
-                  : currentUser.email}
-                )
+                {(() => {
+                  const roleLabel = ROLE_LABELS[currentUser.role];
+                  const trimmedName = currentUser.fullName.trim();
+                  const identity =
+                    trimmedName && trimmedName.toLowerCase() !== roleLabel.toLowerCase()
+                      ? `${trimmedName} · ${roleLabel}`
+                      : trimmedName || roleLabel;
+                  const contact = isSyntheticTelegramEmail(currentUser.email)
+                    ? currentUser.telegramUsername
+                      ? `@${currentUser.telegramUsername}`
+                      : 'Telegram'
+                    : currentUser.email;
+                  return `${identity} (${contact})`;
+                })()}
               </p>
               <div className="auth-signed__actions">
                 <a
@@ -833,8 +840,8 @@ export function AuthView({
                       className="input"
                       placeholder={
                         publicSignupEnabled && !initialInviteCode
-                          ? 'Если есть ссылка от преподавателя…'
-                          : 'Вставьте код из ссылки…'
+                          ? 'Код приглашения (если есть)'
+                          : 'Код из ссылки'
                       }
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value)}
@@ -893,7 +900,12 @@ export function AuthView({
 
               {showDevHint ? (
                 <div className="auth-dev">
-                  <p className="auth-dev__title">Локальные тестовые аккаунты (пароль demo1234)</p>
+                  <div className="auth-dev__head">
+                    <p className="auth-dev__title">Тестовые аккаунты</p>
+                    <span className="auth-dev__pass" translate="no">
+                      пароль <code>demo1234</code>
+                    </span>
+                  </div>
                   <div className="auth-dev__list">
                     {DEV_ACCOUNTS.map((acc) => (
                       <button

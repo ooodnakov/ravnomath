@@ -273,7 +273,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
   flex-wrap: wrap;
 }
 
@@ -290,10 +290,9 @@
 }
 
 .profile-preview__checks {
-  margin-left: auto;
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 6px;
 }
 
@@ -663,8 +662,20 @@
 
 @media (hover: hover) and (pointer: fine) {
   .profile-danger-btn:hover:not(:disabled) {
-    background: #971e18;
-    border-color: #971e18;
+    background: var(--danger-strong, #8f1d17);
+    border-color: var(--danger-strong, #8f1d17);
+  }
+}
+
+.profile-danger-btn:disabled {
+  background: var(--danger-soft);
+  border-color: rgba(179, 38, 30, 0.2);
+  color: var(--danger-strong, #8f1d17);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gender-picker__btn:active {
+    transform: none;
   }
 }
 

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, PointerEvent } from 'react';
 import './editorial-charts.css';
 
 export type ChartTone = 'accent' | 'success' | 'warn' | 'danger' | 'muted';
@@ -12,7 +12,7 @@ const TONE_FILL: Record<ChartTone, string> = {
   muted: 'var(--ink-3, #5d6a73)',
 };
 
-const SECONDARY_BAR_FILL = '#7ea1f0';
+const SECONDARY_BAR_FILL = 'var(--chart-secondary, #7ea1f0)';
 
 function useCompactChart(query = '(max-width: 600px)'): boolean {
   const [matches, setMatches] = useState(() =>
@@ -50,6 +50,15 @@ function tickSpan(x: number, anchor: 'start' | 'middle' | 'end', width: number):
   return [x - width / 2, x + width / 2];
 }
 
+function dedupeConsecutiveTicks(ticks: AxisTickSpec[]): AxisTickSpec[] {
+  const out: AxisTickSpec[] = [];
+  for (const tick of ticks) {
+    if (out.length > 0 && out[out.length - 1].label === tick.label) continue;
+    out.push(tick);
+  }
+  return out;
+}
+
 function selectAxisTicks(
   candidates: { index: number; x: number; label: string }[],
   options: {
@@ -60,9 +69,44 @@ function selectAxisTicks(
     minGap?: number;
   },
 ): AxisTickSpec[] {
-  const n = candidates.length;
-  if (n === 0) return [];
+  if (candidates.length === 0) return [];
 
+  // Collapse consecutive identical labels (e.g. multiple submissions on the same day)
+  // before spacing ticks so adjacent labels never repeat.
+  const collapsed: { index: number; x: number; label: string }[] = [];
+  let runStart = 0;
+  while (runStart < candidates.length) {
+    let runEnd = runStart;
+    while (
+      runEnd + 1 < candidates.length &&
+      candidates[runEnd + 1].label === candidates[runStart].label
+    ) {
+      runEnd += 1;
+    }
+    const isOnlyRun = runStart === 0 && runEnd === candidates.length - 1;
+    const isLastRun = runEnd === candidates.length - 1;
+    if (isOnlyRun) {
+      collapsed.push({
+        index: candidates[runStart].index,
+        x: (candidates[runStart].x + candidates[runEnd].x) / 2,
+        label: candidates[runStart].label,
+      });
+    } else if (runStart === 0) {
+      collapsed.push(candidates[runStart]);
+    } else if (isLastRun) {
+      collapsed.push(candidates[runEnd]);
+    } else {
+      const midIdx = Math.floor((runStart + runEnd) / 2);
+      collapsed.push({
+        index: candidates[midIdx].index,
+        x: (candidates[runStart].x + candidates[runEnd].x) / 2,
+        label: candidates[runStart].label,
+      });
+    }
+    runStart = runEnd + 1;
+  }
+
+  const n = collapsed.length;
   const minGap = options.minGap ?? 10;
   const resolveEdge = (
     idx: number,
@@ -79,7 +123,7 @@ function selectAxisTicks(
   };
 
   if (n === 1) {
-    const c = candidates[0];
+    const c = collapsed[0];
     const w = estimateLabelWidth(c.label, options.fontSize);
     const edge = resolveEdge(0, c.x, w);
     return [{ index: c.index, label: c.label, x: edge.x, anchor: edge.anchor }];
@@ -91,7 +135,7 @@ function selectAxisTicks(
     let prevRight = -Infinity;
     const allSpecs: AxisTickSpec[] = [];
     for (let i = 0; i < n; i += 1) {
-      const c = candidates[i];
+      const c = collapsed[i];
       const w = estimateLabelWidth(c.label, options.fontSize);
       const edge = resolveEdge(i, c.x, w);
       const [left, right] = tickSpan(edge.x, edge.anchor, w);
@@ -102,11 +146,11 @@ function selectAxisTicks(
       prevRight = right;
       allSpecs.push({ index: c.index, label: c.label, x: edge.x, anchor: edge.anchor });
     }
-    if (allFit) return allSpecs;
+    if (allFit) return dedupeConsecutiveTicks(allSpecs);
   }
 
-  const first = candidates[0];
-  const last = candidates[n - 1];
+  const first = collapsed[0];
+  const last = collapsed[n - 1];
   const firstW = estimateLabelWidth(first.label, options.fontSize);
   const lastW = estimateLabelWidth(last.label, options.fontSize);
   const firstEdge = resolveEdge(0, first.x, firstW);
@@ -128,7 +172,7 @@ function selectAxisTicks(
   for (let slot = 1; slot < targetCount - 1; slot += 1) {
     const i = Math.round((slot * (n - 1)) / (targetCount - 1));
     if (i <= lastAddedIdx || i >= n - 1) continue;
-    const c = candidates[i];
+    const c = collapsed[i];
     const w = estimateLabelWidth(c.label, options.fontSize);
     const [left, right] = tickSpan(c.x, 'middle', w);
     if (left >= prevRight + minGap && right + minGap <= lastLeft) {
@@ -139,7 +183,7 @@ function selectAxisTicks(
   }
 
   chosen.push({ index: last.index, label: last.label, x: lastEdge.x, anchor: lastEdge.anchor });
-  return chosen;
+  return dedupeConsecutiveTicks(chosen);
 }
 
 export interface ActivityBarDatum {
@@ -167,9 +211,12 @@ export function ActivityBarChart({
   ariaLabel,
 }: ActivityBarChartProps) {
   const isCompact = useCompactChart();
+  const readoutId = useId();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-  const barRefs = useRef<(SVGGElement | null)[]>([]);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const scrubbingRef = useRef(false);
+  const pointerDownRef = useRef(false);
 
   const firstKey = items[0]?.key ?? '';
   const lastKey = items[items.length - 1]?.key ?? '';
@@ -187,6 +234,13 @@ export function ActivityBarChart({
     return max;
   }, [items]);
 
+  const defaultFocusIndex = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i].primary + (items[i].secondary ?? 0) > 0) return i;
+    }
+    return items.length > 0 ? items.length - 1 : -1;
+  }, [items]);
+
   const hasAny = maxTotal > 0;
   const activeIndex =
     hoveredIdx !== null && hoveredIdx < items.length
@@ -195,8 +249,6 @@ export function ActivityBarChart({
         ? selectedIdx
         : null;
   const activeDatum = activeIndex !== null ? items[activeIndex] : null;
-  const focusableIndex =
-    selectedIdx !== null && selectedIdx < items.length ? selectedIdx : items.length > 0 ? 0 : -1;
 
   const width = isCompact ? 340 : 520;
   const svgHeight = isCompact ? Math.max(height, 192) : height;
@@ -233,22 +285,39 @@ export function ActivityBarChart({
     [items, padLeft, step, width, padRight, axisFontSize, isCompact],
   );
 
-  const handleBarKeyDown = (idx: number) => (event: KeyboardEvent<SVGGElement>) => {
+  const resolveIndexFromClientX = (clientX: number): number | null => {
+    const svg = svgRef.current;
+    if (!svg || items.length === 0) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const svgX = ((clientX - rect.left) / rect.width) * width;
+    const rel = svgX - padLeft;
+    if (rel < -step * 0.5 || rel > chartW + step * 0.5) return null;
+    const idx = Math.floor(rel / step);
+    return Math.max(0, Math.min(items.length - 1, idx));
+  };
+
+  const handleSurfaceFocus = () => {
+    if (pointerDownRef.current) {
+      pointerDownRef.current = false;
+      return;
+    }
+    if (selectedIdx === null && defaultFocusIndex >= 0) {
+      setSelectedIdx(defaultFocusIndex);
+    }
+  };
+
+  const handleSurfaceKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (items.length === 0) return;
     let nextIdx: number | null = null;
     if (event.key === 'ArrowRight') {
-      nextIdx = (idx + 1) % items.length;
+      nextIdx = activeIndex === null ? 0 : (activeIndex + 1) % items.length;
     } else if (event.key === 'ArrowLeft') {
-      nextIdx = (idx - 1 + items.length) % items.length;
+      nextIdx = activeIndex === null ? items.length - 1 : (activeIndex - 1 + items.length) % items.length;
     } else if (event.key === 'Home') {
       nextIdx = 0;
     } else if (event.key === 'End') {
       nextIdx = items.length - 1;
-    } else if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      setSelectedIdx((prev) => (prev === idx ? null : idx));
-      setHoveredIdx(null);
-      return;
     } else if (event.key === 'Escape') {
       event.preventDefault();
       setSelectedIdx(null);
@@ -260,8 +329,48 @@ export function ActivityBarChart({
       event.preventDefault();
       setHoveredIdx(null);
       setSelectedIdx(nextIdx);
-      barRefs.current[nextIdx]?.focus();
     }
+  };
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    pointerDownRef.current = true;
+    const idx = resolveIndexFromClientX(event.clientX);
+    if (idx === null) return;
+    if (event.pointerType === 'mouse') {
+      setHoveredIdx(idx);
+      setSelectedIdx((prev) => (prev === idx ? null : idx));
+    } else {
+      scrubbingRef.current = true;
+      setHoveredIdx(null);
+      setSelectedIdx(idx);
+    }
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse') {
+      const idx = resolveIndexFromClientX(event.clientX);
+      setHoveredIdx(idx);
+      return;
+    }
+    if (!scrubbingRef.current) return;
+    const idx = resolveIndexFromClientX(event.clientX);
+    if (idx !== null) {
+      setSelectedIdx(idx);
+    }
+  };
+
+  const handlePointerEnd = () => {
+    scrubbingRef.current = false;
+    pointerDownRef.current = false;
+  };
+
+  const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse') {
+      setHoveredIdx(null);
+    }
+    scrubbingRef.current = false;
+    pointerDownRef.current = false;
   };
 
   return (
@@ -279,7 +388,7 @@ export function ActivityBarChart({
             </span>
           ) : null}
         </div>
-        <div className="ed-chart__readout num" aria-live="polite">
+        <div id={readoutId} className="ed-chart__readout num" aria-live="polite">
           {activeDatum ? (
             <>
               <strong>{activeDatum.label}:</strong> {primaryLabel.toLowerCase()} {activeDatum.primary}
@@ -296,118 +405,113 @@ export function ActivityBarChart({
           <p className="meta">{emptyText}</p>
         </div>
       ) : (
-        <svg
-          className="ed-chart__svg"
-          viewBox={`0 0 ${width} ${svgHeight}`}
+        <div
+          className="ed-chart__surface"
           role="group"
+          tabIndex={0}
           aria-label={ariaLabel}
-          onMouseLeave={() => setHoveredIdx(null)}
+          aria-roledescription="интерактивный график"
+          aria-describedby={readoutId}
+          onFocus={handleSurfaceFocus}
+          onKeyDown={handleSurfaceKeyDown}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onPointerLeave={handlePointerLeave}
         >
-          <g aria-hidden="true">
-            {ticks.map((tick) => {
-              const y = baselineY - (tick / yMax) * chartH;
+          <svg
+            ref={svgRef}
+            className="ed-chart__svg"
+            viewBox={`0 0 ${width} ${svgHeight}`}
+            aria-hidden="true"
+          >
+            <g>
+              {ticks.map((tick) => {
+                const y = baselineY - (tick / yMax) * chartH;
+                return (
+                  <g key={tick}>
+                    <line
+                      x1={padLeft}
+                      y1={y}
+                      x2={width - padRight}
+                      y2={y}
+                      className="ed-chart__gridline"
+                    />
+                    <text x={padLeft - 6} y={y + 4} textAnchor="end" className="ed-chart__axis-text">
+                      {tick}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+
+            {items.map((item, idx) => {
+              const cx = padLeft + idx * step + step / 2;
+              const x = cx - barW / 2;
+              const secVal = item.secondary ?? 0;
+              const rawPrimH = item.primary > 0 ? (item.primary / yMax) * chartH : 0;
+              const rawSecH = secVal > 0 ? (secVal / yMax) * chartH : 0;
+              const primH = item.primary > 0 ? Math.min(chartH, Math.max(2, rawPrimH)) : 0;
+              const maxSecH = Math.max(0, chartH - primH);
+              const secH = secVal > 0 ? Math.min(maxSecH, Math.max(2, rawSecH)) : 0;
+              const primY = baselineY - primH;
+              const secY = primY - secH;
+              const isActive = activeIndex === idx;
+
               return (
-                <g key={tick}>
-                  <line
-                    x1={padLeft}
-                    y1={y}
-                    x2={width - padRight}
-                    y2={y}
-                    className="ed-chart__gridline"
+                <g key={item.key} className="ed-chart__bar-group">
+                  <rect
+                    x={padLeft + idx * step}
+                    y={padTop}
+                    width={step}
+                    height={chartH}
+                    rx={3}
+                    className={
+                      isActive
+                        ? 'ed-chart__hover-band ed-chart__hover-band--active'
+                        : 'ed-chart__hover-band'
+                    }
                   />
-                  <text x={padLeft - 6} y={y + 4} textAnchor="end" className="ed-chart__axis-text">
-                    {tick}
-                  </text>
+                  {secH > 0 ? (
+                    <rect
+                      x={x}
+                      y={secY}
+                      width={barW}
+                      height={secH}
+                      rx={2}
+                      fill={SECONDARY_BAR_FILL}
+                    />
+                  ) : null}
+                  {primH > 0 ? (
+                    <rect
+                      x={x}
+                      y={primY}
+                      width={barW}
+                      height={primH}
+                      rx={2}
+                      fill={TONE_FILL.accent}
+                    />
+                  ) : null}
                 </g>
               );
             })}
-          </g>
 
-          {items.map((item, idx) => {
-            const cx = padLeft + idx * step + step / 2;
-            const x = cx - barW / 2;
-            const secVal = item.secondary ?? 0;
-            const rawPrimH = item.primary > 0 ? (item.primary / yMax) * chartH : 0;
-            const rawSecH = secVal > 0 ? (secVal / yMax) * chartH : 0;
-            const primH = item.primary > 0 ? Math.min(chartH, Math.max(2, rawPrimH)) : 0;
-            const maxSecH = Math.max(0, chartH - primH);
-            const secH = secVal > 0 ? Math.min(maxSecH, Math.max(2, rawSecH)) : 0;
-            const primY = baselineY - primH;
-            const secY = primY - secH;
-            const isActive = activeIndex === idx;
-            const itemDescription = `${item.label}: ${primaryLabel} — ${item.primary}${
-              secondaryLabel ? `, ${secondaryLabel} — ${secVal}` : ''
-            }`;
-
-            return (
-              <g
-                key={item.key}
-                ref={(el) => {
-                  barRefs.current[idx] = el;
-                }}
-                className="ed-chart__bar-group"
-                role="button"
-                tabIndex={idx === focusableIndex ? 0 : -1}
-                aria-pressed={selectedIdx === idx}
-                aria-label={itemDescription}
-                onMouseEnter={() => setHoveredIdx(idx)}
-                onFocus={() => setSelectedIdx(idx)}
-                onClick={() => {
-                  setHoveredIdx(null);
-                  setSelectedIdx((prev) => (prev === idx ? null : idx));
-                }}
-                onKeyDown={handleBarKeyDown(idx)}
-              >
-                <rect
-                  x={padLeft + idx * step}
-                  y={padTop}
-                  width={step}
-                  height={chartH}
-                  className={
-                    isActive
-                      ? 'ed-chart__hover-band ed-chart__hover-band--active'
-                      : 'ed-chart__hover-band'
-                  }
-                />
-                {secH > 0 ? (
-                  <rect
-                    x={x}
-                    y={secY}
-                    width={barW}
-                    height={secH}
-                    rx={2}
-                    fill={SECONDARY_BAR_FILL}
-                  />
-                ) : null}
-                {primH > 0 ? (
-                  <rect
-                    x={x}
-                    y={primY}
-                    width={barW}
-                    height={primH}
-                    rx={2}
-                    fill={TONE_FILL.accent}
-                  />
-                ) : null}
-                <title>{itemDescription}</title>
-              </g>
-            );
-          })}
-
-          <g aria-hidden="true">
-            {xAxisTicks.map((tick) => (
-              <text
-                key={`${tick.index}-${tick.label}`}
-                x={tick.x}
-                y={svgHeight - 6}
-                textAnchor={tick.anchor}
-                className="ed-chart__axis-text"
-              >
-                {tick.label}
-              </text>
-            ))}
-          </g>
-        </svg>
+            <g>
+              {xAxisTicks.map((tick) => (
+                <text
+                  key={`${tick.index}-${tick.label}`}
+                  x={tick.x}
+                  y={svgHeight - 6}
+                  textAnchor={tick.anchor}
+                  className="ed-chart__axis-text"
+                >
+                  {tick.label}
+                </text>
+              ))}
+            </g>
+          </svg>
+        </div>
       )}
     </div>
   );
@@ -429,9 +533,15 @@ export interface ScoreTrendChartProps {
 
 export function ScoreTrendChart({ points, onSelectPoint, ariaLabel }: ScoreTrendChartProps) {
   const isCompact = useCompactChart();
+  const readoutId = useId();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-  const nodeRefs = useRef<(SVGGElement | null)[]>([]);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragStateRef = useRef<{ active: boolean; startX: number; moved: boolean }>({
+    active: false,
+    startX: 0,
+    moved: false,
+  });
 
   const firstId = points[0]?.id ?? '';
   const lastId = points[points.length - 1]?.id ?? '';
@@ -441,25 +551,27 @@ export function ScoreTrendChart({ points, onSelectPoint, ariaLabel }: ScoreTrend
   }, [points.length, firstId, lastId]);
 
   const width = isCompact ? 340 : 520;
-  const height = isCompact ? 192 : 180;
+  const height = isCompact ? 196 : 184;
   const axisFontSize = 12;
-  const padLeft = isCompact ? 38 : 40;
+  const padLeft = isCompact ? 42 : 44;
   const padRight = 16;
-  const padTop = 16;
-  const padBottom = 30;
+  const padTop = 18;
+  const padBottom = 34;
   const chartW = width - padLeft - padRight;
   const chartH = height - padTop - padBottom;
-  const hitRadius = isCompact ? 24 : 26;
+  const innerPadX = 14;
+  const plotLeft = padLeft + innerPadX;
+  const plotW = Math.max(1, chartW - innerPadX * 2);
 
   const coords = useMemo(() => {
     if (points.length === 0) return [];
     const denom = Math.max(1, points.length - 1);
     return points.map((pt, idx) => {
-      const x = points.length === 1 ? padLeft + chartW / 2 : padLeft + (idx / denom) * chartW;
+      const x = points.length === 1 ? plotLeft + plotW / 2 : plotLeft + (idx / denom) * plotW;
       const y = padTop + chartH - (Math.max(0, Math.min(100, pt.pct)) / 100) * chartH;
       return { x, y, pt };
     });
-  }, [points, padLeft, chartW, padTop, chartH]);
+  }, [points, plotLeft, plotW, padTop, chartH]);
 
   const xAxisTicks = useMemo(
     () =>
@@ -488,28 +600,49 @@ export function ScoreTrendChart({ points, onSelectPoint, ariaLabel }: ScoreTrend
         ? selectedIdx
         : points.length - 1;
   const activePoint = activeIdx >= 0 && activeIdx < points.length ? points[activeIdx] : null;
-  const focusableIdx =
-    selectedIdx !== null && selectedIdx < points.length
-      ? selectedIdx
-      : points.length > 0
-        ? points.length - 1
-        : -1;
+  const activeCoord = activeIdx >= 0 && activeIdx < coords.length ? coords[activeIdx] : null;
 
-  const handleNodeKeyDown = (idx: number, ptId: string) => (event: KeyboardEvent<SVGGElement>) => {
+  const resolveNearestIndex = (clientX: number): number | null => {
+    const svg = svgRef.current;
+    if (!svg || coords.length === 0) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const svgX = ((clientX - rect.left) / rect.width) * width;
+    if (svgX < padLeft - 12 || svgX > width - padRight + 12) return null;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < coords.length; i += 1) {
+      const dist = Math.abs(coords[i].x - svgX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  };
+
+  const handleSurfaceKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (points.length === 0) return;
     let nextIdx: number | null = null;
     if (event.key === 'ArrowRight') {
-      nextIdx = (idx + 1) % points.length;
+      nextIdx = (activeIdx + 1) % points.length;
     } else if (event.key === 'ArrowLeft') {
-      nextIdx = (idx - 1 + points.length) % points.length;
+      nextIdx = (activeIdx - 1 + points.length) % points.length;
     } else if (event.key === 'Home') {
       nextIdx = 0;
     } else if (event.key === 'End') {
       nextIdx = points.length - 1;
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      setSelectedIdx(idx);
-      onSelectPoint?.(ptId);
+      if (activePoint) {
+        setSelectedIdx(activeIdx);
+        onSelectPoint?.(activePoint.id);
+      }
+      return;
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      setSelectedIdx(null);
+      setHoveredIdx(null);
       return;
     }
 
@@ -517,15 +650,77 @@ export function ScoreTrendChart({ points, onSelectPoint, ariaLabel }: ScoreTrend
       event.preventDefault();
       setHoveredIdx(null);
       setSelectedIdx(nextIdx);
-      nodeRefs.current[nextIdx]?.focus();
     }
   };
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const idx = resolveNearestIndex(event.clientX);
+    dragStateRef.current = { active: true, startX: event.clientX, moved: false };
+    if (idx !== null) {
+      setSelectedIdx(idx);
+      if (event.pointerType === 'mouse') {
+        setHoveredIdx(idx);
+      } else {
+        setHoveredIdx(null);
+      }
+    }
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse') {
+      const idx = resolveNearestIndex(event.clientX);
+      setHoveredIdx(idx);
+      if (dragStateRef.current.active && Math.abs(event.clientX - dragStateRef.current.startX) > 8) {
+        dragStateRef.current.moved = true;
+      }
+      return;
+    }
+    if (!dragStateRef.current.active) return;
+    if (Math.abs(event.clientX - dragStateRef.current.startX) > 8) {
+      dragStateRef.current.moved = true;
+    }
+    const idx = resolveNearestIndex(event.clientX);
+    if (idx !== null) {
+      setSelectedIdx(idx);
+    }
+  };
+
+  const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (!dragStateRef.current.active) return;
+    const wasMoved = dragStateRef.current.moved;
+    dragStateRef.current.active = false;
+    dragStateRef.current.moved = false;
+    if (wasMoved || !onSelectPoint) return;
+    const idx = resolveNearestIndex(event.clientX);
+    if (idx !== null && points[idx]) {
+      setSelectedIdx(idx);
+      onSelectPoint(points[idx].id);
+    }
+  };
+
+  const handlePointerCancel = () => {
+    dragStateRef.current.active = false;
+    dragStateRef.current.moved = false;
+  };
+
+  const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === 'mouse') {
+      setHoveredIdx(null);
+    }
+    dragStateRef.current.active = false;
+    dragStateRef.current.moved = false;
+  };
+
+  const surfaceAriaLabel = onSelectPoint
+    ? `${ariaLabel}. Стрелки выбирают работу, Enter открывает её`
+    : ariaLabel;
 
   return (
     <div className="ed-chart">
       <div className="ed-chart__meta-row">
         <span className="meta">Шкала 0–100%</span>
-        <div className="ed-chart__readout num" aria-live="polite">
+        <div id={readoutId} className="ed-chart__readout num" aria-live="polite">
           {activePoint ? (
             <>
               <strong>{activePoint.pct}%</strong> · {activePoint.label} ({activePoint.detail})
@@ -534,100 +729,105 @@ export function ScoreTrendChart({ points, onSelectPoint, ariaLabel }: ScoreTrend
         </div>
       </div>
 
-      <svg
-        className="ed-chart__svg"
-        viewBox={`0 0 ${width} ${height}`}
+      <div
+        className={`ed-chart__surface${onSelectPoint ? ' ed-chart__surface--clickable' : ''}`}
         role="group"
-        aria-label={ariaLabel}
-        onMouseLeave={() => setHoveredIdx(null)}
+        tabIndex={0}
+        aria-label={surfaceAriaLabel}
+        aria-roledescription="интерактивный график"
+        aria-describedby={readoutId}
+        onKeyDown={handleSurfaceKeyDown}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
       >
-        <g aria-hidden="true">
-          {[0, 50, 75, 100].map((pct) => {
-            const y = padTop + chartH - (pct / 100) * chartH;
+        <svg
+          ref={svgRef}
+          className="ed-chart__svg"
+          viewBox={`0 0 ${width} ${height}`}
+          aria-hidden="true"
+        >
+          <g>
+            {[0, 50, 75, 100].map((pct) => {
+              const y = padTop + chartH - (pct / 100) * chartH;
+              return (
+                <g key={pct}>
+                  <line
+                    x1={padLeft}
+                    y1={y}
+                    x2={width - padRight}
+                    y2={y}
+                    className={
+                      pct === 75 || pct === 50
+                        ? 'ed-chart__gridline ed-chart__gridline--dashed'
+                        : 'ed-chart__gridline'
+                    }
+                  />
+                  <text x={padLeft - 8} y={y + 4} textAnchor="end" className="ed-chart__axis-text">
+                    {pct}%
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+
+          {activeCoord ? (
+            <line
+              x1={activeCoord.x}
+              y1={padTop}
+              x2={activeCoord.x}
+              y2={padTop + chartH}
+              className="ed-chart__guide-line"
+            />
+          ) : null}
+
+          {coords.length > 1 ? (
+            <polyline
+              fill="none"
+              stroke={TONE_FILL.accent}
+              strokeWidth={2.2}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              points={polyline}
+            />
+          ) : null}
+
+          {coords.map(({ x, y, pt }, idx) => {
+            const isActive = activeIdx === idx;
             return (
-              <g key={pct}>
-                <line
-                  x1={padLeft}
-                  y1={y}
-                  x2={width - padRight}
-                  y2={y}
-                  className={
-                    pct === 75 || pct === 50
-                      ? 'ed-chart__gridline ed-chart__gridline--dashed'
-                      : 'ed-chart__gridline'
-                  }
+              <g key={pt.id} className="ed-chart__node">
+                {isActive ? (
+                  <circle cx={x} cy={y} r={9} fill="none" className="ed-chart__node-focus" />
+                ) : null}
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={isActive ? 5.5 : 4}
+                  fill={isActive ? TONE_FILL.accent : 'var(--surface, #ffffff)'}
+                  stroke={TONE_FILL.accent}
+                  strokeWidth={2.2}
                 />
-                <text x={padLeft - 6} y={y + 4} textAnchor="end" className="ed-chart__axis-text">
-                  {pct}%
-                </text>
               </g>
             );
           })}
-        </g>
 
-        {coords.length > 1 ? (
-          <polyline
-            fill="none"
-            stroke={TONE_FILL.accent}
-            strokeWidth={2.2}
-            strokeLinejoin="round"
-            strokeLinecap="round"
-            points={polyline}
-          />
-        ) : null}
-
-        {coords.map(({ x, y, pt }, idx) => {
-          const isActive = activeIdx === idx;
-          const nodeLabel = `${pt.label}, ${pt.dateLabel}: ${pt.pct}% (${pt.detail})`;
-          return (
-            <g
-              key={pt.id}
-              ref={(el) => {
-                nodeRefs.current[idx] = el;
-              }}
-              className={
-                onSelectPoint ? 'ed-chart__node ed-chart__node--clickable' : 'ed-chart__node'
-              }
-              role={onSelectPoint ? 'button' : 'graphics-symbol'}
-              tabIndex={idx === focusableIdx ? 0 : -1}
-              aria-label={onSelectPoint ? `${nodeLabel} — открыть работу` : nodeLabel}
-              onMouseEnter={() => setHoveredIdx(idx)}
-              onFocus={() => setSelectedIdx(idx)}
-              onClick={() => {
-                setSelectedIdx(idx);
-                onSelectPoint?.(pt.id);
-              }}
-              onKeyDown={handleNodeKeyDown(idx, pt.id)}
-            >
-              <circle cx={x} cy={y} r={hitRadius} fill="transparent" />
-              <circle cx={x} cy={y} r={9} fill="none" className="ed-chart__node-focus" />
-              <circle
-                cx={x}
-                cy={y}
-                r={isActive ? 5.5 : 4}
-                fill={isActive ? TONE_FILL.accent : 'var(--surface, #ffffff)'}
-                stroke={TONE_FILL.accent}
-                strokeWidth={2.2}
-              />
-              <title>{nodeLabel}</title>
-            </g>
-          );
-        })}
-
-        <g aria-hidden="true">
-          {xAxisTicks.map((tick) => (
-            <text
-              key={`${tick.index}-${tick.label}`}
-              x={tick.x}
-              y={height - 6}
-              textAnchor={tick.anchor}
-              className="ed-chart__axis-text"
-            >
-              {tick.label}
-            </text>
-          ))}
-        </g>
-      </svg>
+          <g>
+            {xAxisTicks.map((tick) => (
+              <text
+                key={`${tick.index}-${tick.label}`}
+                x={tick.x}
+                y={height - 8}
+                textAnchor={tick.anchor}
+                className="ed-chart__axis-text"
+              >
+                {tick.label}
+              </text>
+            ))}
+          </g>
+        </svg>
+      </div>
     </div>
   );
 }
@@ -686,7 +886,7 @@ export function DonutMetricChart({
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke="#e4e8ec"
+            stroke="var(--canvas, #e4e8ec)"
             strokeWidth={stroke}
           />
           {arcs.map((arc) => (

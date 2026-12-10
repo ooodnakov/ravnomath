@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { Popover } from '@base-ui/react/popover';
 import { formatDateTime } from '../format';
+import { MathText } from '../math/MathText';
 import { fetchNotifications, markNotificationsRead } from './studentApi';
 import type { NotificationItem } from './studentTypes';
 
@@ -177,9 +178,9 @@ export function NotificationsPopover({
                             {unread ? <span className="notif-row__dot" /> : null}
                           </span>
                           <span className="notif-row__content">
-                            <span className="notif-row__title">{item.title}</span>
+                            <MathText text={item.title} className="notif-row__title" />
                             {item.body ? (
-                              <span className="notif-row__body">{item.body}</span>
+                              <MathText text={item.body} className="notif-row__body" />
                             ) : null}
                             <span className="notif-row__time meta num">
                               {formatDateTime(item.createdAt)}
