@@ -216,6 +216,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
               smtpFrom: env.SMTP_FROM,
               uploadDir,
               notesDir,
+              includeBundledNotes: true,
               initialHomeworkPath,
               starterBankPath,
               textbooksPath,

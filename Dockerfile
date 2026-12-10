@@ -27,6 +27,7 @@ COPY lib.ts ./
 COPY src/math/frontmatter.ts ./src/math/frontmatter.ts
 COPY src/math/expression.ts ./src/math/expression.ts
 COPY src/math/interactive.ts ./src/math/interactive.ts
+COPY src/math/geometry.ts ./src/math/geometry.ts
 COPY src/math/interval.ts ./src/math/interval.ts
 COPY src/math/diagram.ts ./src/math/diagram.ts
 COPY scripts/schema.sql ./scripts/schema.sql

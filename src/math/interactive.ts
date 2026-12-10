@@ -1,7 +1,7 @@
 /**
  * Pure TypeScript parser, strict validator, math grading engine, and live
  * exploration evaluator for Brilliant-style interactive Markdown blocks:
- * `check`, `steps`, `explore`, `order`, and `match`.
+ * `check`, `steps`, `explore`, `order`, `match`, and `geometry-interactive`.
  *
  * ZERO `eval` / `new Function` — all algebraic evaluation uses `src/math/expression.ts`.
  */
@@ -12,8 +12,10 @@ import {
   parseExpression,
 } from './expression.ts';
 import type { ExpressionAst } from './expression.ts';
+import { parseGeometryBlock } from './geometry.ts';
+import type { GeometryBlockSpec } from './geometry.ts';
 
-export type InteractiveKind = 'check' | 'steps' | 'explore' | 'order' | 'match';
+export type InteractiveKind = 'check' | 'steps' | 'explore' | 'order' | 'match' | 'geometry-interactive';
 
 export const INTERACTIVE_KINDS: readonly InteractiveKind[] = [
   'check',
@@ -21,6 +23,7 @@ export const INTERACTIVE_KINDS: readonly InteractiveKind[] = [
   'explore',
   'order',
   'match',
+  'geometry-interactive',
 ] as const;
 
 const INTERACTIVE_KIND_SET: ReadonlySet<string> = new Set<string>(INTERACTIVE_KINDS);
@@ -187,12 +190,18 @@ export interface InteractiveParseError {
   error: string;
 }
 
+interface ParsedGeometryBlock extends GeometryBlockSpec {
+  ok: true;
+  kind: 'geometry-interactive';
+}
+
 export type ParsedInteractiveBlock =
   | ParsedCheckBlock
   | ParsedStepsBlock
   | ParsedExploreBlock
   | ParsedOrderBlock
   | ParsedMatchBlock
+  | ParsedGeometryBlock
   | InteractiveParseError;
 
 export interface CheckVerificationResult {
@@ -1938,7 +1947,7 @@ export function parseMatchBlock(source: string): ParsedMatchBlock | InteractiveP
 }
 
 /**
- * Strictly parses and validates an interactive fenced Markdown block (`check`, `steps`, `explore`, `order`, `match`).
+ * Strictly parses and validates an interactive fenced Markdown block.
  * Never throws; returns `{ ok: false, kind, error }` on invalid JSON/YAML or schema violations.
  */
 export function parseInteractiveBlock(
@@ -1956,5 +1965,9 @@ export function parseInteractiveBlock(
       return parseOrderBlock(source);
     case 'match':
       return parseMatchBlock(source);
+    case 'geometry-interactive': {
+      const parsed = parseGeometryBlock(source);
+      return parsed.ok ? { ok: true, kind, ...parsed.value } : { ...parsed, kind };
+    }
   }
 }

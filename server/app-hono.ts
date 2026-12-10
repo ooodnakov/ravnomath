@@ -74,6 +74,7 @@ export interface CreateAppOptions {
   logger?: AppLogger;
   isDev?: boolean;
   notesDir?: string;
+  includeBundledNotes?: boolean;
   initialHomeworkPath?: string;
   starterBankPath?: string;
   textbooksPath?: string;
@@ -132,6 +133,7 @@ export function createApp({
   logger = createLogger({ service: 'anymath' }),
   isDev = false,
   notesDir = undefined,
+  includeBundledNotes = false,
   initialHomeworkPath = undefined,
   starterBankPath = undefined,
   textbooksPath = undefined,
@@ -175,7 +177,7 @@ export function createApp({
       initPromise = (async () => {
         await runMigrations(sql, { logger });
         migrationsReady = true;
-        await seedInitialContent(sql, { notesDir, initialHomeworkPath, textbooksPath });
+        await seedInitialContent(sql, { notesDir, includeBundledNotes, initialHomeworkPath, textbooksPath });
         if (isDev) {
           await seedDevPlatform(sql, { logger, starterBankPath });
         }

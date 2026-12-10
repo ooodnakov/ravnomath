@@ -54,7 +54,7 @@ function assertBalancedTelegramHtml(html: string, context: string): void {
 // ---------------------------------------------------------------------------
 
 test('markdown: parses all 5 interactive fences into interactive AST nodes without affecting diagram/code', () => {
-  assert.deepEqual([...INTERACTIVE_KINDS], ['check', 'steps', 'explore', 'order', 'match']);
+  assert.deepEqual([...INTERACTIVE_KINDS], ['check', 'steps', 'explore', 'order', 'match', 'geometry-interactive']);
   assert.equal(isInteractiveKind('check'), true);
   assert.equal(isInteractiveKind('plot'), false);
 

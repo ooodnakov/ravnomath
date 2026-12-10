@@ -745,6 +745,7 @@ const INTERACTIVE_TG_LABELS: Record<InteractiveKind, string> = {
   explore: 'Исследуй модель',
   order: 'Собери по порядку',
   match: 'Сопоставь пары',
+  'geometry-interactive': 'Интерактивное построение',
 };
 
 const INTERACTIVE_OPTION_LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'] as const;
@@ -768,11 +769,15 @@ function renderInteractiveTelegramBlock(
 
   const out: string[] = [];
   const headingSuffix = parsed.title
-    ? `: ${stripWrappingBold(renderInlineMarkdown(parsed.title))}`
+    ? `: ${parsed.kind === 'geometry-interactive'
+      ? escapeTelegramHtml(parsed.title)
+      : stripWrappingBold(renderInlineMarkdown(parsed.title))}`
     : '';
   out.push(`<b>${escapeTelegramHtml(label)}${headingSuffix}</b>`);
 
-  if (parsed.kind === 'check') {
+  if (parsed.kind === 'geometry-interactive') {
+    if (parsed.prompt) out.push(escapeTelegramHtml(parsed.prompt));
+  } else if (parsed.kind === 'check') {
     out.push(renderInlineMarkdown(parsed.prompt));
     if (parsed.type === 'choice' && parsed.options) {
       parsed.options.forEach((opt, idx) => {

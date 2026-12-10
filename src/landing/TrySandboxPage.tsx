@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import {
   ArrowRight,
@@ -19,6 +19,8 @@ import {
 } from '../platform/hosts';
 import type { SelfCheck } from '../types';
 import './landing.css';
+
+const GeometryModel = lazy(() => import('../math/GeometryModel'));
 
 const SANDBOX_LESSON_MD = `> **Правило.** Чтобы сложить дроби с разными знаменателями, найдите их общий знаменатель (удобнее всего — наименьшее общее кратное), умножьте числитель и знаменатель каждой дроби на дополнительный множитель и сложите числители:
 > $$\\frac{a}{b} + \\frac{c}{d} = \\frac{ad + bc}{bd}$$
@@ -143,7 +145,7 @@ function LocalLink({
   );
 }
 
-export function TrySandboxPage() {
+export function TrySandboxPage({ geometry }: { geometry: boolean }) {
   const uid = useId();
   const landingHost = getDisplayLandingHost();
   const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
@@ -162,11 +164,11 @@ export function TrySandboxPage() {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    document.title = 'Пробный урок — Математика';
+    document.title = geometry ? 'Высоты треугольника — Математика' : 'Пробный урок — Математика';
     return () => {
       document.title = 'Математика';
     };
-  }, []);
+  }, [geometry]);
 
   const activeNote =
     SAMPLE_NOTES.find((item) => item.id === activeNoteId) ?? SAMPLE_NOTES[0];
@@ -245,12 +247,29 @@ export function TrySandboxPage() {
 
       <main id="try-main" className="lp-try-main">
         <div className="lp-wrap">
+          {geometry ? (
+            <Suspense fallback={<p role="status">Загружаем урок геометрии…</p>}>
+              <GeometryModel
+                construction="triangle-altitudes"
+                backLink={
+                  <LocalLink to="/try" className="btn btn--secondary lp-btn-step">
+                    Урок о дробях
+                  </LocalLink>
+                }
+              />
+            </Suspense>
+          ) : (
+          <>
           <div className="lp-try-head">
             <h1 className="lp-try-title">Сложение дробей с разными знаменателями</h1>
             <p className="lp-try-lead">
               Пробный урок без регистрации: конспект с формулами KaTeX и примером личных заметок,
               а рядом — три задачи с подсказками, самопроверкой и разбором.
             </p>
+            <LocalLink to="/try?lesson=geometry" className="btn btn--secondary lp-btn-step lp-try-next-lesson">
+              Попробовать геометрию
+              <ArrowRight size={17} aria-hidden="true" />
+            </LocalLink>
           </div>
 
           <div className="lp-try-grid">
@@ -634,6 +653,8 @@ export function TrySandboxPage() {
               </div>
             </section>
           </div>
+          </>
+          )}
 
           {/* Bottom CTA */}
           <section className="lp-close-sheet lp-try-cta" aria-labelledby="try-cta-title">

@@ -1565,6 +1565,10 @@
   margin-bottom: 28px;
 }
 
+.lp-try-next-lesson {
+  margin-top: 16px;
+}
+
 .lp-try-title {
   font-family: var(--font-display);
   font-size: clamp(26px, 3vw, 38px);

@@ -6,6 +6,7 @@ import {
   type CurriculumLesson,
 } from './curriculum.ts';
 import type { InteractiveKind } from './interactive-schema.ts';
+import { GEOMETRY_CONSTRUCTIONS } from '../../src/math/geometry.ts';
 import type { ChatMessage, LlmProvider } from './providers.ts';
 import {
   formatRetrievedContext,
@@ -221,6 +222,19 @@ function buildInteractiveExample(kind: InteractiveKind): string {
       '```',
     ].join('\n');
   }
+  if (kind === 'geometry-interactive') {
+    const example = {
+      construction: 'triangle-altitudes',
+      title: 'Высоты треугольника',
+      prompt: 'Перемещай вершины и наблюдай за высотами',
+    };
+    return [
+      `Блок \`\`\`geometry-interactive (обязательное поле construction: ${GEOMETRY_CONSTRUCTIONS.join(', ')}; выбирай построение по теме задания, если подходящего нет — используй другой блок; необязательные title до 120 и prompt до 500 символов — обычный текст; другие поля запрещены):`,
+      '```geometry-interactive',
+      JSON.stringify(example, null, 2),
+      '```',
+    ].join('\n');
+  }
   const example = {
     title: 'Сопоставь пары',
     prompt: 'Соедини формулу функции со свойством её графика.',
@@ -315,7 +329,7 @@ angle: C B A "α"
     '   - Проверяй баланс всех `$` и фигурных скобок `{}` в каждой формуле.',
     '7. Никогда не переноси артефакты OCR из исходных фрагментов учебника (особенно латинские буквы внутри русских слов). Всегда проверяй арифметику в примерах.',
     '8. Объём содержательного текста: примерно 450–850 слов, без воды, с понятной структурой. Если используешь Markdown-таблицу, обязательно пиши строку-разделитель (`| :--- | :---: |`) после шапки и отделяй таблицу пустыми строками.',
-    '9. НИКОГДА не копируй примеры формул, графиков или заданий из этой инструкции (они даны только для демонстрации синтаксиса) — все блоки `plot`, `geometry`, `check`, `steps`, `explore`, `order`, `match` должны строго соответствовать теме текущего урока.',
+    '9. НИКОГДА не копируй примеры формул, графиков или заданий из этой инструкции (они даны только для демонстрации синтаксиса) — все блоки `plot`, `geometry`, `check`, `steps`, `explore`, `order`, `match`, `geometry-interactive` должны строго соответствовать теме текущего урока.',
     '10. НЕ добавляй в конце текста урока раздел `## По учебникам` — ссылки на учебники уже заданы в YAML frontmatter (`textbooks:`) и отображаются платформой отдельной карточкой.',
     diagramRules,
     interactiveRules,
@@ -386,7 +400,7 @@ export function buildRepairPrompt(
     feedback,
     '',
     'Исправь ВСЕ перечисленные ошибки и верни ПОЛНЫЙ исправленный Markdown-файл урока от `---` до конца.',
-    'Напоминание: ноль восклицательных знаков (`!`) вне факториала в формуле (и `!=` в условии `goal.condition`), ноль эмодзи, только `$...$` / `$$...$$` для KaTeX, корректный YAML frontmatter, валидный блок `plot`/`geometry` (если есть) и валидный JSON с двойным экранированием LaTeX (`\\\\frac`, `\\\\cdot`, `\\\\sqrt`, `\\\\neq`) в интерактивных блоках `check`/`steps`/`explore`/`order`/`match`. Не добавляй комментариев от себя и не оборачивай ответ в ```markdown.',
+    'Напоминание: ноль восклицательных знаков (`!`) вне факториала в формуле (и `!=` в условии `goal.condition`), ноль эмодзи, только `$...$` / `$$...$$` для KaTeX, корректный YAML frontmatter, валидный блок `plot`/`geometry` (если есть) и валидный JSON с двойным экранированием LaTeX (`\\\\frac`, `\\\\cdot`, `\\\\sqrt`, `\\\\neq`) в интерактивных блоках `check`/`steps`/`explore`/`order`/`match`/`geometry-interactive`. Не добавляй комментариев от себя и не оборачивай ответ в ```markdown.',
     '',
     'Текущий черновик:',
     previousDraft,

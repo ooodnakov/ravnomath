@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import {
   humanizeSlug,
@@ -13,6 +14,7 @@ import type { SqlClient } from './types.ts';
 
 const SYNC_BATCH_SIZE = 50;
 const MAX_FALLBACK_ORDER = 100000;
+const BUNDLED_NOTES_DIR = fileURLToPath(new URL('./lessons/', import.meta.url));
 
 export interface NoteHashInput {
   title: string;
@@ -39,6 +41,7 @@ export interface SyncRepoNotesInput {
   sql: SqlClient;
   notesDir?: string;
   loadNotes?: (notesDir: string) => LoadedMarkdownNote[];
+  includeBundledNotes?: boolean;
 }
 
 export interface SyncRepoNotesResult {
@@ -354,12 +357,21 @@ export async function syncRepoNotes({
   sql,
   notesDir = resolveNotesDir(),
   loadNotes = loadMarkdownNotes,
+  includeBundledNotes = false,
 }: SyncRepoNotesInput): Promise<SyncRepoNotesResult> {
-  if (!existsSync(notesDir) || !statSync(notesDir).isDirectory()) {
+  const hasNotesDir = existsSync(notesDir) && statSync(notesDir).isDirectory();
+  const hasBundledDir =
+    includeBundledNotes && existsSync(BUNDLED_NOTES_DIR) && statSync(BUNDLED_NOTES_DIR).isDirectory();
+
+  if (!hasNotesDir && !hasBundledDir) {
     return { scanned: 0, inserted: 0, updated: 0, deleted: 0 };
   }
 
-  const rawFiles = loadNotes(notesDir);
+  const rawFiles: LoadedMarkdownNote[] = hasNotesDir ? [...loadNotes(notesDir)] : [];
+  if (hasBundledDir) {
+    const externalIds = new Set(rawFiles.map((note) => note.id));
+    rawFiles.push(...loadNotes(BUNDLED_NOTES_DIR).filter((note) => !externalIds.has(note.id)));
+  }
 
   // Deduplicate by note ID so batch statements never encounter conflicting duplicate keys
   const seenIds = new Set<string>();
