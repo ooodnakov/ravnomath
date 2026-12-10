@@ -22,7 +22,7 @@ import {
   type CourseStatus,
   type CoursesRpcApp,
 } from '../../shared/contracts/courses.ts';
-import { readJsonBody } from '../shared/http.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 
@@ -135,7 +135,14 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return { ok: false, status: 403, error: 'Нет доступа к этому курсу' };
     }
 
-    await sql`DELETE FROM courses WHERE id = ${id}`;
+    await runInTx(sql, async (txSql) => {
+      await txSql`
+        UPDATE notes
+        SET is_public = false, module_id = NULL
+        WHERE module_id IN (SELECT id FROM modules WHERE course_id = ${id})
+      `;
+      await txSql`DELETE FROM courses WHERE id = ${id}`;
+    });
     return { ok: true };
   }
 
@@ -151,8 +158,19 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     if (!moduleId) return { ok: false, status: 404, error: 'Модуль не найден' };
 
-    const rows = await sql`DELETE FROM modules WHERE id = ${moduleId} AND course_id = ${courseId} RETURNING id`;
-    if (!rows.length) return { ok: false, status: 404, error: 'Модуль не найден' };
+    const deleted = await runInTx(sql, async (txSql) => {
+      await txSql`
+        UPDATE notes
+        SET is_public = false, module_id = NULL
+        WHERE module_id = ${moduleId}
+          AND module_id IN (SELECT id FROM modules WHERE course_id = ${courseId})
+      `;
+      const rows = await txSql`
+        DELETE FROM modules WHERE id = ${moduleId} AND course_id = ${courseId} RETURNING id
+      `;
+      return rows.length > 0;
+    });
+    if (!deleted) return { ok: false, status: 404, error: 'Модуль не найден' };
     return { ok: true };
   }
 

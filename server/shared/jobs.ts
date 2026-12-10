@@ -7,6 +7,7 @@ import type {
   EnqueueJobInput,
   FailJobOptions,
   FetchLike,
+  JobClaimMatchOptions,
   JobHandler,
   JobQueue,
   JobRecord,
@@ -38,10 +39,12 @@ export function createJobQueue({
     payload = {},
     runAt = null,
     maxAttempts = 5,
+    sql: sqlOverride,
   }: EnqueueJobInput): Promise<JobRecord> {
+    const db = sqlOverride || sql;
     const id = randomUUID();
     const runAtIso = runAt ? new Date(runAt).toISOString() : new Date().toISOString();
-    const rows = await sql<JobRecord>`
+    const rows = await db<JobRecord>`
       INSERT INTO jobs (id, queue, payload, status, attempts, max_attempts, run_at)
       VALUES (${id}, ${queue}, ${JSON.stringify(payload)}::jsonb, 'pending', 0, ${maxAttempts}, ${runAtIso}::timestamptz)
       RETURNING *
@@ -54,6 +57,7 @@ export function createJobQueue({
       UPDATE jobs
       SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
           locked_at = NULL,
+          claim_token = NULL,
           last_error = COALESCE(last_error, 'Worker lock expired')
       WHERE status = 'running'
         AND locked_at IS NOT NULL
@@ -63,12 +67,13 @@ export function createJobQueue({
 
   async function claimNextJob(queue: string | string[] | null = null): Promise<JobRecord | null> {
     await recoverStaleLocks();
+    const claimToken = randomUUID();
     let rows: JobRecord[];
     if (Array.isArray(queue)) {
       if (queue.length === 0) return null;
       rows = await sql<JobRecord>`
         UPDATE jobs
-        SET status = 'running', locked_at = now(), attempts = attempts + 1
+        SET status = 'running', locked_at = now(), attempts = attempts + 1, claim_token = ${claimToken}
         WHERE id = (
           SELECT id FROM jobs
           WHERE status = 'pending'
@@ -84,7 +89,7 @@ export function createJobQueue({
     } else if (queue) {
       rows = await sql<JobRecord>`
         UPDATE jobs
-        SET status = 'running', locked_at = now(), attempts = attempts + 1
+        SET status = 'running', locked_at = now(), attempts = attempts + 1, claim_token = ${claimToken}
         WHERE id = (
           SELECT id FROM jobs
           WHERE status = 'pending'
@@ -100,7 +105,7 @@ export function createJobQueue({
     } else {
       rows = await sql<JobRecord>`
         UPDATE jobs
-        SET status = 'running', locked_at = now(), attempts = attempts + 1
+        SET status = 'running', locked_at = now(), attempts = attempts + 1, claim_token = ${claimToken}
         WHERE id = (
           SELECT id FROM jobs
           WHERE status = 'pending'
@@ -116,21 +121,37 @@ export function createJobQueue({
     return rows[0] || null;
   }
 
-  async function extendJobLock(id: string): Promise<boolean> {
-    const rows = await sql<{ id: string }>`
+  async function extendJobLock(id: string, options: JobClaimMatchOptions = {}): Promise<boolean> {
+    const db = options.sql || sql;
+    const hasToken = options.claimToken !== undefined && options.claimToken !== null;
+    const tokenVal = hasToken ? String(options.claimToken) : '';
+    const hasAttempt = typeof options.attempt === 'number' && Number.isInteger(options.attempt);
+    const attemptVal = hasAttempt ? Number(options.attempt) : 0;
+    const rows = await db<{ id: string }>`
       UPDATE jobs
       SET locked_at = now()
-      WHERE id = ${id} AND status = 'running'
+      WHERE id = ${id}
+        AND status = 'running'
+        AND (${!hasToken} OR (claim_token IS NOT NULL AND claim_token = ${tokenVal}))
+        AND (${!hasAttempt} OR attempts = ${attemptVal})
       RETURNING id
     `;
     return rows.length > 0;
   }
 
-  async function completeJob(id: string): Promise<JobRecord | null> {
-    const rows = await sql<JobRecord>`
+  async function completeJob(id: string, options: JobClaimMatchOptions = {}): Promise<JobRecord | null> {
+    const db = options.sql || sql;
+    const hasToken = options.claimToken !== undefined && options.claimToken !== null;
+    const tokenVal = hasToken ? String(options.claimToken) : '';
+    const hasAttempt = typeof options.attempt === 'number' && Number.isInteger(options.attempt);
+    const attemptVal = hasAttempt ? Number(options.attempt) : 0;
+    const rows = await db<JobRecord>`
       UPDATE jobs
-      SET status = 'done', locked_at = NULL, last_error = NULL
+      SET status = 'done', locked_at = NULL, claim_token = NULL, last_error = NULL
       WHERE id = ${id}
+        AND status = 'running'
+        AND (${!hasToken} OR (claim_token IS NOT NULL AND claim_token = ${tokenVal}))
+        AND (${!hasAttempt} OR attempts = ${attemptVal})
       RETURNING *
     `;
     return rows[0] || null;
@@ -139,29 +160,43 @@ export function createJobQueue({
   async function failJob(
     id: string,
     errorMessage: unknown,
-    { retryDelaySec = null }: FailJobOptions = {},
+    { retryDelaySec = null, claimToken, attempt, sql: sqlOverride }: FailJobOptions = {},
   ): Promise<JobRecord | null> {
-    const existing = await sql<{ attempts: number; max_attempts: number }>`
-      SELECT attempts, max_attempts FROM jobs WHERE id = ${id}
+    const db = sqlOverride || sql;
+    const hasToken = claimToken !== undefined && claimToken !== null;
+    const tokenVal = hasToken ? String(claimToken) : '';
+    const hasAttempt = typeof attempt === 'number' && Number.isInteger(attempt);
+    const attemptVal = hasAttempt ? Number(attempt) : 0;
+    const existing = await db<{ attempts: number; max_attempts: number; status: string; claim_token: string | null }>`
+      SELECT attempts, max_attempts, status, claim_token FROM jobs WHERE id = ${id}
     `;
-    if (!existing.length) return null;
+    if (!existing.length || existing[0].status !== 'running') return null;
+    if (hasToken && (!existing[0].claim_token || existing[0].claim_token !== tokenVal)) return null;
+    if (hasAttempt && Number(existing[0].attempts) !== attemptVal) return null;
+
     const { attempts, max_attempts: maxAttempts } = existing[0];
     const message = String(errorMessage || 'Unknown error').slice(0, 2000);
     if (attempts < maxAttempts) {
       const delaySec = retryDelaySec ?? Math.min(3600, 15 * 2 ** Math.max(0, attempts - 1));
       const nextRunAt = new Date(Date.now() + delaySec * 1000).toISOString();
-      const rows = await sql<JobRecord>`
+      const rows = await db<JobRecord>`
         UPDATE jobs
-        SET status = 'pending', locked_at = NULL, last_error = ${message}, run_at = ${nextRunAt}::timestamptz
+        SET status = 'pending', locked_at = NULL, claim_token = NULL, last_error = ${message}, run_at = ${nextRunAt}::timestamptz
         WHERE id = ${id}
+          AND status = 'running'
+          AND (${!hasToken} OR (claim_token IS NOT NULL AND claim_token = ${tokenVal}))
+          AND (${!hasAttempt} OR attempts = ${attemptVal})
         RETURNING *
       `;
       return rows[0] || null;
     }
-    const rows = await sql<JobRecord>`
+    const rows = await db<JobRecord>`
       UPDATE jobs
-      SET status = 'failed', locked_at = NULL, last_error = ${message}
+      SET status = 'failed', locked_at = NULL, claim_token = NULL, last_error = ${message}
       WHERE id = ${id}
+        AND status = 'running'
+        AND (${!hasToken} OR (claim_token IS NOT NULL AND claim_token = ${tokenVal}))
+        AND (${!hasAttempt} OR attempts = ${attemptVal})
       RETURNING *
     `;
     return rows[0] || null;
@@ -331,16 +366,17 @@ export function createJobQueue({
     const job = await claimNextJob(handledQueues);
     if (!job) return null;
     const handler = handlers[job.queue];
+    const claimOpts = { claimToken: job.claim_token ?? null, attempt: job.attempts };
     if (!handler) {
-      return failJob(job.id, `Unknown job queue: ${job.queue}`);
+      return failJob(job.id, `Unknown job queue: ${job.queue}`, claimOpts);
     }
     try {
       await handler(job.payload, job);
-      return await completeJob(job.id);
+      return await completeJob(job.id, claimOpts);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       logger?.warn?.('job_failed', { jobId: job.id, queue: job.queue, error: msg });
-      return failJob(job.id, msg);
+      return failJob(job.id, msg, claimOpts);
     }
   }
 

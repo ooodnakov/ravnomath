@@ -324,9 +324,53 @@ test('auto-gradable test without attachments finalizes immediately; attachments 
     assert.equal(manualSub.json.submission.status, 'submitted');
     assert.equal(manualSub.json.submission.autoGraded, false);
 
-    // 5. Public standalone POST /api/submit returns instant graded results for tests, hides for manual/open
-    const pubTestSub = await env.req('POST', '/api/submit', {
+    // 5. Private/assigned homeworks must NEVER be auto-checked or leak keys via POST /api/submit;
+    //    only explicitly published public homeworks (isPublic: true) work on GET /api/homework & POST /api/submit
+    const privateSubmitAttempt = await env.req('POST', '/api/submit', {
       body: { homeworkId: testHwId, answers: { q1: 5, q2: '4' }, skipped: [], selfChecks: {}, hintsOpened: [] },
+    });
+    assert.equal(privateSubmitAttempt.status, 404);
+    const privateManualAttempt = await env.req('POST', '/api/submit', {
+      body: { homeworkId: manualHwRes.json.id, answers: { q1: 4 }, skipped: [], selfChecks: {}, hintsOpened: [] },
+    });
+    assert.equal(privateManualAttempt.status, 404);
+
+    const pubTestHw = await env.req('POST', '/api/teacher/homework', {
+      cookie: teacher.cookie,
+      body: {
+        title: 'Публичный тест',
+        isPublic: true,
+        gradingMode: 'auto',
+        allowAttachments: false,
+        questions: [
+          { id: 'q1', type: 'number', topic: 'Линейные уравнения', prompt: 'Решите $2x = 10$', answer: 5 },
+          { id: 'q2', type: 'choice', topic: 'Линейные уравнения', prompt: 'Выберите корень $x + 3 = 7$', options: ['2', '4', '6'], answer: '4' },
+        ],
+      },
+    });
+    assert.equal(pubTestHw.status, 201);
+    assert.equal(pubTestHw.json.homework.is_public, true);
+
+    const pubManualHw = await env.req('POST', '/api/teacher/homework', {
+      cookie: teacher.cookie,
+      body: {
+        title: 'Публичная ручная работа',
+        visibility: 'public',
+        gradingMode: 'manual',
+        allowAttachments: true,
+        questions: [{ id: 'q1', type: 'number', prompt: 'Найдите $2 + 2$', answer: 4 }],
+      },
+    });
+    assert.equal(pubManualHw.status, 201);
+    assert.equal(pubManualHw.json.homework.is_public, true);
+
+    const pubList = await env.req('GET', '/api/homework');
+    assert.equal(pubList.status, 200);
+    assert.equal(pubList.json.homeworks.some((h: { id: string }) => h.id === testHwId), false);
+    assert.equal(pubList.json.homeworks.some((h: { id: string }) => h.id === pubTestHw.json.id), true);
+
+    const pubTestSub = await env.req('POST', '/api/submit', {
+      body: { homeworkId: pubTestHw.json.id, answers: { q1: 5, q2: '4' }, skipped: [], selfChecks: {}, hintsOpened: [] },
     });
     assert.equal(pubTestSub.status, 201);
     assert.equal(pubTestSub.json.status, 'reviewed');
@@ -337,7 +381,7 @@ test('auto-gradable test without attachments finalizes immediately; attachments 
     assert.equal(pubTestSub.json.homework.questions[0].answer, 5);
 
     const pubManualSub = await env.req('POST', '/api/submit', {
-      body: { homeworkId: manualHwRes.json.id, answers: { q1: 4 }, skipped: [], selfChecks: {}, hintsOpened: [] },
+      body: { homeworkId: pubManualHw.json.id, answers: { q1: 4 }, skipped: [], selfChecks: {}, hintsOpened: [] },
     });
     assert.equal(pubManualSub.status, 201);
     assert.equal(pubManualSub.json.status, 'submitted');

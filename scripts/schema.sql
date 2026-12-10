@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0022)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0026)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -771,6 +771,27 @@ CREATE TABLE IF NOT EXISTS chat_reactions (
 
 CREATE INDEX IF NOT EXISTS idx_chat_reactions_message
   ON chat_reactions (message_id);
+
+-- 0026_homework_core_hardening
+ALTER TABLE homework ADD COLUMN IF NOT EXISTS is_public boolean NOT NULL DEFAULT false;
+ALTER TABLE notes ADD COLUMN IF NOT EXISTS is_public boolean NOT NULL DEFAULT true;
+
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS homework_snapshot jsonb;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS idempotency_scope text;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS idempotency_key text;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS manual_mastery_recorded_at timestamptz;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_idempotency
+  ON submissions (idempotency_scope, idempotency_key)
+  WHERE idempotency_scope IS NOT NULL AND idempotency_key IS NOT NULL;
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS claim_token text;
+
+ALTER TABLE submission_ocr_runs ADD COLUMN IF NOT EXISTS attempt integer NOT NULL DEFAULT 1;
+ALTER TABLE submission_ocr_runs ADD COLUMN IF NOT EXISTS claim_token text;
+
+CREATE INDEX IF NOT EXISTS idx_submission_ocr_runs_job_attempt
+  ON submission_ocr_runs (job_id, attempt);
 
 -- 0027_auth_security
 ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_contact text NOT NULL DEFAULT '';

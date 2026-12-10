@@ -156,6 +156,7 @@ async function makeEnv({ freshDb = false }: { freshDb?: boolean } = {}) {
       body: {
         title: 'Работа с фото решений',
         description: 'Проверка загрузки фото на странице домашней работы',
+        isPublic: true,
         questions: [
           { id: 'q1', type: 'number', prompt: 'Вычислите $2 + 3$', answer: 5, topic: 'Сложение' },
           { id: 'q2', type: 'open', prompt: 'Запишите решение уравнения $x^2 - 4 = 0$', maxPoints: 2, topic: 'Уравнения' },

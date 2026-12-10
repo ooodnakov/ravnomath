@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import { flattenQuestions, type HomeworkLike } from '../../lib.ts';
+import { flattenQuestions, resolveSubmissionHomework, type HomeworkLike } from '../../lib.ts';
 import {
   toIso,
   toIsoOrNull,
@@ -216,7 +216,8 @@ async function loadDetailedSubmission({
     annotationsByAttachment.set(ann.attachment_id, list);
   }
 
-  const questions = flattenQuestions(sub.homework_data);
+  const effectiveHomework = resolveSubmissionHomework(sub.homework_snapshot, sub.homework_data, sub.homework_title);
+  const questions = flattenQuestions(effectiveHomework);
 
   return {
     raw: sub,
@@ -224,7 +225,7 @@ async function loadDetailedSubmission({
       id: String(sub.id),
       assignmentId: sub.assignment_id ? String(sub.assignment_id) : null,
       homeworkId: String(sub.homework_id),
-      homeworkTitle: String(sub.title_override || sub.homework_title || ''),
+      homeworkTitle: String(sub.title_override || effectiveHomework.title || sub.homework_title || ''),
       studentId: sub.student_id ? String(sub.student_id) : null,
       studentName: typeof sub.student_name === 'string' ? sub.student_name : '',
       studentEmail: typeof sub.student_email === 'string' ? sub.student_email : '',
@@ -369,7 +370,8 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         ? await sql`
             SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
                    s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
-                   h.title AS homework_title, h.data AS homework_data,
+                   COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
+                   COALESCE(s.homework_snapshot, h.data) AS homework_data,
                    a.title_override,
                    u.full_name AS student_name, u.email AS student_email,
                    u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
@@ -393,7 +395,8 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         : await sql`
             SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
                    s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
-                   h.title AS homework_title, h.data AS homework_data,
+                   COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
+                   COALESCE(s.homework_snapshot, h.data) AS homework_data,
                    a.title_override,
                    u.full_name AS student_name, u.email AS student_email,
                    u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
@@ -551,7 +554,7 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       const isAdminSecret = Boolean(c.get('isAdminSecret'));
 
       const subRows = await sql`
-        SELECT s.*, h.data AS homework_data
+        SELECT s.*, COALESCE(s.homework_snapshot, h.data) AS homework_data
         FROM submissions s
         JOIN homework h ON h.id = s.homework_id
         WHERE s.id = ${submissionId}
@@ -665,8 +668,12 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             : Promise.resolve<DbRow[]>([]),
           txSql`SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}`,
         ]);
-        const hwTitle: string = assignRows[0]?.title_override || hwRows[0]?.homework_title || 'Работа';
-        const homeworkData = (hwRows[0]?.homework_data || {}) as HomeworkLike;
+        const homeworkData = resolveSubmissionHomework(
+          lockedSub.homework_snapshot,
+          hwRows[0]?.homework_data,
+          hwRows[0]?.homework_title,
+        );
+        const hwTitle: string = assignRows[0]?.title_override || homeworkData.title || hwRows[0]?.homework_title || 'Работа';
         const summaryComment: string = rawSummary !== undefined ? rawSummary : lockedSub.summary_comment || '';
         const reviewByQuestion = new Map<string, DbRow>(reviewRows.map((r) => [r.question_id, r]));
 
@@ -677,9 +684,9 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         const selfChecks: Record<string, unknown> =
           lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};
 
-        // Only update open-question FSRS mastery on the first transition to 'reviewed',
-        // so finalizing 'needs_revision' never blocks mastery updates on later 'reviewed'.
-        const shouldUpdateMastery = status === 'reviewed' && lockedSub.status !== 'reviewed';
+        // Record manual open-question FSRS mastery at most once per submission,
+        // even if the teacher later flips 'reviewed' -> 'needs_revision' -> 'reviewed'.
+        const shouldUpdateMastery = status === 'reviewed' && !lockedSub.manual_mastery_recorded_at;
         const shouldNotify =
           lockedSub.status !== status ||
           !lockedSub.reviewed_at ||
@@ -731,6 +738,10 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
               manual_score = ${manualScore},
               max_score = ${maxScore},
               summary_comment = ${summaryComment},
+              manual_mastery_recorded_at = COALESCE(
+                manual_mastery_recorded_at,
+                CASE WHEN ${status === 'reviewed'} THEN now() ELSE NULL END
+              ),
               reviewed_at = now()
           WHERE id = ${submissionId}
         `;

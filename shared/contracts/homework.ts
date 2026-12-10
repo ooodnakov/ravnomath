@@ -165,6 +165,8 @@ export const AdminHomeworkDataSchema = z
     gradingMode: z.string().optional(),
     allowAttachments: z.boolean().optional(),
     moduleId: z.string().nullable().optional(),
+    isPublic: z.boolean().optional(),
+    visibility: z.enum(['public', 'private']).optional(),
   })
   .openapi('AdminHomeworkData');
 
@@ -178,6 +180,7 @@ export const AdminHomeworkRowSchema = z
     module_id: z.string().nullable(),
     grading_mode: GradingModeSchema,
     allow_attachments: z.boolean(),
+    is_public: z.boolean().optional(),
     created_by: z.string().nullable(),
     created_at: z.string(),
     submission_count: z.number().int().nonnegative(),
@@ -209,6 +212,8 @@ export const HomeworkWriteBodySchema = z
       }),
     allowAttachments: z.boolean().optional(),
     moduleId: z.string().nullable().optional(),
+    isPublic: z.boolean().optional(),
+    visibility: z.enum(['public', 'private']).optional(),
   })
   .openapi('HomeworkWriteBody');
 

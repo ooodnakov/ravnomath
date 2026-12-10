@@ -4,11 +4,13 @@ import path from 'node:path';
 import type { Hono, Next } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
+  buildHomeworkSnapshot,
   flattenQuestions,
   grade,
   knownHintIds,
   knownQuestionIds,
   normalizeNote,
+  resolveSubmissionHomework,
   sanitizeHomework,
   shouldAutoFinalizeSubmission,
   validateHomework,
@@ -113,6 +115,7 @@ type PublicSubmitTxResult =
   | { error: string; status: ContentfulStatusCode }
   | {
       error?: undefined;
+      replayed?: boolean;
       ok: true;
       submissionId: string;
       attachedCount: number;
@@ -162,6 +165,14 @@ function knownIds(hw: HomeworkLike | null | undefined): Set<string> {
   return knownQuestionIds(hw);
 }
 
+function resolveExplicitVisibility(body: DbRow): boolean | undefined {
+  if (typeof body.isPublic === 'boolean') return body.isPublic;
+  if (typeof body.is_public === 'boolean') return body.is_public;
+  if (body.visibility === 'public') return true;
+  if (body.visibility === 'private') return false;
+  return undefined;
+}
+
 const MAX_NOTES_LIST = 1000;
 
 function parseRowGrade(raw: unknown): number | null {
@@ -192,6 +203,7 @@ function noteRow(
     sectionCount,
     source: row.source === 'repo' ? 'repo' : 'db',
     moduleId: row.module_id ? String(row.module_id) : null,
+    isPublic: row.is_public !== false,
     createdBy: row.created_by ? String(row.created_by) : null,
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
@@ -211,6 +223,7 @@ function formatHomeworkRow(row: DbRow): AdminHomeworkRow {
     module_id: row.module_id ? String(row.module_id) : null,
     grading_mode: gradingMode,
     allow_attachments: row.allow_attachments !== false,
+    is_public: Boolean(row.is_public),
     created_by: row.created_by ? String(row.created_by) : null,
     created_at: toIso(row.created_at),
     submission_count: Number.isFinite(submissionCount) && submissionCount >= 0 ? Math.trunc(submissionCount) : 0,
@@ -291,8 +304,8 @@ export async function seedInitialContent(
     `;
     if (!deletedSeed.length) {
       await sql`
-        INSERT INTO homework (id, title, data)
-        VALUES ('initial-homework-01', ${initialHomework.title}, ${JSON.stringify(initialHomework)}::jsonb)
+        INSERT INTO homework (id, title, data, is_public)
+        VALUES ('initial-homework-01', ${initialHomework.title}, ${JSON.stringify(initialHomework)}::jsonb, true)
         ON CONFLICT (id) DO NOTHING
       `;
       await seedTopicBackfill(sql, initialHomework);
@@ -318,7 +331,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const rows = await sql`
       SELECT s.id, s.answers, s.results, s.skipped, s.self_checks, s.hints_opened, s.comments, s.created_at,
              s.student_id, s.assignment_id, s.status, s.auto_score, s.manual_score, s.max_score,
-             h.title, h.data
+             s.homework_snapshot, h.title, h.data
       FROM submissions s
       JOIN homework h ON h.id = s.homework_id
       ORDER BY s.created_at DESC
@@ -341,10 +354,16 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     return {
-      submissions: rows.map((row) => ({
-        ...row,
-        attachments: attBySub.get(row.id) || [],
-      })),
+      submissions: rows.map((row) => {
+        const effectiveHw = resolveSubmissionHomework(row.homework_snapshot, row.data, row.title);
+        const { homework_snapshot: _snap, ...restRow } = row;
+        return {
+          ...restRow,
+          title: effectiveHw.title || row.title,
+          data: effectiveHw,
+          attachments: attBySub.get(row.id) || [],
+        };
+      }),
     };
   }
 
@@ -357,6 +376,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         h.module_id,
         h.grading_mode,
         h.allow_attachments,
+        h.is_public,
         h.created_by,
         h.created_at,
         COALESCE((SELECT COUNT(*)::int FROM submissions s WHERE s.homework_id = h.id), 0) AS submission_count,
@@ -378,6 +398,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         h.module_id,
         h.grading_mode,
         h.allow_attachments,
+        h.is_public,
         h.created_by,
         h.created_at,
         COALESCE((SELECT COUNT(*)::int FROM submissions s WHERE s.homework_id = h.id), 0) AS submission_count,
@@ -392,7 +413,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
   async function notesPayload(limit = MAX_NOTES_LIST) {
     const rows = await sql`
-      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
       FROM notes
       ORDER BY sort_order ASC, updated_at DESC, created_at DESC
       LIMIT ${limit}
@@ -405,18 +426,19 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   }
 
   async function publishHomework(body: DbRow, createdBy: string | null = null): Promise<PublishHomeworkResult> {
-    const { id: _transportId, ...cleanData } = body;
+    const { id: _transportId, isPublic: _ip, is_public: _ips, visibility: _vis, ...cleanData } = body;
     const error = validateHomework(cleanData);
     if (error) return { ok: false, status: 400, error };
     const id = randomUUID();
     const gradingMode = resolveGradingMode(cleanData);
     const allowAttachments = cleanData.allowAttachments !== undefined ? Boolean(cleanData.allowAttachments) : true;
     const moduleId = typeof cleanData.moduleId === 'string' && cleanData.moduleId.trim() ? cleanData.moduleId.trim() : null;
+    const isPublic = resolveExplicitVisibility(body) ?? false;
 
     const rows = await sql`
-      INSERT INTO homework (id, title, data, module_id, grading_mode, allow_attachments, created_by)
-      VALUES (${id}, ${String(cleanData.title)}, ${JSON.stringify(cleanData)}::jsonb, ${moduleId}, ${gradingMode}, ${allowAttachments}, ${createdBy})
-      RETURNING id, title, data, module_id, grading_mode, allow_attachments, created_by, created_at
+      INSERT INTO homework (id, title, data, module_id, grading_mode, allow_attachments, is_public, created_by)
+      VALUES (${id}, ${String(cleanData.title)}, ${JSON.stringify(cleanData)}::jsonb, ${moduleId}, ${gradingMode}, ${allowAttachments}, ${isPublic}, ${createdBy})
+      RETURNING id, title, data, module_id, grading_mode, allow_attachments, is_public, created_by, created_at
     `;
     const homework = formatHomeworkRow({ ...rows[0], submission_count: 0, assignment_count: 0 });
     return { ok: true, status: 201, id, homework };
@@ -430,9 +452,10 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       id: string;
       module_id: string | null;
       allow_attachments: boolean;
+      is_public: boolean;
       created_by: string | null;
     }>`
-      SELECT id, module_id, allow_attachments, created_by
+      SELECT id, module_id, allow_attachments, is_public, created_by
       FROM homework
       WHERE id = ${id}
         AND id NOT LIKE 'prac-%'
@@ -447,7 +470,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return { ok: false, status: 403, error: 'Нет доступа к этой работе' };
     }
 
-    const { id: _transportId, ...cleanData } = body;
+    const { id: _transportId, isPublic: _ip, is_public: _ips, visibility: _vis, ...cleanData } = body;
     const error = validateHomework(cleanData);
     if (error) return { ok: false, status: 400, error };
 
@@ -462,6 +485,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           ? cleanData.moduleId.trim()
           : null
         : existing.module_id || null;
+    const isPublic = resolveExplicitVisibility(body) ?? Boolean(existing.is_public);
 
     await sql`
       UPDATE homework
@@ -469,7 +493,8 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           data = ${JSON.stringify(cleanData)}::jsonb,
           module_id = ${moduleId},
           grading_mode = ${gradingMode},
-          allow_attachments = ${allowAttachments}
+          allow_attachments = ${allowAttachments},
+          is_public = ${isPublic}
       WHERE id = ${id}
     `;
     const homework = await fetchFormattedHomework(id);
@@ -577,12 +602,14 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const subject = clean.subject ?? '';
     const hash = noteContentHash({ ...clean, order: sortOrder, grade, subject });
     const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
+    const explicitVis = resolveExplicitVisibility(body);
+    const isPublic = explicitVis !== undefined ? explicitVis : !moduleId;
     const createdBy = c.get('user')?.id || null;
 
     const rows = await sql`
-      INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, created_by)
-      VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, 'db', ${hash}, ${moduleId}, ${createdBy})
-      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, is_public, created_by)
+      VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, 'db', ${hash}, ${moduleId}, ${isPublic}, ${createdBy})
+      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
     `;
     if (clean.textbooks !== undefined) {
       await replaceNoteTextbooks(sql, id, clean.textbooks);
@@ -600,9 +627,10 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       sort_order: number | null;
       grade: number | null;
       subject: string | null;
+      is_public: boolean | null;
       created_by: string | null;
     }>`
-      SELECT id, sort_order, grade, subject, created_by
+      SELECT id, sort_order, grade, subject, is_public, created_by
       FROM notes
       WHERE id = ${id}
       LIMIT 1
@@ -624,16 +652,17 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const nextGrade = clean.grade !== undefined ? clean.grade : parseRowGrade(existing.grade);
     const nextSubject =
       clean.subject !== undefined ? clean.subject : typeof existing.subject === 'string' ? existing.subject : '';
+    const nextIsPublic = resolveExplicitVisibility(body) ?? (existing.is_public !== false);
     const hash = noteContentHash({ ...clean, order: nextOrder, grade: nextGrade, subject: nextSubject });
 
     const rows = await sql`
       UPDATE notes
       SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
           content = ${clean.content}, sort_order = ${nextOrder}, grade = ${nextGrade},
-          subject = ${nextSubject}, source = ${source},
+          subject = ${nextSubject}, source = ${source}, is_public = ${nextIsPublic},
           content_hash = ${hash}, updated_at = now()
       WHERE id = ${id}
-      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
     `;
     if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
     if (clean.textbooks !== undefined) {
@@ -689,13 +718,15 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const source = body.source === 'repo' ? 'repo' : 'db';
     const hash = noteContentHash({ ...clean, order: sortOrder, grade, subject });
     const moduleId = typeof body.moduleId === 'string' && body.moduleId.trim() ? body.moduleId.trim() : null;
+    const explicitVis = resolveExplicitVisibility(body);
+    const isPublic = explicitVis !== undefined ? explicitVis : !moduleId;
     const createdBy = c.get('user')?.id || null;
 
     const rows =
       customId && body.upsert
         ? await sql`
-            INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, created_by)
-            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, ${source}, ${hash}, ${moduleId}, ${createdBy})
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, is_public, created_by)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, ${source}, ${hash}, ${moduleId}, ${isPublic}, ${createdBy})
             ON CONFLICT (id) DO UPDATE SET
               title = EXCLUDED.title,
               topic = EXCLUDED.topic,
@@ -707,13 +738,18 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
               source = EXCLUDED.source,
               content_hash = EXCLUDED.content_hash,
               module_id = COALESCE(EXCLUDED.module_id, notes.module_id),
+              is_public = CASE
+                WHEN ${explicitVis !== undefined} THEN EXCLUDED.is_public
+                WHEN EXCLUDED.module_id IS NOT NULL THEN false
+                ELSE notes.is_public
+              END,
               updated_at = now()
-            RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+            RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
           `
         : await sql`
-            INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, created_by)
-            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, ${source}, ${hash}, ${moduleId}, ${createdBy})
-            RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+            INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, module_id, is_public, created_by)
+            VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${grade}, ${subject}, ${source}, ${hash}, ${moduleId}, ${isPublic}, ${createdBy})
+            RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
           `;
     if (clean.textbooks !== undefined) {
       await replaceNoteTextbooks(sql, id, clean.textbooks);
@@ -729,24 +765,25 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     if (error) return { ok: false, status: 400, error };
     const clean = normalizeNote(body as unknown as NoteInput);
     const source = body.source === 'repo' ? 'repo' : 'db';
-    const existing = await sql<{ sort_order: number | null; grade: number | null; subject: string | null }>`
-      SELECT sort_order, grade, subject FROM notes WHERE id = ${id} LIMIT 1
+    const existing = await sql<{ sort_order: number | null; grade: number | null; subject: string | null; is_public: boolean | null }>`
+      SELECT sort_order, grade, subject, is_public FROM notes WHERE id = ${id} LIMIT 1
     `;
     if (!existing.length) return { ok: false, status: 404, error: 'Конспект не найден' };
     const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
     const nextGrade = clean.grade !== undefined ? clean.grade : parseRowGrade(existing[0].grade);
     const nextSubject =
       clean.subject !== undefined ? clean.subject : typeof existing[0].subject === 'string' ? existing[0].subject : '';
+    const nextIsPublic = resolveExplicitVisibility(body) ?? (existing[0].is_public !== false);
     const hash = noteContentHash({ ...clean, order: nextOrder, grade: nextGrade, subject: nextSubject });
 
     const rows = await sql`
       UPDATE notes
       SET title = ${clean.title}, topic = ${clean.topic}, summary = ${clean.summary},
           content = ${clean.content}, sort_order = ${nextOrder}, grade = ${nextGrade},
-          subject = ${nextSubject}, source = ${source},
+          subject = ${nextSubject}, source = ${source}, is_public = ${nextIsPublic},
           content_hash = ${hash}, updated_at = now()
       WHERE id = ${id}
-      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      RETURNING id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
     `;
     if (!rows.length) return { ok: false, status: 404, error: 'Конспект не найден' };
     if (clean.textbooks !== undefined) {
@@ -777,9 +814,10 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   // Public legacy routes
   app.get('/api/homework', async (c) => {
     const rows = await sql`
-      SELECT id, title, data, grading_mode, allow_attachments, created_at
+      SELECT id, title, data, grading_mode, allow_attachments, is_public, created_at
       FROM homework
-      WHERE id NOT LIKE 'prac-%'
+      WHERE is_public = true
+        AND id NOT LIKE 'prac-%'
       ORDER BY created_at DESC
       LIMIT 50
     `;
@@ -789,6 +827,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         id: r.id,
         gradingMode: r.grading_mode || 'auto',
         allowAttachments: r.allow_attachments !== false,
+        isPublic: Boolean(r.is_public),
         createdAt: r.created_at,
       })),
     });
@@ -797,7 +836,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   app.get('/api/notes', async (c) => {
     const slim = c.req.query('slim') === '1' || c.req.query('slim') === 'true';
     const rows = await sql`
-      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
       FROM notes
       ORDER BY sort_order ASC, updated_at DESC, created_at DESC
       LIMIT ${MAX_NOTES_LIST}
@@ -819,9 +858,9 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     const visibleRows: DbRow[] = [];
     for (const row of rows) {
-      if (!row.module_id) {
+      if (!row.module_id && row.is_public !== false) {
         visibleRows.push(row);
-      } else if (user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) }))) {
+      } else if (row.module_id && user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) }))) {
         visibleRows.push(row);
       }
     }
@@ -838,7 +877,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const id = (c.req.param('id') || '').trim();
     if (!id) return c.json({ error: 'Урок не найден' }, 404);
     const rows = await sql`
-      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, created_by, created_at, updated_at
+      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
       FROM notes
       WHERE id = ${id}
       LIMIT 1
@@ -850,11 +889,15 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const isPrivileged = Boolean(
       c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher',
     );
-    if (!isPrivileged && row.module_id) {
-      const allowed = user
-        ? await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) })
-        : false;
-      if (!allowed) {
+    if (!isPrivileged) {
+      if (row.module_id) {
+        const allowed = user
+          ? await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) })
+          : false;
+        if (!allowed) {
+          return c.json({ error: 'Нет доступа к уроку' }, 403);
+        }
+      } else if (row.is_public === false) {
         return c.json({ error: 'Нет доступа к уроку' }, 403);
       }
     }
@@ -879,7 +922,19 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ error: 'Некорректные данные' }, 400);
     }
 
+    const rawIdempotencyKey =
+      c.req.header('idempotency-key') ||
+      c.req.header('x-idempotency-key') ||
+      (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : '') ||
+      (typeof body.requestId === 'string' ? body.requestId : '');
+    const trimmedIdempotencyKey = rawIdempotencyKey.trim();
+    if (trimmedIdempotencyKey.length > 200) {
+      return c.json({ error: 'Некорректный ключ идемпотентности' }, 400);
+    }
+    const idempotencyKey = trimmedIdempotencyKey || null;
+
     const user = c.get('user') || null;
+    const idempotencyScope = idempotencyKey ? `public:${homeworkId}:${user ? user.id : 'anon'}` : null;
     const rawAttachmentIds =
       user && Array.isArray(body.attachmentIds)
         ? [
@@ -891,16 +946,77 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           ]
         : [];
 
+    async function loadReplayedPublicResult(
+      txSql: SqlClient,
+      existingSub: DbRow,
+      fallbackHw: HomeworkData,
+      fallbackTitle: string,
+      hwGradingMode: string | null,
+    ): Promise<PublicSubmitTxResult> {
+      const existingHw = resolveSubmissionHomework(existingSub.homework_snapshot, fallbackHw, fallbackTitle);
+      const attCountRows = await txSql<{ cnt: number | string }>`
+        SELECT COUNT(*)::int AS cnt FROM submission_attachments WHERE submission_id = ${existingSub.id}
+      `;
+      const attCount = Number(attCountRows[0]?.cnt || 0);
+      const existingAutoFinalized =
+        existingSub.status === 'reviewed' &&
+        shouldAutoFinalizeSubmission({
+          hw: existingHw,
+          gradingMode:
+            typeof existingHw.gradingMode === 'string' ? existingHw.gradingMode : hwGradingMode,
+          attachmentCount: attCount,
+        });
+      if (existingAutoFinalized) {
+        return {
+          replayed: true,
+          ok: true,
+          submissionId: String(existingSub.id),
+          attachedCount: attCount,
+          status: 'reviewed',
+          autoGraded: true,
+          autoScore: existingSub.auto_score !== null ? Number(existingSub.auto_score) : 0,
+          maxScore: existingSub.max_score !== null ? Number(existingSub.max_score) : 0,
+          results: (existingSub.results || {}) as Record<string, QuestionResult>,
+          answers: (existingSub.answers || {}) as Record<string, AnswerValue>,
+          skipped: Array.isArray(existingSub.skipped) ? existingSub.skipped : [],
+          homework: sanitizeHomework(existingHw as HomeworkData, { includeAnswers: true }),
+        };
+      }
+      return {
+        replayed: true,
+        ok: true,
+        submissionId: String(existingSub.id),
+        attachedCount: attCount,
+        status: existingSub.status === 'reviewed' ? 'reviewed' : 'submitted',
+        autoGraded: false,
+      };
+    }
+
     const txResult = await runInTx<PublicSubmitTxResult>(sql, async (txSql) => {
       const rows = await txSql`
-        SELECT data, grading_mode, allow_attachments FROM homework
+        SELECT title, data, grading_mode, allow_attachments, is_public FROM homework
         WHERE id = ${homeworkId}
+          AND is_public = true
           AND id NOT LIKE 'prac-%'
         LIMIT 1
       `;
       if (!rows.length) return { error: 'Задание не найдено', status: 404 };
       const hw = rows[0].data as HomeworkLike;
+      const hwTitle = typeof rows[0].title === 'string' ? rows[0].title : '';
       const hwGradingMode = typeof rows[0].grading_mode === 'string' ? rows[0].grading_mode : null;
+
+      if (idempotencyScope && idempotencyKey) {
+        const existingRows = await txSql`
+          SELECT * FROM submissions
+          WHERE idempotency_scope = ${idempotencyScope}
+            AND idempotency_key = ${idempotencyKey}
+          LIMIT 1
+        `;
+        if (existingRows.length) {
+          return loadReplayedPublicResult(txSql, existingRows[0], hw as HomeworkData, hwTitle, hwGradingMode);
+        }
+      }
+
       const questions = flattenQuestions(hw);
       const ids = knownIds(hw);
       const hintIds = knownHintIds(hw);
@@ -963,27 +1079,75 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       });
       const status: 'submitted' | 'reviewed' = autoFinalized ? 'reviewed' : 'submitted';
       const manualScore = autoFinalized ? autoScore : null;
-      await txSql`
-        INSERT INTO submissions (
-          id, homework_id, student_id, status, answers, results, skipped, self_checks, hints_opened,
-          auto_score, manual_score, max_score, reviewed_at
-        )
-        VALUES (
-          ${id},
-          ${homeworkId},
-          ${studentId},
-          ${status},
-          ${JSON.stringify(result.answers)}::jsonb,
-          ${JSON.stringify(result.results)}::jsonb,
-          ${JSON.stringify(result.skipped)}::jsonb,
-          ${JSON.stringify(selfChecks)}::jsonb,
-          ${JSON.stringify(hintsOpened)}::jsonb,
-          ${autoScore},
-          ${manualScore},
-          ${maxScore},
-          CASE WHEN ${autoFinalized} THEN now() ELSE NULL END
-        )
-      `;
+      const hwSnapshot = buildHomeworkSnapshot(hw, hwTitle, hwGradingMode);
+
+      const inserted = idempotencyScope && idempotencyKey
+        ? await txSql<{ id: string }>`
+            INSERT INTO submissions (
+              id, homework_id, student_id, status, answers, results, skipped, self_checks, hints_opened,
+              auto_score, manual_score, max_score, homework_snapshot,
+              idempotency_scope, idempotency_key, manual_mastery_recorded_at, reviewed_at
+            )
+            VALUES (
+              ${id},
+              ${homeworkId},
+              ${studentId},
+              ${status},
+              ${JSON.stringify(result.answers)}::jsonb,
+              ${JSON.stringify(result.results)}::jsonb,
+              ${JSON.stringify(result.skipped)}::jsonb,
+              ${JSON.stringify(selfChecks)}::jsonb,
+              ${JSON.stringify(hintsOpened)}::jsonb,
+              ${autoScore},
+              ${manualScore},
+              ${maxScore},
+              ${JSON.stringify(hwSnapshot)}::jsonb,
+              ${idempotencyScope},
+              ${idempotencyKey},
+              CASE WHEN ${autoFinalized} THEN now() ELSE NULL END,
+              CASE WHEN ${autoFinalized} THEN now() ELSE NULL END
+            )
+            ON CONFLICT (idempotency_scope, idempotency_key)
+              WHERE idempotency_scope IS NOT NULL AND idempotency_key IS NOT NULL
+            DO NOTHING
+            RETURNING id
+          `
+        : await txSql<{ id: string }>`
+            INSERT INTO submissions (
+              id, homework_id, student_id, status, answers, results, skipped, self_checks, hints_opened,
+              auto_score, manual_score, max_score, homework_snapshot, manual_mastery_recorded_at, reviewed_at
+            )
+            VALUES (
+              ${id},
+              ${homeworkId},
+              ${studentId},
+              ${status},
+              ${JSON.stringify(result.answers)}::jsonb,
+              ${JSON.stringify(result.results)}::jsonb,
+              ${JSON.stringify(result.skipped)}::jsonb,
+              ${JSON.stringify(selfChecks)}::jsonb,
+              ${JSON.stringify(hintsOpened)}::jsonb,
+              ${autoScore},
+              ${manualScore},
+              ${maxScore},
+              ${JSON.stringify(hwSnapshot)}::jsonb,
+              CASE WHEN ${autoFinalized} THEN now() ELSE NULL END,
+              CASE WHEN ${autoFinalized} THEN now() ELSE NULL END
+            )
+            RETURNING id
+          `;
+
+      if (!inserted.length && idempotencyScope && idempotencyKey) {
+        const existingRows = await txSql`
+          SELECT * FROM submissions
+          WHERE idempotency_scope = ${idempotencyScope}
+            AND idempotency_key = ${idempotencyKey}
+          LIMIT 1
+        `;
+        if (existingRows.length) {
+          return loadReplayedPublicResult(txSql, existingRows[0], hw as HomeworkData, hwTitle, hwGradingMode);
+        }
+      }
 
       let attachedCount = 0;
       if (user) {
@@ -1000,6 +1164,10 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           `;
           if (updated.length) attachedCount += 1;
         }
+      }
+
+      if (attachedCount > 0) {
+        await enqueueSubmissionOcr({ sql: txSql, jobs, submissionId: id });
       }
 
       if (autoFinalized) {
@@ -1022,8 +1190,9 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     });
 
     if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
-    if (txResult.attachedCount > 0) {
-      await enqueueSubmissionOcr({ sql, jobs, submissionId: txResult.submissionId });
+    if (txResult.replayed) {
+      const { replayed: _replayed, ...bodyPayload } = txResult;
+      return c.json({ ...bodyPayload, idempotent: true }, 200);
     }
     return c.json(txResult, 201);
   });
@@ -1213,7 +1382,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const comment = body.comment.trim();
     if (comment.length > 2000) return c.json({ error: 'Комментарий слишком длинный' }, 400);
     const rows = await sql`
-      SELECT s.comments, h.data
+      SELECT s.comments, COALESCE(s.homework_snapshot, h.data) AS data
       FROM submissions s
       JOIN homework h ON h.id = s.homework_id
       WHERE s.id = ${body.submissionId}
@@ -1293,7 +1462,9 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   app.post('/api/tutor/homework', requireTutor, async (c) => {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
-    const result = await publishHomework(body, null);
+    const hasExplicitVisibility = resolveExplicitVisibility(body) !== undefined;
+    const payload = hasExplicitVisibility ? body : { ...body, isPublic: true };
+    const result = await publishHomework(payload, null);
     if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ id: result.id, homework: result.homework }, 201);
   });
