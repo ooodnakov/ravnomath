@@ -1,10 +1,10 @@
 import JXG from 'jsxgraph';
 import type { GeometryConstruction } from './types';
 
-const BASE_HALF = 3;
-const HEIGHT = 2.4;
-const MAX_X = 2.8;
-const INITIAL_X = 2.2;
+const BASE_HALF = 3.4;
+const HEIGHT = 3.0;
+const MAX_X = 3.1;
+const INITIAL_X = 2.5;
 const STEP = 0.1;
 const RIGHT_X = Math.sqrt(BASE_HALF ** 2 - HEIGHT ** 2);
 
@@ -24,7 +24,7 @@ export default {
   max: MAX_X,
   step: STEP,
   initial: INITIAL_X,
-  boundingBox: [-3.65, 4.25, 3.65, -0.5],
+  boundingBox: [-3.95, 4.2, 3.95, -0.52],
   describe: describeTriangle,
   setup(board, { ink, accent, muted, paper }, onDrag) {
     const hidden = { visible: false, fixed: true, name: '' };
@@ -57,7 +57,7 @@ export default {
       highlightStrokeColor: accent,
       highlightFillColor: paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: accent, offset: [11, -16] },
+      label: { ...label, strokeColor: accent, offset: [11, 16] },
     });
 
     const ab = board.create('segment', [a, b], side);
@@ -69,10 +69,11 @@ export default {
     ], {
       ...fixedVertex,
       name: 'H',
-      size: 4,
+      size: 4.5,
+      strokeWidth: 2,
       strokeColor: accent,
       fillColor: paper,
-      label: { ...label, strokeColor: accent, offset: [-19, 13] },
+      label: { ...label, strokeColor: accent, offset: [-24, -5] },
     });
 
     for (const [vertex, opposite] of [[a, bc], [b, ca], [c, ab]] as const) {

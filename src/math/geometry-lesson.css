@@ -1,5 +1,5 @@
 .geometry-lesson {
-  margin-bottom: clamp(32px, 5vw, 64px);
+  margin-bottom: clamp(24px, 3.5vw, 40px);
 }
 
 .geometry-lesson__header {
@@ -7,125 +7,393 @@
   justify-content: space-between;
   align-items: flex-start;
   flex-wrap: wrap;
-  gap: 16px 24px;
-  margin-bottom: 24px;
+  gap: 14px 24px;
+  margin-bottom: 20px;
+}
+
+.geometry-lesson__header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 720px;
 }
 
 .geometry-lesson__title {
-  font-size: clamp(30px, 5vw, 48px);
+  font-family: var(--font-display);
+  font-size: clamp(26px, 3vw, 38px);
+  font-weight: 600;
+  line-height: 1.14;
+  letter-spacing: -0.022em;
+  color: var(--ink);
 }
 
-.geometry-lesson__header p {
-  margin: 10px 0 0;
+.geometry-lesson__instruction {
+  margin: 0;
   color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1.58;
+  text-wrap: pretty;
 }
 
 .geometry-lesson__layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(235px, 0.39fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(270px, 0.85fr);
   align-items: start;
-  gap: clamp(24px, 4vw, 52px);
+  gap: clamp(18px, 2.6vw, 28px);
 }
 
 .geometry-lesson__model {
   overflow: hidden;
   background: var(--surface);
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--radius-card);
+  box-shadow: var(--shadow-sheet);
 }
 
 .geometry-lesson__board {
   position: relative;
   overflow: hidden;
   width: 100%;
-  height: clamp(240px, 32vw, 460px);
+  height: clamp(248px, 31vw, 390px);
   background-color: var(--surface);
 }
 
 .geometry-lesson__board svg text {
   user-select: none;
+  font-family: var(--font-ui);
+  font-weight: 600;
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
 }
 
 .geometry-lesson__controls {
   display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px 20px;
-  padding: 14px 16px;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 18px 16px;
   border-top: 1px solid var(--line);
+  background: var(--surface-2);
 }
 
-.geometry-lesson__controls label {
-  display: grid;
-  flex: 1 1 180px;
-  gap: 2px;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.geometry-lesson__controls input {
-  width: 100%;
-  min-height: 44px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.geometry-lesson__controls input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
-  border-radius: var(--radius-control);
-}
-
-.geometry-lesson__notes {
-  padding-top: 16px;
-  border-top: 1px solid var(--line-strong);
-}
-
-.geometry-lesson__notes p {
-  margin: 12px 0 0;
-  color: var(--ink-2);
-}
-
-.geometry-lesson__notes .geometry-lesson__question {
-  margin-top: 24px;
-  color: var(--ink);
-  font-weight: 600;
+.geometry-lesson__status-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
 
 .geometry-lesson__status {
-  flex-basis: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
   margin: 0;
+  padding: 6px 12px;
+  border: 1px solid rgba(31, 79, 216, 0.18);
+  border-radius: 999px;
+  background: var(--surface-tint, #f2f5fd);
   color: var(--accent-strong);
   font-size: var(--text-sm);
   font-weight: 600;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
 }
 
+.geometry-lesson__status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.geometry-lesson__slider-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 16px;
+}
+
+.geometry-lesson__slider-field {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 200px;
+  gap: 2px;
+  min-width: 0;
+}
+
+.geometry-lesson__slider-label {
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.geometry-lesson__range {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.geometry-lesson__range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(21, 27, 32, 0.14);
+}
+
+.geometry-lesson__range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  margin-top: -8px;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(18, 24, 32, 0.28);
+  transition:
+    background-color 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+
+.geometry-lesson__range::-moz-range-track {
+  height: 6px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(21, 27, 32, 0.14);
+}
+
+.geometry-lesson__range::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--surface);
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(18, 24, 32, 0.28);
+  transition:
+    background-color 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .geometry-lesson__range:hover::-webkit-slider-thumb {
+    background: var(--accent-strong);
+    transform: scale(1.08);
+  }
+
+  .geometry-lesson__range:hover::-moz-range-thumb {
+    background: var(--accent-strong);
+    transform: scale(1.08);
+  }
+}
+
+.geometry-lesson__range:active::-webkit-slider-thumb {
+  transform: scale(0.96);
+}
+
+.geometry-lesson__range:active::-moz-range-thumb {
+  transform: scale(0.96);
+}
+
+.geometry-lesson__range:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+
+.geometry-lesson__reset {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Editorial study notes column */
+
+.geometry-lesson__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 22px 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-sheet);
+}
+
+.geometry-lesson__study {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.geometry-lesson__notes-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.22;
+  color: var(--ink);
+}
+
+.geometry-lesson__notes-text {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.58;
+  text-wrap: pretty;
+}
+
+.geometry-lesson__legend {
+  margin: 4px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.geometry-lesson__legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.geometry-lesson__legend-row dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.geometry-lesson__legend-row dd {
+  margin: 0;
+  color: var(--ink-3);
+  text-align: right;
+}
+
+.geometry-lesson__swatch {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  flex-shrink: 0;
+}
+
+.geometry-lesson__swatch--solid {
+  border-top: 2px solid var(--ink);
+}
+
+.geometry-lesson__swatch--dashed {
+  border-top: 2px dashed var(--ink-3);
+}
+
+.geometry-lesson__question {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-tint, #f2f5fd);
+}
+
+.geometry-lesson__question-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+
+.geometry-lesson__question-text {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+/* Embedded variant inside regular Markdown lessons */
+
 .geometry-lesson--embedded {
-  margin-block: 24px;
+  margin-block: 20px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
+.geometry-lesson--embedded .geometry-lesson__header {
+  margin-bottom: 12px;
+}
+
 .geometry-lesson--embedded .geometry-lesson__title {
-  font-size: clamp(20px, 3vw, 24px);
+  font-size: clamp(19px, 2.4vw, 22px);
+}
+
+.geometry-lesson--embedded .geometry-lesson__instruction {
+  font-size: 15px;
 }
 
 .geometry-lesson--embedded .geometry-lesson__layout {
   grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
+  gap: 12px;
+}
+
+.geometry-lesson--embedded .geometry-lesson__model {
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  box-shadow: none;
 }
 
 .geometry-lesson--embedded .geometry-lesson__board {
-  height: clamp(224px, 40vw, 360px);
+  height: clamp(224px, 36vw, 340px);
 }
 
-.geometry-lesson--embedded .geometry-lesson__notes > p:first-child {
-  margin-top: 0;
+.geometry-lesson--embedded .geometry-lesson__notes {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 
-@media (max-width: 760px) {
+.geometry-lesson--embedded .geometry-lesson__question {
+  padding: 13px 16px;
+  border: 1px solid rgba(31, 79, 216, 0.18);
+  border-radius: 10px;
+}
+
+@media (max-width: 860px) {
   .geometry-lesson__layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .geometry-lesson__controls {
+    padding: 12px 14px 14px;
+  }
+
+  .geometry-lesson__notes {
+    padding: 16px;
+  }
+
+  .geometry-lesson__reset {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .geometry-lesson__range::-webkit-slider-thumb,
+  .geometry-lesson__range::-moz-range-thumb {
+    transition: none;
   }
 }

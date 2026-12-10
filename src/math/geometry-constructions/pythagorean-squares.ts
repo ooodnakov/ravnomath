@@ -18,7 +18,7 @@ const construction = {
   max: MAX,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-3.6, 6.2, 6.6, -3.8] as [number, number, number, number],
+  boundingBox: [-3.0, 6.0, 6.1, -3.6] as [number, number, number, number],
   describe(value: number) {
     return `a² + b² = c² · ${format(value ** 2)} + ${format(B ** 2)} = ${format(value ** 2 + B ** 2)} кв. ед.`;
   },
@@ -56,7 +56,7 @@ const construction = {
     board.create('segment', [b, c], sideStyle);
     board.create('segment', [a, c], sideStyle);
     const label = {
-      anchorX: 'middle' as const, display: 'internal' as const,
+      anchorX: 'middle' as const, anchorY: 'middle' as const, display: 'internal' as const,
       fixed: true, fontSize: 15, strokeColor: colors.accent,
     };
     const center = () => (x() + B) / 2;

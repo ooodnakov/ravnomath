@@ -18,7 +18,7 @@ const similarTriangles: GeometryConstruction = {
   max: MAX,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-1, 4.2, 9.5, -1.1],
+  boundingBox: [-0.65, 4.45, 9.7, -1.25],
   describe(value) {
     const ratio = ratioFormat.format(value);
     return `AB / A₁B₁ = AC / A₁C₁ = ${ratio}`;

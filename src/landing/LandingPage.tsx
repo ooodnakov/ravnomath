@@ -118,6 +118,22 @@ export function LandingPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [menuOpen]);
 
+  useEffect(() => {
+    if (!menuOpen || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const desktopQuery = window.matchMedia('(min-width: 861px)');
+    if (desktopQuery.matches) {
+      setMenuOpen(false);
+      return;
+    }
+    const onViewportChange = (event: MediaQueryListEvent) => {
+      if (event.matches) setMenuOpen(false);
+    };
+    desktopQuery.addEventListener('change', onViewportChange);
+    return () => desktopQuery.removeEventListener('change', onViewportChange);
+  }, [menuOpen]);
+
   return (
     <div className="lp-shell">
       <a className="skip-link" href="#lp-main">

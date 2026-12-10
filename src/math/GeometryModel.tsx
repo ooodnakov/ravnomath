@@ -19,6 +19,7 @@ const constructions: Record<GeometryBlockSpec['construction'], GeometryConstruct
 
 interface GeometryModelProps extends GeometryBlockSpec {
   backLink?: ReactNode;
+  standalone?: boolean;
 }
 
 export default function GeometryModel({
@@ -26,14 +27,20 @@ export default function GeometryModel({
   title,
   prompt,
   backLink,
+  standalone,
 }: GeometryModelProps) {
   const model = constructions[construction];
   const headingId = useId();
-  const Heading = backLink ? 'h1' : 'h3';
+  const isStandalone = Boolean(standalone || backLink);
+  const Heading = isStandalone ? 'h1' : 'h3';
   const containerRef = useRef<HTMLDivElement>(null);
   const moveRef = useRef<((x: number) => void) | null>(null);
   const [value, setValue] = useState(model.initial);
   const description = model.describe(value);
+
+  useEffect(() => {
+    setValue(model.initial);
+  }, [model]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -78,13 +85,13 @@ export default function GeometryModel({
 
   return (
     <section
-      className={backLink ? 'geometry-lesson' : 'geometry-lesson geometry-lesson--embedded'}
+      className={isStandalone ? 'geometry-lesson' : 'geometry-lesson geometry-lesson--embedded'}
       aria-labelledby={headingId}
     >
       <div className="geometry-lesson__header">
-        <div>
+        <div className="geometry-lesson__header-copy">
           <Heading id={headingId} className="geometry-lesson__title">{title ?? model.title}</Heading>
-          <p>{model.instruction}</p>
+          <p className="geometry-lesson__instruction">{model.instruction}</p>
         </div>
         {backLink}
       </div>
@@ -93,38 +100,69 @@ export default function GeometryModel({
         <div className="geometry-lesson__model">
           <div className="geometry-lesson__board jxgbox" ref={containerRef} aria-hidden="true" />
           <div className="geometry-lesson__controls">
-            <p className="geometry-lesson__status" role="status">{description}</p>
-            <label>
-              <span>{model.controlLabel}</span>
-              <input
-                type="range"
-                min={model.min}
-                max={model.max}
-                step={model.step}
-                value={value}
-                aria-valuetext={description}
-                onChange={(event) => moveRef.current?.(event.currentTarget.valueAsNumber)}
-              />
-            </label>
-            <button type="button" className="btn btn--secondary" onClick={() => moveRef.current?.(model.initial)}>
-              <RotateCcw size={16} aria-hidden="true" />
-              Сбросить
-            </button>
+            <div className="geometry-lesson__status-row">
+              <p className="geometry-lesson__status" role="status">
+                <span className="geometry-lesson__status-dot" aria-hidden="true" />
+                <span>{description}</span>
+              </p>
+            </div>
+            <div className="geometry-lesson__slider-row">
+              <label className="geometry-lesson__slider-field">
+                <span className="geometry-lesson__slider-label">{model.controlLabel}</span>
+                <input
+                  className="geometry-lesson__range"
+                  type="range"
+                  min={model.min}
+                  max={model.max}
+                  step={model.step}
+                  value={value}
+                  aria-valuetext={description}
+                  onChange={(event) => moveRef.current?.(event.currentTarget.valueAsNumber)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn--secondary geometry-lesson__reset"
+                onClick={() => moveRef.current?.(model.initial)}
+              >
+                <RotateCcw size={16} aria-hidden="true" />
+                <span>Сбросить</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="geometry-lesson__notes">
-          {backLink && construction === 'triangle-altitudes' ? (
-            <>
-              <h2>Где окажется точка H?</h2>
-              <p>
+        <aside className="geometry-lesson__notes" aria-label="Пояснение к модели">
+          {isStandalone && construction === 'triangle-altitudes' ? (
+            <div className="geometry-lesson__study">
+              <h2 className="geometry-lesson__notes-title">Где окажется точка H?</h2>
+              <p className="geometry-lesson__notes-text">
                 Высота идёт из вершины под прямым углом к противоположной стороне или её продолжению.
                 Точка пересечения высот H называется ортоцентром.
               </p>
-            </>
+              <dl className="geometry-lesson__legend">
+                <div className="geometry-lesson__legend-row">
+                  <dt>
+                    <span className="geometry-lesson__swatch geometry-lesson__swatch--solid" aria-hidden="true" />
+                    Стороны
+                  </dt>
+                  <dd>Треугольник ABC</dd>
+                </div>
+                <div className="geometry-lesson__legend-row">
+                  <dt>
+                    <span className="geometry-lesson__swatch geometry-lesson__swatch--dashed" aria-hidden="true" />
+                    Высоты
+                  </dt>
+                  <dd>Перпендикуляры и продолжения</dd>
+                </div>
+              </dl>
+            </div>
           ) : null}
-          <p className="geometry-lesson__question">{prompt ?? model.prompt}</p>
-        </div>
+          <div className="geometry-lesson__question">
+            <span className="geometry-lesson__question-label">Наблюдение</span>
+            <p className="geometry-lesson__question-text">{prompt ?? model.prompt}</p>
+          </div>
+        </aside>
       </div>
     </section>
   );

@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   HelpCircle,
   RotateCcw,
+  Triangle,
   XCircle,
 } from 'lucide-react';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -126,10 +127,12 @@ function AppLink({
 function LocalLink({
   to,
   className,
+  ariaCurrent,
   children,
 }: {
   to: string;
   className: string;
+  ariaCurrent?: 'page';
   children: ReactNode;
 }) {
   function handleClick(event: MouseEvent<HTMLAnchorElement>) {
@@ -139,7 +142,7 @@ function LocalLink({
   }
 
   return (
-    <a href={to} className={className} onClick={handleClick}>
+    <a href={to} className={className} aria-current={ariaCurrent} onClick={handleClick}>
       {children}
     </a>
   );
@@ -247,29 +250,40 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
 
       <main id="try-main" className="lp-try-main">
         <div className="lp-wrap">
+          <div className="lp-try-switcher-bar">
+            <nav className="lp-try-switcher" aria-label="Выбор пробного урока">
+              <LocalLink
+                to="/try"
+                className={`lp-try-switcher__item${!geometry ? ' lp-try-switcher__item--active' : ''}`}
+                ariaCurrent={!geometry ? 'page' : undefined}
+              >
+                <BookOpen size={16} aria-hidden="true" />
+                <span>Дроби</span>
+              </LocalLink>
+              <LocalLink
+                to="/try?lesson=geometry"
+                className={`lp-try-switcher__item${geometry ? ' lp-try-switcher__item--active' : ''}`}
+                ariaCurrent={geometry ? 'page' : undefined}
+              >
+                <Triangle size={16} aria-hidden="true" />
+                <span>Геометрия: высоты треугольника</span>
+              </LocalLink>
+            </nav>
+            <span className="lp-try-switcher-note">Пробный доступ · без регистрации</span>
+          </div>
+
           {geometry ? (
-            <Suspense fallback={<p role="status">Загружаем урок геометрии…</p>}>
-              <GeometryModel
-                construction="triangle-altitudes"
-                backLink={
-                  <LocalLink to="/try" className="btn btn--secondary lp-btn-step">
-                    Урок о дробях
-                  </LocalLink>
-                }
-              />
+            <Suspense fallback={<p className="meta" role="status">Загружаем урок геометрии…</p>}>
+              <GeometryModel construction="triangle-altitudes" standalone />
             </Suspense>
           ) : (
           <>
           <div className="lp-try-head">
             <h1 className="lp-try-title">Сложение дробей с разными знаменателями</h1>
             <p className="lp-try-lead">
-              Пробный урок без регистрации: конспект с формулами KaTeX и примером личных заметок,
-              а рядом — три задачи с подсказками, самопроверкой и разбором.
+              Конспект с формулами KaTeX и примером личных заметок, а рядом — три задачи с
+              подсказками, самопроверкой и разбором.
             </p>
-            <LocalLink to="/try?lesson=geometry" className="btn btn--secondary lp-btn-step lp-try-next-lesson">
-              Попробовать геометрию
-              <ArrowRight size={17} aria-hidden="true" />
-            </LocalLink>
           </div>
 
           <div className="lp-try-grid">
@@ -439,7 +453,15 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
                     </div>
 
                     <div className="lp-frac-form">
-                      <div className="lp-frac-input">
+                      <div
+                        className={`lp-frac-input${
+                          checked
+                            ? evaluation.q2.correct
+                              ? ' lp-frac-input--ok'
+                              : ' lp-frac-input--err'
+                            : ''
+                        }`}
+                      >
                         <label className="sr-only" htmlFor={`${uid}-q2-num`}>
                           Числитель
                         </label>

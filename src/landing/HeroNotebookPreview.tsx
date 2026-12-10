@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { BookOpen, CheckCircle2, ClipboardList, FileImage, QrCode } from 'lucide-react';
+import { BookOpen, CheckCircle2, ClipboardList, FileImage, QrCode, XCircle } from 'lucide-react';
 import { MathText } from '../math/MathText';
 import { getConfiguredAppHost, isLocalHostname } from '../platform/hosts';
 
@@ -108,7 +108,15 @@ export function HeroNotebookPreview() {
                 </p>
 
                 <form className="lp-frac-form" onSubmit={handleCheck}>
-                  <div className="lp-frac-input">
+                  <div
+                    className={`lp-frac-input${
+                      checkResult.state === 'correct'
+                        ? ' lp-frac-input--ok'
+                        : checkResult.state === 'incorrect'
+                          ? ' lp-frac-input--err'
+                          : ''
+                    }`}
+                  >
                     <label className="sr-only" htmlFor="lp-demo-num">
                       Числитель
                     </label>
@@ -145,14 +153,20 @@ export function HeroNotebookPreview() {
                       </button>
                       <button
                         type="button"
-                        className="lp-chip-btn"
+                        className={`lp-chip-btn${
+                          numerator === '38' && denominator === '24' ? ' lp-chip-btn--active' : ''
+                        }`}
+                        aria-pressed={numerator === '38' && denominator === '24'}
                         onClick={() => applySample('38', '24')}
                       >
                         38/24
                       </button>
                       <button
                         type="button"
-                        className="lp-chip-btn"
+                        className={`lp-chip-btn${
+                          numerator === '8' && denominator === '10' ? ' lp-chip-btn--active' : ''
+                        }`}
+                        aria-pressed={numerator === '8' && denominator === '10'}
                         onClick={() => applySample('8', '10')}
                       >
                         8/10
@@ -178,7 +192,10 @@ export function HeroNotebookPreview() {
 
                 {checkResult.state === 'incorrect' ? (
                   <div className="lp-feedback lp-feedback--err" role="status">
-                    <MathText text={checkResult.message} />
+                    <XCircle size={17} aria-hidden="true" />
+                    <span>
+                      <MathText text={checkResult.message} />
+                    </span>
                   </div>
                 ) : null}
               </div>
@@ -199,7 +216,8 @@ export function HeroNotebookPreview() {
                 <div className="lp-attachment-row">
                   <span className="lp-attachment-row__file">
                     <FileImage size={16} aria-hidden="true" />
-                    tetrad_02.jpg · 412 КБ
+                    <span>tetrad_02.jpg</span>
+                    <span className="lp-attachment-row__size num">· 412 КБ</span>
                   </span>
                   <span className="lp-pill-status lp-pill-status--success">
                     <QrCode size={13} aria-hidden="true" />

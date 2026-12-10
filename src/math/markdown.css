@@ -16,8 +16,8 @@
 }
 
 .md-h2 {
-  margin: 22px 0 -2px;
-  padding-top: 22px;
+  margin: 24px 0 0;
+  padding-top: 20px;
   border-top: 1px solid var(--line);
   font-family: var(--font-display);
   font-size: 22px;
@@ -36,7 +36,7 @@
 }
 
 .md-h3 {
-  margin: 12px 0 -4px;
+  margin: 14px 0 -2px;
   font-family: var(--font-display);
   font-size: 18px;
   font-weight: 600;
@@ -108,11 +108,11 @@
 .md-quote {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   max-width: 100%;
   margin: 4px 0;
-  padding: 16px 18px;
+  padding: 15px 18px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-2);
@@ -121,7 +121,7 @@
 
 .md-quote--rule {
   border-color: rgba(31, 79, 216, 0.2);
-  background: #f2f5fd;
+  background: var(--surface-tint, #f2f5fd);
 }
 
 .md-quote--rule > .md-p:first-child > strong:first-child {
@@ -130,7 +130,7 @@
 
 .md-quote--example {
   border-color: rgba(21, 27, 32, 0.14);
-  background: #f6f8f9;
+  background: var(--surface-2);
 }
 
 .md-quote--example > .md-p:first-child > strong:first-child {
@@ -139,11 +139,11 @@
 
 .md-quote--important {
   border-color: rgba(179, 38, 30, 0.22);
-  background: #fdf4f3;
+  background: var(--surface-danger-tint, #fdf4f3);
 }
 
 .md-quote--important > .md-p:first-child > strong:first-child {
-  color: var(--danger);
+  color: var(--danger-strong, #8f1d17);
 }
 
 .md-quote .md-formula {
@@ -171,6 +171,7 @@
 
 .md-list__item {
   min-width: 0;
+  text-wrap: pretty;
 }
 
 .md-list__item::marker {
@@ -203,6 +204,7 @@
   width: 100%;
   border-collapse: collapse;
   font-size: var(--text-sm);
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
 }
 
@@ -212,6 +214,7 @@
   text-align: left;
   vertical-align: middle;
   border-bottom: 1px solid var(--line);
+  transition: background-color 140ms var(--ease-out);
 }
 
 .md-table thead th {

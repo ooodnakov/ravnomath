@@ -32,25 +32,26 @@ const construction = {
   max: ARC_END,
   step: 1,
   initial: INITIAL,
-  boundingBox: [-3, 3, 3, -3] as [number, number, number, number],
+  boundingBox: [-2.55, 2.45, 2.55, -2.65] as [number, number, number, number],
   describe(value: number) {
     return `∠AOB = 100°, ∠ACB = ${Math.round(angleAtC(value))}° · C прошла ${value - ARC_START}° от начала шкалы`;
   },
   setup(board: JXG.Board, colors: { ink: string; muted: string; accent: string; paper: string; accentSoft: string }, onDrag: (value: number) => void) {
     const label = { display: 'internal' as const, strokeColor: colors.ink, fontSize: 16 };
     const center = board.create('point', [0, 0], {
-      name: 'O', fixed: true, size: 3, strokeColor: colors.ink, fillColor: colors.ink, label,
+      name: 'O', fixed: true, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
+      label: { ...label, offset: [-18, -12] },
     });
     const circle = board.create('circle', [center, RADIUS], {
       strokeColor: colors.muted, strokeWidth: 1.5, highlight: false,
     });
     const a = board.create('point', pointOnCircle(A_ANGLE), {
       name: 'A', fixed: true, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-16, -14] },
+      label: { ...label, offset: [-18, 8] },
     });
     const b = board.create('point', pointOnCircle(B_ANGLE), {
       name: 'B', fixed: true, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [8, -14] },
+      label: { ...label, offset: [10, 8] },
     });
     const c = board.create('glider', [...pointOnCircle(INITIAL), circle], {
       name: 'C', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
