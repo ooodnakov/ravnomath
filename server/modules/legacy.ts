@@ -84,6 +84,7 @@ export type FormattedHomeworkRow = AdminHomeworkRow;
 
 export interface SeedInitialContentOptions {
   notesDir?: string;
+  includeBundledNotes?: boolean;
   initialHomeworkPath?: string;
   textbooksPath?: string;
 }
@@ -279,7 +280,7 @@ export async function seedTopicBackfill(
 
 export async function seedInitialContent(
   sql: SqlClient,
-  { notesDir, initialHomeworkPath, textbooksPath }: SeedInitialContentOptions = {},
+  { notesDir, includeBundledNotes, initialHomeworkPath, textbooksPath }: SeedInitialContentOptions = {},
 ): Promise<void> {
   const initialHomework = loadInitialHomework(initialHomeworkPath);
   if (initialHomework) {
@@ -299,7 +300,7 @@ export async function seedInitialContent(
     }
   }
   await syncTextbooks({ sql, ...(textbooksPath !== undefined ? { textbooksPath } : {}) });
-  await syncRepoNotes({ sql, ...(notesDir !== undefined ? { notesDir } : {}) });
+  await syncRepoNotes({ sql, notesDir, includeBundledNotes });
 }
 
 export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {

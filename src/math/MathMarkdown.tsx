@@ -61,6 +61,7 @@ function collectInteractiveIds(blocks: BlockNode[]): string[] {
   const walk = (list: BlockNode[]) => {
     for (const block of list) {
       if (block.type === 'interactive') {
+        if (block.kind === 'geometry-interactive') continue;
         const blockId = computeInteractiveBlockId(block.kind, block.source, seq);
         seq += 1;
         if (parseInteractiveBlock(block.kind, block.source).ok) {
@@ -240,6 +241,9 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
       case 'diagram':
         return <MathDiagram key={index} kind={block.kind} source={block.source} />;
       case 'interactive': {
+        if (block.kind === 'geometry-interactive') {
+          return <MathInteractive key={index} kind={block.kind} source={block.source} />;
+        }
         const blockSeq = ctx.interactiveCursor.index;
         ctx.interactiveCursor.index += 1;
         const blockId = computeInteractiveBlockId(block.kind, block.source, blockSeq);

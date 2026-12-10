@@ -86,6 +86,7 @@ const app = createApp({
   telegramBotMode: process.env.TELEGRAM_BOT_MODE,
   logger,
   isDev: false,
+  includeBundledNotes: true,
 });
 
 function buildStaticResponse(method: string, filePath: string): Response {

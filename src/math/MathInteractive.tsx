@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useState } from 'react';
 import { expressionToLatex } from './expression';
 import {
   checkOrderSequence,
@@ -29,12 +29,15 @@ import type { InlineNode } from './markdown';
 import { MathFormula, MathText } from './MathText';
 import './interactive.css';
 
+const TriangleAltitudes = lazy(() => import('./TriangleAltitudes'));
+
 const KIND_LABELS: Record<InteractiveKind, string> = {
   check: 'Проверь себя',
   steps: 'Пошаговый разбор',
   explore: 'Исследуй модель',
   order: 'Собери по порядку',
   match: 'Сопоставь пары',
+  'geometry-interactive': 'Интерактивное построение',
 };
 
 const CHOICE_KEYS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'] as const;
@@ -1592,8 +1595,7 @@ export interface MathInteractiveProps {
 }
 
 /**
- * Renders any declarative interactive Markdown block (`check`, `steps`, `explore`,
- * `order`, `match`). Falls back cleanly to a calm neutral card if the block
+ * Renders a declarative interactive Markdown block. Falls back to a note when the block
  * specification is malformed.
  */
 export function MathInteractive({
@@ -1645,6 +1647,12 @@ export function MathInteractive({
           solved={solved}
           onSolved={onSolved}
         />
+      );
+    case 'geometry-interactive':
+      return (
+        <Suspense fallback={<p role="status">Загружаем построение…</p>}>
+          <TriangleAltitudes title={parsed.title} prompt={parsed.prompt} />
+        </Suspense>
       );
   }
 }

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import {
   humanizeSlug,
@@ -13,6 +14,7 @@ import type { SqlClient } from './types.ts';
 
 const SYNC_BATCH_SIZE = 50;
 const MAX_FALLBACK_ORDER = 100000;
+const BUNDLED_NOTES_DIR = fileURLToPath(new URL('./lessons/', import.meta.url));
 
 export interface NoteHashInput {
   title: string;
@@ -38,6 +40,7 @@ export interface LoadedMarkdownNote extends NoteHashInput {
 export interface SyncRepoNotesInput {
   sql: SqlClient;
   notesDir?: string;
+  includeBundledNotes?: boolean;
 }
 
 export interface SyncRepoNotesResult {
@@ -339,8 +342,13 @@ async function batchUpdateRepoNotes(sql: SqlClient, batch: LoadedMarkdownNote[])
 export async function syncRepoNotes({
   sql,
   notesDir = resolveNotesDir(),
+  includeBundledNotes = false,
 }: SyncRepoNotesInput): Promise<SyncRepoNotesResult> {
   const rawFiles = loadMarkdownNotes(notesDir);
+  if (includeBundledNotes) {
+    const externalIds = new Set(rawFiles.map((note) => note.id));
+    rawFiles.push(...loadMarkdownNotes(BUNDLED_NOTES_DIR).filter((note) => !externalIds.has(note.id)));
+  }
   if (!rawFiles.length) {
     return { scanned: 0, inserted: 0, updated: 0 };
   }

@@ -1,6 +1,7 @@
+import { parseGeometryBlock } from '../../src/math/geometry.ts';
 import { evaluateExpression, parseExpression } from '../../src/math/expression.ts';
 
-export const INTERACTIVE_KINDS = ['check', 'steps', 'explore', 'order', 'match'] as const;
+export const INTERACTIVE_KINDS = ['check', 'steps', 'explore', 'order', 'match', 'geometry-interactive'] as const;
 export type InteractiveKind = (typeof INTERACTIVE_KINDS)[number];
 
 export function isInteractiveKind(value: string): value is InteractiveKind {
@@ -458,7 +459,7 @@ function validateExploreObject(obj: Record<string, unknown>, errors: string[], p
 }
 
 /**
- * Strictly validates canonical JSON interactive blocks (`check`, `steps`, `explore`, `order`, `match`)
+ * Strictly validates canonical JSON interactive blocks (`check`, `steps`, `explore`, `order`, `match`, `geometry-interactive`)
  * matching `src/math/interactive.ts` schema and returning all user-facing prose strings for KaTeX/editorial checks.
  */
 export function validateInteractiveBlock(kind: InteractiveKind, source: string): InteractiveValidationResult {
@@ -468,6 +469,14 @@ export function validateInteractiveBlock(kind: InteractiveKind, source: string):
 
   if (!trimmed) {
     return { ok: false, kind, errors: [`Пустой интерактивный блок «${kind}».`], proseStrings };
+  }
+
+  if (kind === 'geometry-interactive') {
+    const result = parseGeometryBlock(trimmed);
+    if (!result.ok) return { ok: false, kind, errors: [result.error], proseStrings };
+    if (result.value.title) proseStrings.push(result.value.title);
+    if (result.value.prompt) proseStrings.push(result.value.prompt);
+    return { ok: true, kind, errors, proseStrings };
   }
 
   let parsed: unknown;

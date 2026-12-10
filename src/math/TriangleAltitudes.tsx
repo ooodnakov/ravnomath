@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import JXG from 'jsxgraph';
 import { RotateCcw } from 'lucide-react';
+import type { GeometryBlockSpec } from './geometry';
 import './geometry-lesson.css';
 
 const BASE_HALF = 3;
@@ -18,7 +19,17 @@ function describeTriangle(x: number) {
     : 'Остроугольный · H внутри треугольника';
 }
 
-export default function GeometryLesson({ backLink }: { backLink: ReactNode }) {
+interface TriangleAltitudesProps extends Pick<GeometryBlockSpec, 'title' | 'prompt'> {
+  backLink?: ReactNode;
+}
+
+export default function TriangleAltitudes({
+  title = 'Высоты треугольника',
+  prompt = 'Что произойдёт с точкой H, когда угол при вершине C станет тупым?',
+  backLink,
+}: TriangleAltitudesProps) {
+  const headingId = useId();
+  const Heading = backLink ? 'h1' : 'h3';
   const containerRef = useRef<HTMLDivElement>(null);
   const moveRef = useRef<((x: number) => void) | null>(null);
   const [x, setX] = useState(INITIAL_X);
@@ -128,10 +139,13 @@ export default function GeometryLesson({ backLink }: { backLink: ReactNode }) {
   }, []);
 
   return (
-    <section className="geometry-lesson" aria-labelledby="geometry-title">
+    <section
+      className={backLink ? 'geometry-lesson' : 'geometry-lesson geometry-lesson--embedded'}
+      aria-labelledby={headingId}
+    >
       <div className="geometry-lesson__header">
         <div>
-          <h1 id="geometry-title">Высоты треугольника</h1>
+          <Heading id={headingId} className="geometry-lesson__title">{title}</Heading>
           <p>Передвиньте вершину C и проследите, где пересекаются три высоты.</p>
         </div>
         {backLink}
@@ -162,14 +176,16 @@ export default function GeometryLesson({ backLink }: { backLink: ReactNode }) {
         </div>
 
         <div className="geometry-lesson__notes">
-          <h2>Где окажется точка H?</h2>
-          <p>
-            Высота идёт из вершины под прямым углом к противоположной стороне или её продолжению.
-            Точка пересечения высот H называется ортоцентром.
-          </p>
-          <p className="geometry-lesson__question">
-            Что произойдёт с точкой H, когда угол при вершине C станет тупым?
-          </p>
+          {backLink ? (
+            <>
+              <h2>Где окажется точка H?</h2>
+              <p>
+                Высота идёт из вершины под прямым углом к противоположной стороне или её продолжению.
+                Точка пересечения высот H называется ортоцентром.
+              </p>
+            </>
+          ) : null}
+          <p className="geometry-lesson__question">{prompt}</p>
         </div>
       </div>
     </section>

@@ -183,7 +183,7 @@ function printHelp(): void {
   --local-url <url>         URL локального OpenAI-сервера (по умолчанию ${DEFAULT_LOCAL_BASE_URL})
   --concurrency <N>         Параллелизм батча (по умолчанию 1)
   --max-repairs <N>         Максимум автоисправлений при ошибках валидации (по умолчанию 2)
-  --min-interactive <N>     Минимум интерактивных блоков (check/steps/explore/order/match)
+  --min-interactive <N>     Минимум интерактивных блоков (check/steps/explore/order/match/geometry-interactive)
   --no-interactive          Генерировать статичный конспект без интерактивных блоков
   --dry-run                 Показать план генерации без запросов к LLM и записи файлов
   --force                   Перезаписать уже существующие файлы в --out-dir

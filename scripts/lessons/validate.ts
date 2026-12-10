@@ -332,6 +332,7 @@ export function validateLessonMarkdown(
       explore: 0,
       order: 0,
       match: 0,
+      'geometry-interactive': 0,
     },
   };
 
@@ -794,7 +795,7 @@ export function validateLessonMarkdown(
     errors.push({
       severity: 'error',
       code: 'too_few_interactive',
-      message: `Недостаточно интерактивных блоков (check/steps/explore/order/match): найдено ${stats.interactiveCount}, требуется минимум ${minInteractive}.`,
+      message: `Недостаточно интерактивных блоков (check/steps/explore/order/match/geometry-interactive): найдено ${stats.interactiveCount}, требуется минимум ${minInteractive}.`,
     });
   }
 

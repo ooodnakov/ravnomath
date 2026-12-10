@@ -11,7 +11,7 @@
   margin-bottom: 24px;
 }
 
-.geometry-lesson__header h1 {
+.geometry-lesson__title {
   font-size: clamp(30px, 5vw, 48px);
 }
 
@@ -99,6 +99,29 @@
   color: var(--accent-strong);
   font-size: var(--text-sm);
   font-weight: 600;
+}
+
+.geometry-lesson--embedded {
+  margin-block: 24px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.geometry-lesson--embedded .geometry-lesson__title {
+  font-size: clamp(20px, 3vw, 24px);
+}
+
+.geometry-lesson--embedded .geometry-lesson__layout {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.geometry-lesson--embedded .geometry-lesson__board {
+  height: clamp(224px, 40vw, 360px);
+}
+
+.geometry-lesson--embedded .geometry-lesson__notes > p:first-child {
+  margin-top: 0;
 }
 
 @media (max-width: 760px) {
