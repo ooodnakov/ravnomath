@@ -80,6 +80,14 @@ export interface CreateAppOptions {
   modules?: AppModuleRegisterFn[];
 }
 
+export function redactRequestPath(rawPath: string): string {
+  return rawPath.replace(
+    /^(\/api(?:\/media)?\/qr\/)([^/]+)(\/.*)?$/i,
+    (_match, prefix: string, _token: string, suffix: string | undefined) =>
+      `${prefix}[redacted]${suffix || ''}`,
+  );
+}
+
 export function registerModule(
   app: AnyMathApp,
   registerFn: AppModuleRegisterFn,
@@ -154,21 +162,28 @@ export function createApp({
     jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
 
+  type InitStatus = 'pending' | 'initializing' | 'ready' | 'failed';
   let initPromise: Promise<void> | null = null;
   let initialized = false;
+  let migrationsReady = false;
+  let initStatus: InitStatus = 'pending';
 
   async function ensureInitialized(): Promise<void> {
     if (initialized) return;
     if (!initPromise) {
+      initStatus = 'initializing';
       initPromise = (async () => {
         await runMigrations(sql, { logger });
+        migrationsReady = true;
         await seedInitialContent(sql, { notesDir, initialHomeworkPath, textbooksPath });
         if (isDev) {
           await seedDevPlatform(sql, { logger, starterBankPath });
         }
         initialized = true;
+        initStatus = 'ready';
       })().catch((error: unknown) => {
         initPromise = null;
+        initStatus = 'failed';
         throw error;
       });
     }
@@ -240,7 +255,7 @@ export function createApp({
     await next();
     c.get('logger').info('http_request', {
       method: c.req.method,
-      path: c.req.path,
+      path: redactRequestPath(c.req.path),
       status: c.res.status,
       durationMs: Date.now() - start,
     });
@@ -270,7 +285,7 @@ export function createApp({
     return jsonBodyLimit(c, next);
   });
 
-  // Health check (lightweight DB + storage check; sanitized for public access)
+  // Health check (lightweight DB, migration readiness, and storage check; sanitized for public access)
   app.get('/api/health', async (c) => {
     let dbOk = false;
     try {
@@ -281,13 +296,18 @@ export function createApp({
     }
 
     const storageHealth = await resolvedStorage.checkHealth();
-    const ok = dbOk && Boolean(storageHealth.ok);
+    const startupReady = migrationsReady && initialized && initStatus === 'ready';
+    const ok = dbOk && Boolean(storageHealth.ok) && startupReady;
 
     return c.json(
       {
         ok,
         runtime: typeof globalThis.Bun !== 'undefined' ? 'bun' : 'node',
         db: dbOk ? 'ok' : 'error',
+        migrations: {
+          ready: migrationsReady,
+          status: initStatus,
+        },
         storage: {
           ok: Boolean(storageHealth.ok),
           driver: storageHealth.driver || 'unknown',
@@ -364,7 +384,7 @@ export function createApp({
     const reqLogger = c.get('logger') || logger;
     reqLogger.error('api_error', {
       method: c.req.method,
-      path: c.req.path,
+      path: redactRequestPath(c.req.path),
       message: error?.message || String(error),
     });
     return c.json({ error: 'Ошибка сервера. Проверьте подключение базы и настройки.' }, 500);

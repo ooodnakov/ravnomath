@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Creates a PostgreSQL custom-format dump from `$PG_CONTAINER` (default `postgres`), backs up
-# local `/data/uploads` (or optionally mirrors RustFS S3 media), optionally
-# verifies restore into a temporary PostgreSQL database (`--verify`), syncs
-# offsite via `rclone`, rotates local backups older than RETENTION_DAYS
-# (default 14), and sends a Telegram failure alert when configured.
+# local `/data/uploads` or creates a timestamped snapshot archive of RustFS S3 media
+# matching the DB dump timestamp, optionally verifies DB + matching attachment snapshot
+# restoration (`--verify`), syncs offsite via `rclone`, rotates local backups older than
+# RETENTION_DAYS (default 14), and sends a Telegram failure alert when configured.
 #
 # Usage:
 #   ./deploy/backup.sh
@@ -21,8 +21,10 @@ usage() {
 Usage: ./deploy/backup.sh [--verify] [--verify-only]
 
 Options:
-  --verify       After creating the dump, test-restore the latest dump into a temporary DB.
-  --verify-only  Skip creating a new dump and test-restore the latest existing dump in BACKUP_DIR.
+  --verify       After creating the dump and attachment snapshot, test-restore the DB dump
+                 and verify all referenced attachment keys exist in the matching snapshot.
+  --verify-only  Skip creating a new dump and verify the latest existing DB dump + matching
+                 attachment snapshot in BACKUP_DIR.
   -h, --help     Show this help message.
 
 Environment variables (also read from .env when present):
@@ -33,8 +35,13 @@ Environment variables (also read from .env when present):
   PG_DB                   Database name (default: anymath)
   APP_CONTAINER           App container name for local uploads backup (default: anymath)
   UPLOADS_VOLUME          Docker volume fallback for local uploads (default: anymath_anymath_uploads)
-  BACKUP_S3               Set to 1 to mirror RustFS S3 bucket via rclone into BACKUP_DIR/s3-media
   S3_RCLONE_SOURCE        Optional preconfigured rclone source (e.g. rustfs:anymath)
+  S3_ENDPOINT             S3 endpoint URL when S3 storage is configured (default: http://s3:9000)
+  S3_BUCKET               S3 bucket name (automatically snapshotted via rclone when S3 is configured)
+  S3_ACCESS_KEY_ID        S3 access key ID
+  S3_SECRET_ACCESS_KEY    S3 secret access key
+  S3_PREFIX               Optional S3 object key prefix
+  S3_VIRTUAL_HOSTED_STYLE Set to true if bucket uses virtual-hosted-style URLs
   RCLONE_REMOTE           Optional offsite rclone destination (e.g. b2:anymath-backups)
   TELEGRAM_BOT_TOKEN      Optional Telegram bot token for failure alerts
   ALERT_TELEGRAM_CHAT_ID  Optional Telegram chat ID for failure alerts
@@ -78,8 +85,8 @@ PG_USER="${PG_USER:-postgres}"
 PG_DB="${PG_DB:-anymath}"
 APP_CONTAINER="${APP_CONTAINER:-anymath}"
 UPLOADS_VOLUME="${UPLOADS_VOLUME:-anymath_anymath_uploads}"
-BACKUP_S3="${BACKUP_S3:-0}"
 S3_RCLONE_SOURCE="${S3_RCLONE_SOURCE:-}"
+S3_PREFIX="${S3_PREFIX:-}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
 TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 ALERT_TELEGRAM_CHAT_ID="${ALERT_TELEGRAM_CHAT_ID:-}"
@@ -91,9 +98,22 @@ if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]] || [ "$RETENTION_DAYS" -lt 1 ]; then
   exit 2
 fi
 
+S3_PREFIX_CLEAN="${S3_PREFIX#/}"
+S3_PREFIX_CLEAN="${S3_PREFIX_CLEAN%/}"
+
+is_s3_configured() {
+  [ -n "$S3_RCLONE_SOURCE" ] \
+    || [ -n "${S3_ENDPOINT:-}" ] \
+    || [ -n "${S3_BUCKET:-}" ] \
+    || [ -n "${S3_ACCESS_KEY_ID:-}" ] \
+    || [ -n "${S3_SECRET_ACCESS_KEY:-}" ]
+}
+
 CURRENT_STEP="init"
 DB_TMP=""
 UPLOADS_TMP=""
+S3_ARCHIVE_TMP=""
+VERIFY_TMP_DIR=""
 VERIFY_DB=""
 ALERT_SENT=0
 
@@ -126,6 +146,8 @@ cleanup_verify_db() {
 cleanup() {
   [ -n "$DB_TMP" ] && rm -f "$DB_TMP" || true
   [ -n "$UPLOADS_TMP" ] && rm -f "$UPLOADS_TMP" || true
+  [ -n "$S3_ARCHIVE_TMP" ] && rm -f "$S3_ARCHIVE_TMP" || true
+  [ -n "$VERIFY_TMP_DIR" ] && rm -rf "$VERIFY_TMP_DIR" || true
   cleanup_verify_db
 }
 
@@ -149,8 +171,9 @@ mkdir -p "$BACKUP_DIR"
 
 DB_FILE="$BACKUP_DIR/anymath-db-${STAMP}.dump"
 UPLOADS_FILE="$BACKUP_DIR/anymath-uploads-${STAMP}.tar.gz"
+S3_ARCHIVE_FILE="$BACKUP_DIR/anymath-s3-${STAMP}.tar.gz"
 ARCHIVED_UPLOADS=0
-SYNCED_S3=0
+ARCHIVED_S3=0
 
 if [ "$VERIFY_ONLY" -eq 0 ]; then
   CURRENT_STEP="pg_dump"
@@ -170,32 +193,51 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   echo "[backup] Database dump written: $DB_FILE ($(du -h "$DB_FILE" | cut -f1))"
 
   CURRENT_STEP="media_backup"
-  if [ -n "${S3_BUCKET:-}" ] && [ -n "${S3_ACCESS_KEY_ID:-}" ] && [ -n "${S3_SECRET_ACCESS_KEY:-}" ]; then
-    if [ "$BACKUP_S3" = "1" ] || [ -n "$S3_RCLONE_SOURCE" ]; then
-      if ! command -v rclone >/dev/null 2>&1; then
-        echo "[backup] S3 media backup requested, but rclone is not installed." >&2
-        exit 1
-      fi
-      S3_LOCAL_DIR="$BACKUP_DIR/s3-media"
-      mkdir -p "$S3_LOCAL_DIR"
-      if [ -n "$S3_RCLONE_SOURCE" ]; then
-        echo "[backup] Mirroring RustFS S3 media from ${S3_RCLONE_SOURCE}..."
-        rclone sync "$S3_RCLONE_SOURCE" "$S3_LOCAL_DIR"
-      else
-        echo "[backup] Mirroring RustFS S3 bucket '${S3_BUCKET}'..."
-        RCLONE_CONFIG_ANYMATHS3_TYPE=s3 \
-        RCLONE_CONFIG_ANYMATHS3_PROVIDER=Other \
-        RCLONE_CONFIG_ANYMATHS3_ENDPOINT="${S3_ENDPOINT:-http://s3:9000}" \
-        RCLONE_CONFIG_ANYMATHS3_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" \
-        RCLONE_CONFIG_ANYMATHS3_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" \
-        RCLONE_CONFIG_ANYMATHS3_FORCE_PATH_STYLE=true \
-          rclone sync "anymaths3:${S3_BUCKET}" "$S3_LOCAL_DIR"
-      fi
-      SYNCED_S3=1
-      echo "[backup] RustFS S3 mirror updated: $S3_LOCAL_DIR"
-    else
-      echo "[backup] Media storage is S3 (${S3_ENDPOINT:-http://s3:9000}/$S3_BUCKET); set BACKUP_S3=1 to mirror via rclone."
+  if is_s3_configured; then
+    if ! command -v rclone >/dev/null 2>&1; then
+      echo "[backup] S3 media storage is configured, but rclone is not installed." >&2
+      exit 1
     fi
+    if [ -z "$S3_RCLONE_SOURCE" ] && { [ -z "${S3_BUCKET:-}" ] || [ -z "${S3_ACCESS_KEY_ID:-}" ] || [ -z "${S3_SECRET_ACCESS_KEY:-}" ]; }; then
+      echo "[backup] Incomplete S3 configuration: set S3_BUCKET, S3_ACCESS_KEY_ID, and S3_SECRET_ACCESS_KEY (or S3_RCLONE_SOURCE)." >&2
+      exit 1
+    fi
+
+    S3_MIRROR_DIR="$BACKUP_DIR/s3-media"
+    mkdir -p "$S3_MIRROR_DIR"
+    if [ -n "$S3_RCLONE_SOURCE" ]; then
+      echo "[backup] Mirroring S3 media from ${S3_RCLONE_SOURCE}..."
+      rclone sync "$S3_RCLONE_SOURCE" "$S3_MIRROR_DIR"
+    else
+      S3_REMOTE_PATH="anymaths3:${S3_BUCKET}"
+      if [ -n "$S3_PREFIX_CLEAN" ]; then
+        S3_REMOTE_PATH="${S3_REMOTE_PATH}/${S3_PREFIX_CLEAN}"
+      fi
+      S3_FORCE_PATH_STYLE="true"
+      if [ "${S3_VIRTUAL_HOSTED_STYLE:-false}" = "true" ]; then
+        S3_FORCE_PATH_STYLE="false"
+      fi
+      echo "[backup] Mirroring S3 bucket '${S3_BUCKET}'${S3_PREFIX_CLEAN:+ (prefix '${S3_PREFIX_CLEAN}')}..."
+      RCLONE_CONFIG_ANYMATHS3_TYPE=s3 \
+      RCLONE_CONFIG_ANYMATHS3_PROVIDER=Other \
+      RCLONE_CONFIG_ANYMATHS3_ENDPOINT="${S3_ENDPOINT:-http://s3:9000}" \
+      RCLONE_CONFIG_ANYMATHS3_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" \
+      RCLONE_CONFIG_ANYMATHS3_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" \
+      RCLONE_CONFIG_ANYMATHS3_FORCE_PATH_STYLE="$S3_FORCE_PATH_STYLE" \
+        rclone sync "$S3_REMOTE_PATH" "$S3_MIRROR_DIR"
+    fi
+
+    S3_ARCHIVE_TMP="${S3_ARCHIVE_FILE}.tmp"
+    tar -czf "$S3_ARCHIVE_TMP" -C "$S3_MIRROR_DIR" .
+    if [ ! -s "$S3_ARCHIVE_TMP" ]; then
+      echo "[backup] S3 snapshot archive is empty: $S3_ARCHIVE_TMP" >&2
+      exit 1
+    fi
+    tar -tzf "$S3_ARCHIVE_TMP" >/dev/null
+    mv "$S3_ARCHIVE_TMP" "$S3_ARCHIVE_FILE"
+    S3_ARCHIVE_TMP=""
+    ARCHIVED_S3=1
+    echo "[backup] S3 snapshot archive written: $S3_ARCHIVE_FILE ($(du -h "$S3_ARCHIVE_FILE" | cut -f1))"
   else
     echo "[backup] Archiving local /data/uploads..."
     UPLOADS_TMP="${UPLOADS_FILE}.tmp"
@@ -208,6 +250,7 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
       echo "[backup] Uploads archive is empty: $UPLOADS_TMP" >&2
       exit 1
     fi
+    tar -tzf "$UPLOADS_TMP" >/dev/null
     mv "$UPLOADS_TMP" "$UPLOADS_FILE"
     UPLOADS_TMP=""
     ARCHIVED_UPLOADS=1
@@ -229,8 +272,45 @@ if [ "$VERIFY_RESTORE" -eq 1 ]; then
     exit 1
   fi
 
+  DUMP_BASENAME="$(basename "$LATEST_DUMP")"
+  DUMP_STAMP="${DUMP_BASENAME#anymath-db-}"
+  DUMP_STAMP="${DUMP_STAMP%.dump}"
+  if [ -z "$DUMP_STAMP" ] || [ "$DUMP_STAMP" = "$DUMP_BASENAME" ]; then
+    echo "[backup] Could not parse timestamp from dump filename: $DUMP_BASENAME" >&2
+    exit 1
+  fi
+
+  MATCHING_ARCHIVE=""
+  ARCHIVE_KIND=""
+  if is_s3_configured; then
+    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz"
+    ARCHIVE_KIND="s3"
+  elif [ -f "$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz" ]; then
+    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz"
+    ARCHIVE_KIND="local"
+  elif [ -f "$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz" ]; then
+    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz"
+    ARCHIVE_KIND="s3"
+  else
+    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz"
+    ARCHIVE_KIND="local"
+  fi
+
+  if [ ! -s "$MATCHING_ARCHIVE" ]; then
+    echo "[backup] Missing matching ${ARCHIVE_KIND} attachment snapshot for dump '${DUMP_BASENAME}': ${MATCHING_ARCHIVE}" >&2
+    exit 1
+  fi
+
+  VERIFY_TMP_DIR="$(mktemp -d)"
+  ARCHIVE_ENTRIES="$VERIFY_TMP_DIR/archive-entries.txt"
+  EXPECTED_KEYS="$VERIFY_TMP_DIR/expected-keys.txt"
+  MISSING_KEYS="$VERIFY_TMP_DIR/missing-keys.txt"
+
+  echo "[backup] Verifying attachment snapshot integrity: $(basename "$MATCHING_ARCHIVE")..."
+  tar -tzf "$MATCHING_ARCHIVE" > "$ARCHIVE_ENTRIES"
+
   VERIFY_DB="anymath_verify_${STAMP//-/}_$$"
-  echo "[backup] Verifying restore of $(basename "$LATEST_DUMP") into temporary DB '${VERIFY_DB}'..."
+  echo "[backup] Verifying restore of ${DUMP_BASENAME} into temporary DB '${VERIFY_DB}'..."
   docker exec "$PG_CONTAINER" createdb -U "$PG_USER" "$VERIFY_DB"
   docker exec -i "$PG_CONTAINER" pg_restore -U "$PG_USER" -d "$VERIFY_DB" \
     --no-owner --no-privileges --exit-on-error < "$LATEST_DUMP"
@@ -239,8 +319,67 @@ if [ "$VERIFY_RESTORE" -eq 1 ]; then
     "SELECT COUNT(*) FROM schema_migrations;")"
   USERS_COUNT="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
     "SELECT COUNT(*) FROM users;")"
+
+  : > "$EXPECTED_KEYS"
+  if [ "$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
+    "SELECT to_regclass('public.submission_attachments') IS NOT NULL;")" = "t" ]; then
+    docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
+      "SELECT DISTINCT storage_key FROM submission_attachments WHERE storage_key IS NOT NULL AND storage_key <> '';" >> "$EXPECTED_KEYS"
+  fi
+  if [ "$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
+    "SELECT to_regclass('public.chat_attachments') IS NOT NULL;")" = "t" ]; then
+    docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
+      "SELECT DISTINCT storage_key FROM chat_attachments WHERE storage_key IS NOT NULL AND storage_key <> '';" >> "$EXPECTED_KEYS"
+  fi
+
   cleanup_verify_db
-  echo "[backup] Restore verification passed (migrations=${MIGRATIONS_COUNT}, users=${USERS_COUNT})."
+
+  KEY_PREFIX=""
+  if [ "$ARCHIVE_KIND" = "local" ]; then
+    KEY_PREFIX="uploads/"
+  elif [ -n "$S3_RCLONE_SOURCE" ] && [ -n "$S3_PREFIX_CLEAN" ]; then
+    case "${S3_RCLONE_SOURCE%/}" in
+      *"/${S3_PREFIX_CLEAN}") KEY_PREFIX="" ;;
+      *) KEY_PREFIX="${S3_PREFIX_CLEAN}/" ;;
+    esac
+  fi
+
+  awk -v key_prefix="$KEY_PREFIX" '
+    NR == FNR {
+      sub(/^\.\//, "", $0)
+      if ($0 != "" && substr($0, length($0), 1) != "/") {
+        entries[$0] = 1
+      }
+      next
+    }
+    {
+      gsub(/\r/, "", $0)
+      sub(/^[[:space:]]+/, "", $0)
+      sub(/[[:space:]]+$/, "", $0)
+      if ($0 == "") next
+      sub(/^\/+/, "", $0)
+      total += 1
+      expected = key_prefix $0
+      if (!(expected in entries)) {
+        missing += 1
+        print expected > missing_file
+      }
+    }
+    END {
+      printf "%d %d\n", total + 0, missing + 0
+    }
+  ' missing_file="$MISSING_KEYS" "$ARCHIVE_ENTRIES" "$EXPECTED_KEYS" > "$VERIFY_TMP_DIR/summary.txt"
+
+  read -r CHECKED_KEYS MISSING_COUNT < "$VERIFY_TMP_DIR/summary.txt"
+  if [ "${MISSING_COUNT:-0}" -gt 0 ]; then
+    echo "[backup] Attachment verification FAILED: ${MISSING_COUNT} of ${CHECKED_KEYS} referenced key(s) missing from $(basename "$MATCHING_ARCHIVE"):" >&2
+    head -n 10 "$MISSING_KEYS" | sed 's/^/  - /' >&2
+    exit 1
+  fi
+
+  rm -rf "$VERIFY_TMP_DIR"
+  VERIFY_TMP_DIR=""
+  echo "[backup] Restore verification passed (migrations=${MIGRATIONS_COUNT}, users=${USERS_COUNT}, attachments_checked=${CHECKED_KEYS:-0}, snapshot=$(basename "$MATCHING_ARCHIVE"))."
 fi
 
 if [ "$VERIFY_ONLY" -eq 0 ]; then
@@ -255,8 +394,8 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
     if [ "$ARCHIVED_UPLOADS" -eq 1 ]; then
       rclone copy "$UPLOADS_FILE" "$RCLONE_REMOTE"
     fi
-    if [ "$SYNCED_S3" -eq 1 ]; then
-      rclone sync "$BACKUP_DIR/s3-media" "${RCLONE_REMOTE%/}/s3-media"
+    if [ "$ARCHIVED_S3" -eq 1 ]; then
+      rclone copy "$S3_ARCHIVE_FILE" "$RCLONE_REMOTE"
     fi
     echo "[backup] Offsite sync complete."
   fi
@@ -264,7 +403,7 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
   CURRENT_STEP="retention_rotate"
   echo "[backup] Rotating local backups older than ${RETENTION_DAYS} days..."
   find "$BACKUP_DIR" -maxdepth 1 -type f \
-    \( -name 'anymath-db-*.dump' -o -name 'anymath-uploads-*.tar.gz' \) \
+    \( -name 'anymath-db-*.dump' -o -name 'anymath-uploads-*.tar.gz' -o -name 'anymath-s3-*.tar.gz' \) \
     -mtime "+${RETENTION_DAYS}" -delete
 fi
 
