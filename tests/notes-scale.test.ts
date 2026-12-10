@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { normalizeNote, validateNote } from '../lib.ts';
-import { createDebouncedContentSync } from '../dev/dev-api.ts';
+import { attachContentWatcher, createDebouncedContentSync } from '../dev/dev-api.ts';
 import { createApp } from '../server/app-hono.ts';
 import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
 import {
@@ -1035,4 +1035,136 @@ test('curriculumOrder groups grades, subjects, chapters, sidebar folders, and fi
 
   // 7. Last lesson of entire curriculum -> null (no wrap-around to 5 класс)
   assert.equal(findNextCurriculumNote(sampleNotes, byId('g11-ege-1')), null);
+});
+
+test('syncRepoNotes reconciles deleted Markdown lessons safely without touching DB notes or failing on scan errors', async () => {
+  const { db, sql } = await createMigratedTestDb();
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'anymath-notes-reconcile-'));
+  const notesDir = path.join(rootDir, 'notes');
+  mkdirSync(notesDir, { recursive: true });
+
+  try {
+    // Seed 2 repo lessons on disk and 1 manual DB-only lesson
+    writeFileSync(
+      path.join(notesDir, '01-keep.md'),
+      formatNoteMarkdown({
+        id: 'repo-keep',
+        title: 'Оставляемый урок',
+        topic: 'Алгебра',
+        content: 'Текст оставляемого урока.',
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '02-remove.md'),
+      formatNoteMarkdown({
+        id: 'repo-remove',
+        title: 'Удаляемый урок',
+        topic: 'Алгебра',
+        content: 'Текст удаляемого урока.',
+      }),
+      'utf8',
+    );
+    await sql`
+      INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash)
+      VALUES ('manual-db-note', 'Ручной урок в БД', 'Геометрия', '', 'Ручной текст.', 10, 'db', 'manual-hash')
+    `;
+
+    const first = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(first, { scanned: 2, inserted: 2, updated: 0, deleted: 0 });
+
+    // 1. Missing directory must NEVER delete existing repo notes
+    const missingDirResult = await syncRepoNotes({
+      sql,
+      notesDir: path.join(rootDir, 'does-not-exist'),
+    });
+    assert.deepEqual(missingDirResult, { scanned: 0, inserted: 0, updated: 0, deleted: 0 });
+    assert.equal((await sql`SELECT id FROM notes WHERE source = 'repo'`).length, 2);
+
+    // 2. Scan error must abort before deleting any repo notes
+    await assert.rejects(
+      () =>
+        syncRepoNotes({
+          sql,
+          notesDir,
+          loadNotes: () => {
+            throw new Error('EACCES: simulated directory scan failure');
+          },
+        }),
+      /EACCES: simulated directory scan failure/,
+    );
+    assert.equal((await sql`SELECT id FROM notes WHERE source = 'repo'`).length, 2);
+
+    // Remove 02-remove.md from disk -> reconciled and removed, while repo-keep and manual-db-note remain
+    rmSync(path.join(notesDir, '02-remove.md'));
+    const afterPartialDelete = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(afterPartialDelete, { scanned: 1, inserted: 0, updated: 0, deleted: 1 });
+
+    const remainingRows = await sql<{ id: string; source: string }>`
+      SELECT id, source FROM notes ORDER BY id ASC
+    `;
+    assert.deepEqual(remainingRows, [
+      { id: 'manual-db-note', source: 'db' },
+      { id: 'repo-keep', source: 'repo' },
+    ]);
+
+    // 3. Remove the last remaining Markdown file -> repo-keep removed cleanly, manual-db-note untouched
+    rmSync(path.join(notesDir, '01-keep.md'));
+    const afterAllRemoved = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(afterAllRemoved, { scanned: 0, inserted: 0, updated: 0, deleted: 1 });
+
+    const finalRows = await sql<{ id: string; source: string }>`
+      SELECT id, source FROM notes ORDER BY id ASC
+    `;
+    assert.deepEqual(finalRows, [{ id: 'manual-db-note', source: 'db' }]);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+    await db.close();
+  }
+});
+
+test('attachContentWatcher schedules notes sync on add, change, unlink, and unlinkDir events', () => {
+  const listeners = new Map<string, Array<(p: string) => void>>();
+  const watchedPaths: string[] = [];
+  const scheduled: Array<'notes' | 'textbooks'> = [];
+
+  const fakeWatcher = {
+    add(p: string | string[]) {
+      if (Array.isArray(p)) watchedPaths.push(...p);
+      else watchedPaths.push(p);
+    },
+    on(event: 'add' | 'change' | 'unlink' | 'unlinkDir', listener: (filePath: string) => void) {
+      const list = listeners.get(event) ?? [];
+      list.push(listener);
+      listeners.set(event, list);
+    },
+  };
+
+  const notesDir = path.resolve(tmpdir(), 'anymath-watch-notes');
+  const textbooksPath = path.resolve(tmpdir(), 'anymath-watch-textbooks.json');
+
+  attachContentWatcher(fakeWatcher, {
+    notesDir,
+    textbooksPath,
+    contentSync: {
+      schedule(kind) {
+        scheduled.push(kind);
+      },
+    },
+  });
+
+  assert.deepEqual(watchedPaths, [notesDir, textbooksPath]);
+
+  const emit = (event: string, p: string) => {
+    for (const fn of listeners.get(event) ?? []) fn(p);
+  };
+
+  emit('add', path.join(notesDir, '05-klass', '01-a.md'));
+  emit('change', path.join(notesDir, '05-klass', '01-a.md'));
+  emit('unlink', path.join(notesDir, '05-klass', '01-a.md'));
+  emit('unlinkDir', path.join(notesDir, '05-klass'));
+  emit('unlink', path.join(notesDir, 'ignore.txt')); // non-.md ignored
+  emit('change', textbooksPath);
+
+  assert.deepEqual(scheduled, ['notes', 'notes', 'notes', 'notes', 'textbooks']);
 });

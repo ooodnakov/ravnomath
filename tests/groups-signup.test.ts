@@ -321,6 +321,170 @@ test('student groups: CRUD, strict cross-teacher RBAC, member links, and transac
   }
 }, 30_000);
 
+test('unlinking a student removes teacher group memberships and list endpoint enforces active teacher_students link', async () => {
+  const env = await makeEnv();
+  try {
+    const { req, sql } = env;
+
+    // Seed admin, Teacher A, Teacher B, and students S1, S2 (both linked to Teacher A, S2 also linked to Teacher B)
+    const adminReg = await req('POST', '/api/auth/register', {
+      body: { email: 'admin-unlink@groups.test', password: 'password123', fullName: 'Админ' },
+    });
+    assert.equal(adminReg.status, 201);
+    const adminCookie = adminReg.cookie;
+
+    const tInv = await req('POST', '/api/teacher/invites', {
+      cookie: adminCookie,
+      body: { role: 'teacher', maxUses: 2 },
+    });
+    const tAReg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 'ta-unlink@groups.test',
+        password: 'password123',
+        fullName: 'Учитель А',
+        inviteCode: tInv.json.code,
+      },
+    });
+    const tBReg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 'tb-unlink@groups.test',
+        password: 'password123',
+        fullName: 'Учитель Б',
+        inviteCode: tInv.json.code,
+      },
+    });
+    assert.equal(tAReg.status, 201);
+    assert.equal(tBReg.status, 201);
+
+    const sInvA = await req('POST', '/api/teacher/invites', {
+      cookie: tAReg.cookie,
+      body: { role: 'student', maxUses: 5 },
+    });
+    const s1Reg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 's1-unlink@groups.test',
+        password: 'password123',
+        fullName: 'Иван Отвязываемый',
+        grade: '8 класс',
+        inviteCode: sInvA.json.code,
+      },
+    });
+    const s2Reg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 's2-unlink@groups.test',
+        password: 'password123',
+        fullName: 'Мария Двойная',
+        grade: '8 класс',
+        inviteCode: sInvA.json.code,
+      },
+    });
+    const s3Reg = await req('POST', '/api/auth/register', {
+      body: {
+        email: 's3-unlink@groups.test',
+        password: 'password123',
+        fullName: 'Пётр Остающийся',
+        grade: '9 класс',
+        inviteCode: sInvA.json.code,
+      },
+    });
+    assert.equal(s1Reg.status, 201);
+    assert.equal(s2Reg.status, 201);
+    assert.equal(s3Reg.status, 201);
+
+    const tAId = tAReg.json.user.id as string;
+    const tBId = tBReg.json.user.id as string;
+    const s1Id = s1Reg.json.user.id as string;
+    const s2Id = s2Reg.json.user.id as string;
+    const s3Id = s3Reg.json.user.id as string;
+
+    // Also link S2 to Teacher B so DELETE without ?mode=unlink triggers fallback unlink
+    const linkB = await req('POST', '/api/admin/teacher-students', {
+      cookie: adminCookie,
+      body: { teacherId: tBId, studentId: s2Id },
+    });
+    assert.equal(linkB.status, 201);
+
+    // Teacher A creates a group with S1, S2, S3; Teacher B creates a group with S2
+    const gARes = await req('POST', '/api/teacher/groups', {
+      cookie: tAReg.cookie,
+      body: { title: 'Группа А', studentIds: [s1Id, s2Id, s3Id] },
+    });
+    const gBRes = await req('POST', '/api/teacher/groups', {
+      cookie: tBReg.cookie,
+      body: { title: 'Группа Б', studentIds: [s2Id] },
+    });
+    assert.equal(gARes.status, 201);
+    assert.equal(gBRes.status, 201);
+    const groupAId = gARes.json.group.id as string;
+    const groupBId = gBRes.json.group.id as string;
+
+    // 1. Unlink S1 with ?mode=unlink -> S1 removed from Teacher A's group & hidden from GET /api/teacher/groups
+    const unlinkS1 = await req('DELETE', `/api/teacher/students/${s1Id}?mode=unlink`, {
+      cookie: tAReg.cookie,
+    });
+    assert.equal(unlinkS1.status, 200);
+    assert.equal(unlinkS1.json.mode, 'unlinked');
+
+    const dbMembersAfterS1 = await sql`
+      SELECT student_id FROM student_group_members WHERE group_id = ${groupAId} ORDER BY student_id
+    `;
+    assert.equal(dbMembersAfterS1.some((r) => r.student_id === s1Id), false);
+
+    const groupsAfterS1 = await req('GET', '/api/teacher/groups', { cookie: tAReg.cookie });
+    assert.equal(groupsAfterS1.status, 200);
+    assert.deepEqual(
+      groupsAfterS1.json.groups[0].members.map((m: { id: string }) => m.id).sort(),
+      [s2Id, s3Id].sort(),
+    );
+
+    // 2. DELETE S2 without ?mode=unlink falls back to unlink (because S2 is linked to Teacher B)
+    // and removes S2 from Teacher A's group WITHOUT touching Teacher B's group
+    const unlinkS2 = await req('DELETE', `/api/teacher/students/${s2Id}`, {
+      cookie: tAReg.cookie,
+    });
+    assert.equal(unlinkS2.status, 200);
+    assert.equal(unlinkS2.json.mode, 'unlinked');
+
+    const groupsAfterS2A = await req('GET', '/api/teacher/groups', { cookie: tAReg.cookie });
+    assert.deepEqual(
+      groupsAfterS2A.json.groups[0].members.map((m: { id: string }) => m.id),
+      [s3Id],
+    );
+    const groupsAfterS2B = await req('GET', '/api/teacher/groups', { cookie: tBReg.cookie });
+    assert.equal(groupsAfterS2B.json.groups[0].id, groupBId);
+    assert.deepEqual(
+      groupsAfterS2B.json.groups[0].members.map((m: { id: string }) => m.id),
+      [s2Id],
+    );
+
+    // 3. Admin unlink via DELETE /api/admin/teacher-students also cleans up group membership
+    const adminUnlinkB = await req(
+      'DELETE',
+      `/api/admin/teacher-students?teacherId=${encodeURIComponent(tBId)}&studentId=${encodeURIComponent(s2Id)}`,
+      { cookie: adminCookie },
+    );
+    assert.equal(adminUnlinkB.status, 200);
+    const groupsBAfterAdminUnlink = await req('GET', '/api/teacher/groups', { cookie: tBReg.cookie });
+    assert.equal(groupsBAfterAdminUnlink.json.groups[0].members.length, 0);
+
+    // 4. Defense-in-depth: even if a stale student_group_members row exists without teacher_students,
+    // GET /api/teacher/groups never exposes unlinked student's name/email/grade to Teacher A
+    await sql`DELETE FROM teacher_students WHERE teacher_id = ${tAId} AND student_id = ${s3Id}`;
+    const staleMembers = await sql`
+      SELECT student_id FROM student_group_members WHERE group_id = ${groupAId} AND student_id = ${s3Id}
+    `;
+    assert.equal(staleMembers.length, 1);
+
+    const groupsWithStaleRow = await req('GET', '/api/teacher/groups', { cookie: tAReg.cookie });
+    assert.equal(groupsWithStaleRow.status, 200);
+    assert.equal(groupsWithStaleRow.json.groups[0].members.length, 0);
+    assert.equal(JSON.stringify(groupsWithStaleRow.json).includes('s3-unlink@groups.test'), false);
+    assert.equal(JSON.stringify(groupsWithStaleRow.json).includes('Пётр Остающийся'), false);
+  } finally {
+    await env.cleanup();
+  }
+}, 30_000);
+
 test('open student self-registration forces student role, sends verification email, preserves invites, and respects PUBLIC_SIGNUP_ENABLED=false', async () => {
   const sentEmails: SendMailInput[] = [];
   const mailer = createMailer({
