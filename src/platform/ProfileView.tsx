@@ -179,7 +179,7 @@ export function ProfileView({
   const [gender, setGender] = useState<GrammaticalGender>(
     user?.grammaticalGender ?? guestGender,
   );
-  const [telegramId, setTelegramId] = useState(user?.telegramId ?? '');
+  const [telegramContact, setTelegramContact] = useState(user?.telegramContact ?? '');
   const [timezone, setTimezone] = useState(user?.timezone ?? 'Europe/Moscow');
 
   const [savingProfile, setSavingProfile] = useState(false);
@@ -290,7 +290,7 @@ export function ProfileView({
       setFullName(user.fullName);
       setGrade(user.grade ?? '');
       setGender(user.grammaticalGender ?? 'neutral');
-      setTelegramId(user.telegramId ?? '');
+      setTelegramContact(user.telegramContact ?? '');
       setTimezone(user.timezone || 'Europe/Moscow');
       setEmailNotifications(user.emailNotifications !== false);
       if (user.telegramId) {
@@ -316,7 +316,7 @@ export function ProfileView({
         setFullName(res.user.fullName);
         setGrade(res.user.grade ?? '');
         setGender(res.user.grammaticalGender ?? 'neutral');
-        setTelegramId(res.user.telegramId ?? '');
+        setTelegramContact(res.user.telegramContact ?? '');
         setTimezone(res.user.timezone || 'Europe/Moscow');
         setEmailNotifications(res.user.emailNotifications !== false);
         setEmailVerifyEnabled(Boolean(res.emailVerificationEnabled));
@@ -480,13 +480,13 @@ export function ProfileView({
     setSavingProfile(true);
     setProfileNotice(null);
     try {
-      const cleanTg = telegramId.trim();
+      const cleanContact = telegramContact.trim();
       const cleanTz = timezone.trim() || 'Europe/Moscow';
       const response = await updateMyProfile({
         fullName: cleanName,
         grammaticalGender: gender,
         grade: grade.trim(),
-        telegramId: cleanTg ? cleanTg : null,
+        telegramContact: cleanContact,
         timezone: cleanTz,
       });
       onUserUpdated(response.user);
@@ -539,7 +539,6 @@ export function ProfileView({
           setEmailVerifyEnabled(Boolean(refreshed.emailVerificationEnabled));
           onUserUpdated(refreshed.user);
           if (refreshed.user.telegramId) {
-            setTelegramId(refreshed.user.telegramId);
             setTgLinkCode(null);
             setProfileNotice({
               tone: 'ok',
@@ -573,7 +572,6 @@ export function ProfileView({
       setEmailVerifyEnabled(Boolean(res.emailVerificationEnabled));
       onUserUpdated(res.user);
       if (res.user.telegramId) {
-        setTelegramId(res.user.telegramId);
         setTgLinkCode(null);
         setTgLinkNotice(null);
         setProfileNotice({
@@ -608,7 +606,6 @@ export function ProfileView({
     try {
       const res = await unlinkTelegram();
       onUserUpdated(res.user);
-      setTelegramId('');
       setProfileNotice({ tone: 'ok', text: 'Telegram отвязан от аккаунта.' });
     } catch (err: unknown) {
       setProfileNotice({
@@ -1196,20 +1193,21 @@ export function ProfileView({
                   <div className="profile-grid">
                     <div className="field">
                       <label className="field__label" htmlFor={`${uid}-telegram`}>
-                        Telegram ID
+                        Контакт Telegram
                       </label>
                       <input
                         id={`${uid}-telegram`}
                         type="text"
                         className="input"
                         maxLength={64}
-                        placeholder="Необязательно, для уведомлений"
-                        value={telegramId}
-                        onChange={(e) => setTelegramId(e.target.value)}
+                        placeholder="Например, @username"
+                        value={telegramContact}
+                        onChange={(e) => setTelegramContact(e.target.value)}
                       />
-                      {!user.telegramId ? (
-                        <TelegramBotCapabilitiesNote className="field__hint" />
-                      ) : null}
+                      <p className="field__hint">
+                        Контакт для связи и отображения в профиле; для входа и уведомлений
+                        подключите Telegram выше.
+                      </p>
                     </div>
 
                     <div className="field">

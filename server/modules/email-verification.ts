@@ -269,7 +269,7 @@ export function registerEmailVerificationRoutes(app: Hono<AppEnv>, deps: AppDeps
     ) {
       try {
         const rows = await sql`
-          SELECT id, email, full_name, active
+          SELECT id, email, full_name, active, credentials_version
           FROM users
           WHERE LOWER(email) = ${cleanEmail}
           LIMIT 1
@@ -284,10 +284,11 @@ export function registerEmailVerificationRoutes(app: Hono<AppEnv>, deps: AppDeps
           const rawToken = randomToken(32);
           const tokenHash = sha256Hex(rawToken);
           const expiresAt = new Date(Date.now() + RESET_TTL_MS).toISOString();
+          const credentialsVersion = Number(target.credentials_version ?? 1);
 
           await sql`
-            INSERT INTO password_reset_tokens (token_hash, user_id, expires_at)
-            VALUES (${tokenHash}, ${target.id}, ${expiresAt}::timestamptz)
+            INSERT INTO password_reset_tokens (token_hash, user_id, credentials_version, expires_at)
+            VALUES (${tokenHash}, ${target.id}, ${credentialsVersion}, ${expiresAt}::timestamptz)
           `;
 
           const appOrigin = resolveAppOrigin(c, { isDev, appUrl });
@@ -369,6 +370,7 @@ export function registerEmailVerificationRoutes(app: Hono<AppEnv>, deps: AppDeps
           AND prt.expires_at > now()
           AND u.id = prt.user_id
           AND u.active = true
+          AND prt.credentials_version = u.credentials_version
         RETURNING prt.user_id
       `;
       if (!consumed.length) {
@@ -378,7 +380,8 @@ export function registerEmailVerificationRoutes(app: Hono<AppEnv>, deps: AppDeps
       const userId = String(consumed[0].user_id);
       await txSql`
         UPDATE users
-        SET password_hash = ${nextHash}
+        SET password_hash = ${nextHash},
+            credentials_version = credentials_version + 1
         WHERE id = ${userId}
       `;
       await txSql`DELETE FROM sessions WHERE user_id = ${userId}`;

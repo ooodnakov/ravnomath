@@ -20,7 +20,7 @@ import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.ts';
 import { readJsonBody, runInTx } from '../shared/http.ts';
 import { hashPassword } from '../shared/password.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
-import { createSession, publicUser, writeAuditLog } from './auth.ts';
+import { createSession, isTelegramOnlyAccount, publicUser, writeAuditLog } from './auth.ts';
 
 export const TELEGRAM_OIDC_ISSUER = 'https://oauth.telegram.org';
 export const TELEGRAM_OIDC_AUTH_URL = `${TELEGRAM_OIDC_ISSUER}/auth`;
@@ -644,7 +644,7 @@ export function registerTelegramAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): vo
     const existing = await sql`SELECT * FROM users WHERE id = ${user.id} LIMIT 1`;
     if (!existing.length) return c.json({ error: 'Пользователь не найден' }, 404);
     const cur = existing[0];
-    if (typeof cur.email === 'string' && cur.email.endsWith('@telegram.local')) {
+    if (isTelegramOnlyAccount(cur)) {
       return c.json(
         { error: 'Нельзя отвязать Telegram от аккаунта без почты и пароля — вы потеряете доступ.' },
         400,

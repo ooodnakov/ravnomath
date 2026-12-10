@@ -52,7 +52,7 @@ type ProfilePatchResult =
       fullName: string;
       grammaticalGender: GrammaticalGender;
       grade: string;
-      telegramId: string | null;
+      telegramContact: string;
       timezone: string;
       emailNotifications: boolean;
     };
@@ -82,6 +82,20 @@ function isPublicSignupEnabled(deps?: Pick<AppDeps, 'publicSignupEnabled'>): boo
   return raw !== 'false' && raw !== '0';
 }
 
+/**
+ * Returns true when Telegram is the account's sole login method
+ * (synthetic `@telegram.local` email or missing email/password hash).
+ */
+export function isTelegramOnlyAccount(row: DbRow | AuthUser | null | undefined): boolean {
+  if (!row) return false;
+  const email = typeof row.email === 'string' ? row.email.trim().toLowerCase() : '';
+  if (!email || email.endsWith('@telegram.local')) return true;
+  if ('password_hash' in row && (typeof row.password_hash !== 'string' || !row.password_hash)) {
+    return true;
+  }
+  return false;
+}
+
 export function publicUser(row: AuthUser | DbRow | null | undefined): PublicUser | null {
   if (!row) return null;
   const gender = row.grammatical_gender;
@@ -94,6 +108,7 @@ export function publicUser(row: AuthUser | DbRow | null | undefined): PublicUser
     grade: typeof row.grade === 'string' ? row.grade : '',
     telegramId: row.telegram_id || null,
     telegramUsername: typeof row.telegram_username === 'string' ? row.telegram_username : '',
+    telegramContact: typeof row.telegram_contact === 'string' ? row.telegram_contact : '',
     emailVerified: Boolean(row.email_verified_at),
     emailVerifiedAt: row.email_verified_at || null,
     emailNotifications: row.email_notifications !== false,
@@ -201,14 +216,34 @@ function validateProfilePatch(body: Record<string, unknown>, cur: DbRow): Profil
     if (t.length > 60) return { error: 'Класс не должен превышать 60 символов' };
     grade = t;
   }
-  let telegramId: string | null = cur.telegram_id || null;
+  let telegramContact = typeof cur.telegram_contact === 'string' ? cur.telegram_contact : '';
+  if (body.telegramContact !== undefined) {
+    if (body.telegramContact !== null && typeof body.telegramContact !== 'string') {
+      return { error: 'Контакт Telegram должен быть строкой' };
+    }
+    const t = body.telegramContact === null ? '' : body.telegramContact.trim();
+    if (t.length > 64) return { error: 'Контакт Telegram не должен превышать 64 символа' };
+    telegramContact = t;
+  }
   if (body.telegramId !== undefined) {
     if (body.telegramId !== null && typeof body.telegramId !== 'string') {
       return { error: 'Telegram ID должен быть строкой' };
     }
-    const t = body.telegramId === null ? '' : body.telegramId.trim();
-    if (t.length > 64) return { error: 'Telegram ID не должен превышать 64 символа' };
-    telegramId = t || null;
+    const requested = body.telegramId === null ? '' : body.telegramId.trim();
+    if (requested.length > 64) return { error: 'Telegram ID не должен превышать 64 символа' };
+    const requestedId = requested || null;
+    const currentId =
+      typeof cur.telegram_id === 'string' && cur.telegram_id.trim() ? cur.telegram_id.trim() : null;
+    if (requestedId !== currentId) {
+      if (isTelegramOnlyAccount(cur)) {
+        return {
+          error: 'Нельзя отвязать Telegram от аккаунта без почты и пароля — вы потеряете доступ.',
+        };
+      }
+      return {
+        error: 'Привязку Telegram нельзя изменить в профиле — используйте подтверждённую привязку.',
+      };
+    }
   }
   let timezone = typeof cur.timezone === 'string' && cur.timezone ? cur.timezone : 'Europe/Moscow';
   if (body.timezone !== undefined) {
@@ -223,7 +258,7 @@ function validateProfilePatch(body: Record<string, unknown>, cur: DbRow): Profil
     }
     emailNotifications = body.emailNotifications;
   }
-  return { fullName, grammaticalGender, grade, telegramId, timezone, emailNotifications };
+  return { fullName, grammaticalGender, grade, telegramContact, timezone, emailNotifications };
 }
 
 export function createAuthHelpers({
@@ -343,8 +378,50 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   // POST /api/auth/logout
   app.post('/api/auth/logout', async (c) => {
     const sessionId = c.get('sessionId');
+    const user = c.get('user');
     const rawToken = getCookie(c, SESSION_COOKIE);
-    if (sessionId) await sql`DELETE FROM sessions WHERE id = ${sessionId}`;
+    const body = await readJsonBody(c);
+    const rawEndpoint = body && typeof body.endpoint === 'string' ? body.endpoint.trim() : '';
+    const endpoint = rawEndpoint && rawEndpoint.length <= 2000 ? rawEndpoint : '';
+
+    let resolvedSessionId = sessionId;
+    let resolvedUserId = user?.id || null;
+    if (!resolvedSessionId && rawToken) {
+      const sessRows = await sql<{ id: string; user_id: string }>`
+        SELECT id, user_id
+        FROM sessions
+        WHERE token_hash = ${sha256Hex(rawToken)}
+        LIMIT 1
+      `;
+      if (sessRows.length) {
+        resolvedSessionId = String(sessRows[0].id);
+        resolvedUserId = String(sessRows[0].user_id);
+      }
+    }
+
+    if (resolvedUserId) {
+      if (endpoint && resolvedSessionId) {
+        await sql`
+          DELETE FROM push_subscriptions
+          WHERE user_id = ${resolvedUserId}
+            AND (endpoint = ${endpoint} OR session_id = ${resolvedSessionId})
+        `;
+      } else if (endpoint) {
+        await sql`
+          DELETE FROM push_subscriptions
+          WHERE user_id = ${resolvedUserId}
+            AND endpoint = ${endpoint}
+        `;
+      } else if (resolvedSessionId) {
+        await sql`
+          DELETE FROM push_subscriptions
+          WHERE user_id = ${resolvedUserId}
+            AND session_id = ${resolvedSessionId}
+        `;
+      }
+    }
+
+    if (resolvedSessionId) await sql`DELETE FROM sessions WHERE id = ${resolvedSessionId}`;
     else if (rawToken) await sql`DELETE FROM sessions WHERE token_hash = ${sha256Hex(rawToken)}`;
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
     return c.json({ ok: true });
@@ -566,28 +643,11 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const parsed = validateProfilePatch(body, existing[0]);
     if (parsed.error !== undefined) return c.json({ error: parsed.error }, 400);
 
-    if (parsed.telegramId) {
-      const dup = await sql`
-        SELECT id FROM users
-        WHERE telegram_id = ${parsed.telegramId} AND id <> ${user.id}
-        LIMIT 1
-      `;
-      if (dup.length) {
-        return c.json({ error: 'Этот Telegram ID уже привязан к другому аккаунту' }, 409);
-      }
-    }
-
-    const nextUsername =
-      parsed.telegramId === existing[0].telegram_id
-        ? existing[0].telegram_username || ''
-        : '';
-
     const rows = await sql`
       UPDATE users
       SET full_name = ${parsed.fullName}, grammatical_gender = ${parsed.grammaticalGender},
-          grade = ${parsed.grade}, telegram_id = ${parsed.telegramId},
-          telegram_username = ${nextUsername}, timezone = ${parsed.timezone},
-          email_notifications = ${parsed.emailNotifications}
+          grade = ${parsed.grade}, telegram_contact = ${parsed.telegramContact},
+          timezone = ${parsed.timezone}, email_notifications = ${parsed.emailNotifications}
       WHERE id = ${user.id}
       RETURNING *
     `;
@@ -639,13 +699,28 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     let updatedRow: DbRow | null = null;
     try {
-      const updated = await sql`
-        UPDATE users
-        SET email = ${cleanEmail}, email_verified_at = NULL
-        WHERE id = ${user.id}
-        RETURNING *
-      `;
-      updatedRow = updated[0] || null;
+      updatedRow = await runInTx(sql, async (txSql) => {
+        const updated = await txSql`
+          UPDATE users
+          SET email = ${cleanEmail},
+              email_verified_at = NULL,
+              credentials_version = credentials_version + 1
+          WHERE id = ${user.id}
+          RETURNING *
+        `;
+        const row = updated[0] || null;
+        if (row) {
+          await txSql`
+            DELETE FROM email_verification_tokens
+            WHERE user_id = ${user.id} AND consumed_at IS NULL
+          `;
+          await txSql`
+            DELETE FROM password_reset_tokens
+            WHERE user_id = ${user.id} AND consumed_at IS NULL
+          `;
+        }
+        return row;
+      });
     } catch (err: unknown) {
       if (typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === '23505') {
         return c.json({ error: 'Этот адрес электронной почты уже занят' }, 409);
@@ -654,11 +729,6 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     if (!updatedRow) return c.json({ error: 'Пользователь не найден' }, 404);
-
-    await sql`
-      DELETE FROM email_verification_tokens
-      WHERE user_id = ${user.id} AND consumed_at IS NULL
-    `;
 
     let verificationEmailSent = false;
     if (mailer?.enabled) {
@@ -716,11 +786,24 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     const nextHash = await hashPassword(newPassword);
-    await sql`UPDATE users SET password_hash = ${nextHash} WHERE id = ${user.id}`;
-
     const currentSessionId = c.get('sessionId');
-    if (currentSessionId) await sql`DELETE FROM sessions WHERE user_id = ${user.id} AND id <> ${currentSessionId}`;
-    else await sql`DELETE FROM sessions WHERE user_id = ${user.id}`;
+    await runInTx(sql, async (txSql) => {
+      await txSql`
+        UPDATE users
+        SET password_hash = ${nextHash},
+            credentials_version = credentials_version + 1
+        WHERE id = ${user.id}
+      `;
+      await txSql`
+        DELETE FROM password_reset_tokens
+        WHERE user_id = ${user.id} AND consumed_at IS NULL
+      `;
+      if (currentSessionId) {
+        await txSql`DELETE FROM sessions WHERE user_id = ${user.id} AND id <> ${currentSessionId}`;
+      } else {
+        await txSql`DELETE FROM sessions WHERE user_id = ${user.id}`;
+      }
+    });
 
     await writeAuditLog(sql, { actorId: user.id, action: 'auth.change_password', entityType: 'user', entityId: user.id });
     return c.json({ ok: true });
