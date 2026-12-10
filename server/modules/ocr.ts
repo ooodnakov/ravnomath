@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import {
   flattenQuestions,
+  resolveSubmissionHomework,
   sanitizeHomework,
   type FlattenedQuestion,
-  type HomeworkData,
 } from '../../lib.ts';
 import { expressionsEquivalent } from '../../src/math/expression.ts';
 import { safeEqualSecret } from '../shared/crypto.ts';
-import { readJsonBody } from '../shared/http.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import type {
   AppContext,
@@ -711,7 +711,39 @@ export async function enqueueSubmissionOcr({
     return null;
   }
 
-  if (!force) {
+  if (force) {
+    const supersededRuns = await sql<{ id: string; job_id: string | null }>`
+      SELECT id, job_id
+      FROM submission_ocr_runs
+      WHERE submission_id = ${submissionId}
+        AND status IN ('queued', 'processing')
+    `;
+    if (supersededRuns.length) {
+      const runIds = supersededRuns.map((r) => r.id);
+      const jobIds = supersededRuns
+        .map((r) => r.job_id)
+        .filter((jid): jid is string => typeof jid === 'string' && jid.length > 0);
+      await sql`
+        UPDATE submission_ocr_runs
+        SET status = 'failed',
+            claim_token = NULL,
+            error = COALESCE(error, 'Отменено повторным запуском OCR'),
+            updated_at = now()
+        WHERE id = ANY(${runIds}::text[])
+      `;
+      if (jobIds.length) {
+        await sql`
+          UPDATE jobs
+          SET status = 'failed',
+              locked_at = NULL,
+              claim_token = NULL,
+              last_error = COALESCE(last_error, 'Superseded by OCR rerun')
+          WHERE id = ANY(${jobIds}::text[])
+            AND status IN ('pending', 'running')
+        `;
+      }
+    }
+  } else {
     const activeRows = await sql`
       SELECT * FROM submission_ocr_runs
       WHERE submission_id = ${submissionId}
@@ -729,11 +761,12 @@ export async function enqueueSubmissionOcr({
     queue: OCR_QUEUE,
     payload: { submissionId, ocrRunId },
     maxAttempts: 3,
+    sql,
   });
 
   const inserted = await sql`
-    INSERT INTO submission_ocr_runs (id, submission_id, job_id, status)
-    VALUES (${ocrRunId}, ${submissionId}, ${job.id}, 'queued')
+    INSERT INTO submission_ocr_runs (id, submission_id, job_id, status, attempt)
+    VALUES (${ocrRunId}, ${submissionId}, ${job.id}, 'queued', 1)
     RETURNING *
   `;
   return formatOcrRun(inserted[0]);
@@ -818,13 +851,17 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       typeof job.payload?.ocrRunId === 'string' ? job.payload.ocrRunId.trim() : '';
 
     if (!submissionId) {
-      await jobs.failJob(job.id, 'Missing submissionId in OCR job payload');
+      await jobs.failJob(job.id, 'Missing submissionId in OCR job payload', {
+        claimToken: job.claim_token ?? null,
+        attempt: Number(job.attempts || 1),
+      });
       return c.json({ job: null });
     }
 
     const subRows = await sql`
-      SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no,
-             h.title AS homework_title, h.data AS homework_data,
+      SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no, s.homework_snapshot,
+             COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
+             COALESCE(s.homework_snapshot, h.data) AS homework_data,
              a.title_override
       FROM submissions s
       JOIN homework h ON h.id = s.homework_id
@@ -833,7 +870,10 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       LIMIT 1
     `;
     if (!subRows.length) {
-      await jobs.completeJob(job.id);
+      await jobs.completeJob(job.id, {
+        claimToken: job.claim_token ?? null,
+        attempt: Number(job.attempts || 1),
+      });
       return c.json({ job: null });
     }
     const sub = subRows[0];
@@ -847,17 +887,22 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       if (ocrRunId) {
         await sql`
           UPDATE submission_ocr_runs
-          SET status = 'failed', error = 'Нет вложений для распознавания', updated_at = now()
-          WHERE id = ${ocrRunId}
+          SET status = 'failed', claim_token = NULL, error = 'Нет вложений для распознавания', updated_at = now()
+          WHERE id = ${ocrRunId} AND job_id = ${job.id}
         `;
       }
-      await jobs.completeJob(job.id);
+      await jobs.completeJob(job.id, {
+        claimToken: job.claim_token ?? null,
+        attempt: Number(job.attempts || 1),
+      });
       return c.json({ job: null });
     }
 
     const workerId =
       typeof body.workerId === 'string' ? body.workerId.trim().slice(0, 80) : '';
     const model = typeof body.model === 'string' ? body.model.trim().slice(0, 120) : '';
+    const jobAttempt = Number(job.attempts || 1);
+    const claimToken = typeof job.claim_token === 'string' ? job.claim_token : null;
 
     let resolvedRunId = ocrRunId;
     if (resolvedRunId) {
@@ -866,10 +911,14 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         SET status = 'processing',
             worker_id = ${workerId},
             model = ${model},
+            attempt = ${jobAttempt},
+            claim_token = ${claimToken},
             started_at = COALESCE(started_at, now()),
             error = NULL,
             updated_at = now()
         WHERE id = ${resolvedRunId}
+          AND job_id = ${job.id}
+          AND status IN ('queued', 'processing')
         RETURNING id
       `;
       if (!updated.length) resolvedRunId = '';
@@ -877,13 +926,14 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     if (!resolvedRunId) {
       resolvedRunId = randomUUID();
       await sql`
-        INSERT INTO submission_ocr_runs (id, submission_id, job_id, status, worker_id, model, started_at)
-        VALUES (${resolvedRunId}, ${submissionId}, ${job.id}, 'processing', ${workerId}, ${model}, now())
+        INSERT INTO submission_ocr_runs (id, submission_id, job_id, status, worker_id, model, attempt, claim_token, started_at)
+        VALUES (${resolvedRunId}, ${submissionId}, ${job.id}, 'processing', ${workerId}, ${model}, ${jobAttempt}, ${claimToken}, now())
       `;
     }
 
     // Strictly sanitize homework: NEVER leak answer keys, rubric, or modelAnswer to external worker.
-    const sanitized = sanitizeHomework(sub.homework_data as HomeworkData, { includeAnswers: false });
+    const effectiveHomework = resolveSubmissionHomework(sub.homework_snapshot, sub.homework_data, sub.homework_title);
+    const sanitized = sanitizeHomework(effectiveHomework, { includeAnswers: false });
     const questions = flattenQuestions(sanitized).map((q) => ({
       id: q.id,
       displayNumber: q.displayNumber,
@@ -927,8 +977,9 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         ocrRunId: resolvedRunId,
         submissionId,
         homeworkTitle,
-        attempt: Number(job.attempts || 1),
+        attempt: jobAttempt,
         maxAttempts: Number(job.max_attempts || 3),
+        claimToken: claimToken || '',
         questions,
         attachments,
       },
@@ -941,7 +992,26 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     const jobId = c.req.param('jobId');
     const body = (await readJsonBody(c)) || {};
-    const extended = await jobs.extendJobLock(jobId);
+    const claimTokenHeader = c.req.header('x-claim-token');
+    const claimToken =
+      body.claimToken !== undefined
+        ? typeof body.claimToken === 'string'
+          ? body.claimToken.trim()
+          : ''
+        : claimTokenHeader !== undefined
+          ? claimTokenHeader.trim()
+          : undefined;
+    const attempt =
+      body.attempt !== undefined
+        ? typeof body.attempt === 'number' && Number.isInteger(body.attempt)
+          ? body.attempt
+          : -1
+        : undefined;
+
+    const extended = await jobs.extendJobLock(jobId, {
+      ...(claimToken !== undefined ? { claimToken } : {}),
+      ...(attempt !== undefined ? { attempt } : {}),
+    });
     let currentSubmissionId: string | null =
       typeof body.submissionId === 'string' && body.submissionId.trim()
         ? body.submissionId.trim()
@@ -952,7 +1022,7 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         : null;
     if (!currentSubmissionId) {
       const runRows = await sql<{ submission_id: string; homework_title: string | null }>`
-        SELECT r.submission_id, COALESCE(a.title_override, h.title) AS homework_title
+        SELECT r.submission_id, COALESCE(a.title_override, NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title
         FROM submission_ocr_runs r
         JOIN submissions s ON s.id = r.submission_id
         JOIN homework h ON h.id = s.homework_id
@@ -966,20 +1036,24 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         currentHomeworkTitle = runRows[0].homework_title || currentHomeworkTitle;
       }
     }
-    await recordWorkerHeartbeat(sql, {
-      workerId: body.workerId,
-      model: body.model,
-      gpuFreeMb: body.gpuFreeMb,
-      gpuTotalMb: body.gpuTotalMb,
-      state: 'processing',
-      currentJobId: jobId,
-      currentSubmissionId,
-      currentHomeworkTitle,
-    });
-    if (!extended) {
-      return c.json({ error: 'Задача не найдена или уже не выполняется' }, 404);
+    if (extended) {
+      await recordWorkerHeartbeat(sql, {
+        workerId: body.workerId,
+        model: body.model,
+        gpuFreeMb: body.gpuFreeMb,
+        gpuTotalMb: body.gpuTotalMb,
+        state: 'processing',
+        currentJobId: jobId,
+        currentSubmissionId,
+        currentHomeworkTitle,
+      });
+      return c.json({ ok: true });
     }
-    return c.json({ ok: true });
+    const existing = await sql<{ id: string }>`SELECT id FROM jobs WHERE id = ${jobId} AND queue = ${OCR_QUEUE} LIMIT 1`;
+    if (existing.length) {
+      return c.json({ error: 'Устаревшая попытка OCR или задача уже завершена' }, 409);
+    }
+    return c.json({ error: 'Задача не найдена или уже не выполняется' }, 404);
   });
 
   app.post('/api/worker/ocr/:jobId/complete', workerLimiter, async (c) => {
@@ -990,45 +1064,22 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректное тело запроса' }, 400);
 
-    await recordWorkerHeartbeat(sql, {
-      workerId: body.workerId,
-      model: body.model,
-      gpuFreeMb: body.gpuFreeMb,
-      gpuTotalMb: body.gpuTotalMb,
-      state: 'idle',
-    });
+    const claimTokenHeader = c.req.header('x-claim-token');
+    const claimToken =
+      body.claimToken !== undefined
+        ? typeof body.claimToken === 'string'
+          ? body.claimToken.trim()
+          : ''
+        : claimTokenHeader !== undefined
+          ? claimTokenHeader.trim()
+          : undefined;
+    const attempt =
+      body.attempt !== undefined
+        ? typeof body.attempt === 'number' && Number.isInteger(body.attempt)
+          ? body.attempt
+          : -1
+        : undefined;
 
-    const jobRows = await sql`
-      SELECT * FROM jobs WHERE id = ${jobId} AND queue = ${OCR_QUEUE} LIMIT 1
-    `;
-    if (!jobRows.length) return c.json({ error: 'Задача не найдена' }, 404);
-    const job = jobRows[0];
-
-    const submissionId =
-      typeof job.payload?.submissionId === 'string' ? job.payload.submissionId.trim() : '';
-    const ocrRunId =
-      typeof job.payload?.ocrRunId === 'string' ? job.payload.ocrRunId.trim() : '';
-
-    const subRows = await sql`
-      SELECT s.id, h.data AS homework_data
-      FROM submissions s
-      JOIN homework h ON h.id = s.homework_id
-      WHERE s.id = ${submissionId}
-      LIMIT 1
-    `;
-    if (!subRows.length) {
-      await jobs.completeJob(jobId);
-      return c.json({ error: 'Работа не найдена' }, 404);
-    }
-
-    const attRows = await sql<{ id: string }>`
-      SELECT id FROM submission_attachments WHERE submission_id = ${submissionId}
-    `;
-    const validAttIds = new Set(attRows.map((a) => a.id));
-    const questions = flattenQuestions(subRows[0].homework_data as HomeworkData);
-
-    const matches = sanitizeOcrMatches(body.matches, questions, validAttIds);
-    const rawPages = sanitizeRawPages(body.rawPages, validAttIds);
     const model = typeof body.model === 'string' ? body.model.trim().slice(0, 120) : '';
     const workerId =
       typeof body.workerId === 'string' ? body.workerId.trim().slice(0, 80) : '';
@@ -1037,45 +1088,168 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         ? Math.round(body.durationMs)
         : null;
 
-    let savedRun: DbRow | null = null;
-    if (ocrRunId) {
-      const updated = await sql`
-        UPDATE submission_ocr_runs
-        SET status = 'done',
-            model = CASE WHEN ${model} <> '' THEN ${model} ELSE model END,
-            worker_id = CASE WHEN ${workerId} <> '' THEN ${workerId} ELSE worker_id END,
-            matches = ${JSON.stringify(matches)}::jsonb,
-            raw_pages = ${JSON.stringify(rawPages)}::jsonb,
-            duration_ms = ${durationMs},
-            error = NULL,
-            completed_at = now(),
-            updated_at = now()
-        WHERE id = ${ocrRunId}
-        RETURNING *
+    type CompleteTxResult =
+      | { status: 404 | 409; error: string }
+      | { status: 200; ocrRunId: string; matchedCount: number };
+
+    const txResult = await runInTx<CompleteTxResult>(sql, async (txSql) => {
+      const jobRows = await txSql`
+        SELECT * FROM jobs WHERE id = ${jobId} AND queue = ${OCR_QUEUE} FOR UPDATE
       `;
-      savedRun = updated[0] || null;
-    }
-    if (!savedRun) {
-      const id = ocrRunId || randomUUID();
-      const inserted = await sql`
-        INSERT INTO submission_ocr_runs (
-          id, submission_id, job_id, status, model, worker_id, matches, raw_pages, duration_ms, completed_at
-        )
-        VALUES (
-          ${id}, ${submissionId}, ${jobId}, 'done', ${model}, ${workerId},
-          ${JSON.stringify(matches)}::jsonb, ${JSON.stringify(rawPages)}::jsonb, ${durationMs}, now()
-        )
-        RETURNING *
+      if (!jobRows.length) return { status: 404, error: 'Задача не найдена' };
+      const job = jobRows[0];
+
+      if (job.status !== 'running') {
+        return { status: 409, error: 'Задача уже завершена или передана другой попытке' };
+      }
+      if (claimToken !== undefined && (!claimToken || claimToken !== job.claim_token)) {
+        return { status: 409, error: 'Устаревший токен попытки OCR' };
+      }
+      const jobAttempt = Number(job.attempts || 1);
+      if (attempt !== undefined && attempt !== jobAttempt) {
+        return { status: 409, error: 'Устаревший номер попытки OCR' };
+      }
+
+      const submissionId =
+        typeof job.payload?.submissionId === 'string' ? job.payload.submissionId.trim() : '';
+      const ocrRunId =
+        typeof job.payload?.ocrRunId === 'string' ? job.payload.ocrRunId.trim() : '';
+
+      if (ocrRunId) {
+        const runRows = await txSql`
+          SELECT * FROM submission_ocr_runs WHERE id = ${ocrRunId} FOR UPDATE
+        `;
+        if (runRows.length) {
+          const run = runRows[0];
+          if (run.job_id !== jobId || run.status !== 'processing') {
+            return { status: 409, error: 'Устаревший запуск OCR не может перезаписать результат' };
+          }
+          if (run.claim_token && job.claim_token && run.claim_token !== job.claim_token) {
+            return { status: 409, error: 'Устаревший токен запуска OCR' };
+          }
+          if (Number(run.attempt || 1) !== jobAttempt) {
+            return { status: 409, error: 'Устаревшая попытка запуска OCR' };
+          }
+          if (workerId && run.worker_id && workerId !== run.worker_id) {
+            return { status: 409, error: 'Запуск OCR принадлежит другому воркеру' };
+          }
+          const newerRuns = await txSql`
+            SELECT 1 FROM submission_ocr_runs
+            WHERE submission_id = ${submissionId}
+              AND id <> ${ocrRunId}
+              AND created_at > ${run.created_at}::timestamptz
+            LIMIT 1
+          `;
+          if (newerRuns.length) {
+            return { status: 409, error: 'Появился более новый запуск OCR для этой работы' };
+          }
+        }
+      }
+
+      const subRows = await txSql`
+        SELECT s.id, s.homework_snapshot, h.data AS homework_data, h.title AS homework_title
+        FROM submissions s
+        JOIN homework h ON h.id = s.homework_id
+        WHERE s.id = ${submissionId}
+        LIMIT 1
       `;
-      savedRun = inserted[0];
+      if (!subRows.length) {
+        await jobs.completeJob(jobId, {
+          claimToken: job.claim_token ?? null,
+          attempt: jobAttempt,
+          sql: txSql,
+        });
+        return { status: 404, error: 'Работа не найдена' };
+      }
+
+      const attRows = await txSql<{ id: string }>`
+        SELECT id FROM submission_attachments WHERE submission_id = ${submissionId}
+      `;
+      const validAttIds = new Set(attRows.map((a) => a.id));
+      const effectiveHomework = resolveSubmissionHomework(
+        subRows[0].homework_snapshot,
+        subRows[0].homework_data,
+        subRows[0].homework_title,
+      );
+      const questions = flattenQuestions(effectiveHomework);
+
+      const matches = sanitizeOcrMatches(body.matches, questions, validAttIds);
+      const rawPages = sanitizeRawPages(body.rawPages, validAttIds);
+
+      let savedRun: DbRow | null = null;
+      if (ocrRunId) {
+        const hasJobClaimToken = typeof job.claim_token === 'string' && job.claim_token.length > 0;
+        const jobClaimTokenVal = hasJobClaimToken ? String(job.claim_token) : '';
+        const updated = await txSql`
+          UPDATE submission_ocr_runs
+          SET status = 'done',
+              model = CASE WHEN ${model} <> '' THEN ${model} ELSE model END,
+              worker_id = CASE WHEN ${workerId} <> '' THEN ${workerId} ELSE worker_id END,
+              matches = ${JSON.stringify(matches)}::jsonb,
+              raw_pages = ${JSON.stringify(rawPages)}::jsonb,
+              duration_ms = ${durationMs},
+              claim_token = NULL,
+              error = NULL,
+              completed_at = now(),
+              updated_at = now()
+          WHERE id = ${ocrRunId}
+            AND job_id = ${jobId}
+            AND status = 'processing'
+            AND attempt = ${jobAttempt}
+            AND (${!hasJobClaimToken} OR claim_token = ${jobClaimTokenVal})
+          RETURNING *
+        `;
+        savedRun = updated[0] || null;
+        if (!savedRun) {
+          return { status: 409, error: 'Устаревшая попытка распознавания не может перезаписать результат' };
+        }
+      } else {
+        const id = randomUUID();
+        const inserted = await txSql`
+          INSERT INTO submission_ocr_runs (
+            id, submission_id, job_id, status, model, worker_id, attempt, matches, raw_pages, duration_ms, completed_at
+          )
+          VALUES (
+            ${id}, ${submissionId}, ${jobId}, 'done', ${model}, ${workerId}, ${jobAttempt},
+            ${JSON.stringify(matches)}::jsonb, ${JSON.stringify(rawPages)}::jsonb, ${durationMs}, now()
+          )
+          RETURNING *
+        `;
+        savedRun = inserted[0];
+      }
+
+      const completed = await jobs.completeJob(jobId, {
+        claimToken: job.claim_token ?? null,
+        attempt: jobAttempt,
+        sql: txSql,
+      });
+      if (!completed) {
+        return { status: 409, error: 'Задача уже завершена или передана другой попытке' };
+      }
+
+      return {
+        status: 200,
+        ocrRunId: String(savedRun.id),
+        matchedCount: matches.length,
+      };
+    });
+
+    if (txResult.status !== 200) {
+      return c.json({ error: txResult.error }, txResult.status);
     }
 
-    await jobs.completeJob(jobId);
+    await recordWorkerHeartbeat(sql, {
+      workerId: body.workerId,
+      model: body.model,
+      gpuFreeMb: body.gpuFreeMb,
+      gpuTotalMb: body.gpuTotalMb,
+      state: 'idle',
+    });
 
     return c.json({
       ok: true,
-      ocrRunId: savedRun.id,
-      matchedCount: matches.length,
+      ocrRunId: txResult.ocrRunId,
+      matchedCount: txResult.matchedCount,
     });
   });
 
@@ -1085,6 +1259,23 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     const jobId = c.req.param('jobId');
     const body = (await readJsonBody(c)) || {};
+    const claimTokenHeader = c.req.header('x-claim-token');
+    const claimToken =
+      body.claimToken !== undefined
+        ? typeof body.claimToken === 'string'
+          ? body.claimToken.trim()
+          : ''
+        : claimTokenHeader !== undefined
+          ? claimTokenHeader.trim()
+          : undefined;
+    const attempt =
+      body.attempt !== undefined
+        ? typeof body.attempt === 'number' && Number.isInteger(body.attempt)
+          ? body.attempt
+          : -1
+        : undefined;
+    const workerId =
+      typeof body.workerId === 'string' ? body.workerId.trim().slice(0, 80) : '';
     const errorMsg =
       typeof body.error === 'string' && body.error.trim()
         ? body.error.trim().slice(0, 2000)
@@ -1094,25 +1285,93 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         ? Math.max(5, Math.min(3600, Math.round(body.retryDelaySec)))
         : null;
 
-    const jobRows = await sql`
-      SELECT * FROM jobs WHERE id = ${jobId} AND queue = ${OCR_QUEUE} LIMIT 1
-    `;
-    if (!jobRows.length) return c.json({ error: 'Задача не найдена' }, 404);
-    const job = jobRows[0];
+    type FailTxResult =
+      | { status: 404 | 409; error: string }
+      | { status: 200; runStatus: OcrRunStatus };
 
-    const updatedJob = await jobs.failJob(jobId, errorMsg, { retryDelaySec });
-    const ocrRunId =
-      typeof job.payload?.ocrRunId === 'string' ? job.payload.ocrRunId.trim() : '';
-    const nextRunStatus: OcrRunStatus = updatedJob?.status === 'pending' ? 'queued' : 'failed';
-
-    if (ocrRunId) {
-      await sql`
-        UPDATE submission_ocr_runs
-        SET status = ${nextRunStatus},
-            error = ${errorMsg},
-            updated_at = now()
-        WHERE id = ${ocrRunId}
+    const txResult = await runInTx<FailTxResult>(sql, async (txSql) => {
+      const jobRows = await txSql`
+        SELECT * FROM jobs WHERE id = ${jobId} AND queue = ${OCR_QUEUE} FOR UPDATE
       `;
+      if (!jobRows.length) return { status: 404, error: 'Задача не найдена' };
+      const job = jobRows[0];
+
+      if (job.status !== 'running') {
+        return { status: 409, error: 'Задача уже завершена или передана другой попытке' };
+      }
+      if (claimToken !== undefined && (!claimToken || claimToken !== job.claim_token)) {
+        return { status: 409, error: 'Устаревший токен попытки OCR' };
+      }
+      const jobAttempt = Number(job.attempts || 1);
+      if (attempt !== undefined && attempt !== jobAttempt) {
+        return { status: 409, error: 'Устаревший номер попытки OCR' };
+      }
+
+      const submissionId =
+        typeof job.payload?.submissionId === 'string' ? job.payload.submissionId.trim() : '';
+      const ocrRunId =
+        typeof job.payload?.ocrRunId === 'string' ? job.payload.ocrRunId.trim() : '';
+
+      if (ocrRunId) {
+        const runRows = await txSql`
+          SELECT * FROM submission_ocr_runs WHERE id = ${ocrRunId} FOR UPDATE
+        `;
+        if (runRows.length) {
+          const run = runRows[0];
+          if (run.job_id !== jobId || run.status !== 'processing') {
+            return { status: 409, error: 'Устаревший запуск OCR не может перезаписать статус' };
+          }
+          if (run.claim_token && job.claim_token && run.claim_token !== job.claim_token) {
+            return { status: 409, error: 'Устаревший токен запуска OCR' };
+          }
+          if (Number(run.attempt || 1) !== jobAttempt) {
+            return { status: 409, error: 'Устаревшая попытка запуска OCR' };
+          }
+          if (workerId && run.worker_id && workerId !== run.worker_id) {
+            return { status: 409, error: 'Запуск OCR принадлежит другому воркеру' };
+          }
+          const newerRuns = await txSql`
+            SELECT 1 FROM submission_ocr_runs
+            WHERE submission_id = ${submissionId}
+              AND id <> ${ocrRunId}
+              AND created_at > ${run.created_at}::timestamptz
+            LIMIT 1
+          `;
+          if (newerRuns.length) {
+            return { status: 409, error: 'Появился более новый запуск OCR для этой работы' };
+          }
+        }
+      }
+
+      const updatedJob = await jobs.failJob(jobId, errorMsg, {
+        retryDelaySec,
+        claimToken: job.claim_token ?? null,
+        attempt: jobAttempt,
+        sql: txSql,
+      });
+      if (!updatedJob) {
+        return { status: 409, error: 'Задача уже завершена или передана другой попытке' };
+      }
+      const nextRunStatus: OcrRunStatus = updatedJob.status === 'pending' ? 'queued' : 'failed';
+
+      if (ocrRunId) {
+        await txSql`
+          UPDATE submission_ocr_runs
+          SET status = ${nextRunStatus},
+              claim_token = NULL,
+              error = ${errorMsg},
+              updated_at = now()
+          WHERE id = ${ocrRunId}
+            AND job_id = ${jobId}
+            AND attempt = ${jobAttempt}
+        `;
+      }
+
+      return { status: 200, runStatus: nextRunStatus };
+    });
+
+    if (txResult.status !== 200) {
+      return c.json({ error: txResult.error }, txResult.status);
     }
 
     if (typeof body.workerId === 'string' && body.workerId.trim()) {
@@ -1125,7 +1384,7 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       });
     }
 
-    return c.json({ ok: true, status: nextRunStatus });
+    return c.json({ ok: true, status: txResult.runStatus });
   });
 
   // ---------------------------------------------------------------------------
@@ -1164,7 +1423,7 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             SELECT r.id, r.submission_id, r.status, r.worker_id, r.model,
                    r.duration_ms, r.error, r.raw_pages, r.matches,
                    r.created_at, r.completed_at,
-                   COALESCE(a.title_override, h.title) AS homework_title,
+                   COALESCE(a.title_override, NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
                    COALESCE(u.full_name, '') AS student_name
             FROM submission_ocr_runs r
             JOIN submissions s ON s.id = r.submission_id
@@ -1192,7 +1451,7 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             SELECT r.id, r.submission_id, r.status, r.worker_id, r.model,
                    r.duration_ms, r.error, r.raw_pages, r.matches,
                    r.created_at, r.completed_at,
-                   COALESCE(a.title_override, h.title) AS homework_title,
+                   COALESCE(a.title_override, NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
                    COALESCE(u.full_name, '') AS student_name
             FROM submission_ocr_runs r
             JOIN submissions s ON s.id = r.submission_id

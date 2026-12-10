@@ -1027,3 +1027,76 @@ export function shouldAutoFinalizeSubmission(params: {
     isAutoGradableHomework(params.hw)
   );
 }
+
+export interface HomeworkSnapshotData extends HomeworkData {
+  gradingMode?: string;
+}
+
+/**
+ * Creates a deep JSON clone of a homework definition pinned onto a submission.
+ */
+export function buildHomeworkSnapshot(
+  hw: HomeworkLike | null | undefined,
+  fallbackTitle?: string | null,
+  gradingMode?: string | null,
+): HomeworkSnapshotData {
+  const raw = hw && typeof hw === 'object' ? (structuredClone(hw) as Record<string, unknown>) : {};
+  const title =
+    typeof raw.title === 'string' && raw.title.trim()
+      ? raw.title.trim()
+      : typeof fallbackTitle === 'string'
+        ? fallbackTitle
+        : '';
+  const questions = Array.isArray(raw.questions) ? (raw.questions as HomeworkQuestion[]) : [];
+  const resolvedGradingMode =
+    typeof gradingMode === 'string' && gradingMode
+      ? gradingMode
+      : typeof raw.gradingMode === 'string' && raw.gradingMode
+        ? raw.gradingMode
+        : undefined;
+  return {
+    ...(raw as unknown as HomeworkData),
+    title,
+    questions,
+    ...(resolvedGradingMode ? { gradingMode: resolvedGradingMode } : {}),
+  };
+}
+
+/**
+ * Resolves the effective homework definition for an existing submission,
+ * preferring the pinned submission snapshot and falling back to current homework data.
+ */
+export function resolveSubmissionHomework(
+  snapshot: unknown,
+  fallbackData: unknown,
+  fallbackTitle?: string | null,
+): HomeworkSnapshotData {
+  if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+    const snapRec = snapshot as Record<string, unknown>;
+    if (Array.isArray(snapRec.questions)) {
+      return {
+        ...(snapRec as unknown as HomeworkSnapshotData),
+        title:
+          typeof snapRec.title === 'string' && snapRec.title.trim()
+            ? snapRec.title
+            : typeof fallbackTitle === 'string'
+              ? fallbackTitle
+              : '',
+        questions: snapRec.questions as HomeworkQuestion[],
+      };
+    }
+  }
+  const fb = fallbackData && typeof fallbackData === 'object' && !Array.isArray(fallbackData)
+    ? (fallbackData as Record<string, unknown>)
+    : {};
+  return {
+    ...(fb as unknown as HomeworkSnapshotData),
+    title:
+      typeof fb.title === 'string' && fb.title.trim()
+        ? fb.title
+        : typeof fallbackTitle === 'string'
+          ? fallbackTitle
+          : '',
+    questions: Array.isArray(fb.questions) ? (fb.questions as HomeworkQuestion[]) : [],
+  };
+}

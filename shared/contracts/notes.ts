@@ -26,6 +26,7 @@ export const NoteSchema = z
     sectionCount: z.number().int().min(0).optional(),
     source: NoteSourceSchema,
     moduleId: z.string().nullable(),
+    isPublic: z.boolean().optional(),
     createdBy: z.string().nullable(),
     createdAt: z.string(),
     updatedAt: z.string(),
@@ -65,6 +66,8 @@ export const NoteWriteBodySchema = z
     subject: z.string().trim().max(80, 'Предмет должен быть строкой до 80 символов').optional(),
     source: NoteSourceSchema.optional(),
     moduleId: z.string().nullable().optional(),
+    isPublic: z.boolean().optional(),
+    visibility: z.enum(['public', 'private']).optional(),
     upsert: z.boolean().optional(),
     textbooks: z.array(NoteTextbookRefInputSchema).max(20).optional(),
   })

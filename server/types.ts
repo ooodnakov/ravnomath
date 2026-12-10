@@ -135,6 +135,7 @@ export interface JobRecord {
   max_attempts: number;
   run_at: string | Date;
   locked_at: string | Date | null;
+  claim_token?: string | null;
   last_error: string | null;
   created_at: string | Date;
 }
@@ -144,9 +145,16 @@ export interface EnqueueJobInput {
   payload?: Record<string, unknown>;
   runAt?: string | number | Date | null;
   maxAttempts?: number;
+  sql?: SqlClient;
 }
 
-export interface FailJobOptions {
+export interface JobClaimMatchOptions {
+  claimToken?: string | null;
+  attempt?: number | null;
+  sql?: SqlClient;
+}
+
+export interface FailJobOptions extends JobClaimMatchOptions {
   retryDelaySec?: number | null;
 }
 
@@ -164,8 +172,8 @@ export interface StartWorkerOptions {
 export interface JobQueue {
   enqueueJob(input: EnqueueJobInput): Promise<JobRecord>;
   claimNextJob(queue?: string | string[] | null): Promise<JobRecord | null>;
-  extendJobLock(id: string): Promise<boolean>;
-  completeJob(id: string): Promise<JobRecord | null>;
+  extendJobLock(id: string, options?: JobClaimMatchOptions): Promise<boolean>;
+  completeJob(id: string, options?: JobClaimMatchOptions): Promise<JobRecord | null>;
   failJob(id: string, errorMessage: unknown, options?: FailJobOptions): Promise<JobRecord | null>;
   processNext(customHandlers?: Record<string, JobHandler>): Promise<JobRecord | null>;
   startWorker(options?: StartWorkerOptions): JobWorkerHandle;

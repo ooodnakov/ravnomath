@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
+  buildHomeworkSnapshot,
   flattenQuestions,
   grade,
   homeworkHasOpenQuestions,
   knownHintIds,
+  resolveSubmissionHomework,
   sanitizeHomework,
   shouldAutoFinalizeSubmission,
   type HomeworkData,
@@ -36,6 +38,7 @@ type SubmitTxResult =
     }
   | {
       error?: undefined;
+      replayed?: boolean;
       assignment: DbRow;
       autoFinalized: boolean;
       attachedCount: number;
@@ -70,6 +73,18 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
       return c.json({ error: 'Некорректные данные' }, 400);
     }
 
+    const rawIdempotencyKey =
+      c.req.header('idempotency-key') ||
+      c.req.header('x-idempotency-key') ||
+      (typeof body.idempotencyKey === 'string' ? body.idempotencyKey : '') ||
+      (typeof body.requestId === 'string' ? body.requestId : '');
+    const trimmedIdempotencyKey = rawIdempotencyKey.trim();
+    if (trimmedIdempotencyKey.length > 200) {
+      return c.json({ error: 'Некорректный ключ идемпотентности' }, 400);
+    }
+    const idempotencyKey = trimmedIdempotencyKey || null;
+    const idempotencyScope = idempotencyKey ? `assignment:${assignmentId}:${user.id}` : null;
+
     const txResult = await runInTx<SubmitTxResult>(sql, async (txSql) => {
       const lockedRows = await txSql`SELECT * FROM assignments WHERE id = ${assignmentId} FOR UPDATE`;
       if (!lockedRows.length) return { error: 'Назначение не найдено', status: 404 };
@@ -77,6 +92,61 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
 
       if (lockedAssignment.student_id !== user.id) {
         return { error: 'Нельзя сдать чужое задание', status: 403 };
+      }
+
+      if (idempotencyScope && idempotencyKey) {
+        const existingSubRows = await txSql`
+          SELECT s.*, h.title AS homework_title, h.data AS homework_data, h.grading_mode AS hw_grading_mode
+          FROM submissions s
+          JOIN homework h ON h.id = s.homework_id
+          WHERE s.idempotency_scope = ${idempotencyScope}
+            AND s.idempotency_key = ${idempotencyKey}
+          LIMIT 1
+        `;
+        if (existingSubRows.length) {
+          const existingSub = existingSubRows[0];
+          const existingHw = resolveSubmissionHomework(
+            existingSub.homework_snapshot,
+            existingSub.homework_data,
+            existingSub.homework_title,
+          );
+          const attCountRows = await txSql<{ cnt: number | string }>`
+            SELECT COUNT(*)::int AS cnt FROM submission_attachments WHERE submission_id = ${existingSub.id}
+          `;
+          const attCount = Number(attCountRows[0]?.cnt || 0);
+          const existingAutoFinalized =
+            existingSub.status === 'reviewed' &&
+            shouldAutoFinalizeSubmission({
+              hw: existingHw,
+              gradingMode:
+                typeof existingHw.gradingMode === 'string'
+                  ? existingHw.gradingMode
+                  : existingSub.hw_grading_mode,
+              attachmentCount: attCount,
+            });
+          const showAnswersToStudent = existingAutoFinalized && lockedAssignment.show_answers_after_review !== false;
+          return {
+            replayed: true,
+            assignment: { ...lockedAssignment, homework_title: existingHw.title },
+            autoFinalized: existingAutoFinalized,
+            attachedCount: attCount,
+            submission: {
+              id: String(existingSub.id),
+              assignmentId,
+              homeworkId: String(existingSub.homework_id),
+              attemptNo: Number(existingSub.attempt_no || 1),
+              status: String(existingSub.status),
+              autoGraded: existingAutoFinalized,
+              autoScore: existingAutoFinalized && existingSub.auto_score !== null ? Number(existingSub.auto_score) : null,
+              manualScore: existingAutoFinalized && existingSub.manual_score !== null ? Number(existingSub.manual_score) : null,
+              maxScore: Number(existingSub.max_score ?? 0),
+              answersVisible: showAnswersToStudent,
+              ...(showAnswersToStudent ? { results: existingSub.results as Record<string, QuestionResult> } : {}),
+              createdAt: existingSub.created_at,
+              reviewedAt: existingSub.reviewed_at,
+            },
+          };
+        }
       }
 
       const hwRows = await txSql`
@@ -165,11 +235,18 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
       const status = autoFinalized ? 'reviewed' : 'submitted';
       const manualScore = autoFinalized ? autoScore : null;
 
+      const hwSnapshot = buildHomeworkSnapshot(
+        hw,
+        typeof assignment.homework_title === 'string' ? assignment.homework_title : '',
+        typeof assignment.grading_mode === 'string' ? assignment.grading_mode : null,
+      );
+
       const inserted = await txSql<{ id: string; created_at: string | Date; reviewed_at: string | Date | null }>`
         INSERT INTO submissions (
           id, homework_id, student_id, assignment_id, attempt_no, status,
           answers, results, skipped, self_checks, hints_opened,
-          auto_score, manual_score, max_score, reviewed_at
+          auto_score, manual_score, max_score, homework_snapshot,
+          idempotency_scope, idempotency_key, manual_mastery_recorded_at, reviewed_at
         )
         VALUES (
           ${submissionId},
@@ -186,6 +263,10 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
           ${autoScore},
           ${manualScore},
           ${maxScore},
+          ${JSON.stringify(hwSnapshot)}::jsonb,
+          ${idempotencyScope},
+          ${idempotencyKey},
+          CASE WHEN ${autoFinalized} THEN now() ELSE NULL END,
           CASE WHEN ${autoFinalized} THEN now() ELSE NULL END
         )
         RETURNING id, created_at, reviewed_at
@@ -199,9 +280,14 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         `;
       }
 
+      const planItemStatus = autoFinalized ? 'done' : status;
       await txSql`DELETE FROM drafts WHERE assignment_id = ${assignmentId} AND student_id = ${user.id}`;
       await txSql`UPDATE assignments SET status = ${status} WHERE id = ${assignmentId}`;
-      await txSql`UPDATE plan_items SET status = ${status} WHERE assignment_id = ${assignmentId}`;
+      await txSql`UPDATE plan_items SET status = ${planItemStatus} WHERE assignment_id = ${assignmentId}`;
+
+      if (!autoFinalized || verifiedAttachments.length > 0) {
+        await enqueueSubmissionOcr({ sql: txSql, jobs, submissionId });
+      }
 
       const masteryOutcomes: MasteryOutcome[] = [];
       for (const q of questions) {
@@ -240,9 +326,9 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
 
     if (txResult.error !== undefined) return c.json({ error: txResult.error }, txResult.status);
 
-    const { assignment, submission, autoFinalized, attachedCount } = txResult;
-    if (!autoFinalized || attachedCount > 0) {
-      await enqueueSubmissionOcr({ sql, jobs, submissionId: submission.id });
+    const { assignment, submission, autoFinalized, replayed } = txResult;
+    if (replayed) {
+      return c.json({ ok: true, submission, idempotent: true }, 200);
     }
     const shouldNotifyTeachers = !autoFinalized || assignment.source_kind !== 'fsrs_practice';
     if (shouldNotifyTeachers) {
@@ -291,8 +377,8 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     const rows = await sql`
       SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no, s.status,
              s.auto_score, s.manual_score, s.max_score, s.summary_comment,
-             s.created_at, s.reviewed_at,
-             h.title AS homework_title,
+             s.homework_snapshot, s.created_at, s.reviewed_at,
+             COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
              a.title_override, a.show_answers_after_review
       FROM submissions s
       JOIN homework h ON h.id = s.homework_id
@@ -394,13 +480,15 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     const showAnswersToStudent = isReviewed && sub.show_answers_after_review !== false;
     const canSeeAnswers = isStaff || showAnswersToStudent;
 
-    const hwData: HomeworkData = sub.homework_data || { title: sub.homework_title, questions: [] };
+    const hwData = resolveSubmissionHomework(sub.homework_snapshot, sub.homework_data, sub.homework_title);
+    const effectiveGradingMode =
+      typeof hwData.gradingMode === 'string' && hwData.gradingMode ? hwData.gradingMode : sub.grading_mode;
     const autoGraded =
       isReviewed &&
       reviews.length === 0 &&
       attachments.length === 0 &&
       !homeworkHasOpenQuestions(hwData) &&
-      sub.grading_mode !== 'manual';
+      effectiveGradingMode !== 'manual';
     let homeworkPayload: Record<string, unknown>;
     if (isStaff) {
       homeworkPayload = { ...hwData, id: sub.homework_id };
@@ -419,7 +507,7 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         homeworkId: sub.homework_id,
         assignmentId: sub.assignment_id,
         studentId: sub.student_id,
-        title: sub.title_override || sub.homework_title,
+        title: sub.title_override || hwData.title || sub.homework_title,
         attemptNo: sub.attempt_no,
         status: sub.status,
         autoGraded,

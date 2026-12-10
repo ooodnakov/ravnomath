@@ -71,6 +71,7 @@ function normalizePlanItemKind(raw: unknown): PlanItemKind {
 }
 
 function normalizePlanItemStatus(raw: unknown): PlanItemStatus {
+  if (raw === 'reviewed') return 'done';
   return typeof raw === 'string' && VALID_PLAN_ITEM_STATUSES.has(raw as PlanItemStatus)
     ? (raw as PlanItemStatus)
     : 'todo';

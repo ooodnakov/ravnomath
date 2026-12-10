@@ -1636,8 +1636,13 @@ test('app initializes cleanly in both production and dev modes when external con
       if (isDev) {
         assert.equal(
           hwJson.homeworks.some((h) => h.id === 'initial-homework-02'),
-          true,
+          false,
         );
+        const devHwRows = await sql<{ id: string; is_public: boolean }>`
+          SELECT id, is_public FROM homework WHERE id = 'initial-homework-02'
+        `;
+        assert.equal(devHwRows.length, 1);
+        assert.equal(devHwRows[0].is_public, false);
       } else {
         assert.deepEqual(hwJson.homeworks, []);
       }
