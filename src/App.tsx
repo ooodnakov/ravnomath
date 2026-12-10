@@ -124,7 +124,7 @@ export function App() {
   if (pathname === '/try' || pathname === '/try/') {
     return (
       <Suspense fallback={<RouteLoading label="Загружаем пробный урок…" />}>
-        <LazyTrySandboxPage />
+        <LazyTrySandboxPage geometry={new URLSearchParams(search).get('lesson') === 'geometry'} />
       </Suspense>
     );
   }
