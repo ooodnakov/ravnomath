@@ -855,6 +855,7 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
       'list_students',
       'get_student_mastery',
       'list_review_queue',
+      'list_assignments',
       'create_assignment',
       'manage_study_plan',
       'list_question_bank',
@@ -916,6 +917,23 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
     });
     assert.equal(createAssignDenied.json.result.isError, true);
 
+    // Teacher 1 MCP list_assignments returns Student A's assignments (with id), denies Student B
+    const listAssignMcp = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'list_assignments',
+      arguments: { student_id: studentA.user.id },
+    });
+    assert.equal(listAssignMcp.json.result.isError, undefined);
+    const listedAssignments = listAssignMcp.json.result.structuredContent.assignments as Array<{ id: string; student_id: string }>;
+    const createdAssignId = String(createAssignOk.json.result.structuredContent.assignment.id);
+    assert.ok(listedAssignments.some((a) => a.id === createdAssignId));
+    assert.ok(listedAssignments.every((a) => a.student_id === studentA.user.id));
+
+    const listAssignDenied = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'list_assignments',
+      arguments: { student_id: studentB.user.id },
+    });
+    assert.equal(listAssignDenied.json.result.isError, true);
+
     // Teacher 1 MCP manage_study_plan works for Student A, denied for Student B
     const planCreateMcp = await env.mcpCall(teacher1Token, 'tools/call', {
       name: 'manage_study_plan',
@@ -931,11 +949,34 @@ test('Question bank CRUD and teacher-scoped personal MCP tokens enforce strict i
     assert.equal(itemAddMcp.json.result.isError, undefined);
     const mcpItemId = itemAddMcp.json.result.structuredContent.item.id;
 
+    // Can link an existing assignment_id onto an existing plan item via update_item
     const itemUpdateMcp = await env.mcpCall(teacher1Token, 'tools/call', {
       name: 'manage_study_plan',
-      arguments: { action: 'update_item', plan_id: mcpPlanId, item_id: mcpItemId, status: 'done' },
+      arguments: {
+        action: 'update_item',
+        plan_id: mcpPlanId,
+        item_id: mcpItemId,
+        kind: 'assignment',
+        assignment_id: createdAssignId,
+        status: 'done',
+      },
     });
+    assert.equal(itemUpdateMcp.json.result.isError, undefined);
     assert.equal(itemUpdateMcp.json.result.structuredContent.item.status, 'done');
+    assert.equal(itemUpdateMcp.json.result.structuredContent.item.kind, 'assignment');
+    assert.equal(itemUpdateMcp.json.result.structuredContent.item.assignment_id, createdAssignId);
+
+    // Linking a nonexistent/foreign assignment_id is rejected
+    const itemBadAssign = await env.mcpCall(teacher1Token, 'tools/call', {
+      name: 'manage_study_plan',
+      arguments: {
+        action: 'update_item',
+        plan_id: mcpPlanId,
+        item_id: mcpItemId,
+        assignment_id: 'nonexistent-assignment-id',
+      },
+    });
+    assert.equal(itemBadAssign.json.result.isError, true);
 
     const planDeniedMcp = await env.mcpCall(teacher1Token, 'tools/call', {
       name: 'manage_study_plan',
@@ -2579,7 +2620,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 27);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 28);
   } finally {
     await env.cleanup();
   }

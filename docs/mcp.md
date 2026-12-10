@@ -18,7 +18,7 @@
 | --- | --- |
 | Работы и результаты | `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework`, `delete_submission`, `delete_all_submissions` (только админ + `confirm: "DELETE"`) |
 | Уроки | `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note` (запись и удаление — только админ) |
-| Учебный процесс | `list_students`, `get_student_mastery`, `list_review_queue`, `create_assignment`, `manage_study_plan`, `list_question_bank` |
+| Учебный процесс | `list_students`, `get_student_mastery`, `list_review_queue`, `list_assignments`, `create_assignment`, `manage_study_plan`, `list_question_bank` |
 
 ### Ученик (11 личных инструментов)
 

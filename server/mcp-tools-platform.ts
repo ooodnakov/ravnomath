@@ -272,6 +272,114 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
   );
 
   server.registerTool(
+    'list_assignments',
+    {
+      title: 'Список назначений',
+      description:
+        'Возвращает персональные назначения домашних работ учеников с их id (для просмотра статусов и привязки к учебному плану через manage_study_plan).',
+      inputSchema: {
+        student_id: z.string().min(1).optional().describe('Фильтр по id ученика из list_students'),
+        homework_id: z.string().min(1).optional().describe('Фильтр по id домашней работы из list_homeworks'),
+        status: z
+          .enum(['todo', 'in_progress', 'submitted', 'needs_revision', 'reviewed'])
+          .optional()
+          .describe('Фильтр по статусу назначения'),
+        include_archived: z.boolean().optional().describe('Включать архивные назначения (по умолчанию false)'),
+        limit: z.number().int().min(1).max(100).optional().describe('Максимум записей, по умолчанию 50'),
+      },
+      outputSchema: {
+        assignments: z.array(
+          z.object({
+            id: z.string(),
+            student_id: z.string(),
+            student_name: z.string(),
+            homework_id: z.string(),
+            homework_title: z.string(),
+            title: z.string(),
+            due_at: z.string().nullable(),
+            max_attempts: z.number().int(),
+            status: z.string(),
+            submissions_count: z.number().int(),
+            show_answers_after_review: z.boolean(),
+            archived_at: z.string().nullable(),
+            created_at: z.string(),
+          }),
+        ),
+      },
+      annotations: annotations.read,
+    },
+    async ({ student_id, homework_id, status, include_archived, limit = 50 }) => {
+      if (student_id && !(await canAccessStudentMcp(student_id))) {
+        return errResult('Нет доступа к этому ученику');
+      }
+
+      const showArchived = include_archived === true;
+      const rows = isAdminActor
+        ? await sql`
+            SELECT a.id, a.student_id, a.homework_id, a.title_override, a.due_at, a.max_attempts,
+                   a.status, a.show_answers_after_review, a.archived_at, a.created_at,
+                   u.full_name AS student_name,
+                   h.title AS homework_title,
+                   (SELECT COUNT(*)::int FROM submissions s WHERE s.assignment_id = a.id) AS submissions_count
+            FROM assignments a
+            JOIN users u ON u.id = a.student_id
+            LEFT JOIN homework h ON h.id = a.homework_id
+            WHERE (${showArchived} OR a.archived_at IS NULL)
+              AND (${student_id ?? null}::text IS NULL OR a.student_id = ${student_id ?? null})
+              AND (${homework_id ?? null}::text IS NULL OR a.homework_id = ${homework_id ?? null})
+              AND (${status ?? null}::text IS NULL OR a.status = ${status ?? null})
+            ORDER BY a.due_at ASC NULLS LAST, a.created_at DESC
+            LIMIT ${limit}
+          `
+        : await sql`
+            SELECT a.id, a.student_id, a.homework_id, a.title_override, a.due_at, a.max_attempts,
+                   a.status, a.show_answers_after_review, a.archived_at, a.created_at,
+                   u.full_name AS student_name,
+                   h.title AS homework_title,
+                   (SELECT COUNT(*)::int FROM submissions s WHERE s.assignment_id = a.id) AS submissions_count
+            FROM assignments a
+            JOIN teacher_students ts ON ts.student_id = a.student_id AND ts.teacher_id = ${actorUserId}
+            JOIN users u ON u.id = a.student_id
+            LEFT JOIN homework h ON h.id = a.homework_id
+            WHERE (${showArchived} OR a.archived_at IS NULL)
+              AND (${student_id ?? null}::text IS NULL OR a.student_id = ${student_id ?? null})
+              AND (${homework_id ?? null}::text IS NULL OR a.homework_id = ${homework_id ?? null})
+              AND (${status ?? null}::text IS NULL OR a.status = ${status ?? null})
+            ORDER BY a.due_at ASC NULLS LAST, a.created_at DESC
+            LIMIT ${limit}
+          `;
+
+      const assignments = rows.map((row) => {
+        const homeworkTitle = String(row.homework_title || '');
+        const titleOverride = String(row.title_override || '');
+        return {
+          id: String(row.id),
+          student_id: String(row.student_id),
+          student_name: String(row.student_name || ''),
+          homework_id: String(row.homework_id),
+          homework_title: homeworkTitle,
+          title: titleOverride || homeworkTitle,
+          due_at: row.due_at ? iso(row.due_at) : null,
+          max_attempts: Number(row.max_attempts ?? 3),
+          status: String(row.status),
+          submissions_count: Number(row.submissions_count || 0),
+          show_answers_after_review: row.show_answers_after_review !== false,
+          archived_at: row.archived_at ? iso(row.archived_at) : null,
+          created_at: iso(row.created_at),
+        };
+      });
+
+      const lines = assignments.map(
+        (a) => `- ${a.student_name} · ${a.title} (id: ${a.id}, homework: ${a.homework_id}): ${a.status}, попыток сдано ${a.submissions_count}`,
+      );
+      return okResult(
+        assignments.length ? `Найдено назначений: ${assignments.length}\n${lines.join('\n')}` : 'Назначений не найдено.',
+        { assignments },
+      );
+    },
+  );
+
+  server.registerTool(
     'create_assignment',
     {
       title: 'Назначить домашнюю работу ученику',
@@ -350,9 +458,9 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
         plan_id: z.string().min(1).optional().describe('id плана (для add_item, update_item, delete_item)'),
         item_id: z.string().min(1).optional().describe('id пункта плана (для update_item, delete_item)'),
         title: z.string().max(160).optional().describe('Название плана или пункта'),
-        kind: z.enum(['lesson', 'assignment', 'milestone']).optional().describe('Тип пункта для add_item'),
-        lesson_id: z.string().optional().describe('id конспекта для kind=lesson'),
-        assignment_id: z.string().optional().describe('id назначения для kind=assignment'),
+        kind: z.enum(['lesson', 'assignment', 'milestone']).optional().describe('Тип пункта для add_item и update_item'),
+        lesson_id: z.string().optional().describe('id конспекта для kind=lesson (передайте пустую строку в update_item, чтобы отвязать)'),
+        assignment_id: z.string().optional().describe('id назначения из list_assignments или create_assignment для kind=assignment (передайте пустую строку в update_item, чтобы отвязать)'),
         due_at: z.string().optional().describe('Срок в ISO-формате'),
         sort_order: z.number().int().optional().describe('Порядок сортировки'),
         status: z.enum(['todo', 'in_progress', 'submitted', 'needs_revision', 'done']).optional().describe('Статус пункта плана'),
@@ -416,13 +524,29 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
       if (!planRows.length) return errResult('План не найден');
       if (!(await canAccessStudentMcp(planRows[0].student_id as string | null))) return errResult('Нет доступа к этому плану');
 
+      const planStudentId = String(planRows[0].student_id);
+
+      const validateAssignmentForPlan = async (candidateId: string | null): Promise<string | null> => {
+        if (!candidateId) return null;
+        const aRows = await sql`
+          SELECT id FROM assignments
+          WHERE id = ${candidateId} AND student_id = ${planStudentId} AND archived_at IS NULL
+          LIMIT 1
+        `;
+        if (!aRows.length) return 'Назначение не найдено у этого ученика';
+        return null;
+      };
+
       if (action === 'add_item') {
         if (!kind || !title?.trim()) return errResult('Укажите kind и title');
         const due = parseIsoDate(due_at);
         if (!due.ok) return errResult('Некорректная дата due_at');
+        const cleanAssignmentId = assignment_id?.trim() || null;
+        const assignErr = await validateAssignmentForPlan(cleanAssignmentId);
+        if (assignErr) return errResult(assignErr);
         const rows = await sql`
           INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
-          VALUES (${randomUUID()}, ${plan_id}, ${kind}, ${lesson_id?.trim() || null}, ${assignment_id?.trim() || null}, ${title.trim()}, ${due.value}::timestamptz, ${sort_order ?? 100}, ${status ?? 'todo'})
+          VALUES (${randomUUID()}, ${plan_id}, ${kind}, ${lesson_id?.trim() || null}, ${cleanAssignmentId}, ${title.trim()}, ${due.value}::timestamptz, ${sort_order ?? 100}, ${status ?? 'todo'})
           RETURNING *
         `;
         const item = formatPlanItemRow(rows[0], iso);
@@ -436,9 +560,20 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
         const cur = existing[0];
         const due = due_at !== undefined ? parseIsoDate(due_at) : { ok: true, value: cur.due_at ? iso(cur.due_at) : null };
         if (!due.ok) return errResult('Некорректная дата due_at');
+        const nextKind = kind !== undefined ? kind : String(cur.kind);
+        const nextLessonId = lesson_id !== undefined ? lesson_id.trim() || null : (cur.lesson_id ? String(cur.lesson_id) : null);
+        const nextAssignmentId =
+          assignment_id !== undefined ? assignment_id.trim() || null : (cur.assignment_id ? String(cur.assignment_id) : null);
+        if (assignment_id !== undefined && nextAssignmentId) {
+          const assignErr = await validateAssignmentForPlan(nextAssignmentId);
+          if (assignErr) return errResult(assignErr);
+        }
         const rows = await sql`
           UPDATE plan_items
-          SET title = ${title !== undefined && title.trim() ? title.trim() : cur.title},
+          SET kind = ${nextKind},
+              lesson_id = ${nextLessonId},
+              assignment_id = ${nextAssignmentId},
+              title = ${title !== undefined && title.trim() ? title.trim() : cur.title},
               due_at = ${due.value}::timestamptz,
               sort_order = ${sort_order !== undefined ? sort_order : Number(cur.sort_order)},
               status = ${status !== undefined ? status : cur.status}
