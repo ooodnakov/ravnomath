@@ -328,6 +328,7 @@ export function createTelegramBot({
   const aiModel = (deps.telegramAiModel ?? process.env.TELEGRAM_AI_MODEL ?? '').trim();
   const allSecrets = [botToken, webhookSecret, aiApiKey].filter(Boolean);
   const linkedUserByUpdate = new WeakMap<object, DbRow>();
+  const inFlightUpdateIds = new Set<number>();
 
   const bot = new Bot(botToken, {
     client: {
@@ -580,7 +581,9 @@ export function createTelegramBot({
     }
   }
 
-  // 1. Update ID deduplication middleware (first middleware before auth/routing)
+  // 1. Update ID deduplication middleware (first middleware before auth/routing).
+  // Persist completion only after downstream processing succeeds so transient
+  // errors never drop Telegram retries.
   bot.use(async (ctx, next) => {
     const rawUpdateId = ctx.update?.update_id;
     if (
@@ -588,23 +591,40 @@ export function createTelegramBot({
       Number.isInteger(rawUpdateId) &&
       Number.isSafeInteger(rawUpdateId)
     ) {
-      const claimed = await sql<{ update_id: string | number }>`
-        INSERT INTO telegram_processed_updates (update_id)
-        VALUES (${rawUpdateId})
-        ON CONFLICT (update_id) DO NOTHING
-        RETURNING update_id
-      `;
-      if (!claimed.length) {
+      if (inFlightUpdateIds.has(rawUpdateId)) {
         const state = updateDedupeState.get(ctx.update);
         if (state) state.duplicate = true;
         return;
       }
-      if (Math.abs(rawUpdateId) % 50 === 0) {
-        void sql`
-          DELETE FROM telegram_processed_updates
-          WHERE created_at < now() - interval '24 hours'
-        `.catch(() => {});
+      inFlightUpdateIds.add(rawUpdateId);
+      try {
+        const existing = await sql<{ update_id: string | number }>`
+          SELECT update_id
+          FROM telegram_processed_updates
+          WHERE update_id = ${rawUpdateId}
+          LIMIT 1
+        `;
+        if (existing.length) {
+          const state = updateDedupeState.get(ctx.update);
+          if (state) state.duplicate = true;
+          return;
+        }
+        await next();
+        await sql`
+          INSERT INTO telegram_processed_updates (update_id)
+          VALUES (${rawUpdateId})
+          ON CONFLICT (update_id) DO NOTHING
+        `;
+        if (Math.abs(rawUpdateId) % 50 === 0) {
+          void sql`
+            DELETE FROM telegram_processed_updates
+            WHERE created_at < now() - interval '24 hours'
+          `.catch(() => {});
+        }
+      } finally {
+        inFlightUpdateIds.delete(rawUpdateId);
       }
+      return;
     }
     await next();
   });
@@ -1389,6 +1409,8 @@ export function registerTelegramBotRoutes(
         error: scrubSecretText(error instanceof Error ? error.message : String(error), secrets),
       });
       return c.json({ error: 'Ошибка обработки обновления Telegram' }, 500);
+    } finally {
+      updateDedupeState.delete(update);
     }
 
     if (state.duplicate) {

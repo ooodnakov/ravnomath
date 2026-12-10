@@ -12,6 +12,7 @@ import {
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createApp } from '../server/app-hono.ts';
 import { createJobQueue } from '../server/shared/jobs.ts';
@@ -23,6 +24,7 @@ import {
   generateVapidKeys,
   sendWebPushNotification,
   toBase64Url,
+  validateEndpointUrl,
 } from '../server/shared/web-push.ts';
 import {
   DEFAULT_NOTIFICATION_PREFS,
@@ -479,7 +481,7 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
     assert.equal(studentB.status, 201);
 
     // 2. Reject invalid subscription inputs (400)
-    const validDev = registerDevice('https://push.example.test/sub/a1');
+    const validDev = registerDevice('https://fcm.googleapis.com/fcm/send/a1');
     assert.equal(
       (
         await req('POST', '/api/me/push-subscriptions', {
@@ -522,7 +524,7 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
     });
     assert.equal(subA1.status, 201);
     assert.equal(subA1.json.count, 1);
-    assert.equal(subA1.json.subscription.endpointHost, 'push.example.test');
+    assert.equal(subA1.json.subscription.endpointHost, 'fcm.googleapis.com');
     assert.equal(subA1.json.subscription.p256dh, undefined);
     assert.equal(subA1.json.subscription.auth, undefined);
     assert.equal(subA1.json.subscription.endpoint, undefined);
@@ -551,7 +553,7 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
     assert.equal(unsubOther.json.removed, 0);
 
     // 5. POST /api/me/push/test delivers encrypted payload and auto-prunes 410 Gone subscriptions
-    const goneDev = registerDevice('https://push.example.test/sub/a-gone', 410);
+    const goneDev = registerDevice('https://updates.push.services.mozilla.com/wpush/v2/a-gone', 410);
     const subAGone = await req('POST', '/api/me/push-subscriptions', {
       cookie: studentA.cookie,
       body: goneDev.payload,
@@ -568,7 +570,7 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
     assert.ok(okDelivery);
     assert.equal(okDelivery.headers['content-encoding'], 'aes128gcm');
     assert.equal(okDelivery.headers['content-type'], 'application/octet-stream');
-    verifyVapidHeader(okDelivery.headers.authorization, vapidRes1.json.publicKey, 'https://push.example.test');
+    verifyVapidHeader(okDelivery.headers.authorization, vapidRes1.json.publicKey, 'https://fcm.googleapis.com');
     assert.equal(okDelivery.decrypted.title, 'Проверка уведомлений — Математика');
     assert.equal(okDelivery.decrypted.body, 'Push-уведомления работают на этом устройстве');
     assert.equal(okDelivery.decrypted.url, '/profile');
@@ -605,7 +607,7 @@ test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test pu
 
     // 7. Max 10 subscriptions per user pruning + explicit unsubscribe/delete
     for (let i = 0; i < 11; i += 1) {
-      const extra = registerDevice(`https://push.example.test/sub/extra-${i}`);
+      const extra = registerDevice(`https://web.push.apple.com/QBw/extra-${i}`);
       const r = await req('POST', '/api/me/push-subscriptions', {
         cookie: studentB.cookie,
         body: extra.payload,
@@ -656,7 +658,7 @@ test('End-to-end event push triggers: invite signup, plan item, submit/resubmit,
     assert.equal(teacher.status, 201);
 
     // Subscribe teacher to Web Push BEFORE inviting students
-    const teacherDev = registerDevice('https://push.example.test/teacher-1');
+    const teacherDev = registerDevice('https://fcm.googleapis.com/fcm/send/teacher-1');
     const teacherSub = await req('POST', '/api/me/push-subscriptions', {
       cookie: teacher.cookie,
       body: teacherDev.payload,
@@ -702,8 +704,8 @@ test('End-to-end event push triggers: invite signup, plan item, submit/resubmit,
     await drainJobs();
 
     // Subscribe both students to Web Push
-    const studentADev = registerDevice('https://push.example.test/student-a');
-    const studentBDev = registerDevice('https://push.example.test/student-b');
+    const studentADev = registerDevice('https://wns2-bl2p.notify.windows.com/w/?token=student-a');
+    const studentBDev = registerDevice('https://updates.push.services.mozilla.com/wpush/v2/student-b');
     await req('POST', '/api/me/push-subscriptions', { cookie: studentA.cookie, body: studentADev.payload });
     await req('POST', '/api/me/push-subscriptions', { cookie: studentB.cookie, body: studentBDev.payload });
 
@@ -889,4 +891,241 @@ test('Service Worker handles push and notificationclick while preserving /api/ b
   assert.ok(sw.includes('clients.matchAll'));
   assert.ok(sw.includes('openWindow'));
   assert.ok(sw.includes("p.startsWith('/api/')"));
+});
+
+test('Web Push SSRF guard: rejects untrusted hosts, IPs, userinfo, non-443 ports, and blocks redirects', async () => {
+  const keys = generateVapidKeys();
+  const sample = makeDeviceSubscription('https://fcm.googleapis.com/fcm/send/valid');
+
+  const invalidEndpoints = [
+    'https://attacker.example/hook',
+    'https://evil-fcm.googleapis.com/fcm/send/1',
+    'https://fcm.googleapis.com.attacker.test/fcm/send/1',
+    'https://evilnotify.windows.com/w/1',
+    'https://127.0.0.1/fcm/send/1',
+    'https://localhost/fcm/send/1',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://10.0.0.1/fcm/send/1',
+    'https://[::1]/fcm/send/1',
+    'https://user:pass@fcm.googleapis.com/fcm/send/1',
+    'https://@fcm.googleapis.com/fcm/send/1',
+    'https://fcm.googleapis.com:8443/fcm/send/1',
+    'https://fcm.googleapis.com./fcm/send/1',
+    'http://fcm.googleapis.com/fcm/send/1',
+  ];
+
+  for (const endpoint of invalidEndpoints) {
+    assert.equal(validateEndpointUrl(endpoint), null, `validateEndpointUrl must reject ${endpoint}`);
+    let fetchCalled = false;
+    const sendRes = await sendWebPushNotification({
+      subscription: { endpoint, keys: sample.payload.keys },
+      payload: { title: 'Test' },
+      vapid: { ...keys, subject: 'mailto:noreply@example.com' },
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return new Response('', { status: 201 });
+      },
+    });
+    assert.equal(sendRes.ok, false, `sendWebPushNotification must reject ${endpoint}`);
+    assert.equal(sendRes.status, 0);
+    assert.equal(fetchCalled, false, `fetchImpl must not be called for blocked endpoint ${endpoint}`);
+  }
+
+  const validEndpoints = [
+    'https://fcm.googleapis.com/fcm/send/token-1',
+    'https://fcm.googleapis.com:443/fcm/send/token-443',
+    'https://updates.push.services.mozilla.com/wpush/v2/token-2',
+    'https://autopush.push.services.mozilla.com/wpush/v2/token-3',
+    'https://web.push.apple.com/QBw/token-4',
+    'https://sg1p.push.apple.com/QBw/token-5',
+    'https://wns2-bl2p.notify.windows.com/w/?token=6',
+  ];
+  for (const endpoint of validEndpoints) {
+    assert.ok(validateEndpointUrl(endpoint), `validateEndpointUrl must accept ${endpoint}`);
+  }
+
+  // API registration rejects SSRF/untrusted endpoints with 400 and accepts trusted ones
+  const env = await makePushEnv();
+  try {
+    const { req } = env;
+    const stu = await req('POST', '/api/auth/register', {
+      body: { email: 'ssrf-check@push.test', password: 'password123', fullName: 'Тест Безопасности' },
+    });
+    assert.equal(stu.status, 201);
+
+    for (const endpoint of invalidEndpoints) {
+      const res = await req('POST', '/api/me/push-subscriptions', {
+        cookie: stu.cookie,
+        body: { endpoint, keys: sample.payload.keys },
+      });
+      assert.equal(res.status, 400, `POST /api/me/push-subscriptions must reject ${endpoint}`);
+    }
+
+    const okReg = await req('POST', '/api/me/push-subscriptions', {
+      cookie: stu.cookie,
+      body: {
+        endpoint: 'https://autopush.push.services.mozilla.com/wpush/v2/device-ok',
+        keys: sample.payload.keys,
+      },
+    });
+    assert.equal(okReg.status, 201);
+    assert.equal(okReg.json.subscription.endpointHost, 'autopush.push.services.mozilla.com');
+  } finally {
+    await env.cleanup();
+  }
+
+  // sendWebPushNotification sets redirect: 'error' and blocks 3xx / redirected responses
+  let observedRedirectMode: string | undefined;
+  const redirectRes = await sendWebPushNotification({
+    subscription: sample.payload,
+    payload: { title: 'Test' },
+    vapid: { ...keys, subject: 'mailto:noreply@example.com' },
+    fetchImpl: async (_url, init) => {
+      observedRedirectMode = init?.redirect;
+      return new Response('', {
+        status: 302,
+        headers: { Location: 'https://127.0.0.1/internal' },
+      });
+    },
+  });
+  assert.equal(observedRedirectMode, 'error');
+  assert.equal(redirectRes.ok, false);
+  assert.equal(redirectRes.status, 302);
+
+  // Also test when fetch throws on redirect (standard fetch behavior with redirect: 'error')
+  const thrownRedirectRes = await sendWebPushNotification({
+    subscription: sample.payload,
+    payload: { title: 'Test' },
+    vapid: { ...keys, subject: 'mailto:noreply@example.com' },
+    fetchImpl: async (_url, init) => {
+      assert.equal(init?.redirect, 'error');
+      throw new TypeError('Failed to fetch: redirect mode is error');
+    },
+  });
+  assert.equal(thrownRedirectRes.ok, false);
+  assert.equal(thrownRedirectRes.status, 0);
+});
+
+test('Service Worker preserves foreign same-origin caches and always resolves a Response on miss', async () => {
+  const swSource = readFileSync('public/sw.js', 'utf8');
+  const listeners = new Map<string, Array<(event: any) => void>>();
+
+  const cacheStore = new Map<string, Map<string, Response>>([
+    ['anymath-shell-v0', new Map([['https://app.example/assets/old.js', new Response('old')]])],
+    ['anymath-shell-v1', new Map([['https://app.example/assets/cached.js', new Response('cached-js', { status: 200 })]])],
+    ['foreign-app-cache-v1', new Map([['https://app.example/foreign', new Response('foreign')]])],
+    ['workbox-precache-v2', new Map([['https://app.example/wb', new Response('wb')]])],
+  ]);
+
+  const mockCaches = {
+    async keys() {
+      return [...cacheStore.keys()];
+    },
+    async delete(name: string) {
+      return cacheStore.delete(name);
+    },
+    async open(name: string) {
+      let bucket = cacheStore.get(name);
+      if (!bucket) {
+        bucket = new Map();
+        cacheStore.set(name, bucket);
+      }
+      return {
+        async put(req: Request, res: Response) {
+          bucket!.set(req.url, res);
+        },
+      };
+    },
+    async match(reqOrUrl: Request | string) {
+      const key = typeof reqOrUrl === 'string' ? reqOrUrl : reqOrUrl.url;
+      for (const bucket of cacheStore.values()) {
+        const hit = bucket.get(key);
+        if (hit) return hit;
+      }
+      return undefined;
+    },
+  };
+
+  let fetchBehavior: (req: Request) => Promise<Response> = async () => {
+    throw new TypeError('Network offline');
+  };
+  let claimed = false;
+
+  const selfObj: Record<string, any> = {
+    location: { origin: 'https://app.example' },
+    clients: {
+      async claim() {
+        claimed = true;
+      },
+    },
+    skipWaiting: async () => {},
+    addEventListener(type: string, fn: (event: any) => void) {
+      const arr = listeners.get(type) ?? [];
+      arr.push(fn);
+      listeners.set(type, arr);
+    },
+  };
+
+  const context = vm.createContext({
+    self: selfObj,
+    caches: mockCaches,
+    fetch: (req: Request) => fetchBehavior(req),
+    Response,
+    Request,
+    URL,
+  });
+  vm.runInContext(swSource, context);
+
+  // 1. activate cleans only obsolete anymath-* caches and leaves foreign caches intact
+  const activateListeners = listeners.get('activate') ?? [];
+  assert.equal(activateListeners.length, 1);
+  const activatePromises: Promise<unknown>[] = [];
+  activateListeners[0]({
+    waitUntil(p: Promise<unknown>) {
+      activatePromises.push(p);
+    },
+  });
+  await Promise.all(activatePromises);
+  assert.equal(claimed, true);
+  assert.equal(cacheStore.has('anymath-shell-v0'), false, 'old anymath cache should be deleted');
+  assert.equal(cacheStore.has('anymath-shell-v1'), true, 'active anymath cache must remain');
+  assert.equal(cacheStore.has('foreign-app-cache-v1'), true, 'foreign same-origin cache must not be deleted');
+  assert.equal(cacheStore.has('workbox-precache-v2'), true, 'foreign workbox cache must not be deleted');
+
+  const fetchListeners = listeners.get('fetch') ?? [];
+  assert.equal(fetchListeners.length, 1);
+
+  async function dispatchFetch(url: string, mode: string = 'cors'): Promise<Response | null> {
+    let responded: Promise<Response> | null = null;
+    const req = { method: 'GET', url, mode } as unknown as Request;
+    fetchListeners[0]({
+      request: req,
+      respondWith(p: Promise<Response>) {
+        responded = Promise.resolve(p);
+      },
+    });
+    if (!responded) return null;
+    return await responded;
+  }
+
+  // 2. Asset fetch with network error + cache miss MUST resolve to a Response (not undefined)
+  const missAssetRes = await dispatchFetch('https://app.example/assets/missing-chunk.js');
+  assert.ok(missAssetRes instanceof Response, 'cache+network miss must resolve to a Response');
+  assert.equal(missAssetRes.status, 503);
+
+  // 3. Asset fetch with network error + cache hit returns cached Response
+  const hitAssetRes = await dispatchFetch('https://app.example/assets/cached.js');
+  assert.ok(hitAssetRes instanceof Response);
+  assert.equal(hitAssetRes.status, 200);
+  assert.equal(await hitAssetRes.text(), 'cached-js');
+
+  // 4. Navigation fetch with network error + cache miss returns 503 offline HTML Response
+  const missNavRes = await dispatchFetch('https://app.example/student', 'navigate');
+  assert.ok(missNavRes instanceof Response);
+  assert.equal(missNavRes.status, 503);
+  assert.ok((await missNavRes.text()).includes('Нет соединения с интернетом'));
+
+  // 5. /api/ requests are bypassed (respondWith is not called)
+  const apiRes = await dispatchFetch('https://app.example/api/me');
+  assert.equal(apiRes, null);
 });
