@@ -132,6 +132,7 @@ async function makeEnv({ freshDb = false }: { freshDb?: boolean } = {}) {
       body: {
         title: 'Контрольная с проверкой',
         description: 'Тест архивации и медиа',
+        isPublic: true,
         gradingMode: 'mixed',
         questions: [
           { id: 'q1', type: 'number', prompt: 'Вычислите $2 + 2$', answer: 4, topic: 'Арифметика' },

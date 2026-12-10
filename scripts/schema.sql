@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0026)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0028)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
