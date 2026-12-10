@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { ArrowLeftRight, X } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
@@ -204,6 +204,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     () => initialStateRef.current!.sidebarCollapsed,
   );
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [mobileDrawerAnimated, setMobileDrawerAnimated] = useState(false);
 
   // Platform auth, gender preference & student state
   const [user, setUser] = useState<PlatformUser | null>(null);
@@ -250,6 +251,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const secondaryScrollRef = useRef<HTMLDivElement | null>(null);
   const drawerCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const openSidebarBtnRef = useRef<HTMLButtonElement | null>(null);
+  const splitToggleBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const activeKey = routeToActiveKey(route);
   const activeItem = routeToItem(route);
@@ -693,14 +695,15 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     };
   }, [route, homeworkMap, noteMap, fullNotesById, assignmentMap, assignmentBySubmissionId]);
 
-  useEffect(() => {
-    if (!isMobileDrawerMode && mobileDrawerOpen) {
-      setMobileDrawerOpen(false);
-    }
-  }, [isMobileDrawerMode, mobileDrawerOpen]);
+  const effectiveMobileDrawerOpen = isMobileDrawerMode && mobileDrawerOpen;
+
+  useLayoutEffect(() => {
+    setMobileDrawerOpen(false);
+    setMobileDrawerAnimated(false);
+  }, [isMobileDrawerMode]);
 
   useEffect(() => {
-    if (!mobileDrawerOpen) return;
+    if (!effectiveMobileDrawerOpen) return;
     drawerCloseBtnRef.current?.focus();
 
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -712,7 +715,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileDrawerOpen]);
+  }, [effectiveMobileDrawerOpen]);
 
   const navigateWorkbench = useCallback((to: string) => {
     navigate(to, { scrollTop: false });
@@ -1015,6 +1018,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     homeworksState.items.length > 0 ||
     notesState.items.length > 0 ||
     assignmentsState.items.length > 0;
+
+  const handleCloseSplit = useCallback(() => {
+    setSplitKey(null);
+    requestAnimationFrame(() => splitToggleBtnRef.current?.focus());
+  }, []);
 
   const handleToggleSplit = () => {
     if (splitKey !== null) {
@@ -1413,7 +1421,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     <div
       className="wb-shell"
       data-sidebar-collapsed={isDesktopSidebarHidden || undefined}
-      data-drawer-open={mobileDrawerOpen || undefined}
+      data-drawer-open={effectiveMobileDrawerOpen || undefined}
+      data-drawer-animated={(isMobileDrawerMode && mobileDrawerAnimated) || undefined}
     >
       <a className="skip-link" href="#main-content">
         К содержимому
@@ -1423,7 +1432,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       {isMobileDrawerMode ? (
         <div
           className="wb-backdrop"
-          data-open={mobileDrawerOpen || undefined}
+          data-open={effectiveMobileDrawerOpen || undefined}
           aria-hidden="true"
           onClick={() => setMobileDrawerOpen(false)}
         />
@@ -1436,7 +1445,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         isSplitActive={isSplitActive}
         isDesktopSplitAllowed={isDesktopSplitAllowed}
         isMobileDrawerMode={isMobileDrawerMode}
-        mobileDrawerOpen={mobileDrawerOpen}
+        mobileDrawerOpen={effectiveMobileDrawerOpen}
         isDesktopSidebarHidden={isDesktopSidebarHidden}
         drawerCloseBtnRef={drawerCloseBtnRef}
         openSidebarBtnRef={openSidebarBtnRef}
@@ -1478,15 +1487,17 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           unreadMessages={unreadMessages}
           showTopbarSidebarToggle={showTopbarSidebarToggle}
           isMobileDrawerMode={isMobileDrawerMode}
-          mobileDrawerOpen={mobileDrawerOpen}
+          mobileDrawerOpen={effectiveMobileDrawerOpen}
           sidebarCollapsed={sidebarCollapsed}
           isDesktopSplitAllowed={isDesktopSplitAllowed}
           isSplitActive={isSplitActive}
           canSplit={canSplit}
           openSidebarBtnRef={openSidebarBtnRef}
+          splitToggleBtnRef={splitToggleBtnRef}
           tabTitle={tabTitle}
           onOpenSidebar={() => {
             if (isMobileDrawerMode) {
+              setMobileDrawerAnimated(true);
               setMobileDrawerOpen(true);
             } else {
               setSidebarCollapsed(false);
@@ -1554,7 +1565,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
                     className="wb-icon-btn"
                     aria-label="Закрыть вторую панель"
                     title="Закрыть вторую панель"
-                    onClick={() => setSplitKey(null)}
+                    onClick={handleCloseSplit}
                   >
                     <X size={16} aria-hidden="true" />
                   </button>

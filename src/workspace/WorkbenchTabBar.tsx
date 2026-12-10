@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, KeyboardEvent, MouseEvent, RefObject } from 'react';
 import {
+  BarChart3,
+  BookOpen,
+  CalendarCheck2,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -8,11 +11,17 @@ import {
   ClipboardList,
   Columns2,
   FileText,
+  GraduationCap,
+  Menu,
+  MessageSquare,
   PanelLeftOpen,
   Pin,
   PinOff,
+  UserRound,
   X,
 } from 'lucide-react';
+import { AppSelect } from '../components/AppSelect';
+import type { AppSelectOption } from '../components/AppSelect';
 import { isPlainLeftClick } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import { NotificationsPopover } from '../platform/NotificationsPopover';
@@ -28,6 +37,75 @@ export function renderTabIcon(kind: ItemKind, className: string) {
     return <ClipboardList size={15} className={className} aria-hidden="true" />;
   }
   return <FileText size={15} className={className} aria-hidden="true" />;
+}
+
+function renderSectionIcon(view: StudentRoute['view']) {
+  switch (view) {
+    case 'plan':
+      return <CalendarCheck2 size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'courses':
+      return <GraduationCap size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'mastery':
+      return <BarChart3 size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'messages':
+      return <MessageSquare size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'notes':
+    case 'note':
+      return <BookOpen size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'profile':
+      return <UserRound size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'submission':
+      return <ClipboardCheck size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'homeworks':
+    case 'homework':
+    case 'assignment':
+      return <ClipboardList size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+  }
+}
+
+function sectionTitleForRoute(route: StudentRoute): string {
+  switch (route.view) {
+    case 'plan':
+      return 'Мой план';
+    case 'courses':
+      return 'Курсы';
+    case 'mastery':
+      return 'Прогресс';
+    case 'messages':
+      return 'Сообщения';
+    case 'notes':
+    case 'note':
+      return 'Уроки';
+    case 'profile':
+      return 'Профиль';
+    case 'submission':
+      return 'Проверка работы';
+    case 'homeworks':
+    case 'homework':
+    case 'assignment':
+      return 'Задания';
+  }
+}
+
+function sectionPathForRoute(route: StudentRoute, hasUser: boolean): string {
+  switch (route.view) {
+    case 'plan':
+      return hasUser ? '/plan' : '';
+    case 'courses':
+      return hasUser ? '/courses' : '';
+    case 'mastery':
+      return hasUser ? '/mastery' : '';
+    case 'messages':
+      return hasUser ? '/messages' : '';
+    case 'notes':
+      return '/notes';
+    case 'homeworks':
+      return '/';
+    case 'profile':
+      return '/profile';
+    default:
+      return '';
+  }
 }
 
 interface TabContextMenuState {
@@ -59,6 +137,7 @@ export interface WorkbenchTabBarProps {
   isSplitActive: boolean;
   canSplit: boolean;
   openSidebarBtnRef: RefObject<HTMLButtonElement | null>;
+  splitToggleBtnRef?: RefObject<HTMLButtonElement | null>;
   tabTitle: (tab: WorkbenchTab) => string;
   onOpenSidebar: () => void;
   onNavigate: (to: string) => void;
@@ -93,6 +172,7 @@ export function WorkbenchTabBar({
   isSplitActive,
   canSplit,
   openSidebarBtnRef,
+  splitToggleBtnRef,
   tabTitle,
   onOpenSidebar,
   onNavigate,
@@ -122,6 +202,79 @@ export function WorkbenchTabBar({
   const [railOverflow, setRailOverflow] = useState({ left: false, right: false });
 
   const showDocumentTabs = !isMobileDrawerMode && tabs.length > 0;
+  const showCollapsedOverviewLinks = !isMobileDrawerMode && sidebarCollapsed && !showDocumentTabs;
+  const showCollapsedSectionSwitcher = !isMobileDrawerMode && sidebarCollapsed && showDocumentTabs;
+  const showDesktopSectionHeading = !isMobileDrawerMode && !sidebarCollapsed && !showDocumentTabs;
+
+  const sectionOptions = useMemo<AppSelectOption[]>(() => {
+    if (!user) {
+      return [
+        { value: '/', label: 'Задания' },
+        { value: '/notes', label: 'Уроки' },
+        { value: '/profile', label: 'Профиль' },
+      ];
+    }
+    return [
+      { value: '/plan', label: 'План' },
+      { value: '/courses', label: 'Курсы' },
+      { value: '/mastery', label: 'Прогресс' },
+      {
+        value: '/messages',
+        label: 'Сообщения',
+        node:
+          unreadMessages > 0 ? (
+            <span className="wb-select-opt">
+              <span>Сообщения</span>
+              <span className="wb-nav-badge num" aria-label={`Непрочитанных: ${unreadMessages}`}>
+                {unreadMessages > 99 ? '99+' : unreadMessages}
+              </span>
+            </span>
+          ) : undefined,
+      },
+      { value: '/notes', label: 'Уроки' },
+      { value: '/', label: 'Задания' },
+      { value: '/profile', label: 'Профиль' },
+    ];
+  }, [user, unreadMessages]);
+
+  const currentSectionPath = sectionPathForRoute(route, Boolean(user));
+  const switcherPlaceholder = activeItem ? tabTitle(activeItem) : sectionTitleForRoute(route);
+
+  const scrollRail = useCallback((direction: -1 | 1) => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const tabEls = Array.from(rail.querySelectorAll<HTMLElement>('.wb-tab'));
+    if (tabEls.length === 0) return;
+
+    const currentLeft = rail.scrollLeft;
+    const viewWidth = rail.clientWidth;
+
+    if (direction === 1) {
+      const nextRightTab = tabEls.find(
+        (tab) => tab.offsetLeft + tab.offsetWidth > currentLeft + viewWidth + 2,
+      );
+      if (nextRightTab) {
+        const minLeft = Math.max(
+          0,
+          nextRightTab.offsetLeft + nextRightTab.offsetWidth - viewWidth,
+        );
+        const snapTab = tabEls.find((tab) => tab.offsetLeft >= minLeft - 1) ?? nextRightTab;
+        rail.scrollTo({ left: snapTab.offsetLeft, behavior: 'smooth' });
+        return;
+      }
+      rail.scrollTo({ left: rail.scrollWidth - viewWidth, behavior: 'smooth' });
+      return;
+    }
+
+    let targetTab: HTMLElement | null = null;
+    for (let i = tabEls.length - 1; i >= 0; i -= 1) {
+      if (tabEls[i].offsetLeft < currentLeft - 2) {
+        targetTab = tabEls[i];
+        break;
+      }
+    }
+    rail.scrollTo({ left: targetTab ? targetTab.offsetLeft : 0, behavior: 'smooth' });
+  }, []);
 
   const updateRailOverflow = useCallback(() => {
     const el = railRef.current;
@@ -435,75 +588,127 @@ export function WorkbenchTabBar({
           title={isMobileDrawerMode ? 'Открыть меню' : 'Открыть панель'}
           onClick={onOpenSidebar}
         >
-          <PanelLeftOpen size={18} aria-hidden="true" />
+          {isMobileDrawerMode ? (
+            <Menu size={18} aria-hidden="true" />
+          ) : (
+            <PanelLeftOpen size={18} aria-hidden="true" />
+          )}
         </button>
       ) : null}
 
-      <nav ref={overviewNavRef} className="wb-overview-nav" aria-label="Разделы">
-        {user ? (
-          <>
-            <a
-              href="/plan"
-              className="wb-overview-link"
-              aria-current={route.view === 'plan' ? 'page' : undefined}
-              onClick={handleNavLinkClick('/plan')}
-            >
-              План
-            </a>
-            <a
-              href="/courses"
-              className="wb-overview-link"
-              aria-current={route.view === 'courses' ? 'page' : undefined}
-              onClick={handleNavLinkClick('/courses')}
-            >
-              Курсы
-            </a>
-            <a
-              href="/mastery"
-              className="wb-overview-link"
-              aria-current={route.view === 'mastery' ? 'page' : undefined}
-              onClick={handleNavLinkClick('/mastery')}
-            >
-              Прогресс
-            </a>
-            <a
-              href="/messages"
-              className="wb-overview-link"
-              aria-current={route.view === 'messages' ? 'page' : undefined}
-              onClick={handleNavLinkClick('/messages')}
-            >
-              <span>Сообщения</span>
-              {unreadMessages > 0 ? (
-                <span
-                  className="wb-nav-badge num"
-                  aria-label={`Непрочитанных: ${unreadMessages}`}
-                >
-                  {unreadMessages > 99 ? '99+' : unreadMessages}
-                </span>
-              ) : null}
-            </a>
-          </>
-        ) : (
-          <a
-            href="/"
-            className="wb-overview-link"
-            aria-current={route.view === 'homeworks' ? 'page' : undefined}
-            onClick={handleNavLinkClick('/')}
-          >
-            Задания
-          </a>
-        )}
-        <a
-          href="/notes"
-          className="wb-overview-link"
-          aria-current={route.view === 'notes' ? 'page' : undefined}
-          onClick={handleNavLinkClick('/notes')}
-        >
-          Уроки
-        </a>
-      </nav>
+      {isMobileDrawerMode ? (
+        <div className="wb-mobile-switcher">
+          <AppSelect
+            value={currentSectionPath}
+            onValueChange={(nextPath) => {
+              if (nextPath) onNavigate(nextPath);
+            }}
+            options={sectionOptions}
+            placeholder={switcherPlaceholder}
+            ariaLabel="Перейти в раздел"
+            className="wb-section-select"
+          />
+        </div>
+      ) : null}
 
-      {showDocumentTabs ? <span className="wb-topbar__sep" aria-hidden="true" /> : null}
+      {showCollapsedSectionSwitcher ? (
+        <>
+          <div className="wb-topbar__switcher">
+            <AppSelect
+              value={currentSectionPath}
+              onValueChange={(nextPath) => {
+                if (nextPath) onNavigate(nextPath);
+              }}
+              options={sectionOptions}
+              placeholder="Разделы"
+              ariaLabel="Перейти в раздел"
+              className="wb-section-select"
+            />
+          </div>
+          <span className="wb-topbar__sep" aria-hidden="true" />
+        </>
+      ) : null}
+
+      {showCollapsedOverviewLinks ? (
+        <nav ref={overviewNavRef} className="wb-overview-nav" aria-label="Разделы">
+          {user ? (
+            <>
+              <a
+                href="/plan"
+                className="wb-overview-link"
+                aria-current={route.view === 'plan' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/plan')}
+              >
+                План
+              </a>
+              <a
+                href="/courses"
+                className="wb-overview-link"
+                aria-current={route.view === 'courses' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/courses')}
+              >
+                Курсы
+              </a>
+              <a
+                href="/"
+                className="wb-overview-link"
+                aria-current={route.view === 'homeworks' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/')}
+              >
+                Задания
+              </a>
+              <a
+                href="/mastery"
+                className="wb-overview-link"
+                aria-current={route.view === 'mastery' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/mastery')}
+              >
+                Прогресс
+              </a>
+              <a
+                href="/messages"
+                className="wb-overview-link"
+                aria-current={route.view === 'messages' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/messages')}
+              >
+                <span>Сообщения</span>
+                {unreadMessages > 0 ? (
+                  <span
+                    className="wb-nav-badge num"
+                    aria-label={`Непрочитанных: ${unreadMessages}`}
+                  >
+                    {unreadMessages > 99 ? '99+' : unreadMessages}
+                  </span>
+                ) : null}
+              </a>
+            </>
+          ) : (
+            <a
+              href="/"
+              className="wb-overview-link"
+              aria-current={route.view === 'homeworks' ? 'page' : undefined}
+              onClick={handleNavLinkClick('/')}
+            >
+              Задания
+            </a>
+          )}
+          <a
+            href="/notes"
+            className="wb-overview-link"
+            aria-current={route.view === 'notes' ? 'page' : undefined}
+            onClick={handleNavLinkClick('/notes')}
+          >
+            Уроки
+          </a>
+        </nav>
+      ) : null}
+
+      {showDesktopSectionHeading ? (
+        <div className="wb-topbar__section">
+          {renderSectionIcon(route.view)}
+          <span className="wb-topbar__section-title">{sectionTitleForRoute(route)}</span>
+        </div>
+      ) : null}
 
       {showDocumentTabs && railOverflow.left ? (
         <button
@@ -511,154 +716,159 @@ export function WorkbenchTabBar({
           className="wb-icon-btn wb-topbar__scroll-btn"
           aria-label="Прокрутить вкладки влево"
           title="Прокрутить вкладки влево"
-          onClick={() => railRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+          onClick={() => scrollRail(-1)}
         >
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
       ) : null}
 
-      <div
-        ref={railRef}
-        className="wb-topbar__rail"
-        data-overflow-left={railOverflow.left || undefined}
-        data-overflow-right={railOverflow.right || undefined}
-        onDragOver={handleTabsRailDragOver}
-        onDrop={handleTabsRailDrop}
-      >
-        {showDocumentTabs ? (
-          <div
-            className="wb-tabs"
-            role="tablist"
-            aria-label="Открытые вкладки"
-            onKeyDown={handleTabListKeyDown}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setDropIndicator(null);
-              }
-            }}
-          >
-            {tabs.map((tab, idx) => {
-              const key = makeItemKey(tab.kind, tab.id);
-              const isActive = activeKey === key;
-              const isPinned = Boolean(tab.pinned);
-              const isPreview = Boolean(tab.preview) && !isPinned;
-              const label = tabTitle(tab);
-              const hasDraft = tab.kind === 'homework' && draftIds.has(tab.id);
-              const isDragging = draggingKey === key;
-              const dropSide = dropIndicator?.key === key ? dropIndicator.side : undefined;
+      {!isMobileDrawerMode ? (
+        <div
+          ref={railRef}
+          className={`wb-topbar__rail${!showDocumentTabs ? ' wb-topbar__rail--empty' : ''}`}
+          data-overflow-left={railOverflow.left || undefined}
+          data-overflow-right={railOverflow.right || undefined}
+          onDragOver={handleTabsRailDragOver}
+          onDrop={handleTabsRailDrop}
+        >
+          {showDocumentTabs ? (
+            <div
+              className="wb-tabs"
+              role="tablist"
+              aria-label="Открытые вкладки"
+              onKeyDown={handleTabListKeyDown}
+              onDragLeave={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                  setDropIndicator(null);
+                }
+              }}
+            >
+              {tabs.map((tab, idx) => {
+                const key = makeItemKey(tab.kind, tab.id);
+                const isActive = activeKey === key;
+                const isPinned = Boolean(tab.pinned);
+                const isPreview = Boolean(tab.preview) && !isPinned;
+                const label = tabTitle(tab);
+                const hasDraft = tab.kind === 'homework' && draftIds.has(tab.id);
+                const isDragging = draggingKey === key;
+                const dropSide = dropIndicator?.key === key ? dropIndicator.side : undefined;
+                const showPinButton = isPinned || isActive;
 
-              return (
-                <div
-                  key={key}
-                  ref={(element) => {
-                    tabItemRefs.current[key] = element;
-                  }}
-                  className="wb-tab"
-                  draggable
-                  data-active={isActive || undefined}
-                  data-pinned={isPinned || undefined}
-                  data-preview={isPreview || undefined}
-                  data-dragging={isDragging || undefined}
-                  onDragStart={handleTabDragStart(key)}
-                  onDragOver={handleTabDragOver(key)}
-                  onDrop={handleTabDrop(key)}
-                  onDragEnd={clearDragState}
-                  onContextMenu={handleTabContextMenu(tab)}
-                >
-                  {dropSide ? (
-                    <span
-                      className={`wb-tab__drop-line wb-tab__drop-line--${dropSide}`}
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                  <button
+                return (
+                  <div
+                    key={key}
                     ref={(element) => {
-                      tabTriggerRefs.current[key] = element;
+                      tabItemRefs.current[key] = element;
                     }}
-                    type="button"
-                    role="tab"
-                    tabIndex={idx === rovingTabIndex ? 0 : -1}
-                    aria-selected={isActive}
-                    className="wb-tab__trigger"
-                    title={
-                      isPinned
-                        ? `${label} (закреплена)`
-                        : isPreview
-                          ? `${label} — предпросмотр (двойной клик или Enter, чтобы оставить открытой)`
-                          : label
-                    }
-                    onClick={() => onOpenItem(tab.kind, tab.id)}
-                    onDoubleClick={() => {
-                      if (isPreview) onKeepTab(tab.kind, tab.id);
-                    }}
-                    onMouseDown={(event) => {
-                      if (event.button === 1) event.preventDefault();
-                    }}
-                    onAuxClick={(event) => {
-                      if (event.button === 1) {
-                        event.preventDefault();
-                        if (!isPinned) onCloseTab(tab.kind, tab.id);
-                      }
-                    }}
+                    className="wb-tab"
+                    draggable
+                    data-active={isActive || undefined}
+                    data-pinned={isPinned || undefined}
+                    data-preview={isPreview || undefined}
+                    data-dragging={isDragging || undefined}
+                    onDragStart={handleTabDragStart(key)}
+                    onDragOver={handleTabDragOver(key)}
+                    onDrop={handleTabDrop(key)}
+                    onDragEnd={clearDragState}
+                    onContextMenu={handleTabContextMenu(tab)}
                   >
-                    {renderTabIcon(tab.kind, 'wb-tab__icon')}
-                    <span className="wb-tab__title">{label}</span>
-                    {isPreview ? (
-                      <span className="sr-only">
-                        {' '}
-                        (предпросмотр, нажмите Enter чтобы оставить открытой)
-                      </span>
+                    {dropSide ? (
+                      <span
+                        className={`wb-tab__drop-line wb-tab__drop-line--${dropSide}`}
+                        aria-hidden="true"
+                      />
                     ) : null}
-                    {hasDraft ? <span className="wb-draft-dot" aria-hidden="true" /> : null}
-                  </button>
-
-                  <button
-                    type="button"
-                    draggable={false}
-                    tabIndex={isActive ? 0 : -1}
-                    className="wb-tab__pin"
-                    aria-pressed={isPinned}
-                    aria-label={
-                      isPinned
-                        ? `Открепить вкладку «${label}»`
-                        : `Закрепить вкладку «${label}»`
-                    }
-                    title={isPinned ? 'Открепить вкладку' : 'Закрепить вкладку'}
-                    onDragStart={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                    }}
-                    onClick={() => onTogglePinTab(tab.kind, tab.id)}
-                  >
-                    <span className="wb-hit-visual">
-                      <Pin size={13} aria-hidden="true" />
-                    </span>
-                  </button>
-
-                  {!isPinned ? (
                     <button
-                      type="button"
-                      draggable={false}
-                      tabIndex={isActive ? 0 : -1}
-                      className="wb-tab__close"
-                      aria-label={`Закрыть вкладку «${label}»`}
-                      onDragStart={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
+                      ref={(element) => {
+                        tabTriggerRefs.current[key] = element;
                       }}
-                      onClick={() => onCloseTab(tab.kind, tab.id)}
+                      type="button"
+                      role="tab"
+                      tabIndex={idx === rovingTabIndex ? 0 : -1}
+                      aria-selected={isActive}
+                      className="wb-tab__trigger"
+                      title={
+                        isPinned
+                          ? `${label} (закреплена)`
+                          : isPreview
+                            ? `${label} — предпросмотр (двойной клик или Enter, чтобы оставить открытой)`
+                            : label
+                      }
+                      onClick={() => onOpenItem(tab.kind, tab.id)}
+                      onDoubleClick={() => {
+                        if (isPreview) onKeepTab(tab.kind, tab.id);
+                      }}
+                      onMouseDown={(event) => {
+                        if (event.button === 1) event.preventDefault();
+                      }}
+                      onAuxClick={(event) => {
+                        if (event.button === 1) {
+                          event.preventDefault();
+                          if (!isPinned) onCloseTab(tab.kind, tab.id);
+                        }
+                      }}
                     >
-                      <span className="wb-hit-visual">
-                        <X size={14} aria-hidden="true" />
-                      </span>
+                      {renderTabIcon(tab.kind, 'wb-tab__icon')}
+                      <span className="wb-tab__title">{label}</span>
+                      {isPreview ? (
+                        <span className="sr-only">
+                          {' '}
+                          (предпросмотр, нажмите Enter чтобы оставить открытой)
+                        </span>
+                      ) : null}
+                      {hasDraft ? <span className="wb-draft-dot" aria-hidden="true" /> : null}
                     </button>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-      </div>
+
+                    {showPinButton ? (
+                      <button
+                        type="button"
+                        draggable={false}
+                        tabIndex={isActive ? 0 : -1}
+                        className="wb-tab__pin"
+                        aria-pressed={isPinned}
+                        aria-label={
+                          isPinned
+                            ? `Открепить вкладку «${label}»`
+                            : `Закрепить вкладку «${label}»`
+                        }
+                        title={isPinned ? 'Открепить вкладку' : 'Закрепить вкладку'}
+                        onDragStart={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
+                        onClick={() => onTogglePinTab(tab.kind, tab.id)}
+                      >
+                        <span className="wb-hit-visual">
+                          <Pin size={13} aria-hidden="true" />
+                        </span>
+                      </button>
+                    ) : null}
+
+                    {!isPinned ? (
+                      <button
+                        type="button"
+                        draggable={false}
+                        tabIndex={isActive ? 0 : -1}
+                        className="wb-tab__close"
+                        aria-label={`Закрыть вкладку «${label}»`}
+                        onDragStart={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
+                        onClick={() => onCloseTab(tab.kind, tab.id)}
+                      >
+                        <span className="wb-hit-visual">
+                          <X size={14} aria-hidden="true" />
+                        </span>
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {showDocumentTabs && railOverflow.right ? (
         <button
@@ -666,7 +876,7 @@ export function WorkbenchTabBar({
           className="wb-icon-btn wb-topbar__scroll-btn"
           aria-label="Прокрутить вкладки вправо"
           title="Прокрутить вкладки вправо"
-          onClick={() => railRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+          onClick={() => scrollRail(1)}
         >
           <ChevronRight size={16} aria-hidden="true" />
         </button>
@@ -824,9 +1034,11 @@ export function WorkbenchTabBar({
         {isDesktopSplitAllowed ? (
           <div className="wb-topbar__actions">
             <button
+              ref={splitToggleBtnRef}
               type="button"
               className="wb-split-toggle"
               aria-pressed={isSplitActive}
+              title={isSplitActive ? 'Закрыть вторую панель' : 'Открыть второй документ рядом'}
               disabled={!canSplit && !isSplitActive}
               onClick={onToggleSplit}
             >

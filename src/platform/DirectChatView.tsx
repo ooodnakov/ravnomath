@@ -15,6 +15,7 @@ import {
   HelpCircle,
   Lightbulb,
   MessageSquare,
+  MoreHorizontal,
   Paperclip,
   Pencil,
   Reply,
@@ -359,6 +360,7 @@ export function DirectChatView({
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
+  const [openActionsMsgId, setOpenActionsMsgId] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -490,15 +492,16 @@ export function DirectChatView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [lightbox]);
 
-  // Dismiss reaction picker and delete confirmation on Escape or outside pointerdown.
+  // Dismiss action bar, reaction picker, and delete confirmation on Escape or outside pointerdown.
   useEffect(() => {
-    if (!reactionPickerMsgId && !confirmDeleteMsgId) return;
+    if (!reactionPickerMsgId && !confirmDeleteMsgId && !openActionsMsgId) return;
 
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== 'Escape') return;
       event.preventDefault();
       setReactionPickerMsgId(null);
       setConfirmDeleteMsgId(null);
+      setOpenActionsMsgId(null);
     };
 
     const onPointerDown = (event: PointerEvent) => {
@@ -519,6 +522,19 @@ export function DirectChatView({
           setConfirmDeleteMsgId(null);
         }
       }
+      if (openActionsMsgId) {
+        const inActionsRow =
+          target.closest('[data-chat-actions-row]')?.getAttribute('data-chat-actions-row') ===
+          openActionsMsgId;
+        const inActionsToggle =
+          target
+            .closest('[data-chat-actions-toggle]')
+            ?.getAttribute('data-chat-actions-toggle') === openActionsMsgId;
+        const inPicker = target.closest('[data-chat-reaction-picker]');
+        if (!inActionsRow && !inActionsToggle && !inPicker) {
+          setOpenActionsMsgId(null);
+        }
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -527,7 +543,7 @@ export function DirectChatView({
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, [reactionPickerMsgId, confirmDeleteMsgId]);
+  }, [reactionPickerMsgId, confirmDeleteMsgId, openActionsMsgId]);
 
   // Sync external initialPeerId changes.
   useEffect(() => {
@@ -543,6 +559,7 @@ export function DirectChatView({
       setEditingMsg(null);
       setReactionPickerMsgId(null);
       setConfirmDeleteMsgId(null);
+      setOpenActionsMsgId(null);
       clearPendingFiles();
     }
     setMobilePane('thread');
@@ -817,8 +834,10 @@ export function DirectChatView({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = '0px';
-    const nextHeight = Math.min(Math.max(el.scrollHeight, 44), 144);
+    const scrollHeight = el.scrollHeight;
+    const nextHeight = Math.min(Math.max(scrollHeight, 44), 144);
     el.style.height = `${nextHeight}px`;
+    el.style.overflowY = scrollHeight > 144 ? 'auto' : 'hidden';
   }, [draft, selectedPeerId, mobilePane]);
 
   const selectedThread = useMemo(
@@ -1002,6 +1021,7 @@ export function DirectChatView({
       setEditingMsg(null);
       setReactionPickerMsgId(null);
       setConfirmDeleteMsgId(null);
+      setOpenActionsMsgId(null);
       clearPendingFiles();
     }
     setMobilePane('thread');
@@ -1049,6 +1069,7 @@ export function DirectChatView({
     setReplyingTo(null);
     setReactionPickerMsgId(null);
     setConfirmDeleteMsgId(null);
+    setOpenActionsMsgId(null);
     clearPendingFiles();
     setEditingMsg(msg);
     setDraft(msg.body);
@@ -1073,6 +1094,7 @@ export function DirectChatView({
 
   const handleToggleReaction = async (messageId: string, reaction: ChatReactionKey) => {
     setReactionPickerMsgId(null);
+    setOpenActionsMsgId(null);
     // Optimistic update
     setMessages((prev) =>
       prev.map((msg) => {
@@ -1114,6 +1136,7 @@ export function DirectChatView({
   const handleDeleteMessage = async (msg: ChatMessage) => {
     setConfirmDeleteMsgId(null);
     setReactionPickerMsgId(null);
+    setOpenActionsMsgId(null);
     try {
       const res = await deleteChatMessage(msg.id);
       setMessages((prev) => prev.map((item) => (item.id === msg.id ? res.message : item)));
@@ -1646,6 +1669,8 @@ export function DirectChatView({
                         );
                         const pickerOpen = reactionPickerMsgId === msg.id;
                         const deleteConfirmOpen = confirmDeleteMsgId === msg.id;
+                        const actionsOpen =
+                          openActionsMsgId === msg.id || pickerOpen || deleteConfirmOpen;
                         const isHighlighted = highlightedMsgId === msg.id;
 
                         return (
@@ -1662,7 +1687,7 @@ export function DirectChatView({
                                 messageElRefs.current[msg.id] = el;
                               }}
                               className={`chat-msg ${isOwn ? 'chat-msg--own' : 'chat-msg--peer'}${
-                                pickerOpen || deleteConfirmOpen ? ' chat-msg--actions-open' : ''
+                                actionsOpen ? ' chat-msg--actions-open' : ''
                               }${isHighlighted ? ' chat-msg--highlight' : ''}`}
                             >
                               <div className="chat-msg__row">
@@ -1680,7 +1705,12 @@ export function DirectChatView({
                                           onClick={() => scrollToMessage(msg.replyTo!.id)}
                                         >
                                           <span className="chat-reply-quote__author">
-                                            {msg.replyTo.senderName || 'Сообщение'}
+                                            <Reply
+                                              size={13}
+                                              className="chat-reply-quote__icon"
+                                              aria-hidden="true"
+                                            />
+                                            <span>{msg.replyTo.senderName || 'Сообщение'}</span>
                                           </span>
                                           <span className="chat-reply-quote__text">
                                             {msg.replyTo.deletedAt ? (
@@ -1718,6 +1748,7 @@ export function DirectChatView({
                                                     lightboxTriggerRef.current = event.currentTarget;
                                                     setReactionPickerMsgId(null);
                                                     setConfirmDeleteMsgId(null);
+                                                    setOpenActionsMsgId(null);
                                                     setLightbox({ images: imageAtts, index: imgIdx });
                                                   }}
                                                 >
@@ -1801,121 +1832,157 @@ export function DirectChatView({
                                 </div>
 
                                 {!isDeleted ? (
-                                  <div className="chat-msg__actions" aria-label="Действия с сообщением">
-                                    {isOwn && deleteConfirmOpen ? (
-                                      <div
-                                        className="chat-delete-confirm"
-                                        data-chat-delete-confirm=""
-                                        role="group"
-                                        aria-label="Подтверждение удаления"
-                                      >
-                                        <button
-                                          type="button"
-                                          className="chat-action-btn chat-action-btn--text chat-action-btn--danger"
-                                          onClick={() => void handleDeleteMessage(msg)}
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="chat-action-btn chat-msg__actions-toggle"
+                                      data-chat-actions-toggle={msg.id}
+                                      aria-label="Действия с сообщением"
+                                      aria-expanded={actionsOpen}
+                                      title="Действия с сообщением"
+                                      onClick={() => {
+                                        if (actionsOpen) {
+                                          setOpenActionsMsgId(null);
+                                          setReactionPickerMsgId(null);
+                                          setConfirmDeleteMsgId(null);
+                                        } else {
+                                          setReactionPickerMsgId(null);
+                                          setConfirmDeleteMsgId(null);
+                                          setOpenActionsMsgId(msg.id);
+                                        }
+                                      }}
+                                    >
+                                      <span className="chat-action-btn__visual">
+                                        <MoreHorizontal size={15} aria-hidden="true" />
+                                      </span>
+                                    </button>
+                                    <div
+                                      className="chat-msg__actions"
+                                      data-chat-actions-row={msg.id}
+                                      aria-label="Действия с сообщением"
+                                    >
+                                      {isOwn && deleteConfirmOpen ? (
+                                        <div
+                                          className="chat-delete-confirm"
+                                          data-chat-delete-confirm=""
+                                          role="group"
+                                          aria-label="Подтверждение удаления"
                                         >
-                                          <span className="chat-action-btn__visual">Удалить</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="chat-action-btn chat-action-btn--text"
-                                          onClick={() => setConfirmDeleteMsgId(null)}
-                                        >
-                                          <span className="chat-action-btn__visual">Отмена</span>
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <>
-                                        <button
-                                          type="button"
-                                          className="chat-action-btn"
-                                          data-chat-reaction-trigger={msg.id}
-                                          title="Реакция"
-                                          aria-label="Поставить реакцию"
-                                          aria-expanded={pickerOpen}
-                                          onClick={() => {
-                                            setConfirmDeleteMsgId(null);
-                                            setReactionPickerMsgId((prev) =>
-                                              prev === msg.id ? null : msg.id,
-                                            );
-                                          }}
-                                        >
-                                          <span className="chat-action-btn__visual">
-                                            <SmilePlus size={14} aria-hidden="true" />
-                                          </span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="chat-action-btn"
-                                          title="Ответить"
-                                          aria-label="Ответить на сообщение"
-                                          onClick={() => {
-                                            setEditingMsg(null);
-                                            setReactionPickerMsgId(null);
-                                            setConfirmDeleteMsgId(null);
-                                            setReplyingTo(msg);
-                                            textareaRef.current?.focus();
-                                          }}
-                                        >
-                                          <span className="chat-action-btn__visual">
-                                            <Reply size={14} aria-hidden="true" />
-                                          </span>
-                                        </button>
-                                        {msg.body ? (
+                                          <button
+                                            type="button"
+                                            className="chat-action-btn chat-action-btn--text chat-action-btn--danger"
+                                            onClick={() => void handleDeleteMessage(msg)}
+                                          >
+                                            <span className="chat-action-btn__visual">Удалить</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="chat-action-btn chat-action-btn--text"
+                                            onClick={() => {
+                                              setConfirmDeleteMsgId(null);
+                                              setOpenActionsMsgId(null);
+                                            }}
+                                          >
+                                            <span className="chat-action-btn__visual">Отмена</span>
+                                          </button>
+                                        </div>
+                                      ) : (
+                                        <>
                                           <button
                                             type="button"
                                             className="chat-action-btn"
-                                            title={
-                                              copiedMsgId === msg.id ? 'Скопировано' : 'Копировать'
-                                            }
-                                            aria-label={
-                                              copiedMsgId === msg.id
-                                                ? 'Скопировано'
-                                                : 'Копировать текст'
-                                            }
-                                            onClick={() => void handleCopyMessage(msg)}
+                                            data-chat-reaction-trigger={msg.id}
+                                            title="Реакция"
+                                            aria-label="Поставить реакцию"
+                                            aria-expanded={pickerOpen}
+                                            onClick={() => {
+                                              setConfirmDeleteMsgId(null);
+                                              setReactionPickerMsgId((prev) =>
+                                                prev === msg.id ? null : msg.id,
+                                              );
+                                            }}
                                           >
                                             <span className="chat-action-btn__visual">
-                                              {copiedMsgId === msg.id ? (
-                                                <Check size={14} aria-hidden="true" />
-                                              ) : (
-                                                <Copy size={14} aria-hidden="true" />
-                                              )}
+                                              <SmilePlus size={14} aria-hidden="true" />
                                             </span>
                                           </button>
-                                        ) : null}
-                                        {isOwn ? (
-                                          <>
+                                          <button
+                                            type="button"
+                                            className="chat-action-btn"
+                                            title="Ответить"
+                                            aria-label="Ответить на сообщение"
+                                            onClick={() => {
+                                              setEditingMsg(null);
+                                              setReactionPickerMsgId(null);
+                                              setConfirmDeleteMsgId(null);
+                                              setOpenActionsMsgId(null);
+                                              setReplyingTo(msg);
+                                              textareaRef.current?.focus();
+                                            }}
+                                          >
+                                            <span className="chat-action-btn__visual">
+                                              <Reply size={14} aria-hidden="true" />
+                                            </span>
+                                          </button>
+                                          {msg.body ? (
                                             <button
                                               type="button"
                                               className="chat-action-btn"
-                                              title="Редактировать"
-                                              aria-label="Редактировать сообщение"
-                                              onClick={() => startEditMessage(msg)}
-                                            >
-                                              <span className="chat-action-btn__visual">
-                                                <Pencil size={14} aria-hidden="true" />
-                                              </span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="chat-action-btn"
-                                              title="Удалить"
-                                              aria-label="Удалить сообщение"
+                                              title={
+                                                copiedMsgId === msg.id ? 'Скопировано' : 'Копировать'
+                                              }
+                                              aria-label={
+                                                copiedMsgId === msg.id
+                                                  ? 'Скопировано'
+                                                  : 'Копировать текст'
+                                              }
                                               onClick={() => {
-                                                setReactionPickerMsgId(null);
-                                                setConfirmDeleteMsgId(msg.id);
+                                                setOpenActionsMsgId(null);
+                                                void handleCopyMessage(msg);
                                               }}
                                             >
                                               <span className="chat-action-btn__visual">
-                                                <Trash2 size={14} aria-hidden="true" />
+                                                {copiedMsgId === msg.id ? (
+                                                  <Check size={14} aria-hidden="true" />
+                                                ) : (
+                                                  <Copy size={14} aria-hidden="true" />
+                                                )}
                                               </span>
                                             </button>
-                                          </>
-                                        ) : null}
-                                      </>
-                                    )}
-                                  </div>
+                                          ) : null}
+                                          {isOwn ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                className="chat-action-btn"
+                                                title="Редактировать"
+                                                aria-label="Редактировать сообщение"
+                                                onClick={() => startEditMessage(msg)}
+                                              >
+                                                <span className="chat-action-btn__visual">
+                                                  <Pencil size={14} aria-hidden="true" />
+                                                </span>
+                                              </button>
+                                              <button
+                                                type="button"
+                                                className="chat-action-btn"
+                                                title="Удалить"
+                                                aria-label="Удалить сообщение"
+                                                onClick={() => {
+                                                  setReactionPickerMsgId(null);
+                                                  setConfirmDeleteMsgId(msg.id);
+                                                }}
+                                              >
+                                                <span className="chat-action-btn__visual">
+                                                  <Trash2 size={14} aria-hidden="true" />
+                                                </span>
+                                              </button>
+                                            </>
+                                          ) : null}
+                                        </>
+                                      )}
+                                    </div>
+                                  </>
                                 ) : null}
                               </div>
 
@@ -1990,7 +2057,14 @@ export function DirectChatView({
                 {editingMsg ? (
                   <div className="chat-composer__banner">
                     <div className="chat-composer__banner-body">
-                      <span className="chat-composer__banner-title">Редактирование сообщения</span>
+                      <span className="chat-composer__banner-title">
+                        <Pencil
+                          size={13}
+                          className="chat-composer__banner-icon"
+                          aria-hidden="true"
+                        />
+                        <span>Редактирование сообщения</span>
+                      </span>
                       <span className="chat-composer__banner-text">
                         {editingMsg.body ? (
                           <MathText text={collapseSnippet(editingMsg.body)} />
@@ -2012,7 +2086,12 @@ export function DirectChatView({
                   <div className="chat-composer__banner">
                     <div className="chat-composer__banner-body">
                       <span className="chat-composer__banner-title">
-                        Ответ: {replyingTo.senderName || 'Сообщение'}
+                        <Reply
+                          size={13}
+                          className="chat-composer__banner-icon"
+                          aria-hidden="true"
+                        />
+                        <span>Ответ: {replyingTo.senderName || 'Сообщение'}</span>
                       </span>
                       <span className="chat-composer__banner-text">
                         {replyingTo.body ? (
@@ -2116,7 +2195,13 @@ export function DirectChatView({
                     rows={1}
                     className="chat-composer__input"
                     placeholder={
-                      editingMsg ? 'Измените текст сообщения…' : 'Написать сообщение…'
+                      editingMsg
+                        ? isMobile
+                          ? 'Изменить…'
+                          : 'Измените сообщение…'
+                        : isMobile
+                          ? 'Сообщение…'
+                          : 'Напишите сообщение…'
                     }
                     value={draft}
                     readOnly={sending}

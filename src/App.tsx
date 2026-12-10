@@ -45,11 +45,149 @@ const LazyAdminApp = lazy(() =>
 
 function RouteLoading({ label }: { label: string }) {
   return (
-    <div className="page">
-      <div className="wrap">
-        <p className="notice" role="status" aria-live="polite">
-          {label}
-        </p>
+    <div style={{ minHeight: '100dvh', background: 'var(--bg)' }}>
+      <span className="sr-only" role="status" aria-live="polite">
+        {label}
+      </span>
+
+      <div className="app-header" aria-hidden="true">
+        <div className="wrap app-header__inner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--line)',
+              }}
+            />
+            <div
+              style={{
+                width: 108,
+                height: 15,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div
+              style={{
+                width: 68,
+                height: 28,
+                borderRadius: 8,
+                background: 'var(--surface-2)',
+              }}
+            />
+            <div
+              style={{
+                width: 82,
+                height: 28,
+                borderRadius: 8,
+                background: 'var(--surface-2)',
+              }}
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="page" aria-hidden="true">
+        <div className="wrap" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}>
+            <div
+              style={{
+                width: '46%',
+                maxWidth: 260,
+                height: 28,
+                borderRadius: 8,
+                background: 'var(--surface)',
+                border: '1px solid var(--line)',
+              }}
+            />
+            <div
+              style={{
+                width: '68%',
+                maxWidth: 420,
+                height: 14,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+          </div>
+
+          <div
+            className="sheet"
+            style={{
+              padding: 24,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            <div
+              style={{
+                width: '36%',
+                maxWidth: 210,
+                height: 18,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+            <div
+              style={{
+                width: '92%',
+                height: 13,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+            <div
+              style={{
+                width: '84%',
+                height: 13,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+            <div
+              style={{
+                width: '62%',
+                height: 13,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+          </div>
+
+          <div
+            className="sheet"
+            style={{
+              padding: 20,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div
+              style={{
+                width: '28%',
+                maxWidth: 160,
+                height: 16,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+            <div
+              style={{
+                width: '78%',
+                height: 13,
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+              }}
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

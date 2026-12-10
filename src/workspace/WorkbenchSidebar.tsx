@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, RefObject } from 'react';
 import {
   BarChart3,
+  BookOpen,
   CalendarCheck2,
   Check,
   ChevronDown,
@@ -397,6 +398,8 @@ export function WorkbenchSidebar({
                 <a
                   href="/profile"
                   className="wb-user-strip__meta wb-user-strip__profile-link"
+                  data-active={route.view === 'profile' || undefined}
+                  aria-current={route.view === 'profile' ? 'page' : undefined}
                   title="Открыть профиль и настройки"
                   onClick={handleNavLinkClick('/profile')}
                 >
@@ -507,6 +510,26 @@ export function WorkbenchSidebar({
                   <span className="wb-nav-label">Курсы</span>
                 </a>
                 <a
+                  href="/"
+                  className="wb-nav-link"
+                  data-active={route.view === 'homeworks' || undefined}
+                  aria-current={route.view === 'homeworks' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/')}
+                >
+                  <ClipboardList size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Задания</span>
+                </a>
+                <a
+                  href="/notes"
+                  className="wb-nav-link"
+                  data-active={route.view === 'notes' || undefined}
+                  aria-current={route.view === 'notes' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/notes')}
+                >
+                  <BookOpen size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Уроки</span>
+                </a>
+                <a
                   href="/mastery"
                   className="wb-nav-link"
                   data-active={route.view === 'mastery' || undefined}
@@ -535,7 +558,30 @@ export function WorkbenchSidebar({
                   ) : null}
                 </a>
               </>
-            ) : null}
+            ) : (
+              <>
+                <a
+                  href="/"
+                  className="wb-nav-link"
+                  data-active={route.view === 'homeworks' || undefined}
+                  aria-current={route.view === 'homeworks' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/')}
+                >
+                  <ClipboardList size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Задания</span>
+                </a>
+                <a
+                  href="/notes"
+                  className="wb-nav-link"
+                  data-active={route.view === 'notes' || undefined}
+                  aria-current={route.view === 'notes' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/notes')}
+                >
+                  <BookOpen size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Уроки</span>
+                </a>
+              </>
+            )}
             <a
               href="/profile"
               className="wb-nav-link"
@@ -675,8 +721,18 @@ export function WorkbenchSidebar({
                                 <button
                                   type="button"
                                   className="wb-nav-split-btn"
-                                  aria-label={`Открыть «${asgn.title}» рядом`}
-                                  title="Открыть рядом"
+                                  data-active={isInSplit || undefined}
+                                  aria-pressed={isInSplit}
+                                  aria-label={
+                                    isInSplit
+                                      ? `Открыто в правой панели: «${asgn.title}»`
+                                      : `Открыть «${asgn.title}» в правой панели`
+                                  }
+                                  title={
+                                    isInSplit
+                                      ? 'Открыто в правой панели'
+                                      : 'Открыть в правой панели'
+                                  }
                                   onClick={() => onOpenInSplit('assignment', asgn.id)}
                                 >
                                   <span className="wb-hit-visual">
@@ -869,8 +925,18 @@ export function WorkbenchSidebar({
                                             <button
                                               type="button"
                                               className="wb-nav-split-btn"
-                                              aria-label={`Открыть «${note.title}» рядом`}
-                                              title="Открыть рядом"
+                                              data-active={isInSplit || undefined}
+                                              aria-pressed={isInSplit}
+                                              aria-label={
+                                                isInSplit
+                                                  ? `Открыто в правой панели: «${note.title}»`
+                                                  : `Открыть «${note.title}» в правой панели`
+                                              }
+                                              title={
+                                                isInSplit
+                                                  ? 'Открыто в правой панели'
+                                                  : 'Открыть в правой панели'
+                                              }
                                               onClick={() => onOpenInSplit('note', note.id)}
                                             >
                                               <span className="wb-hit-visual">
@@ -983,8 +1049,18 @@ export function WorkbenchSidebar({
                               <button
                                 type="button"
                                 className="wb-nav-split-btn"
-                                aria-label={`Открыть «${hw.title}» рядом`}
-                                title="Открыть рядом"
+                                data-active={isInSplit || undefined}
+                                aria-pressed={isInSplit}
+                                aria-label={
+                                  isInSplit
+                                    ? `Открыто в правой панели: «${hw.title}»`
+                                    : `Открыть «${hw.title}» в правой панели`
+                                }
+                                title={
+                                  isInSplit
+                                    ? 'Открыто в правой панели'
+                                    : 'Открыть в правой панели'
+                                }
                                 onClick={() => onOpenInSplit('homework', hw.id)}
                               >
                                 <span className="wb-hit-visual">
