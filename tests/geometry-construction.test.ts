@@ -9,6 +9,7 @@ import { parseGeometryBlock } from '../src/math/geometry.ts';
 import { parseInteractiveBlock } from '../src/math/interactive.ts';
 import { renderMarkdownToTelegramHtml } from '../server/modules/telegram/markdown.ts';
 import { parseMarkdown } from '../src/math/markdown.ts';
+import { validateInteractiveBlock } from '../scripts/lessons/interactive-schema.ts';
 
 test('geometry construction: accepts the supported schema and optional prose', () => {
   const minimal = parseGeometryBlock('{"construction":"triangle-altitudes"}');
@@ -43,6 +44,21 @@ test('geometry construction: rejects malformed, unsupported and unsafe descripti
     const result = parseGeometryBlock(source);
     assert.equal(result.ok, false, `accepted ${source}`);
     if (!result.ok) assert.ok(result.error.length > 0);
+  }
+});
+
+test('geometry construction: runtime and authoring CLI support all lesson models', () => {
+  for (const construction of [
+    'triangle-altitudes',
+    'pythagorean-squares',
+    'similar-triangles',
+    'inscribed-angle',
+  ]) {
+    const source = JSON.stringify({ construction, prompt: 'Сделайте наблюдение' });
+    const runtime = parseInteractiveBlock('geometry-interactive', source);
+    assert.ok(runtime.ok && runtime.kind === 'geometry-interactive');
+    assert.equal(runtime.construction, construction);
+    assert.deepEqual(validateInteractiveBlock('geometry-interactive', source).proseStrings, ['Сделайте наблюдение']);
   }
 });
 

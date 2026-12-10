@@ -1,5 +1,18 @@
+export const GEOMETRY_CONSTRUCTIONS = [
+  'triangle-altitudes',
+  'pythagorean-squares',
+  'similar-triangles',
+  'inscribed-angle',
+] as const;
+
+export type GeometryConstructionId = (typeof GEOMETRY_CONSTRUCTIONS)[number];
+
+function isGeometryConstruction(value: unknown): value is GeometryConstructionId {
+  return GEOMETRY_CONSTRUCTIONS.some((id) => id === value);
+}
+
 export interface GeometryBlockSpec {
-  construction: 'triangle-altitudes';
+  construction: GeometryConstructionId;
   title?: string;
   prompt?: string;
 }
@@ -27,8 +40,8 @@ export function parseGeometryBlock(source: string): GeometryParseResult {
   if (Object.keys(data).some((key) => key !== 'construction' && key !== 'title' && key !== 'prompt')) {
     return { ok: false, error: 'Разрешены только поля «construction», «title» и «prompt»' };
   }
-  if (data.construction !== 'triangle-altitudes') {
-    return { ok: false, error: 'В поле «construction» укажите «triangle-altitudes»' };
+  if (!isGeometryConstruction(data.construction)) {
+    return { ok: false, error: `Допустимые значения «construction»: ${GEOMETRY_CONSTRUCTIONS.join(', ')}` };
   }
 
   const value: GeometryBlockSpec = { construction: data.construction };

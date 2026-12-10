@@ -29,7 +29,7 @@ import type { InlineNode } from './markdown';
 import { MathFormula, MathText } from './MathText';
 import './interactive.css';
 
-const TriangleAltitudes = lazy(() => import('./TriangleAltitudes'));
+const GeometryModel = lazy(() => import('./GeometryModel'));
 
 const KIND_LABELS: Record<InteractiveKind, string> = {
   check: 'Проверь себя',
@@ -1651,7 +1651,12 @@ export function MathInteractive({
     case 'geometry-interactive':
       return (
         <Suspense fallback={<p role="status">Загружаем построение…</p>}>
-          <TriangleAltitudes title={parsed.title} prompt={parsed.prompt} />
+          <GeometryModel
+            key={parsed.construction}
+            construction={parsed.construction}
+            title={parsed.title}
+            prompt={parsed.prompt}
+          />
         </Suspense>
       );
   }

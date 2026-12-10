@@ -6,6 +6,7 @@ import {
   type CurriculumLesson,
 } from './curriculum.ts';
 import type { InteractiveKind } from './interactive-schema.ts';
+import { GEOMETRY_CONSTRUCTIONS } from '../../src/math/geometry.ts';
 import type { ChatMessage, LlmProvider } from './providers.ts';
 import {
   formatRetrievedContext,
@@ -228,7 +229,7 @@ function buildInteractiveExample(kind: InteractiveKind): string {
       prompt: 'Перемещай вершины и наблюдай за высотами',
     };
     return [
-      'Блок ```geometry-interactive (подходит только для исследования высот треугольника; обязательное поле construction: "triangle-altitudes", необязательные title до 120 и prompt до 500 символов — обычный текст; другие поля запрещены):',
+      `Блок \`\`\`geometry-interactive (обязательное поле construction: ${GEOMETRY_CONSTRUCTIONS.join(', ')}; выбирай построение по теме задания, если подходящего нет — используй другой блок; необязательные title до 120 и prompt до 500 символов — обычный текст; другие поля запрещены):`,
       '```geometry-interactive',
       JSON.stringify(example, null, 2),
       '```',

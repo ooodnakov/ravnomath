@@ -20,7 +20,7 @@ import {
 import type { SelfCheck } from '../types';
 import './landing.css';
 
-const TriangleAltitudes = lazy(() => import('../math/TriangleAltitudes'));
+const GeometryModel = lazy(() => import('../math/GeometryModel'));
 
 const SANDBOX_LESSON_MD = `> **Правило.** Чтобы сложить дроби с разными знаменателями, найдите их общий знаменатель (удобнее всего — наименьшее общее кратное), умножьте числитель и знаменатель каждой дроби на дополнительный множитель и сложите числители:
 > $$\\frac{a}{b} + \\frac{c}{d} = \\frac{ad + bc}{bd}$$
@@ -249,7 +249,8 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
         <div className="lp-wrap">
           {geometry ? (
             <Suspense fallback={<p role="status">Загружаем урок геометрии…</p>}>
-              <TriangleAltitudes
+              <GeometryModel
+                construction="triangle-altitudes"
                 backLink={
                   <LocalLink to="/try" className="btn btn--secondary lp-btn-step">
                     Урок о дробях
