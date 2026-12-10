@@ -2414,3 +2414,145 @@ test('/ask handles unconfigured AI calmly and streams responses via sendMessageD
     await env.cleanup();
   }
 }, 30_000);
+
+test('webhook retries same update_id after transient handler error and deduplicates concurrent/completed updates', async () => {
+  const { db, sql: baseSql } = await createMigratedTestDb();
+  const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-tgbot-retry-'));
+  const fixtures = createTestContentFixtures('anymath-tgbot-retry-fix-');
+  const mock = createMockTelegramFetch();
+
+  let failNextPlanQuery = false;
+  let holdNextPlanQuery: (() => void) | null = null;
+  let holdPlanGate: Promise<void> | null = null;
+  let notifyPlanReached: (() => void) | null = null;
+
+  const wrappedSql = new Proxy(baseSql, {
+    apply(target, thisArg, argArray) {
+      const strings = argArray[0] as TemplateStringsArray;
+      const text = Array.isArray(strings) ? strings.join(' ') : '';
+      if (text.includes('JOIN study_plans')) {
+        if (failNextPlanQuery) {
+          failNextPlanQuery = false;
+          return Promise.reject(new Error('Transient database glitch'));
+        }
+        if (holdPlanGate) {
+          const gate = holdPlanGate;
+          holdPlanGate = null;
+          notifyPlanReached?.();
+          notifyPlanReached = null;
+          return gate.then(() => Reflect.apply(target, thisArg, argArray));
+        }
+      }
+      return Reflect.apply(target, thisArg, argArray);
+    },
+  });
+
+  const jobs = createJobQueue({
+    sql: wrappedSql,
+    telegramBotToken: BOT_TOKEN,
+    appUrl: APP_URL,
+    fetchImpl: mock.fetchImpl,
+  });
+
+  const app = createApp({
+    sql: wrappedSql,
+    adminSecret: ADMIN_SECRET,
+    tutorSecret: TUTOR_SECRET,
+    telegramBotToken: BOT_TOKEN,
+    telegramBotHandle: '@anymath_test_bot',
+    appUrl: APP_URL,
+    fetchImpl: mock.fetchImpl,
+    uploadDir,
+    notesDir: fixtures.notesDir,
+    initialHomeworkPath: fixtures.initialHomeworkPath,
+    starterBankPath: fixtures.starterBankPath,
+    textbooksPath: fixtures.textbooksPath,
+    jobs,
+    isDev: false,
+  });
+
+  const postUpdate = async (updateId: number, text = '/plan') => {
+    const secret = computeTelegramWebhookSecret(BOT_TOKEN, '');
+    const res = await app.fetch(
+      new Request('http://localhost/api/telegram/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Telegram-Bot-Api-Secret-Token': secret,
+        },
+        body: JSON.stringify({
+          update_id: updateId,
+          message: {
+            chat: { id: 555099, type: 'private' },
+            from: { id: 555099 },
+            text,
+          },
+        }),
+      }),
+    );
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json: any = await res.json().catch(() => null);
+    return { status: res.status, json };
+  };
+
+  try {
+    await baseSql`
+      INSERT INTO users (id, email, password_hash, full_name, role, telegram_id, active)
+      VALUES ('stu-retry-1', 'retry@tgbot.local', 'hash', 'Анна Повтор', 'student', '555099', true)
+    `;
+
+    // 1. Transient error during /plan update -> returns 500 and MUST NOT mark update_id=9901 processed
+    failNextPlanQuery = true;
+    const failedAttempt = await postUpdate(9901, '/plan');
+    assert.equal(failedAttempt.status, 500);
+    assert.equal(mock.sentMessages.length, 0);
+
+    const processedAfterFail = await baseSql`
+      SELECT update_id FROM telegram_processed_updates WHERE update_id = 9901
+    `;
+    assert.equal(processedAfterFail.length, 0, 'failed update must not be marked processed');
+
+    // 2. Telegram retries update_id=9901 -> succeeds and delivers /plan response
+    const retryAttempt = await postUpdate(9901, '/plan');
+    assert.equal(retryAttempt.status, 200);
+    assert.equal(retryAttempt.json.ok, true);
+    assert.equal(retryAttempt.json.duplicate, undefined);
+    assert.equal(mock.sentMessages.length, 1);
+
+    const processedAfterSuccess = await baseSql`
+      SELECT update_id FROM telegram_processed_updates WHERE update_id = 9901
+    `;
+    assert.equal(processedAfterSuccess.length, 1, 'successful update must be recorded');
+
+    // 3. Subsequent duplicate delivery of update_id=9901 -> deduplicated
+    const dupAfterSuccess = await postUpdate(9901, '/plan');
+    assert.equal(dupAfterSuccess.status, 200);
+    assert.equal(dupAfterSuccess.json.duplicate, true);
+    assert.equal(mock.sentMessages.length, 1);
+
+    // 4. Concurrent in-flight duplicate delivery of update_id=9902 -> only one executes
+    const planStarted = new Promise<void>((res) => {
+      notifyPlanReached = res;
+    });
+    holdPlanGate = new Promise<void>((res) => {
+      holdNextPlanQuery = res;
+    });
+
+    const sentBeforeConcurrent = mock.sentMessages.length;
+    const firstConcurrent = postUpdate(9902, '/plan');
+    await planStarted;
+    const secondConcurrent = await postUpdate(9902, '/plan');
+    assert.equal(secondConcurrent.status, 200);
+    assert.equal(secondConcurrent.json.duplicate, true);
+
+    holdNextPlanQuery!();
+    const firstResult = await firstConcurrent;
+    assert.equal(firstResult.status, 200);
+    assert.equal(firstResult.json.duplicate, undefined);
+    assert.equal(mock.sentMessages.length, sentBeforeConcurrent + 1);
+  } finally {
+    await db.close();
+    rmSync(uploadDir, { recursive: true, force: true });
+    fixtures.cleanup();
+  }
+}, 30_000);

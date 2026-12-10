@@ -8,6 +8,7 @@ import {
   isValidAuthSecret,
   isValidP256PublicKey,
   sendWebPushNotification,
+  validateEndpointUrl,
 } from '../shared/web-push.ts';
 
 export type NotificationCategory =
@@ -94,17 +95,8 @@ function formatSafeSubscription(row: DbRow): SafePushSubscription {
 }
 
 function validateHttpsEndpoint(endpoint: unknown): string | null {
-  if (typeof endpoint !== 'string') return null;
-  const trimmed = endpoint.trim();
-  if (!trimmed || trimmed.length > 2000) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:') return null;
-  return parsed.toString();
+  const parsed = validateEndpointUrl(endpoint);
+  return parsed ? parsed.toString() : null;
 }
 
 export function registerPushRoutes(app: Hono<AppEnv>, deps: AppDeps): void {

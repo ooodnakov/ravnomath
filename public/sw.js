@@ -1,4 +1,5 @@
-const CACHE_NAME = 'anymath-shell-v1';
+const CACHE_PREFIX = 'anymath-';
+const CACHE_NAME = `${CACHE_PREFIX}shell-v1`;
 
 const OFFLINE_HTML = `<!doctype html>
 <html lang="ru">
@@ -70,7 +71,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
             .map((key) => caches.delete(key)),
         ),
       )
@@ -121,9 +122,9 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match(request);
+          const cached = await caches.match(request).catch(() => undefined);
           if (cached) return cached;
-          const fallback = await caches.match('/');
+          const fallback = await caches.match('/').catch(() => undefined);
           if (fallback) return fallback;
           return new Response(OFFLINE_HTML, {
             status: 503,
@@ -144,7 +145,15 @@ self.addEventListener('fetch', (event) => {
           }
           return response;
         })
-        .catch(() => caches.match(request)),
+        .catch(async () => {
+          const cached = await caches.match(request).catch(() => undefined);
+          if (cached) return cached;
+          return new Response('Ресурс недоступен без сети', {
+            status: 503,
+            statusText: 'Service Unavailable',
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          });
+        }),
     );
   }
 });

@@ -6,6 +6,7 @@ import {
   randomBytes,
   sign,
 } from 'node:crypto';
+import { isIP } from 'node:net';
 import type { FetchLike, SqlClient } from '../types.ts';
 
 export interface VapidKeyPair {
@@ -375,22 +376,83 @@ export function encryptWebPushPayload({
   return Buffer.concat([header, ciphertext, authTag]);
 }
 
-function validateEndpointUrl(
+const EXACT_TRUSTED_PUSH_HOSTS: ReadonlySet<string> = new Set([
+  'fcm.googleapis.com',
+  'android.googleapis.com',
+  'updates.push.services.mozilla.com',
+  'web.push.apple.com',
+]);
+
+const TRUSTED_PUSH_HOST_SUFFIXES: readonly string[] = [
+  '.push.services.mozilla.com',
+  '.push.apple.com',
+  '.notify.windows.com',
+];
+
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function isTrustedPushHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase();
+  if (
+    !normalized ||
+    normalized.startsWith('.') ||
+    normalized.endsWith('.') ||
+    normalized.includes('..') ||
+    normalized.includes(':') ||
+    normalized.includes('[') ||
+    normalized.includes(']')
+  ) {
+    return false;
+  }
+  if (isIP(normalized) !== 0) return false;
+  if (
+    normalized === 'localhost' ||
+    normalized.endsWith('.localhost') ||
+    normalized.endsWith('.local') ||
+    normalized.endsWith('.internal') ||
+    normalized.endsWith('.localdomain') ||
+    normalized.endsWith('.arpa')
+  ) {
+    return false;
+  }
+  const labels = normalized.split('.');
+  if (labels.length < 2 || !labels.every((label) => DNS_LABEL_RE.test(label))) {
+    return false;
+  }
+  if (EXACT_TRUSTED_PUSH_HOSTS.has(normalized)) {
+    return true;
+  }
+  return TRUSTED_PUSH_HOST_SUFFIXES.some(
+    (suffix) => normalized.length > suffix.length && normalized.endsWith(suffix),
+  );
+}
+
+export function validateEndpointUrl(
   endpoint: unknown,
   { allowInsecureTestEndpoint = false }: { allowInsecureTestEndpoint?: boolean } = {},
 ): URL | null {
   if (typeof endpoint !== 'string') return null;
   const trimmed = endpoint.trim();
-  if (!trimmed || trimmed.length > 2000) return null;
+  if (!trimmed || trimmed.length > 2000 || /[\u0000-\u001f\u007f\s]/.test(trimmed)) {
+    return null;
+  }
+  const schemeSep = trimmed.indexOf('://');
+  if (schemeSep === -1) return null;
+  const authority = (trimmed.slice(schemeSep + 3).split(/[/?#]/, 1)[0] || '').trim();
+  if (!authority || authority.includes('@') || authority.endsWith(':')) {
+    return null;
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
     return null;
   }
-  if (parsed.protocol === 'https:') {
-    return parsed;
+  if (parsed.username !== '' || parsed.password !== '') {
+    return null;
   }
+
   if (
     allowInsecureTestEndpoint &&
     parsed.protocol === 'http:' &&
@@ -398,7 +460,17 @@ function validateEndpointUrl(
   ) {
     return parsed;
   }
-  return null;
+  if (parsed.protocol !== 'https:') {
+    return null;
+  }
+  // Only default HTTPS port 443 is allowed (URL normalizes :443 to '').
+  if (parsed.port !== '') {
+    return null;
+  }
+  if (!isTrustedPushHostname(parsed.hostname)) {
+    return null;
+  }
+  return parsed;
 }
 
 function serializePushPayload(payload: unknown): Buffer {
@@ -499,8 +571,18 @@ export async function sendWebPushNotification({
         Authorization: authorization,
       },
       body: new Uint8Array(encryptedBody),
+      redirect: 'error',
       signal: AbortSignal.timeout(10_000),
     });
+
+    if (response.redirected || (response.status >= 300 && response.status < 400)) {
+      return {
+        ok: false,
+        gone: false,
+        status: response.status,
+        error: 'Push endpoint redirect blocked',
+      };
+    }
 
     if (response.status >= 200 && response.status < 300) {
       return { ok: true, gone: false, status: response.status };
