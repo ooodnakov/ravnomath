@@ -36,6 +36,7 @@ export interface AuthUser {
   grade?: string | null;
   telegram_id?: string | null;
   telegram_username?: string | null;
+  telegram_contact?: string | null;
   email_verified_at?: string | Date | null;
   email_notifications?: boolean;
   telegram_reminders?: boolean;
@@ -54,6 +55,7 @@ export interface PublicUser {
   grade: string;
   telegramId: string | null;
   telegramUsername: string;
+  telegramContact: string;
   emailVerified: boolean;
   emailVerifiedAt: string | Date | null;
   emailNotifications: boolean;

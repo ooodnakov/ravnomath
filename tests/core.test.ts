@@ -1204,15 +1204,17 @@ test('profile GET/PATCH with grammaticalGender & grade and password change sessi
     assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { grammaticalGender: 'robot' } })).status, 400);
     assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { grade: 'a'.repeat(61) } })).status, 400);
     assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { telegramId: 't'.repeat(65) } })).status, 400);
+    assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { telegramContact: 't'.repeat(65) } })).status, 400);
+    assert.equal((await req('PATCH', '/api/me/profile', { cookie: stuReg.cookie, body: { telegramId: '@sofia9' } })).status, 400);
 
-    // PATCH /api/me/profile valid update
+    // PATCH /api/me/profile valid update (telegramContact is editable; telegramId stays untouched)
     const profPatch = await req('PATCH', '/api/me/profile', {
       cookie: stuReg.cookie,
       body: {
         fullName: 'Софья Орлова',
         grammaticalGender: 'neutral',
         grade: '9 класс',
-        telegramId: '@sofia9',
+        telegramContact: '@sofia9',
         timezone: 'Asia/Yekaterinburg',
       },
     });
@@ -1220,7 +1222,8 @@ test('profile GET/PATCH with grammaticalGender & grade and password change sessi
     assert.equal(profPatch.json.user.fullName, 'Софья Орлова');
     assert.equal(profPatch.json.user.grammaticalGender, 'neutral');
     assert.equal(profPatch.json.user.grade, '9 класс');
-    assert.equal(profPatch.json.user.telegramId, '@sofia9');
+    assert.equal(profPatch.json.user.telegramContact, '@sofia9');
+    assert.equal(profPatch.json.user.telegramId, null);
     assert.equal(profPatch.json.user.timezone, 'Asia/Yekaterinburg');
 
     // Teacher list & detail reflect student's grammaticalGender and grade

@@ -27,6 +27,7 @@ export interface PlatformUser {
   grade: string;
   telegramId?: string | null;
   telegramUsername?: string;
+  telegramContact?: string;
   emailVerified?: boolean;
   emailVerifiedAt?: string | null;
   emailNotifications?: boolean;
@@ -44,7 +45,7 @@ export interface ProfileUpdateInput {
   fullName?: string;
   grammaticalGender?: GrammaticalGender;
   grade?: string;
-  telegramId?: string | null;
+  telegramContact?: string | null;
   timezone?: string;
   emailNotifications?: boolean;
 }

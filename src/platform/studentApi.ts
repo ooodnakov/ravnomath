@@ -404,6 +404,7 @@ function normalizePlatformUser(raw: unknown): PlatformUser {
     grade: asString(r.grade, ''),
     telegramId: asNullableString(r.telegramId ?? r.telegram_id),
     telegramUsername: asString(r.telegramUsername ?? r.telegram_username, ''),
+    telegramContact: asString(r.telegramContact ?? r.telegram_contact, ''),
     emailVerified: Boolean(r.emailVerified ?? r.email_verified ?? r.emailVerifiedAt ?? r.email_verified_at),
     emailVerifiedAt: asNullableString(r.emailVerifiedAt ?? r.email_verified_at),
     emailNotifications: (r.emailNotifications ?? r.email_notifications) !== false,
@@ -483,8 +484,41 @@ export async function registerUser(input: {
   return { user: normalizePlatformUser(data.user) };
 }
 
-export function logoutUser(): Promise<{ ok: true }> {
-  return platformRequest<{ ok: true }>('/api/auth/logout', { method: 'POST' });
+async function readActivePushSubscription(): Promise<{
+  endpoint: string;
+  subscription: PushSubscription;
+} | null> {
+  if (
+    typeof window === 'undefined' ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return null;
+  }
+  try {
+    const registration =
+      (await navigator.serviceWorker.getRegistration('/')) ??
+      (await navigator.serviceWorker.getRegistration());
+    if (!registration?.pushManager) return null;
+    const subscription = await registration.pushManager.getSubscription();
+    if (!subscription?.endpoint) return null;
+    return { endpoint: subscription.endpoint, subscription };
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutUser(): Promise<{ ok: true }> {
+  const activePush = await readActivePushSubscription();
+  const res = await platformRequest<{ ok: true }>('/api/auth/logout', {
+    method: 'POST',
+    ...(activePush ? { body: { endpoint: activePush.endpoint } } : {}),
+  });
+  if (activePush) {
+    await activePush.subscription.unsubscribe().catch(() => {});
+  }
+  return res;
 }
 
 export async function fetchTelegramAuthConfig(signal?: AbortSignal): Promise<TelegramAuthConfig> {

@@ -189,13 +189,15 @@ export function registerPushRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         : c.req.header('user-agent') || '';
     const userAgent = rawUa.slice(0, 300);
     const id = randomUUID();
+    const sessionId = c.get('sessionId') || null;
 
     const upserted = await sql`
-      INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, failed_count, last_used_at)
-      VALUES (${id}, ${user.id}, ${endpoint}, ${p256dh}, ${authSecret}, ${userAgent}, 0, now())
+      INSERT INTO push_subscriptions (id, user_id, session_id, endpoint, p256dh, auth, user_agent, failed_count, last_used_at)
+      VALUES (${id}, ${user.id}, ${sessionId}, ${endpoint}, ${p256dh}, ${authSecret}, ${userAgent}, 0, now())
       ON CONFLICT (endpoint)
       DO UPDATE SET
         user_id = EXCLUDED.user_id,
+        session_id = EXCLUDED.session_id,
         p256dh = EXCLUDED.p256dh,
         auth = EXCLUDED.auth,
         user_agent = EXCLUDED.user_agent,
