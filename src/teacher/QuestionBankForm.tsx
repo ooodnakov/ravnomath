@@ -4,6 +4,7 @@ import { Plus, X } from 'lucide-react';
 import { AppSelect } from '../components/AppSelect';
 import { formatAnswer, plural } from '../format';
 import { isDiagramKind } from '../math/diagram';
+import { formatMathAnswerForDisplay } from './teacherFormat';
 import { expressionToLatex, parseExpression } from '../math/expression';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -807,7 +808,7 @@ export function QuestionBankForm({
                 </div>
                 {sub.answer !== undefined ? (
                   <span className="meta">
-                    Ответ: <MathText text={formatAnswer(sub.answer)} />
+                    Ответ: <MathText text={formatMathAnswerForDisplay(formatAnswer(sub.answer))} />
                   </span>
                 ) : null}
               </li>

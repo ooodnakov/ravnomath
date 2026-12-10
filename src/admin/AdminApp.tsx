@@ -488,25 +488,13 @@ function AdminWorkspace({
             ) : loadError && results === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : results ? (
-              <>
-                {results.length > 0 ? (
-                  <div className="admin-clear">
-                    <button
-                      className="btn btn--quiet admin-clear__button"
-                      type="button"
-                      onClick={() => setConfirmClearOpen(true)}
-                      disabled={clearing}
-                    >
-                      {clearing ? 'Удаляем…' : 'Удалить все ответы'}
-                    </button>
-                  </div>
-                ) : null}
-                <ResultsView
-                  submissions={results}
-                  secret={secret}
-                  onDeleted={onSubmissionDeleted}
-                />
-              </>
+              <ResultsView
+                submissions={results}
+                secret={secret}
+                onDeleted={onSubmissionDeleted}
+                onRequestClearAll={() => setConfirmClearOpen(true)}
+                clearingAll={clearing}
+              />
             ) : null}
           </Tabs.Panel>
 

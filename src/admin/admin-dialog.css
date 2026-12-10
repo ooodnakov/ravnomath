@@ -72,7 +72,9 @@
   background: var(--danger);
 }
 
-.results-dialog-confirm:hover:not(:disabled) {
-  border-color: #8f1d17;
-  background: #8f1d17;
+@media (hover: hover) and (pointer: fine) {
+  .results-dialog-confirm:hover:not(:disabled) {
+    border-color: var(--danger-strong, #8f1d17);
+    background: var(--danger-strong, #8f1d17);
+  }
 }

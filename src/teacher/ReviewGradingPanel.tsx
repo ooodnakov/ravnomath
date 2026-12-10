@@ -1,8 +1,10 @@
 import { Check, Clock, Minus, RotateCcw, Save, X } from 'lucide-react';
 import { formatAnswer } from '../format';
+import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
-import { MathText } from '../math/MathText';
+import { MathFormula, MathText } from '../math/MathText';
 import type { QuestionResult } from '../types';
+import { formatMathAnswerForDisplay } from './teacherFormat';
 import type {
   QuestionReview,
   ReviewVerdict,
@@ -122,7 +124,7 @@ export function ReviewGradingPanel({
   onFinalize,
 }: ReviewGradingPanelProps) {
   return (
-    <div className="split-review__pane split-review__pane--right">
+    <div className="split-review__grading">
       {currentQuestion && currentDraft ? (
         <div className="sheet split-review__card split-grade-card">
           <div className="split-ref-box">
@@ -154,7 +156,18 @@ export function ReviewGradingPanel({
             {currentQuestion.answer !== undefined && String(currentQuestion.answer).trim() ? (
               <div className="split-ref-box__answer">
                 <span className="meta">Правильный ответ: </span>
-                <MathText text={formatAnswer(currentQuestion.answer)} />
+                {currentQuestion.type === 'interval' && typeof currentQuestion.answer === 'string' ? (
+                  (() => {
+                    const parsed = parseIntervalSet(currentQuestion.answer);
+                    return parsed.ok ? (
+                      <MathFormula value={formatIntervalLatex(parsed)} />
+                    ) : (
+                      <MathText text={formatMathAnswerForDisplay(currentQuestion.answer)} />
+                    );
+                  })()
+                ) : (
+                  <MathText text={formatMathAnswerForDisplay(formatAnswer(currentQuestion.answer))} />
+                )}
               </div>
             ) : null}
 

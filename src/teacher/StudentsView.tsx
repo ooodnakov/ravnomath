@@ -265,8 +265,10 @@ export function StudentsView({
 
                   {dueTopics.length > 0 ? (
                     <div className="student-card__due">
-                      <span className="teacher-pill teacher-pill--warn">
-                        Пора повторить ({dueTopics.length}):{' '}
+                      <span className="teacher-pill teacher-pill--warn num">
+                        Пора повторить: {dueTopics.length}
+                      </span>
+                      <span className="student-card__due-topics meta">
                         {dueTopics
                           .slice(0, 2)
                           .map((t) => t.topic)

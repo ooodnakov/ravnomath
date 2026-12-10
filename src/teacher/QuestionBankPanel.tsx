@@ -21,6 +21,7 @@ import {
 } from './QuestionBankForm';
 import type { BankFormState } from './QuestionBankForm';
 import { createBankQuestion, updateBankQuestion } from './teacherApi';
+import { formatMathAnswerForDisplay } from './teacherFormat';
 import type { QuestionBankItem, TeacherQuestion } from './teacherTypes';
 
 export interface BankPanelFilters {
@@ -283,7 +284,7 @@ export function QuestionBankPanel({
               type="text"
               autoComplete="off"
               value={filters.tag}
-              placeholder="Тег, например ОГЭ или ЕГЭ…"
+              placeholder="Тег (ОГЭ, ЕГЭ…)"
               onChange={(event) =>
                 onFiltersChange((prev) => ({ ...prev, tag: event.target.value }))
               }
@@ -502,11 +503,11 @@ export function QuestionBankPanel({
                           return parsed.ok ? (
                             <MathFormula value={formatIntervalLatex(parsed)} />
                           ) : (
-                            <MathText text={q.answer} />
+                            <MathText text={formatMathAnswerForDisplay(q.answer)} />
                           );
                         })()
                       ) : (
-                        <MathText text={formatAnswer(q.answer)} />
+                        <MathText text={formatMathAnswerForDisplay(formatAnswer(q.answer))} />
                       )}
                     </div>
                   ) : null}

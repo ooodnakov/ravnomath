@@ -4,11 +4,12 @@ import { Collapsible } from '@base-ui/react/collapsible';
 import { Toast } from '@base-ui/react/toast';
 import { Check, ChevronDown, Clock, Minus, Trash2, X } from 'lucide-react';
 import { ApiError, deleteSubmission, saveComment } from '../api';
-import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, topicOf } from '../format';
+import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, plural, topicOf } from '../format';
 import { MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
 import { flattenQuestions } from '../questions';
 import type { FlattenedQuestion } from '../questions';
+import { formatMathAnswerForDisplay } from '../teacher/teacherFormat';
 import type { AdminLeafQuestion, AdminSubmission } from '../types';
 import './results.css';
 
@@ -95,10 +96,14 @@ export function ResultsView({
   submissions,
   secret,
   onDeleted,
+  onRequestClearAll,
+  clearingAll = false,
 }: {
   submissions: AdminSubmission[];
   secret: string;
   onDeleted: (id: string) => void;
+  onRequestClearAll?: () => void;
+  clearingAll?: boolean;
 }) {
   const toast = Toast.useToastManager();
   const [savedComments, setSavedComments] = useState<CommentMap>(() =>
@@ -172,8 +177,43 @@ export function ResultsView({
     }
   };
 
+  const awaitingManualCount = submissions.reduce((count, submission) => {
+    const questions = flattenQuestions(submission.data.questions);
+    const hasOpenPending = questions.some(
+      (q) =>
+        typeof submission.results?.[q.id] !== 'boolean' && !isQuestionSkipped(submission, q),
+    );
+    return count + (hasOpenPending ? 1 : 0);
+  }, 0);
+
   return (
     <>
+      <div className="results-toolbar" role="region" aria-label="Сводка ответов">
+        <div className="results-toolbar__summary">
+          <span className="results-toolbar__count num">
+            {submissions.length} {plural(submissions.length, ['ответ', 'ответа', 'ответов'])}
+          </span>
+          {awaitingManualCount > 0 ? (
+            <span className="results-toolbar__meta meta num">
+              · На ручной проверке: {awaitingManualCount}
+            </span>
+          ) : null}
+        </div>
+        {onRequestClearAll ? (
+          <div className="results-toolbar__actions">
+            <button
+              className="btn btn--quiet results-toolbar__clear"
+              type="button"
+              onClick={onRequestClearAll}
+              disabled={clearingAll}
+            >
+              <Trash2 size={15} aria-hidden="true" />
+              <span>{clearingAll ? 'Удаляем…' : 'Удалить все ответы'}</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
+
       <ul className="results-list">
       {submissions.map((submission) => {
         const questions = flattenQuestions(submission.data.questions);
@@ -269,7 +309,12 @@ export function ResultsView({
                             <QuestionVisualBlock visual={question.visual} />
                           ) : null}
                           <p className="results-question__given">
-                            Ответ: <MathText text={formatAnswer(submission.answers?.[question.id])} />
+                            Ответ:{' '}
+                            <MathText
+                              text={formatMathAnswerForDisplay(
+                                formatAnswer(submission.answers?.[question.id]),
+                              )}
+                            />
                           </p>
 
                           {isCorrect ? (
@@ -282,7 +327,9 @@ export function ResultsView({
                               <X size={16} aria-hidden="true" />
                               <span>
                                 Правильный ответ:{' '}
-                                <MathText text={formatAnswer(question.answer)} />
+                                <MathText
+                                  text={formatMathAnswerForDisplay(formatAnswer(question.answer))}
+                                />
                               </span>
                             </p>
                           ) : isSkipped ? (

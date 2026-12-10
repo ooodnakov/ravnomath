@@ -8,6 +8,7 @@ import { AnnotatorSvgLayer, type OcrHighlightBox } from './AnnotatorSvgLayer';
 import { AnnotatorToolbar } from './AnnotatorToolbar';
 import {
   COLOR_OPTIONS,
+  clamp01,
   clientPointToNormalized,
   computeAnnotatorMetrics,
   computeLiveDragBox,
@@ -19,10 +20,17 @@ import type { AnnotatorMode, DragRectState, PendingDraft, RotationDeg } from './
 import { createAttachmentAnnotation, deleteAttachmentAnnotation } from './teacherApi';
 import type { PhotoAnnotation, SubmissionAttachment } from './teacherTypes';
 
+export interface PhotoFocusRequest {
+  seq: number;
+  attachmentId?: string | null;
+  region?: { x: number; y: number; w: number; h: number } | null;
+}
+
 export interface PhotoAnnotatorProps {
   attachments: SubmissionAttachment[];
   allAttachments?: SubmissionAttachment[];
   preferredAttachmentId?: string | null;
+  focusRequest?: PhotoFocusRequest | null;
   ocrHighlightsByAttachment?: ReadonlyMap<string, OcrHighlightBox[]>;
   onAnnotationCreated: (attachmentId: string, annotation: PhotoAnnotation) => void;
   onAnnotationDeleted: (attachmentId: string, annotationId: string) => void;
@@ -32,6 +40,7 @@ export function PhotoAnnotator({
   attachments,
   allAttachments,
   preferredAttachmentId = null,
+  focusRequest = null,
   ocrHighlightsByAttachment,
   onAnnotationCreated,
   onAnnotationDeleted,
@@ -60,10 +69,14 @@ export function PhotoAnnotator({
   const [imgSize, setImgSize] = useState<{ width: number; height: number } | null>(null);
   const [stageWidth, setStageWidth] = useState<number>(620);
   const [dragRect, setDragRect] = useState<DragRectState | null>(null);
+  const [stageFocused, setStageFocused] = useState(false);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const commentInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
+  const lastHandledFocusSeqRef = useRef<number>(0);
 
   const activeAttachment = useMemo(() => {
     if (visibleAttachments.length === 0) return null;
@@ -98,6 +111,84 @@ export function PhotoAnnotator({
       setActiveId(preferredAttachmentId);
     }
   }, [preferredAttachmentId, visibleAttachments]);
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.seq === lastHandledFocusSeqRef.current) return;
+    if (focusRequest.attachmentId) {
+      if (visibleAttachments.some((item) => item.id === focusRequest.attachmentId)) {
+        if (activeId !== focusRequest.attachmentId) {
+          setActiveId(focusRequest.attachmentId);
+          return;
+        }
+      } else if (allAttachments?.some((item) => item.id === focusRequest.attachmentId)) {
+        setShowAllFiles(true);
+        setActiveId(focusRequest.attachmentId);
+        return;
+      }
+    }
+
+    lastHandledFocusSeqRef.current = focusRequest.seq;
+    setStageFocused(true);
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      setStageFocused(false);
+      focusTimerRef.current = null;
+    }, 1200);
+
+    const targetRegion = focusRequest.region;
+    const rafId = window.requestAnimationFrame(() => {
+      const sectionEl = sectionRef.current;
+      if (sectionEl) {
+        const rect = sectionEl.getBoundingClientRect();
+        const needsViewportScroll =
+          rect.top < 0 || rect.top > window.innerHeight * 0.6 || rect.bottom < 120;
+        if (needsViewportScroll) {
+          sectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+
+      const stage = stageRef.current;
+      if (!stage) return;
+      if (targetRegion) {
+        const currentMetrics = computeAnnotatorMetrics(imgSize, stageWidth, zoom, rotation);
+        const cx = clamp01(targetRegion.x + targetRegion.w / 2);
+        const cy = clamp01(targetRegion.y + targetRegion.h / 2);
+        let vx = cx;
+        let vy = cy;
+        if (rotation === 90) {
+          vx = 1 - cy;
+          vy = cx;
+        } else if (rotation === 180) {
+          vx = 1 - cx;
+          vy = 1 - cy;
+        } else if (rotation === 270) {
+          vx = cy;
+          vy = 1 - cx;
+        }
+        const targetTop = Math.max(
+          0,
+          Math.round(vy * currentMetrics.boxH + 12 - stage.clientHeight * 0.42),
+        );
+        const targetLeft = Math.max(
+          0,
+          Math.round(vx * currentMetrics.boxW + 12 - stage.clientWidth * 0.5),
+        );
+        stage.scrollTo({ top: targetTop, left: targetLeft, behavior: 'smooth' });
+      }
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [focusRequest, visibleAttachments, allAttachments, activeId, imgSize, stageWidth, zoom, rotation]);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -257,7 +348,7 @@ export function PhotoAnnotator({
   const liveDragBox = computeLiveDragBox(dragRect, natW, natH);
 
   return (
-    <section className="annotator" aria-label="Вложения и разметка решения">
+    <section ref={sectionRef} className="annotator" aria-label="Вложения и разметка решения">
       <div className="annotator-head">
         <div className="annotator-files" role="tablist" aria-label="Файлы решения">
           {visibleAttachments.map((file, idx) => {
@@ -340,7 +431,7 @@ export function PhotoAnnotator({
       ) : (
         <div
           ref={stageRef}
-          className={`annotator-stage${dragRect ? ' annotator-stage--dragging' : ''}`}
+          className={`annotator-stage${dragRect ? ' annotator-stage--dragging' : ''}${stageFocused ? ' annotator-stage--focused' : ''}`}
         >
           <div
             className="annotator-rotator"

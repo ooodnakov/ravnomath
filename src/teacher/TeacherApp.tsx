@@ -139,6 +139,7 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const authCheckRef = useRef<Promise<{ user: PlatformUser | null }> | null>(null);
 
   const go = useCallback(
     (to: string) => {
@@ -161,19 +162,28 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
   );
 
   useEffect(() => {
-    const controller = new AbortController();
-    void fetchAuthMe(controller.signal)
+    let active = true;
+    const req = authCheckRef.current ?? fetchAuthMe();
+    authCheckRef.current = req;
+    void req
       .then((res) => {
+        if (!active) return;
         setUser(res.user);
       })
       .catch((err) => {
+        if (!active) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setAuthError(err instanceof ApiError ? err.message : 'Не получилось проверить сессию.');
       })
       .finally(() => {
-        if (!controller.signal.aborted) setBooting(false);
+        if (authCheckRef.current === req) {
+          authCheckRef.current = null;
+        }
+        if (active) setBooting(false);
       });
-    return () => controller.abort();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleLogin = async (event: FormEvent<HTMLFormElement>) => {
@@ -293,6 +303,13 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   }, []);
 
   const route = useMemo(() => parseTeacherPath(loc.pathname, isAdmin), [loc.pathname, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin && (loc.pathname === '/teacher/users' || loc.pathname === '/teacher/users/')) {
+      window.history.replaceState(null, '', '/teacher');
+      setLoc({ pathname: '/teacher', search: '' });
+    }
+  }, [isAdmin, loc.pathname]);
   const chatPeerId = useMemo(() => {
     if (!loc.search) return null;
     try {
@@ -315,6 +332,15 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [loadError, setLoadError] = useState<string | null>(null);
   const [dashboardRefreshToken, setDashboardRefreshToken] = useState(0);
   const tabListRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const coreLoadInFlightRef = useRef<Promise<boolean> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const listEl = tabListRef.current;
@@ -347,74 +373,87 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     [onNavigate],
   );
 
-  const loadCoreData = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes, ocrRes, chatUnreadRes] =
-        await Promise.allSettled([
-          fetchReviewQueue(undefined, signal),
-          fetchTeacherStudents(signal),
-          fetchCourses(signal),
-          fetchTeacherHomeworks(signal),
-          fetchTeacherNotes(signal),
-          fetchOcrStatus(signal),
-          fetchChatUnread(signal),
-        ]);
+  const loadCoreData = useCallback(async (force = false) => {
+    if (!force && coreLoadInFlightRef.current) {
+      return coreLoadInFlightRef.current;
+    }
+    if (mountedRef.current) {
+      setLoading(true);
+      setLoadError(null);
+    }
 
-      if (signal?.aborted) return false;
+    let request: Promise<boolean> | null = null;
+    request = (async (): Promise<boolean> => {
+      try {
+        const [queueRes, studentsRes, coursesRes, homeworksRes, notesRes, ocrRes, chatUnreadRes] =
+          await Promise.allSettled([
+            fetchReviewQueue(),
+            fetchTeacherStudents(),
+            fetchCourses(),
+            fetchTeacherHomeworks(),
+            fetchTeacherNotes(),
+            fetchOcrStatus(),
+            fetchChatUnread(),
+          ]);
 
-      let firstCoreError: unknown = null;
-      if (queueRes.status === 'fulfilled') {
-        setQueueItems(queueRes.value);
-      } else {
-        firstCoreError = queueRes.reason;
-      }
+        if (!mountedRef.current) return false;
 
-      if (studentsRes.status === 'fulfilled') {
-        setStudents(studentsRes.value);
-      } else if (!firstCoreError) {
-        firstCoreError = studentsRes.reason;
-      }
+        let firstCoreError: unknown = null;
+        if (queueRes.status === 'fulfilled') {
+          setQueueItems(queueRes.value);
+        } else {
+          firstCoreError = queueRes.reason;
+        }
 
-      if (coursesRes.status === 'fulfilled') {
-        setCourses(coursesRes.value);
-      }
-      if (homeworksRes.status === 'fulfilled') {
-        setHomeworks(homeworksRes.value.homeworks);
-      }
-      if (notesRes.status === 'fulfilled') {
-        setNotes(notesRes.value.notes);
-      }
-      if (ocrRes.status === 'fulfilled') {
-        setOcrStatus(ocrRes.value);
-      }
-      if (chatUnreadRes.status === 'fulfilled') {
-        setUnreadMessages(chatUnreadRes.value.unreadTotal);
-      }
-      setContentReady(true);
+        if (studentsRes.status === 'fulfilled') {
+          setStudents(studentsRes.value);
+        } else if (!firstCoreError) {
+          firstCoreError = studentsRes.reason;
+        }
 
-      if (firstCoreError) {
-        if (firstCoreError instanceof DOMException && firstCoreError.name === 'AbortError') {
+        if (coursesRes.status === 'fulfilled') {
+          setCourses(coursesRes.value);
+        }
+        if (homeworksRes.status === 'fulfilled') {
+          setHomeworks(homeworksRes.value.homeworks);
+        }
+        if (notesRes.status === 'fulfilled') {
+          setNotes(notesRes.value.notes);
+        }
+        if (ocrRes.status === 'fulfilled') {
+          setOcrStatus(ocrRes.value);
+        }
+        if (chatUnreadRes.status === 'fulfilled') {
+          setUnreadMessages(chatUnreadRes.value.unreadTotal);
+        }
+        setContentReady(true);
+
+        if (firstCoreError) {
+          if (firstCoreError instanceof DOMException && firstCoreError.name === 'AbortError') {
+            return false;
+          }
+          setLoadError(
+            firstCoreError instanceof ApiError
+              ? firstCoreError.message
+              : 'Не получилось загрузить данные.',
+          );
           return false;
         }
-        setLoadError(
-          firstCoreError instanceof ApiError
-            ? firstCoreError.message
-            : 'Не получилось загрузить данные.',
-        );
-        return false;
+        return true;
+      } finally {
+        if (coreLoadInFlightRef.current === request) {
+          coreLoadInFlightRef.current = null;
+        }
+        if (mountedRef.current) setLoading(false);
       }
-      return true;
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
+    })();
+
+    coreLoadInFlightRef.current = request;
+    return request;
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadCoreData(controller.signal);
-    return () => controller.abort();
+    void loadCoreData();
   }, [loadCoreData]);
 
   useEffect(() => {
@@ -474,7 +513,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
 
   const handleRefresh = async () => {
     setDashboardRefreshToken((t) => t + 1);
-    const ok = await loadCoreData();
+    const ok = await loadCoreData(true);
     if (ok) {
       toast.add({ title: 'Данные обновлены', type: 'success', timeout: 3000 });
     }
@@ -530,7 +569,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             : item,
         ),
       );
-      void loadCoreData();
+      void loadCoreData(true);
     },
     [loadCoreData],
   );
@@ -538,7 +577,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const handleSubmissionDeleted = useCallback(
     (deletedSubmissionId: string) => {
       setQueueItems((prev) => prev.filter((item) => item.id !== deletedSubmissionId));
-      void loadCoreData();
+      void loadCoreData(true);
     },
     [loadCoreData],
   );
@@ -547,7 +586,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     (deletedStudentId: string) => {
       setStudents((prev) => prev.filter((student) => student.id !== deletedStudentId));
       setQueueItems((prev) => prev.filter((item) => item.studentId !== deletedStudentId));
-      void loadCoreData();
+      void loadCoreData(true);
     },
     [loadCoreData],
   );
@@ -574,7 +613,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       </a>
 
       <header className="app-header">
-        <div className="teacher-wrap app-header__inner teacher-header-inner">
+        <div
+          className={`teacher-wrap app-header__inner teacher-header-inner${route.submissionId ? ' teacher-wrap--review' : ''}`}
+        >
           <a className="wordmark" href="/teacher" onClick={onAnchor('/teacher')}>
             <span className="wordmark__mark" aria-hidden="true" />
             <span>Математика</span>
@@ -608,7 +649,10 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
         </div>
       </header>
 
-      <main id="teacher-main" className="teacher-wrap teacher-page page-enter">
+      <main
+        id="teacher-main"
+        className={`teacher-wrap teacher-page page-enter${route.submissionId ? ' teacher-wrap--review' : ''}`}
+      >
         <h1 className="sr-only">
           Кабинет — {pageTitleMap[route.tab]}
         </h1>
@@ -771,7 +815,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 students={students}
                 loading={loading}
                 error={loadError}
-                onRetry={() => void loadCoreData()}
+                onRetry={() => void loadCoreData(true)}
                 onOpenSubmission={(id) =>
                   navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
                 }
@@ -791,7 +835,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 onOpenChat={(studentId) =>
                   navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)
                 }
-                onDataMutated={() => void loadCoreData()}
+                onDataMutated={() => void loadCoreData(true)}
                 onSubmissionDeleted={handleSubmissionDeleted}
                 onDeleted={() => {
                   if (route.studentId) handleStudentDeleted(route.studentId);
@@ -804,7 +848,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 queueItems={queueItems}
                 loading={loading}
                 error={loadError}
-                onRetry={() => void loadCoreData()}
+                onRetry={() => void loadCoreData(true)}
                 onSelectStudent={(id) =>
                   navigateLocal(`/teacher/students/${encodeURIComponent(id)}`)
                 }
@@ -845,11 +889,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                         : [saved, ...prev];
                     });
                   }
-                  void loadCoreData();
+                  void loadCoreData(true);
                 }}
                 onHomeworkDeleted={(id) => {
                   setHomeworks((prev) => prev.filter((item) => item.id !== id));
-                  void loadCoreData();
+                  void loadCoreData(true);
                 }}
               />
             )}
@@ -872,11 +916,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                     const rest = prev.filter((item) => item.id !== saved.id);
                     return [saved, ...rest];
                   });
-                  void loadCoreData();
+                  void loadCoreData(true);
                 }}
                 onNoteDeleted={(id) => {
                   setNotes((prev) => prev.filter((item) => item.id !== id));
-                  void loadCoreData();
+                  void loadCoreData(true);
                 }}
               />
             )}
@@ -890,7 +934,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 const fresh = await fetchCourses();
                 setCourses(fresh);
               }}
-              onHomeworkCreated={() => void loadCoreData()}
+              onHomeworkCreated={() => void loadCoreData(true)}
             />
           </Tabs.Panel>
 
@@ -914,7 +958,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 mode="users"
                 currentUser={user}
                 courses={courses}
-                onUsersMutated={() => void loadCoreData()}
+                onUsersMutated={() => void loadCoreData(true)}
               />
             </Tabs.Panel>
           ) : null}

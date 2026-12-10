@@ -186,7 +186,7 @@
 
 .ocr-dot--online,
 .ocr-dot--idle {
-  background: #1a7f37;
+  background: var(--success);
 }
 
 .ocr-dot--processing {
@@ -216,8 +216,8 @@
 
 .ocr-pill--worker-idle,
 .ocr-pill--run-done {
-  background: #e6f4ea;
-  color: #13652d;
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .ocr-pill--worker-processing,
@@ -429,7 +429,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #1a7f37;
+  background: var(--success);
 }
 
 .teacher-tab__dot--off {

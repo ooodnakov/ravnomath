@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Toast } from '@base-ui/react/toast';
@@ -50,26 +50,56 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
     | null
   >(null);
   const [confirming, setConfirming] = useState(false);
-
-  const loadUsers = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchAdminUsers(signal);
-      setUsers(data.users);
-      setLinks(data.teacherStudents);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') return;
-      setError(err instanceof ApiError ? err.message : 'Не получилось загрузить пользователей.');
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, []);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef<Promise<void> | null>(null);
+  const isAdmin = currentUser.role === 'admin';
 
   useEffect(() => {
-    const controller = new AbortController();
-    void loadUsers(controller.signal);
-    return () => controller.abort();
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const loadUsers = useCallback(
+    async (force = false) => {
+      if (!isAdmin) {
+        if (mountedRef.current) setLoading(false);
+        return;
+      }
+      if (!force && inFlightRef.current) {
+        return inFlightRef.current;
+      }
+      if (mountedRef.current) {
+        setLoading(true);
+        setError(null);
+      }
+      let req: Promise<void> | null = null;
+      req = (async () => {
+        try {
+          const data = await fetchAdminUsers();
+          if (!mountedRef.current) return;
+          setUsers(data.users);
+          setLinks(data.teacherStudents);
+        } catch (err) {
+          if (!mountedRef.current) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setError(err instanceof ApiError ? err.message : 'Не получилось загрузить пользователей.');
+        } finally {
+          if (inFlightRef.current === req) {
+            inFlightRef.current = null;
+          }
+          if (mountedRef.current) setLoading(false);
+        }
+      })();
+      inFlightRef.current = req;
+      return req;
+    },
+    [isAdmin],
+  );
+
+  useEffect(() => {
+    void loadUsers();
   }, [loadUsers]);
 
   const userById = useMemo(() => {
@@ -169,7 +199,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
         studentId: linkStudentId,
         notes: linkNotes.trim() || undefined,
       });
-      await loadUsers();
+      await loadUsers(true);
       setLinkNotes('');
       onUsersMutated?.();
       toast.add({ title: 'Ученик закреплён за преподавателем', type: 'success', timeout: 3000 });
@@ -235,7 +265,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
     return (
       <div className="notice notice--error teacher-error-box" role="alert">
         <p>{error}</p>
-        <button type="button" className="btn btn--secondary" onClick={() => void loadUsers()}>
+        <button type="button" className="btn btn--secondary" onClick={() => void loadUsers(true)}>
           Повторить
         </button>
       </div>

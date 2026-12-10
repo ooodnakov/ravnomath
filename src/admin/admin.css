@@ -135,23 +135,6 @@
   font-size: var(--text-sm);
 }
 
-.admin-clear {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 12px;
-}
-
-.admin-clear__button {
-  color: var(--danger);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .admin-clear__button:hover {
-    color: var(--danger);
-    background: var(--danger-soft);
-  }
-}
-
 /* Published homeworks */
 
 .admin-homeworks {

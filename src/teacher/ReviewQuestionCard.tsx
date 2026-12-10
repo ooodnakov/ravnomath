@@ -6,10 +6,11 @@ import { MathFormula, MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
 import { QUESTION_TYPE_LABELS } from '../questions';
 import { questionMaxPoints } from './ReviewGradingPanel';
-import { formatStudentSelfCheck } from './teacherFormat';
+import { formatMathAnswerForDisplay, formatStudentSelfCheck } from './teacherFormat';
 import type {
   OcrConfidence,
   OcrQuestionMatch,
+  OcrRegion,
   QuestionReview,
   TeacherQuestion,
   TeacherSubmissionDetail,
@@ -30,7 +31,7 @@ export interface ReviewQuestionCardProps {
   ocrMatchByQuestion?: ReadonlyMap<string, OcrQuestionMatch>;
   wholeWorkCount?: number;
   onSelectQuestion: (index: number) => void;
-  onJumpToWholeFiles?: () => void;
+  onJumpToWholeFiles?: (region?: OcrRegion | null) => void;
 }
 
 export function ReviewQuestionCard({
@@ -128,10 +129,10 @@ export function ReviewQuestionCard({
             <button
               type="button"
               className="btn btn--quiet teacher-btn-sm split-whole-jump"
-              onClick={onJumpToWholeFiles}
+              onClick={() => onJumpToWholeFiles(currentOcrMatch?.regions[0] ?? null)}
             >
               <Paperclip size={14} aria-hidden="true" />
-              <span className="num">Общие файлы ({wholeWorkCount})</span>
+              <span className="num">Фото ({wholeWorkCount})</span>
             </button>
           ) : null}
           <button
@@ -210,13 +211,13 @@ export function ReviewQuestionCard({
               ) : (
                 <p className="split-answer-box__empty muted">
                   {!currentHasQuestionFiles && wholeWorkCount > 0
-                    ? 'Текстовый ответ не заполнен — проверьте общие файлы работы ниже'
+                    ? 'Текстовый ответ не заполнен — проверьте прикреплённые фото работы'
                     : 'Текстовый ответ не заполнен (проверьте прикреплённые фото)'}
                 </p>
               )
             ) : !hasManualAnswer && wholeWorkCount > 0 ? (
               <p className="split-answer-box__empty muted">
-                Ответ не введён вручную — проверьте фото работы ниже
+                Ответ не введён вручную — проверьте фото работы
               </p>
             ) : currentQuestion.type === 'interval' &&
               typeof currentRawAnswer === 'string' &&
@@ -227,13 +228,13 @@ export function ReviewQuestionCard({
                   return parsed.ok ? (
                     <MathFormula value={formatIntervalLatex(parsed)} />
                   ) : (
-                    <MathText text={currentRawAnswer} />
+                    <MathText text={formatMathAnswerForDisplay(currentRawAnswer)} />
                   );
                 })()}
               </div>
             ) : (
               <p className="split-answer-box__value">
-                <MathText text={formatAnswer(currentRawAnswer)} />
+                <MathText text={formatMathAnswerForDisplay(formatAnswer(currentRawAnswer))} />
               </p>
             )}
 
@@ -285,7 +286,7 @@ export function ReviewQuestionCard({
                   <button
                     type="button"
                     className="btn btn--secondary teacher-btn-sm split-ocr-card__jump"
-                    onClick={onJumpToWholeFiles}
+                    onClick={() => onJumpToWholeFiles(currentOcrMatch.regions[0] ?? null)}
                   >
                     Показать на фото
                   </button>
@@ -296,7 +297,7 @@ export function ReviewQuestionCard({
                 <div className="split-ocr-card__answer">
                   <span className="meta">Извлечённый ответ:</span>{' '}
                   <strong className="split-ocr-card__answer-val">
-                    <MathText text={currentOcrMatch.extractedAnswer} />
+                    <MathText text={formatMathAnswerForDisplay(currentOcrMatch.extractedAnswer)} />
                   </strong>
                 </div>
               ) : null}

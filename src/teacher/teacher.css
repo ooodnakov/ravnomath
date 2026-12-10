@@ -5,9 +5,9 @@
 @import './teacher-ocr.css';
 
 :root {
-  --teacher-warn: #8a5300;
-  --teacher-warn-soft: #fbf2e1;
-  --teacher-canvas: #e4e8ec;
+  --teacher-warn: var(--warn);
+  --teacher-warn-soft: var(--warn-soft);
+  --teacher-canvas: var(--canvas, #e4e8ec);
 }
 
 .teacher-wrap {
@@ -15,6 +15,10 @@
   max-width: 1360px;
   margin: 0 auto;
   padding: 0 24px;
+}
+
+.teacher-wrap--review {
+  max-width: 1380px;
 }
 
 .teacher-page {
@@ -463,6 +467,8 @@ select.teacher-select--compact {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
+  max-width: 100%;
   padding: 3px 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -471,6 +477,9 @@ select.teacher-select--compact {
   font-size: 13px;
   font-weight: 500;
   line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .teacher-pill--accent {
@@ -737,6 +746,16 @@ select.teacher-select--compact {
   border-bottom: 0;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .teacher-table tbody tr {
+    transition: background-color 140ms var(--ease-out);
+  }
+
+  .teacher-table tbody tr:hover {
+    background: var(--surface-2);
+  }
+}
+
 .teacher-table th.teacher-table__action-col,
 .teacher-table td.teacher-table__action-col {
   text-align: right;
@@ -868,8 +887,8 @@ select.teacher-select--compact {
 
 @media (hover: hover) and (pointer: fine) {
   .teacher-dialog-danger:hover:not(:disabled) {
-    border-color: #8f1d17;
-    background: #8f1d17;
+    border-color: var(--danger-strong, #8f1d17);
+    background: var(--danger-strong, #8f1d17);
   }
 }
 

@@ -258,6 +258,16 @@ export function NotesManager({
     selectedTopic !== ALL_TOPICS ||
     searchQuery.trim() !== '';
 
+  const showGradeSelect = gradeStats.grades.length > 0;
+  const showSubjectSelect = subjectStats.length > 0;
+  const showTopicSelect = topicStats.length > ADMIN_TOPIC_PILL_LIMIT;
+  const filterSelectCount =
+    (showGradeSelect ? 1 : 0) + (showSubjectSelect ? 1 : 0) + (showTopicSelect ? 1 : 0);
+  const lastSelectIsOdd = filterSelectCount === 1 || filterSelectCount === 3;
+  const gradeSelectWide = showGradeSelect && !showSubjectSelect && !showTopicSelect && lastSelectIsOdd;
+  const subjectSelectWide = showSubjectSelect && !showTopicSelect && lastSelectIsOdd;
+  const topicSelectWide = showTopicSelect && lastSelectIsOdd;
+
   const visibleNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filtered = notesByMeta.filter((note) => {
@@ -917,7 +927,11 @@ export function NotesManager({
 
       {notes.length > 0 ? (
         <div className="admin-notes__filters">
-          <div className="admin-notes__search-row">
+          <div
+            className="admin-notes__search-row"
+            data-selects={filterSelectCount}
+            data-has-reset={hasActiveFilters ? 'true' : undefined}
+          >
             <div className="admin-notes__search">
               <Search className="admin-notes__search-icon" size={16} aria-hidden="true" />
               <input
@@ -940,61 +954,55 @@ export function NotesManager({
               ) : null}
             </div>
 
-            {gradeStats.grades.length > 0 ||
-            subjectStats.length > 0 ||
-            topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
-              <div className="admin-notes__filter-selects">
-                {gradeStats.grades.length > 0 ? (
-                  <AppSelect
-                    className="admin-notes__filter-select"
-                    ariaLabel="Фильтр по классу"
-                    value={selectedGrade}
-                    onValueChange={setSelectedGrade}
-                    options={[
-                      { value: ALL_GRADES, label: 'Все классы' },
-                      ...gradeStats.grades.map(({ grade, count }) => ({
-                        value: String(grade),
-                        label: `${grade} класс (${count})`,
-                      })),
-                      ...(gradeStats.withoutGrade > 0
-                        ? [{ value: NO_GRADE, label: `Без класса (${gradeStats.withoutGrade})` }]
-                        : []),
-                    ]}
-                  />
-                ) : null}
+            {showGradeSelect ? (
+              <AppSelect
+                className={`admin-notes__filter-select${gradeSelectWide ? ' admin-notes__filter-select--wide' : ''}`}
+                ariaLabel="Фильтр по классу"
+                value={selectedGrade}
+                onValueChange={setSelectedGrade}
+                options={[
+                  { value: ALL_GRADES, label: 'Все классы' },
+                  ...gradeStats.grades.map(({ grade, count }) => ({
+                    value: String(grade),
+                    label: `${grade} класс (${count})`,
+                  })),
+                  ...(gradeStats.withoutGrade > 0
+                    ? [{ value: NO_GRADE, label: `Без класса (${gradeStats.withoutGrade})` }]
+                    : []),
+                ]}
+              />
+            ) : null}
 
-                {subjectStats.length > 0 ? (
-                  <AppSelect
-                    className="admin-notes__filter-select"
-                    ariaLabel="Фильтр по предмету"
-                    value={selectedSubject}
-                    onValueChange={setSelectedSubject}
-                    options={[
-                      { value: ALL_SUBJECTS, label: 'Все предметы' },
-                      ...subjectStats.map(({ subject, count }) => ({
-                        value: subject,
-                        label: `${subject} (${count})`,
-                      })),
-                    ]}
-                  />
-                ) : null}
+            {showSubjectSelect ? (
+              <AppSelect
+                className={`admin-notes__filter-select${subjectSelectWide ? ' admin-notes__filter-select--wide' : ''}`}
+                ariaLabel="Фильтр по предмету"
+                value={selectedSubject}
+                onValueChange={setSelectedSubject}
+                options={[
+                  { value: ALL_SUBJECTS, label: 'Все предметы' },
+                  ...subjectStats.map(({ subject, count }) => ({
+                    value: subject,
+                    label: `${subject} (${count})`,
+                  })),
+                ]}
+              />
+            ) : null}
 
-                {topicStats.length > ADMIN_TOPIC_PILL_LIMIT ? (
-                  <AppSelect
-                    className="admin-notes__filter-select"
-                    ariaLabel="Фильтр по теме"
-                    value={selectedTopic}
-                    onValueChange={setSelectedTopic}
-                    options={[
-                      { value: ALL_TOPICS, label: `Все темы (${topicStats.length})` },
-                      ...topicStats.map(({ topic, count }) => ({
-                        value: topic,
-                        label: `${topic} (${count})`,
-                      })),
-                    ]}
-                  />
-                ) : null}
-              </div>
+            {showTopicSelect ? (
+              <AppSelect
+                className={`admin-notes__filter-select${topicSelectWide ? ' admin-notes__filter-select--wide' : ''}`}
+                ariaLabel="Фильтр по теме"
+                value={selectedTopic}
+                onValueChange={setSelectedTopic}
+                options={[
+                  { value: ALL_TOPICS, label: `Все темы (${topicStats.length})` },
+                  ...topicStats.map(({ topic, count }) => ({
+                    value: topic,
+                    label: `${topic} (${count})`,
+                  })),
+                ]}
+              />
             ) : null}
 
             {hasActiveFilters ? (

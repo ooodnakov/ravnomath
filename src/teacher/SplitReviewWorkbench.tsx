@@ -14,6 +14,7 @@ import { ApiError } from '../api';
 import { formatDateTime, plural } from '../format';
 import type { OcrHighlightBox } from './AnnotatorSvgLayer';
 import { PhotoAnnotator } from './PhotoAnnotator';
+import type { PhotoFocusRequest } from './PhotoAnnotator';
 import { ReviewGradingPanel, buildInitialDrafts, questionMaxPoints } from './ReviewGradingPanel';
 import type { QuestionGradeDraft } from './ReviewGradingPanel';
 import { ReviewQuestionCard } from './ReviewQuestionCard';
@@ -27,6 +28,7 @@ import {
 } from './teacherApi';
 import type {
   OcrQuestionMatch,
+  OcrRegion,
   PhotoAnnotation,
   QuestionReview,
   ReviewVerdict,
@@ -107,9 +109,12 @@ export function SplitReviewWorkbench({
   const [lastSavedId, setLastSavedId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState<'reviewed' | 'needs_revision' | null>(null);
   const [wholeWorkExpanded, setWholeWorkExpanded] = useState(true);
+  const [photoFocusRequest, setPhotoFocusRequest] = useState<PhotoFocusRequest | null>(null);
   const [rerunningOcr, setRerunningOcr] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingSubmission, setDeletingSubmission] = useState(false);
+
+  const photoFocusSeqRef = useRef(0);
 
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
@@ -154,6 +159,7 @@ export function SplitReviewWorkbench({
         setSelectedIndex(0);
         setLastSavedId(null);
         setWholeWorkExpanded(true);
+        setPhotoFocusRequest(null);
         setConfirmDeleteOpen(false);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -675,16 +681,6 @@ export function SplitReviewWorkbench({
     }
   }, [deletingSubmission, onDeleted, onBack, toast]);
 
-  const handleJumpToWholeFiles = useCallback(() => {
-    setWholeWorkExpanded(true);
-    window.requestAnimationFrame(() => {
-      document.getElementById('split-whole-files')?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'start',
-      });
-    });
-  }, []);
-
   const questions = detail?.questions ?? [];
   const currentQuestion = questions[selectedIndex] ?? null;
   const currentOcrMatch = currentQuestion
@@ -719,6 +715,38 @@ export function SplitReviewWorkbench({
     }
     return null;
   }, [currentOcrMatch, wholeWorkAttachments]);
+
+  const handleJumpToWholeFiles = useCallback(
+    (region?: OcrRegion | null) => {
+      setWholeWorkExpanded(true);
+      photoFocusSeqRef.current += 1;
+      const targetRegion = region ?? currentOcrMatch?.regions[0] ?? null;
+      setPhotoFocusRequest({
+        seq: photoFocusSeqRef.current,
+        attachmentId: targetRegion?.attachmentId ?? preferredWholeWorkAttachmentId,
+        region: targetRegion
+          ? { x: targetRegion.x, y: targetRegion.y, w: targetRegion.w, h: targetRegion.h }
+          : null,
+      });
+      window.requestAnimationFrame(() => {
+        const section = document.getElementById('split-whole-files');
+        if (!section) return;
+        const mediaPane = section.closest('.split-review__pane--media');
+        if (mediaPane && mediaPane.scrollHeight > mediaPane.clientHeight) {
+          const paneRect = mediaPane.getBoundingClientRect();
+          const secRect = section.getBoundingClientRect();
+          const relTop = secRect.top - paneRect.top + mediaPane.scrollTop;
+          mediaPane.scrollTo({ top: Math.max(0, relTop - 4), behavior: 'smooth' });
+        }
+        const rect = section.getBoundingClientRect();
+        const alreadyVisible = rect.top >= 0 && rect.top < window.innerHeight * 0.6;
+        if (!alreadyVisible) {
+          section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
+    },
+    [currentOcrMatch, preferredWholeWorkAttachmentId],
+  );
 
   if (loading) {
     return (
@@ -829,8 +857,8 @@ export function SplitReviewWorkbench({
               ) : null}
             </div>
             <p className="meta">
-              Страницы тетради, прикреплённые ко всей работе. При выборе задания выше нужная
-              страница и область решения подсвечиваются автоматически.
+              Страницы тетради, прикреплённые ко всей работе. При выборе задания нужная страница и
+              область решения подсвечиваются автоматически.
             </p>
           </div>
 
@@ -921,6 +949,7 @@ export function SplitReviewWorkbench({
             key={`whole-${detail.id}`}
             attachments={wholeWorkAttachments}
             preferredAttachmentId={preferredWholeWorkAttachmentId}
+            focusRequest={photoFocusRequest}
             ocrHighlightsByAttachment={ocrHighlightsByAttachment}
             onAnnotationCreated={handleAnnotationCreated}
             onAnnotationDeleted={handleAnnotationDeleted}
@@ -1022,28 +1051,19 @@ export function SplitReviewWorkbench({
           </div>
           {wholeWorkSection}
         </div>
-      ) : (
-        <div className="split-review__grid">
-          <div className="split-review__pane split-review__pane--left">
-            <ReviewQuestionCard
-              detail={detail}
-              questions={questions}
-              selectedIndex={selectedIndex}
-              currentQuestion={currentQuestion}
-              reviewByQuestion={reviewByQuestion}
-              ocrMatchByQuestion={ocrMatchByQuestion}
-              wholeWorkCount={wholeWorkAttachments.length}
-              onSelectQuestion={selectQuestion}
-              onJumpToWholeFiles={handleJumpToWholeFiles}
-            />
-
+      ) : detail.attachments.length > 0 ? (
+        <div className="split-review__grid split-review__grid--with-media">
+          <div className="split-review__pane split-review__pane--media">
             {wholeWorkAttachments.length > 0 ? (
               <>
                 {currentAttachments.length > 0 ? (
                   <div className="sheet split-review__card split-question-files">
                     <div className="split-question-files__head">
                       <h3 className="split-question-files__title num">
-                        Файлы к заданию {selectedIndex + 1}
+                        Файлы к заданию{' '}
+                        {currentQuestion?.displayNumber ||
+                          currentQuestion?.number ||
+                          selectedIndex + 1}
                       </h3>
                       <span className="meta num">
                         {currentAttachments.length}{' '}
@@ -1063,11 +1083,12 @@ export function SplitReviewWorkbench({
                 {wholeWorkSection}
               </>
             ) : (
-              <div className="sheet split-review__card">
+              <div className="sheet split-review__card split-media-card">
                 <PhotoAnnotator
                   key={`all-${detail.id}`}
                   attachments={currentAttachments}
                   allAttachments={detail.attachments}
+                  focusRequest={photoFocusRequest}
                   onAnnotationCreated={handleAnnotationCreated}
                   onAnnotationDeleted={handleAnnotationDeleted}
                 />
@@ -1075,25 +1096,76 @@ export function SplitReviewWorkbench({
             )}
           </div>
 
-          <ReviewGradingPanel
-            selectedIndex={selectedIndex}
-            currentQuestion={currentQuestion}
-            currentDraft={currentDraft}
-            currentMax={currentMax}
-            currentAuto={currentAuto}
-            currentSkipped={currentSkipped}
-            hasSavedReview={currentQuestion ? reviewByQuestion.has(currentQuestion.id) : false}
-            savingQuestionId={savingQuestionId}
-            lastSavedId={lastSavedId}
-            summaryComment={summaryComment}
-            computedTotals={computedTotals}
-            finalizing={finalizing}
-            onVerdictPick={handleVerdictPick}
-            onUpdateDraft={updateCurrentDraft}
-            onSaveQuestion={(q) => void persistQuestion(q, true)}
-            onSummaryChange={setSummaryComment}
-            onFinalize={(status) => void handleFinalize(status)}
-          />
+          <div className="split-review__pane split-review__pane--work">
+            <ReviewQuestionCard
+              detail={detail}
+              questions={questions}
+              selectedIndex={selectedIndex}
+              currentQuestion={currentQuestion}
+              reviewByQuestion={reviewByQuestion}
+              ocrMatchByQuestion={ocrMatchByQuestion}
+              wholeWorkCount={wholeWorkAttachments.length}
+              onSelectQuestion={selectQuestion}
+              onJumpToWholeFiles={handleJumpToWholeFiles}
+            />
+
+            <ReviewGradingPanel
+              selectedIndex={selectedIndex}
+              currentQuestion={currentQuestion}
+              currentDraft={currentDraft}
+              currentMax={currentMax}
+              currentAuto={currentAuto}
+              currentSkipped={currentSkipped}
+              hasSavedReview={currentQuestion ? reviewByQuestion.has(currentQuestion.id) : false}
+              savingQuestionId={savingQuestionId}
+              lastSavedId={lastSavedId}
+              summaryComment={summaryComment}
+              computedTotals={computedTotals}
+              finalizing={finalizing}
+              onVerdictPick={handleVerdictPick}
+              onUpdateDraft={updateCurrentDraft}
+              onSaveQuestion={(q) => void persistQuestion(q, true)}
+              onSummaryChange={setSummaryComment}
+              onFinalize={(status) => void handleFinalize(status)}
+            />
+          </div>
+        </div>
+      ) : (
+        <div className="split-review__grid split-review__grid--no-media">
+          <div className="split-review__pane split-review__pane--work">
+            <ReviewQuestionCard
+              detail={detail}
+              questions={questions}
+              selectedIndex={selectedIndex}
+              currentQuestion={currentQuestion}
+              reviewByQuestion={reviewByQuestion}
+              ocrMatchByQuestion={ocrMatchByQuestion}
+              wholeWorkCount={0}
+              onSelectQuestion={selectQuestion}
+            />
+          </div>
+
+          <div className="split-review__pane split-review__pane--grading">
+            <ReviewGradingPanel
+              selectedIndex={selectedIndex}
+              currentQuestion={currentQuestion}
+              currentDraft={currentDraft}
+              currentMax={currentMax}
+              currentAuto={currentAuto}
+              currentSkipped={currentSkipped}
+              hasSavedReview={currentQuestion ? reviewByQuestion.has(currentQuestion.id) : false}
+              savingQuestionId={savingQuestionId}
+              lastSavedId={lastSavedId}
+              summaryComment={summaryComment}
+              computedTotals={computedTotals}
+              finalizing={finalizing}
+              onVerdictPick={handleVerdictPick}
+              onUpdateDraft={updateCurrentDraft}
+              onSaveQuestion={(q) => void persistQuestion(q, true)}
+              onSummaryChange={setSummaryComment}
+              onFinalize={(status) => void handleFinalize(status)}
+            />
+          </div>
         </div>
       )}
 
