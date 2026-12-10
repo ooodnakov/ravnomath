@@ -75,6 +75,22 @@ const NO_ANSWER_ERROR = 'Ответьте хотя бы на одно задан
 const UPLOADING_WAIT_MESSAGE = 'Дождитесь завершения загрузки файлов перед отправкой';
 const SERVER_DRAFT_DEBOUNCE_MS = 1500;
 
+const inFlightHomeworkDraftAttachments = new Map<string, Promise<SubmissionAttachment[]>>();
+
+function loadHomeworkDraftAttachments(
+  scopeKey: string,
+  homeworkId: string,
+): Promise<SubmissionAttachment[]> {
+  const key = `${scopeKey}:${homeworkId}`;
+  const existing = inFlightHomeworkDraftAttachments.get(key);
+  if (existing) return existing;
+  const promise = fetchDraftAttachments({ homeworkId }).finally(() => {
+    inFlightHomeworkDraftAttachments.delete(key);
+  });
+  inFlightHomeworkDraftAttachments.set(key, promise);
+  return promise;
+}
+
 export function resolveExerciseDraftScope(options: {
   userId?: string | null;
   isAuthenticated?: boolean;
@@ -373,25 +389,30 @@ export function ExerciseSheet({
     return map;
   }, [attachments, wholeWorkAttachmentCount, flatQuestions]);
 
-  // Hydrate homework-scoped draft attachments when signed in on /homework/:id
+  // Hydrate homework-scoped draft attachments only when signed in with a resolved user scope.
+  // Deduplicated without AbortController so React StrictMode never triggers aborted /api/media/draft requests.
   useEffect(() => {
     if (assignmentId || submitted) return;
-    if (!allowAttachments) {
-      setAttachments([]);
+    if (!allowAttachments || !isAuthenticated || !draftScopeReady || !draftScope) {
+      if (!allowAttachments) {
+        setAttachments([]);
+      }
       return;
     }
-    const controller = new AbortController();
-    fetchDraftAttachments({ homeworkId: homework.id }, controller.signal)
+    let cancelled = false;
+    loadHomeworkDraftAttachments(draftScope, homework.id)
       .then((fetched) => {
-        if (!controller.signal.aborted) {
+        if (!cancelled) {
           setAttachments(fetched);
         }
       })
       .catch(() => {
         // Ignore transient draft fetch failures; uploading still works.
       });
-    return () => controller.abort();
-  }, [assignmentId, allowAttachments, homework.id, submitted]);
+    return () => {
+      cancelled = true;
+    };
+  }, [assignmentId, allowAttachments, isAuthenticated, draftScopeReady, draftScope, homework.id, submitted]);
 
   const total = flatQuestions.length;
   const skippedSet = new Set(draft.skipped);
@@ -1227,6 +1248,7 @@ export function ExerciseSheet({
                           grammaticalGender={grammaticalGender}
                           hintOpened={draft.hintsOpened.includes(sub.id)}
                           skipped={skippedSet.has(sub.id)}
+                          answered={hasAnswer(sub, draft.answers, attachmentsCountByQuestion)}
                           needsRevision={revisionQuestionSet.has(sub.id)}
                           error={errors[sub.id]}
                           onAnswerChange={handleAnswerChange}
@@ -1264,6 +1286,7 @@ export function ExerciseSheet({
                 grammaticalGender={grammaticalGender}
                 hintOpened={draft.hintsOpened.includes(question.id)}
                 skipped={skippedSet.has(question.id)}
+                answered={hasAnswer(question, draft.answers, attachmentsCountByQuestion)}
                 needsRevision={revisionQuestionSet.has(question.id)}
                 error={errors[question.id]}
                 onAnswerChange={handleAnswerChange}
@@ -1388,13 +1411,30 @@ export function ExerciseSheet({
       <div className="submit-bar">
         <div className="wrap wrap--exercise submit-bar__inner">
           <div className="submit-bar__status">
-            <span className="meta num">
-              Отвечено {answered} из {total}
-              {skippedCount > 0 ? `, пропущено ${skippedCount}` : ''}
-              {attachments.length > 0
-                ? ` · ${attachments.length} ${plural(attachments.length, ['файл', 'файла', 'файлов'])}`
-                : ''}
-            </span>
+            <div className="submit-bar__progress-group">
+              <span className="submit-bar__progress-track" aria-hidden="true">
+                <span
+                  className="submit-bar__progress-fill"
+                  style={{
+                    width: `${total > 0 ? Math.min(100, Math.round((answered / total) * 100)) : 0}%`,
+                  }}
+                />
+              </span>
+              <span
+                className={`submit-bar__count num${total > 0 && answered === total ? ' submit-bar__count--done' : ''}`}
+              >
+                Отвечено {answered} из {total}
+              </span>
+            </div>
+            {skippedCount > 0 || attachments.length > 0 ? (
+              <span className="submit-bar__extra meta num">
+                {skippedCount > 0 ? `Пропущено ${skippedCount}` : ''}
+                {skippedCount > 0 && attachments.length > 0 ? ' · ' : ''}
+                {attachments.length > 0
+                  ? `${attachments.length} ${plural(attachments.length, ['файл', 'файла', 'файлов'])}`
+                  : ''}
+              </span>
+            ) : null}
             {uploadingAttachments ? (
               <span className="student-draft-sync meta" role="status" aria-live="polite">
                 Загружаем файлы, отправка откроется после завершения…

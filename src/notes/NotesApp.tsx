@@ -5,6 +5,7 @@ import {
   BookMarked,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
   ClipboardCheck,
   ExternalLink,
@@ -68,6 +69,24 @@ export type { LessonSelectionNotesProps } from './LessonSelectionNotes';
 
 const BASE_TITLE = 'Математика';
 const LIST_ERROR = 'Не получилось загрузить уроки. Попробуйте ещё раз.';
+const COMPACT_TOC_QUERY = '(max-width: 768px)';
+
+function useCompactToc(): boolean {
+  const [compact, setCompact] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia(COMPACT_TOC_QUERY).matches : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mql = window.matchMedia(COMPACT_TOC_QUERY);
+    const update = () => setCompact(mql.matches);
+    update();
+    mql.addEventListener('change', update);
+    return () => mql.removeEventListener('change', update);
+  }, []);
+
+  return compact;
+}
 
 interface NotesState {
   status: 'loading' | 'error' | 'ready';
@@ -142,6 +161,9 @@ export function NoteReader({
   const [quizError, setQuizError] = useState<string | null>(null);
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
   const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
+  const isCompactToc = useCompactToc();
+  const [tocExpanded, setTocExpanded] = useState(false);
+  const [activeHeadingId, setActiveHeadingId] = useState('');
 
   const headingIdPrefix = useMemo(() => {
     const cleanUid = uid.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -162,7 +184,59 @@ export function NoteReader({
     setQuizError(null);
     setPersonalNotesCount(0);
     setNotesDrawerOpen(false);
+    setTocExpanded(false);
   }, [note?.id]);
+
+  useEffect(() => {
+    if (status !== 'ready' || !note || headings.length < 2) {
+      setActiveHeadingId('');
+      return;
+    }
+    const scopedIds = headings.map((heading) => `${headingIdPrefix}-${heading.id}`);
+    setActiveHeadingId(scopedIds[0] ?? '');
+
+    if (typeof window === 'undefined') return;
+    const scope = containerRef.current;
+    const scrollPane = scope?.closest<HTMLElement>('.wb-pane__scroll') ?? null;
+    const scrollTarget: HTMLElement | Window = scrollPane ?? window;
+
+    let rafId = 0;
+    const updateActive = () => {
+      rafId = 0;
+      const root = containerRef.current;
+      if (!root) return;
+      const threshold = scrollPane ? scrollPane.getBoundingClientRect().top + 120 : 120;
+      const idSet = new Set(scopedIds);
+      const elements = Array.from(root.querySelectorAll<HTMLElement>('h2[id], h3[id], h4[id]')).filter(
+        (el) => idSet.has(el.id),
+      );
+      if (elements.length === 0) return;
+
+      let current = elements[0].id;
+      for (const el of elements) {
+        if (el.getBoundingClientRect().top <= threshold) {
+          current = el.id;
+        } else {
+          break;
+        }
+      }
+      setActiveHeadingId((prev) => (prev === current ? prev : current));
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== 0) return;
+      rafId = requestAnimationFrame(updateActive);
+    };
+
+    scheduleUpdate();
+    scrollTarget.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    return () => {
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      scrollTarget.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+    };
+  }, [status, note?.id, headings, headingIdPrefix]);
 
   useEffect(() => {
     if (!isAuthenticated || !note) return;
@@ -276,8 +350,17 @@ export function NoteReader({
       : document.getElementById(headingId);
     if (!target) return;
     event.preventDefault();
+    setActiveHeadingId(headingId);
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    const scrollToTarget = () => {
+      target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    };
+    if (isCompactToc && tocExpanded) {
+      setTocExpanded(false);
+      requestAnimationFrame(scrollToTarget);
+    } else {
+      scrollToTarget();
+    }
     if (!isSecondaryPane) {
       window.history.replaceState(null, '', `#${headingId}`);
     }
@@ -477,44 +560,68 @@ export function NoteReader({
             <hr className="divider note-head__rule" />
 
             {hasToc ? (
-              <nav className="note-toc" aria-label="Оглавление урока">
-                <p className="note-toc__title">
-                  <BookOpen size={15} aria-hidden="true" />
-                  <span>Оглавление</span>
-                </p>
-                <ol className="note-toc__list">
-                  {headings.map((heading) => {
-                    const isSub = heading.level >= 3;
-                    if (!isSub) majorIndex += 1;
-                    const firstNode = heading.children[0];
-                    const hasLeadingNumber =
-                      !isSub &&
-                      firstNode?.type === 'text' &&
-                      /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
-                    const scopedId = `${headingIdPrefix}-${heading.id}`;
-                    return (
-                      <li
-                        key={scopedId}
-                        className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
-                      >
-                        <a
-                          className="note-toc__link"
-                          href={`#${scopedId}`}
-                          onClick={handleJumpHeading(scopedId)}
+              <nav
+                className={`note-toc${isCompactToc ? ' note-toc--compact' : ''}${isCompactToc && tocExpanded ? ' note-toc--open' : ''}`}
+                aria-label="Оглавление урока"
+              >
+                {isCompactToc ? (
+                  <button
+                    type="button"
+                    className="note-toc__toggle"
+                    aria-expanded={tocExpanded}
+                    aria-controls={`${headingIdPrefix}-toc-list`}
+                    onClick={() => setTocExpanded((prev) => !prev)}
+                  >
+                    <span className="note-toc__toggle-label">
+                      <BookOpen size={15} aria-hidden="true" />
+                      <span>Оглавление</span>
+                      <span className="note-toc__count meta num">{headings.length}</span>
+                    </span>
+                    <ChevronDown size={16} className="note-toc__chevron" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <p className="note-toc__title">
+                    <BookOpen size={15} aria-hidden="true" />
+                    <span>Оглавление</span>
+                  </p>
+                )}
+                {!isCompactToc || tocExpanded ? (
+                  <ol id={`${headingIdPrefix}-toc-list`} className="note-toc__list">
+                    {headings.map((heading) => {
+                      const isSub = heading.level >= 3;
+                      if (!isSub) majorIndex += 1;
+                      const firstNode = heading.children[0];
+                      const hasLeadingNumber =
+                        !isSub &&
+                        firstNode?.type === 'text' &&
+                        /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
+                      const scopedId = `${headingIdPrefix}-${heading.id}`;
+                      const isActive = activeHeadingId === scopedId;
+                      return (
+                        <li
+                          key={scopedId}
+                          className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
                         >
-                          {!hasLeadingNumber ? (
-                            <span className="note-toc__marker num" aria-hidden="true">
-                              {isSub ? '—' : majorIndex}
+                          <a
+                            className={`note-toc__link${isActive ? ' note-toc__link--active' : ''}`}
+                            href={`#${scopedId}`}
+                            aria-current={isActive ? 'location' : undefined}
+                            onClick={handleJumpHeading(scopedId)}
+                          >
+                            {!hasLeadingNumber ? (
+                              <span className="note-toc__marker num" aria-hidden="true">
+                                {isSub ? '—' : majorIndex}
+                              </span>
+                            ) : null}
+                            <span className="note-toc__text">
+                              {renderInlineNodes(heading.children)}
                             </span>
-                          ) : null}
-                          <span className="note-toc__text">
-                            {renderInlineNodes(heading.children)}
-                          </span>
-                        </a>
-                      </li>
-                    );
-                  })}
-                </ol>
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : null}
               </nav>
             ) : null}
 
@@ -709,7 +816,7 @@ export function NoteReader({
         К содержимому
       </a>
       <AppHeader activeSection="notes" />
-      <main id="main-content" className="page page-enter">
+      <main id="main-content" className="page page-enter note-reader-page">
         {content}
       </main>
     </div>

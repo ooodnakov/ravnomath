@@ -1,4 +1,5 @@
-import type { RefObject } from 'react';
+import type { KeyboardEvent, RefObject } from 'react';
+import { X } from 'lucide-react';
 
 export type MathKeypadMode = 'expression' | 'open';
 
@@ -182,6 +183,8 @@ export interface MathKeypadProps {
   disabled?: boolean;
   extraVariables?: string[];
   className?: string;
+  onClose?: () => void;
+  containerRef?: RefObject<HTMLDivElement | null>;
 }
 
 export function MathKeypad({
@@ -192,6 +195,8 @@ export function MathKeypad({
   disabled = false,
   extraVariables,
   className,
+  onClose,
+  containerRef,
 }: MathKeypadProps) {
   const keys: KeypadButtonSpec[] =
     mode === 'expression'
@@ -273,29 +278,66 @@ export function MathKeypad({
     }
   };
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && onClose) {
+      event.preventDefault();
+      onClose();
+      targetRef.current?.focus({ preventScroll: true });
+    }
+  };
+
   return (
     <div
+      ref={containerRef}
       className={className ? `math-keypad ${className}` : 'math-keypad'}
       role="toolbar"
       aria-label={mode === 'expression' ? 'Математические символы' : 'Панель формул'}
+      onKeyDown={handleKeyDown}
     >
-      {keys.map((key) => (
-        <button
-          key={key.id}
-          type="button"
-          className="math-keypad__btn"
-          title={key.title}
-          aria-label={key.ariaLabel}
-          disabled={disabled}
-          onMouseDown={(event) => {
-            // Keep focus & selection inside the target input while tapping keypad buttons
-            event.preventDefault();
-          }}
-          onClick={() => handleInsert(key)}
-        >
-          {key.label}
-        </button>
-      ))}
+      <div className="math-keypad__head">
+        <div className="math-keypad__title-group">
+          <span className="math-keypad__title">
+            {mode === 'expression' ? 'Математические символы' : 'Панель формул'}
+          </span>
+          {mode === 'open' ? (
+            <span className="math-keypad__hint meta">Вставляет в позицию курсора</span>
+          ) : null}
+        </div>
+        {onClose ? (
+          <button
+            type="button"
+            className="math-keypad__close"
+            aria-label={
+              mode === 'expression' ? 'Скрыть математические символы' : 'Скрыть панель формул'
+            }
+            onMouseDown={(event) => {
+              event.preventDefault();
+            }}
+            onClick={onClose}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+      <div className="math-keypad__keys">
+        {keys.map((key) => (
+          <button
+            key={key.id}
+            type="button"
+            className="math-keypad__btn"
+            title={key.title}
+            aria-label={key.ariaLabel}
+            disabled={disabled}
+            onMouseDown={(event) => {
+              // Keep focus & selection inside the target input while tapping keypad buttons
+              event.preventDefault();
+            }}
+            onClick={() => handleInsert(key)}
+          >
+            {key.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

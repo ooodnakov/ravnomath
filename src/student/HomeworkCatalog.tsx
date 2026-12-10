@@ -72,7 +72,7 @@ export function HomeworkCatalog({
 
       {status === 'ready' && homeworks.length > 0 ? (
         <div className="hw-list">
-          {homeworks.map((homework) => {
+          {homeworks.map((homework, index) => {
             const date = formatDate(homework.createdAt);
             const hasDraft = draftIds ? draftIds.has(homework.id) : false;
             const format = resolveHomeworkFormat({
@@ -87,6 +87,9 @@ export function HomeworkCatalog({
                 className="hw-row"
                 onClick={handleRowClick(homework)}
               >
+                <span className="hw-row__index num" aria-hidden="true">
+                  {index + 1}
+                </span>
                 <span className="hw-row__body">
                   <span className="hw-row__title">{homework.title}</span>
                   <span className="hw-row__meta meta num">

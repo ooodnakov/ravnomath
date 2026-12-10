@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent, MutableRefObject } from 'react';
 import { Check, ChevronDown, Flag, Sigma } from 'lucide-react';
 import { AppSelect } from '../components/AppSelect';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Field } from '@base-ui/react/field';
-import { Radio } from '@base-ui/react/radio';
-import { RadioGroup } from '@base-ui/react/radio-group';
 import { plural, selfCheckLabels } from '../format';
 import { expressionToLatex, parseExpression } from '../math/expression';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
@@ -19,10 +18,64 @@ import {
   decodeMultiChoiceDraft,
   encodeMatchingDraft,
   encodeMultiChoiceDraft,
-  isSelfCheck,
   splitFraction,
 } from './draftStorage';
 import { MathKeypad } from './MathKeypad';
+
+function scrollKeypadIntoView(el: HTMLDivElement | null): void {
+  if (!el || typeof window === 'undefined') return;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
+  const form = el.closest('form');
+  const submitBar = form?.querySelector<HTMLElement>('.submit-bar');
+  const barHeight = submitBar ? submitBar.getBoundingClientRect().height : 72;
+  const scrollPane = el.closest<HTMLElement>('.wb-pane__scroll');
+  const rect = el.getBoundingClientRect();
+  const visibleTop = scrollPane ? scrollPane.getBoundingClientRect().top + 16 : 76;
+  const visibleBottom =
+    (scrollPane ? scrollPane.getBoundingClientRect().bottom : window.innerHeight) -
+    barHeight -
+    24;
+
+  let delta = 0;
+  if (rect.bottom > visibleBottom) {
+    delta = rect.bottom - visibleBottom;
+  } else if (rect.top < visibleTop) {
+    delta = rect.top - visibleTop;
+  }
+
+  if (delta !== 0) {
+    if (scrollPane) {
+      scrollPane.scrollBy({ top: delta, behavior });
+    } else {
+      window.scrollBy({ top: delta, behavior });
+    }
+  }
+}
+
+function handleRadioGroupKeyDown<T>(
+  event: KeyboardEvent<HTMLButtonElement>,
+  options: readonly T[],
+  currentIndex: number,
+  onSelect: (option: T) => void,
+  refs: MutableRefObject<Array<HTMLButtonElement | null>>,
+): void {
+  if (options.length === 0) return;
+  let nextIndex = -1;
+  if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+    nextIndex = (currentIndex + 1) % options.length;
+  } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+    nextIndex = (currentIndex - 1 + options.length) % options.length;
+  } else if (event.key === 'Home') {
+    nextIndex = 0;
+  } else if (event.key === 'End') {
+    nextIndex = options.length - 1;
+  }
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  onSelect(options[nextIndex]);
+  refs.current[nextIndex]?.focus();
+}
 
 const SELF_CHECK_OPTIONS: SelfCheck[] = ['alone', 'hint', 'stuck'];
 const DIAGRAM_FENCE_RE = /```(?:plot|geometry)\b/i;
@@ -58,6 +111,7 @@ export interface QuestionCardProps {
   grammaticalGender?: GrammaticalGender;
   hintOpened: boolean;
   skipped: boolean;
+  answered?: boolean;
   needsRevision: boolean;
   error: string | undefined;
   onAnswerChange: (questionId: string, value: string) => void;
@@ -87,6 +141,7 @@ export function QuestionCard({
   grammaticalGender = 'neutral',
   hintOpened,
   skipped,
+  answered = false,
   needsRevision,
   error,
   onAnswerChange,
@@ -112,6 +167,11 @@ export function QuestionCard({
   const openTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const exprInputRef = useRef<HTMLInputElement | null>(null);
   const intervalInputRef = useRef<HTMLInputElement | null>(null);
+  const openKeypadRef = useRef<HTMLDivElement | null>(null);
+  const exprKeypadRef = useRef<HTMLDivElement | null>(null);
+  const pendingKeypadScrollRef = useRef<'open' | 'expression' | null>(null);
+  const selfCheckButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const choiceButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const [openKeypadVisible, setOpenKeypadVisible] = useState(false);
   const [exprKeypadVisible, setExprKeypadVisible] = useState(true);
@@ -119,6 +179,24 @@ export function QuestionCard({
   useEffect(() => {
     if (hintOpened) setHintOpen(true);
   }, [hintOpened]);
+
+  useEffect(() => {
+    if (!openKeypadVisible || pendingKeypadScrollRef.current !== 'open') return;
+    pendingKeypadScrollRef.current = null;
+    const rafId = requestAnimationFrame(() => {
+      scrollKeypadIntoView(openKeypadRef.current);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [openKeypadVisible]);
+
+  useEffect(() => {
+    if (!exprKeypadVisible || pendingKeypadScrollRef.current !== 'expression') return;
+    pendingKeypadScrollRef.current = null;
+    const rafId = requestAnimationFrame(() => {
+      scrollKeypadIntoView(exprKeypadRef.current);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [exprKeypadVisible]);
   const hasMathPreview = question.type === 'open' && value.includes('$');
   const promptHasDiagram = DIAGRAM_FENCE_RE.test(question.prompt);
   const exprTrimmed = question.type === 'expression' ? value.trim() : '';
@@ -150,25 +228,50 @@ export function QuestionCard({
     }
   };
 
+  const activeSelfCheckIndex = selfCheck ? SELF_CHECK_OPTIONS.indexOf(selfCheck) : -1;
+  const selfCheckTabIndex = activeSelfCheckIndex >= 0 ? activeSelfCheckIndex : 0;
+
   const selfCheckGroup = (
-    <RadioGroup
+    <div
       className="self-check"
-      value={selfCheck ?? ''}
-      onValueChange={(next) => {
-        if (isSelfCheck(next)) onSelfCheckChange(question.id, next);
-      }}
+      role="radiogroup"
       aria-label="Как решилось задание"
-      disabled={skipped}
+      aria-disabled={skipped || undefined}
     >
-      {SELF_CHECK_OPTIONS.map((option) => (
-        <label key={option} className="self-check__option">
-          <Radio.Root value={option} className="self-check__control">
-            <Radio.Indicator className="self-check__indicator" />
-          </Radio.Root>
-          <span className="self-check__text">{checkLabels[option]}</span>
-        </label>
-      ))}
-    </RadioGroup>
+      {SELF_CHECK_OPTIONS.map((option, idx) => {
+        const checked = selfCheck === option;
+        return (
+          <button
+            key={option}
+            type="button"
+            role="radio"
+            className="self-check__option"
+            aria-checked={checked}
+            data-checked={checked ? '' : undefined}
+            disabled={skipped}
+            tabIndex={idx === selfCheckTabIndex ? 0 : -1}
+            ref={(el) => {
+              selfCheckButtonRefs.current[idx] = el;
+            }}
+            onClick={() => onSelfCheckChange(question.id, option)}
+            onKeyDown={(event) =>
+              handleRadioGroupKeyDown(
+                event,
+                SELF_CHECK_OPTIONS,
+                idx,
+                (nextOption) => onSelfCheckChange(question.id, nextOption),
+                selfCheckButtonRefs,
+              )
+            }
+          >
+            <span className="self-check__control" aria-hidden="true">
+              {checked ? <span className="self-check__indicator" /> : null}
+            </span>
+            <span className="self-check__text">{checkLabels[option]}</span>
+          </button>
+        );
+      })}
+    </div>
   );
 
   const labelText = displayNumber || number;
@@ -178,6 +281,7 @@ export function QuestionCard({
       className={isSubquestion ? 'question question--sub' : 'question'}
       data-question-id={question.id}
       data-skipped={skipped || undefined}
+      data-answered={answered && !skipped ? '' : undefined}
       data-revision={needsRevision || undefined}
     >
       <div className="question__gutter num" aria-hidden="true">
@@ -236,21 +340,18 @@ export function QuestionCard({
                   className="question__keypad-toggle"
                   aria-expanded={openKeypadVisible}
                   disabled={skipped}
-                  onClick={() => setOpenKeypadVisible((prev) => !prev)}
+                  onClick={() => {
+                    setOpenKeypadVisible((prev) => {
+                      const next = !prev;
+                      if (next) pendingKeypadScrollRef.current = 'open';
+                      return next;
+                    });
+                  }}
                 >
                   <Sigma size={15} aria-hidden="true" />
                   <span>Панель формул</span>
                 </button>
               </div>
-              {openKeypadVisible ? (
-                <MathKeypad
-                  mode="open"
-                  targetRef={openTextareaRef}
-                  value={value}
-                  onChange={(next) => onAnswerChange(question.id, next)}
-                  disabled={skipped}
-                />
-              ) : null}
               <textarea
                 id={openId}
                 className="input question__open-input"
@@ -267,6 +368,17 @@ export function QuestionCard({
                   registerControl(el);
                 }}
               />
+              {openKeypadVisible ? (
+                <MathKeypad
+                  mode="open"
+                  targetRef={openTextareaRef}
+                  value={value}
+                  onChange={(next) => onAnswerChange(question.id, next)}
+                  disabled={skipped}
+                  onClose={() => setOpenKeypadVisible(false)}
+                  containerRef={openKeypadRef}
+                />
+              ) : null}
               {hasMathPreview ? (
                 <div className="question__math-preview" aria-live="polite">
                   <span className="meta">Предпросмотр формул</span>
@@ -298,7 +410,13 @@ export function QuestionCard({
                   className="question__keypad-toggle"
                   aria-expanded={exprKeypadVisible}
                   disabled={skipped}
-                  onClick={() => setExprKeypadVisible((prev) => !prev)}
+                  onClick={() => {
+                    setExprKeypadVisible((prev) => {
+                      const next = !prev;
+                      if (next) pendingKeypadScrollRef.current = 'expression';
+                      return next;
+                    });
+                  }}
                 >
                   <Sigma size={15} aria-hidden="true" />
                   <span>Символы</span>
@@ -331,6 +449,8 @@ export function QuestionCard({
                   onChange={(next) => onAnswerChange(question.id, next)}
                   disabled={skipped}
                   extraVariables={question.variables}
+                  onClose={() => setExprKeypadVisible(false)}
+                  containerRef={exprKeypadRef}
                 />
               ) : null}
               {exprTrimmed ? (
@@ -351,33 +471,63 @@ export function QuestionCard({
               ) : null}
             </div>
           ) : question.type === 'choice' ? (
-            <>
-              <RadioGroup
-                className="choice-group"
-                value={value}
-                onValueChange={(next: string) => onAnswerChange(question.id, next)}
-                aria-labelledby={promptId}
-                aria-invalid={invalid || undefined}
-                aria-describedby={invalid ? errorId : undefined}
-                disabled={skipped}
-                tabIndex={-1}
-                ref={registerControl}
-              >
-                {question.options.map((option) => (
-                  <label key={option} className="choice">
-                    <Radio.Root value={option} className="choice__control">
-                      <Radio.Indicator className="choice__indicator" />
-                    </Radio.Root>
-                    <MathText className="choice__text" text={option} />
-                  </label>
-                ))}
-              </RadioGroup>
-              {invalid ? (
-                <p className="field__error question__error" id={errorId}>
-                  {error}
-                </p>
-              ) : null}
-            </>
+            (() => {
+              const activeChoiceIdx = question.options.indexOf(value);
+              const choiceTabIdx = activeChoiceIdx >= 0 ? activeChoiceIdx : 0;
+              return (
+                <>
+                  <div
+                    className="choice-group"
+                    role="radiogroup"
+                    aria-labelledby={promptId}
+                    aria-invalid={invalid || undefined}
+                    aria-describedby={invalid ? errorId : undefined}
+                    aria-disabled={skipped || undefined}
+                    ref={question.options.length === 0 ? registerControl : undefined}
+                  >
+                    {question.options.map((option, idx) => {
+                      const checked = value === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role="radio"
+                          className="choice"
+                          aria-checked={checked}
+                          data-checked={checked ? '' : undefined}
+                          disabled={skipped}
+                          tabIndex={idx === choiceTabIdx ? 0 : -1}
+                          ref={(el) => {
+                            choiceButtonRefs.current[idx] = el;
+                            if (idx === 0) registerControl(el);
+                          }}
+                          onClick={() => onAnswerChange(question.id, option)}
+                          onKeyDown={(event) =>
+                            handleRadioGroupKeyDown(
+                              event,
+                              question.options,
+                              idx,
+                              (nextOption) => onAnswerChange(question.id, nextOption),
+                              choiceButtonRefs,
+                            )
+                          }
+                        >
+                          <span className="choice__control" aria-hidden="true">
+                            {checked ? <span className="choice__indicator" /> : null}
+                          </span>
+                          <MathText className="choice__text" text={option} />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {invalid ? (
+                    <p className="field__error question__error" id={errorId}>
+                      {error}
+                    </p>
+                  ) : null}
+                </>
+              );
+            })()
           ) : question.type === 'multi_choice' ? (
             (() => {
               const selectedSet = new Set(decodeMultiChoiceDraft(value));
@@ -397,26 +547,27 @@ export function QuestionCard({
                     role="group"
                     aria-labelledby={promptId}
                     aria-describedby={invalid ? errorId : undefined}
-                    tabIndex={-1}
-                    ref={registerControl}
+                    ref={question.options.length === 0 ? registerControl : undefined}
                   >
-                    {question.options.map((option) => {
+                    {question.options.map((option, idx) => {
                       const checked = selectedSet.has(option);
                       return (
-                        <label
+                        <button
                           key={option}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
                           className="choice choice--multi"
-                          data-checked={checked || undefined}
+                          data-checked={checked ? '' : undefined}
+                          disabled={skipped}
+                          ref={idx === 0 ? registerControl : undefined}
+                          onClick={() => handleToggleOption(option)}
                         >
-                          <input
-                            type="checkbox"
-                            className="choice__checkbox"
-                            checked={checked}
-                            disabled={skipped}
-                            onChange={() => handleToggleOption(option)}
-                          />
+                          <span className="choice__checkbox" aria-hidden="true">
+                            {checked ? <Check size={13} strokeWidth={2.75} /> : null}
+                          </span>
                           <MathText className="choice__text" text={option} />
-                        </label>
+                        </button>
                       );
                     })}
                   </div>
