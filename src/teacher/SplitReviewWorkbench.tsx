@@ -46,6 +46,40 @@ function isWholeWorkAttachment(
 
 export { SUBMISSION_STATUS_LABELS };
 
+export interface ReviewSaveStamp {
+  submissionId: string;
+  epoch: number;
+  questionId: string;
+  revision: number;
+}
+
+export interface ReviewSaveGuardResult {
+  matchesSubmission: boolean;
+  applyToDetail: boolean;
+  applyToDraft: boolean;
+}
+
+export function evaluateReviewSaveResponse(
+  stamp: ReviewSaveStamp,
+  current: {
+    submissionId: string;
+    epoch: number;
+    draftRevision: number;
+    appliedDetailRevision: number;
+  },
+): ReviewSaveGuardResult {
+  const matchesSubmission =
+    current.submissionId === stamp.submissionId && current.epoch === stamp.epoch;
+  if (!matchesSubmission) {
+    return { matchesSubmission: false, applyToDetail: false, applyToDraft: false };
+  }
+  return {
+    matchesSubmission: true,
+    applyToDetail: stamp.revision >= current.appliedDetailRevision,
+    applyToDraft: stamp.revision === current.draftRevision,
+  };
+}
+
 export interface SplitReviewWorkbenchProps {
   submissionId: string;
   onBack: () => void;
@@ -83,12 +117,37 @@ export function SplitReviewWorkbench({
   const detailRef = useRef(detail);
   detailRef.current = detail;
 
+  const activeSubmissionIdRef = useRef(submissionId);
+  activeSubmissionIdRef.current = submissionId;
+
+  const submissionEpochRef = useRef(0);
+  const revisionCounterRef = useRef(0);
+  const questionRevisionRef = useRef<Record<string, number>>({});
+  const appliedReviewRevisionRef = useRef<Record<string, number>>({});
+  const inFlightSaveTokenRef = useRef<Record<string, number>>({});
+
   const loadSubmission = useCallback(
     async (signal?: AbortSignal) => {
+      submissionEpochRef.current += 1;
+      const loadEpoch = submissionEpochRef.current;
+      const loadSubmissionId = submissionId;
+      questionRevisionRef.current = {};
+      appliedReviewRevisionRef.current = {};
+      inFlightSaveTokenRef.current = {};
+      setSavingQuestionId(null);
       setLoading(true);
       setError(null);
       try {
         const data = await fetchTeacherSubmission(submissionId, signal);
+        if (
+          signal?.aborted ||
+          activeSubmissionIdRef.current !== loadSubmissionId ||
+          submissionEpochRef.current !== loadEpoch
+        ) {
+          return;
+        }
+        questionRevisionRef.current = {};
+        appliedReviewRevisionRef.current = {};
         setDetail(data);
         setDrafts(buildInitialDrafts(data));
         setSummaryComment(data.summaryComment ?? '');
@@ -98,9 +157,21 @@ export function SplitReviewWorkbench({
         setConfirmDeleteOpen(false);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (
+          activeSubmissionIdRef.current !== loadSubmissionId ||
+          submissionEpochRef.current !== loadEpoch
+        ) {
+          return;
+        }
         setError(err instanceof ApiError ? err.message : 'Не получилось загрузить работу.');
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (
+          !signal?.aborted &&
+          activeSubmissionIdRef.current === loadSubmissionId &&
+          submissionEpochRef.current === loadEpoch
+        ) {
+          setLoading(false);
+        }
       }
     },
     [submissionId],
@@ -116,7 +187,7 @@ export function SplitReviewWorkbench({
     async (
       question: TeacherQuestion,
       showToast = false,
-    ): Promise<{ ok: true; review?: QuestionReview } | { ok: false }> => {
+    ): Promise<{ ok: true; review?: QuestionReview; stale?: boolean } | { ok: false }> => {
       const currentDetail = detailRef.current;
       const draft = draftsRef.current[question.id];
       if (!currentDetail || !draft) return { ok: true };
@@ -132,9 +203,18 @@ export function SplitReviewWorkbench({
         return { ok: false };
       }
 
+      const stamp: ReviewSaveStamp = {
+        submissionId: currentDetail.id,
+        epoch: submissionEpochRef.current,
+        questionId: question.id,
+        revision: questionRevisionRef.current[question.id] ?? 0,
+      };
+      const saveToken = ++revisionCounterRef.current;
+      inFlightSaveTokenRef.current[question.id] = saveToken;
+
       setSavingQuestionId(question.id);
       try {
-        const saved = await saveQuestionReview(currentDetail.id, {
+        const saved = await saveQuestionReview(stamp.submissionId, {
           questionId: question.id,
           verdict: draft.verdict,
           points: parsedPoints,
@@ -142,33 +222,66 @@ export function SplitReviewWorkbench({
           commentMd: draft.commentMd.trim(),
         });
 
-        setDetail((prev) => {
-          if (!prev) return prev;
-          const others = prev.reviews.filter((r) => r.questionId !== question.id);
-          const nextStatus = prev.status === 'submitted' ? 'in_review' : prev.status;
-          return {
-            ...prev,
-            status: nextStatus,
-            reviews: [...others, saved],
-          };
+        const guard = evaluateReviewSaveResponse(stamp, {
+          submissionId: activeSubmissionIdRef.current,
+          epoch: submissionEpochRef.current,
+          draftRevision: questionRevisionRef.current[question.id] ?? 0,
+          appliedDetailRevision: appliedReviewRevisionRef.current[question.id] ?? -1,
         });
 
-        setDrafts((prev) => ({
-          ...prev,
-          [question.id]: {
-            verdict: saved.verdict,
-            points: String(saved.points),
-            commentMd: saved.commentMd,
-            dirty: false,
-          },
-        }));
-        setLastSavedId(question.id);
-
-        if (showToast) {
-          toast.add({ title: 'Оценка сохранена', type: 'success', timeout: 2500 });
+        if (!guard.matchesSubmission || detailRef.current?.id !== stamp.submissionId) {
+          return { ok: false };
         }
-        return { ok: true, review: saved };
+
+        if (guard.applyToDetail) {
+          appliedReviewRevisionRef.current[question.id] = stamp.revision;
+          setDetail((prev) => {
+            if (!prev || prev.id !== stamp.submissionId) return prev;
+            const others = prev.reviews.filter((r) => r.questionId !== question.id);
+            const nextStatus = prev.status === 'submitted' ? 'in_review' : prev.status;
+            return {
+              ...prev,
+              status: nextStatus,
+              reviews: [...others, saved],
+            };
+          });
+        }
+
+        if (guard.applyToDraft) {
+          setDrafts((prev) => {
+            if (
+              activeSubmissionIdRef.current !== stamp.submissionId ||
+              submissionEpochRef.current !== stamp.epoch ||
+              (questionRevisionRef.current[question.id] ?? 0) !== stamp.revision
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              [question.id]: {
+                verdict: saved.verdict,
+                points: String(saved.points),
+                commentMd: saved.commentMd,
+                dirty: false,
+              },
+            };
+          });
+          setLastSavedId(question.id);
+
+          if (showToast) {
+            toast.add({ title: 'Оценка сохранена', type: 'success', timeout: 2500 });
+          }
+          return { ok: true, review: saved };
+        }
+
+        return { ok: true, review: saved, stale: true };
       } catch (err) {
+        if (
+          activeSubmissionIdRef.current !== stamp.submissionId ||
+          submissionEpochRef.current !== stamp.epoch
+        ) {
+          return { ok: false };
+        }
         toast.add({
           title: 'Не получилось сохранить оценку',
           description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
@@ -177,7 +290,13 @@ export function SplitReviewWorkbench({
         });
         return { ok: false };
       } finally {
-        setSavingQuestionId((cur) => (cur === question.id ? null : cur));
+        if (
+          activeSubmissionIdRef.current === stamp.submissionId &&
+          submissionEpochRef.current === stamp.epoch &&
+          inFlightSaveTokenRef.current[question.id] === saveToken
+        ) {
+          setSavingQuestionId((cur) => (cur === question.id ? null : cur));
+        }
       }
     },
     [toast],
@@ -203,27 +322,53 @@ export function SplitReviewWorkbench({
     async (status: 'reviewed' | 'needs_revision') => {
       const curDetail = detailRef.current;
       if (!curDetail || finalizing) return;
+      const targetSubmissionId = curDetail.id;
+      const targetEpoch = submissionEpochRef.current;
 
       setFinalizing(status);
       try {
         const flushedReviews = new Map<string, QuestionReview>();
-        for (const q of curDetail.questions) {
-          if (draftsRef.current[q.id]?.dirty) {
-            const result = await persistQuestion(q, false);
-            if (!result.ok) {
-              setFinalizing(null);
+        for (let pass = 0; pass < 3; pass += 1) {
+          let flushedAny = false;
+          for (const q of curDetail.questions) {
+            if (
+              activeSubmissionIdRef.current !== targetSubmissionId ||
+              submissionEpochRef.current !== targetEpoch
+            ) {
               return;
             }
-            if (result.review) {
-              flushedReviews.set(q.id, result.review);
+            if (draftsRef.current[q.id]?.dirty) {
+              flushedAny = true;
+              const result = await persistQuestion(q, false);
+              if (
+                activeSubmissionIdRef.current !== targetSubmissionId ||
+                submissionEpochRef.current !== targetEpoch
+              ) {
+                return;
+              }
+              if (!result.ok) {
+                setFinalizing(null);
+                return;
+              }
+              if (result.review) {
+                flushedReviews.set(q.id, result.review);
+              }
             }
           }
+          if (!flushedAny) break;
         }
 
-        const updated = await finalizeSubmissionReview(curDetail.id, {
+        const updated = await finalizeSubmissionReview(targetSubmissionId, {
           status,
           summaryComment: summaryComment.trim(),
         });
+
+        if (
+          activeSubmissionIdRef.current !== targetSubmissionId ||
+          submissionEpochRef.current !== targetEpoch
+        ) {
+          return;
+        }
 
         const latestDetail = detailRef.current ?? curDetail;
         const mergeReviews = (base: QuestionReview[]): QuestionReview[] => {
@@ -246,7 +391,7 @@ export function SplitReviewWorkbench({
           reviewedAt: finalizedAt,
         };
         setDetail((prev) =>
-          prev
+          prev && prev.id === targetSubmissionId
             ? {
                 ...prev,
                 reviews: mergeReviews(prev.reviews),
@@ -256,7 +401,7 @@ export function SplitReviewWorkbench({
                 summaryComment: trimmedSummary,
                 reviewedAt: finalizedAt,
               }
-            : merged,
+            : prev,
         );
         onFinalized(merged);
         toast.add({
@@ -268,6 +413,12 @@ export function SplitReviewWorkbench({
           timeout: 4000,
         });
       } catch (err) {
+        if (
+          activeSubmissionIdRef.current !== targetSubmissionId ||
+          submissionEpochRef.current !== targetEpoch
+        ) {
+          return;
+        }
         toast.add({
           title: 'Не получилось завершить проверку',
           description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
@@ -275,7 +426,12 @@ export function SplitReviewWorkbench({
           timeout: 5500,
         });
       } finally {
-        setFinalizing(null);
+        if (
+          activeSubmissionIdRef.current === targetSubmissionId &&
+          submissionEpochRef.current === targetEpoch
+        ) {
+          setFinalizing(null);
+        }
       }
     },
     [finalizing, summaryComment, persistQuestion, onFinalized, toast],
@@ -407,17 +563,25 @@ export function SplitReviewWorkbench({
   useEffect(() => {
     const status = detail?.ocr?.status;
     if (status !== 'queued' && status !== 'processing') return;
+    const targetSubmissionId = submissionId;
+    const targetEpoch = submissionEpochRef.current;
     const timer = window.setInterval(() => {
-      void fetchTeacherSubmission(submissionId)
+      void fetchTeacherSubmission(targetSubmissionId)
         .then((fresh) => {
+          if (
+            activeSubmissionIdRef.current !== targetSubmissionId ||
+            submissionEpochRef.current !== targetEpoch
+          ) {
+            return;
+          }
           setDetail((prev) =>
-            prev
+            prev && prev.id === targetSubmissionId
               ? {
                   ...prev,
                   ocr: fresh.ocr,
                   ocrWorkerOnline: fresh.ocrWorkerOnline,
                 }
-              : fresh,
+              : prev,
           );
         })
         .catch(() => {
@@ -429,12 +593,28 @@ export function SplitReviewWorkbench({
 
   const handleRerunOcr = useCallback(async () => {
     if (rerunningOcr) return;
+    const targetSubmissionId = submissionId;
+    const targetEpoch = submissionEpochRef.current;
     setRerunningOcr(true);
     try {
-      const nextOcr = await rerunSubmissionOcr(submissionId);
-      setDetail((prev) => (prev ? { ...prev, ocr: nextOcr } : prev));
+      const nextOcr = await rerunSubmissionOcr(targetSubmissionId);
+      if (
+        activeSubmissionIdRef.current !== targetSubmissionId ||
+        submissionEpochRef.current !== targetEpoch
+      ) {
+        return;
+      }
+      setDetail((prev) =>
+        prev && prev.id === targetSubmissionId ? { ...prev, ocr: nextOcr } : prev,
+      );
       toast.add({ title: 'Распознавание поставлено в очередь', type: 'success', timeout: 3000 });
     } catch (err) {
+      if (
+        activeSubmissionIdRef.current !== targetSubmissionId ||
+        submissionEpochRef.current !== targetEpoch
+      ) {
+        return;
+      }
       toast.add({
         title: 'Не получилось запустить распознавание',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
@@ -442,24 +622,43 @@ export function SplitReviewWorkbench({
         timeout: 5000,
       });
     } finally {
-      setRerunningOcr(false);
+      if (
+        activeSubmissionIdRef.current === targetSubmissionId &&
+        submissionEpochRef.current === targetEpoch
+      ) {
+        setRerunningOcr(false);
+      }
     }
   }, [rerunningOcr, submissionId, toast]);
 
   const handleDeleteSubmission = useCallback(async () => {
     const curDetail = detailRef.current;
     if (!curDetail || deletingSubmission) return;
+    const targetSubmissionId = curDetail.id;
+    const targetEpoch = submissionEpochRef.current;
     setDeletingSubmission(true);
     try {
-      await deleteTeacherSubmission(curDetail.id);
+      await deleteTeacherSubmission(targetSubmissionId);
+      if (
+        activeSubmissionIdRef.current !== targetSubmissionId ||
+        submissionEpochRef.current !== targetEpoch
+      ) {
+        return;
+      }
       setConfirmDeleteOpen(false);
       toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
       if (onDeleted) {
-        onDeleted(curDetail.id);
+        onDeleted(targetSubmissionId);
       } else {
         onBack();
       }
     } catch (err) {
+      if (
+        activeSubmissionIdRef.current !== targetSubmissionId ||
+        submissionEpochRef.current !== targetEpoch
+      ) {
+        return;
+      }
       toast.add({
         title: 'Не получилось удалить ответы',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
@@ -467,7 +666,12 @@ export function SplitReviewWorkbench({
         timeout: 5000,
       });
     } finally {
-      setDeletingSubmission(false);
+      if (
+        activeSubmissionIdRef.current === targetSubmissionId &&
+        submissionEpochRef.current === targetEpoch
+      ) {
+        setDeletingSubmission(false);
+      }
     }
   }, [deletingSubmission, onDeleted, onBack, toast]);
 
@@ -553,8 +757,11 @@ export function SplitReviewWorkbench({
 
   const updateCurrentDraft = (patch: Partial<QuestionGradeDraft>) => {
     if (!currentQuestion) return;
+    const questionId = currentQuestion.id;
+    revisionCounterRef.current += 1;
+    questionRevisionRef.current[questionId] = revisionCounterRef.current;
     setDrafts((prev) => {
-      const existing = prev[currentQuestion.id] ?? {
+      const existing = prev[questionId] ?? {
         verdict: 'partial' as ReviewVerdict,
         points: '0',
         commentMd: '',
@@ -562,7 +769,7 @@ export function SplitReviewWorkbench({
       };
       return {
         ...prev,
-        [currentQuestion.id]: { ...existing, ...patch, dirty: true },
+        [questionId]: { ...existing, ...patch, dirty: true },
       };
     });
   };

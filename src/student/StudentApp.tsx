@@ -23,7 +23,7 @@ import { SolutionUploader } from '../platform/SolutionUploader';
 import { renderTypedAnswer } from '../platform/SubmissionReviewView';
 import { fetchDraftAttachments } from '../platform/mediaApi';
 import { reportPracticeQuestionFeedback } from '../platform/practiceApi';
-import { saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
+import { fetchAuthMe, saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
 import type {
   AssignmentSubmissionSummary,
   DraftPayload,
@@ -46,7 +46,6 @@ import { HomeworkCatalog } from './HomeworkCatalog';
 import { QuestionCard } from './QuestionCard';
 import {
   DRAFT_CHANGE_EVENT,
-  buildInitialDraft,
   clearDraft,
   draftKey,
   emptyDraft,
@@ -54,6 +53,7 @@ import {
   isDraftEmpty,
   joinFraction,
   readDraft,
+  resolveInitialDraft,
   saveDraft,
   serializeDraftContent,
   splitFraction,
@@ -72,7 +72,34 @@ const BASE_TITLE = 'Математика';
 const LIST_ERROR = 'Не получилось загрузить домашние работы. Попробуйте ещё раз.';
 const SUBMIT_ERROR = 'Не получилось отправить ответы. Попробуйте ещё раз.';
 const NO_ANSWER_ERROR = 'Ответьте хотя бы на одно задание или верните пропущенные';
+const UPLOADING_WAIT_MESSAGE = 'Дождитесь завершения загрузки файлов перед отправкой';
 const SERVER_DRAFT_DEBOUNCE_MS = 1500;
+
+export function resolveExerciseDraftScope(options: {
+  userId?: string | null;
+  isAuthenticated?: boolean;
+  assignmentId?: string;
+  resolvedUserId?: string | null;
+}): { scope: string | null; ready: boolean } {
+  const { userId, isAuthenticated = false, assignmentId, resolvedUserId } = options;
+  const candidate = userId !== undefined ? userId : resolvedUserId;
+  if (candidate !== undefined) {
+    const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+    return { scope: trimmed || null, ready: true };
+  }
+  if (!isAuthenticated || assignmentId) {
+    return { scope: null, ready: true };
+  }
+  return { scope: null, ready: false };
+}
+
+export function isHomeworkSubmitBlocked(options: {
+  sending: boolean;
+  attemptsExhausted: boolean;
+  uploadingAttachments: boolean;
+}): boolean {
+  return options.sending || options.attemptsExhausted || options.uploadingAttachments;
+}
 
 interface ListState {
   status: 'loading' | 'error' | 'ready';
@@ -99,6 +126,7 @@ export interface ExerciseSheetProps {
   embedded?: boolean;
   isSecondaryPane?: boolean;
   isAuthenticated?: boolean;
+  userId?: string | null;
   grammaticalGender?: GrammaticalGender;
   onNavigate?: (path: string) => void;
   onSubmitted?: (homeworkId: string) => void;
@@ -157,6 +185,7 @@ export function ExerciseSheet({
   embedded = false,
   isSecondaryPane = false,
   isAuthenticated = false,
+  userId,
   grammaticalGender = 'neutral',
   onNavigate,
   onSubmitted,
@@ -179,12 +208,65 @@ export function ExerciseSheet({
   const allowAttachments = signedIn && hwAllowsAttachments;
   const showGuestUploadNotice = !signedIn && !assignmentId && hwAllowsAttachments;
 
-  const [draft, setDraft] = useState<Draft>(() =>
-    buildInitialDraft(storageId, initialDraft, revisionContext, initialDraftUpdatedAt),
+  const [resolvedUserId, setResolvedUserId] = useState<string | null | undefined>(() =>
+    userId !== undefined ? userId : isAuthenticated && !assignmentId ? undefined : null,
   );
+
+  useEffect(() => {
+    if (userId !== undefined) {
+      setResolvedUserId(userId);
+      return;
+    }
+    if (!isAuthenticated || assignmentId) {
+      setResolvedUserId(null);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    fetchAuthMe(controller.signal)
+      .then((res) => {
+        if (!cancelled) {
+          setResolvedUserId(res.user?.id ?? null);
+        }
+      })
+      .catch(() => {
+        // Keep scope unresolved rather than mixing authenticated state into guest storage.
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [userId, isAuthenticated, assignmentId]);
+
+  const { scope: draftScope, ready: draftScopeReady } = resolveExerciseDraftScope({
+    userId,
+    isAuthenticated,
+    assignmentId,
+    resolvedUserId,
+  });
+  const activeDraftKey = draftScopeReady ? draftKey(storageId, draftScope) : null;
+
+  const initialResolutionRef = useRef<{
+    draft: Draft;
+    shouldClearLocal: boolean;
+  } | null>(null);
+  if (!initialResolutionRef.current) {
+    initialResolutionRef.current = draftScopeReady
+      ? resolveInitialDraft(
+          storageId,
+          initialDraft,
+          revisionContext,
+          initialDraftUpdatedAt,
+          draftScope,
+        )
+      : { draft: emptyDraft(), shouldClearLocal: false };
+  }
+
+  const [draft, setDraft] = useState<Draft>(() => initialResolutionRef.current!.draft);
   const [attachments, setAttachments] = useState<SubmissionAttachment[]>(
     () => initialAttachments ?? [],
   );
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState<string | null>(null);
@@ -217,6 +299,7 @@ export function ExerciseSheet({
   const draftSaveTimerRef = useRef<number | null>(null);
   const draftSaveAbortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
+  const prevDraftKeyRef = useRef<string | null>(activeDraftKey);
 
   const revisionQuestionSet = useMemo(
     () => new Set(revisionContext?.revisionQuestionIds ?? []),
@@ -344,9 +427,63 @@ export function ExerciseSheet({
     }
   };
 
+  useEffect(() => {
+    if (!uploadingAttachments) {
+      setFormMessage((cur) => (cur === UPLOADING_WAIT_MESSAGE ? null : cur));
+    }
+  }, [uploadingAttachments]);
+
+  // Reload scoped draft whenever the active account/guest storage key changes,
+  // and clear stale local drafts superseded by an explicit server clear.
+  useEffect(() => {
+    if (activeDraftKey === prevDraftKeyRef.current) {
+      if (activeDraftKey !== null && initialResolutionRef.current?.shouldClearLocal) {
+        initialResolutionRef.current.shouldClearLocal = false;
+        clearDraft(storageId, draftScope, initialDraftUpdatedAt ?? undefined);
+      }
+      return;
+    }
+    prevDraftKeyRef.current = activeDraftKey;
+    cancelPendingDraftSync();
+    userEditedRef.current = false;
+    setErrors({});
+    setFormMessage(null);
+    setSubmitError(null);
+    setSyncState('idle');
+    if (activeDraftKey === null) {
+      lastSerializedRef.current = null;
+      setDraft(emptyDraft());
+      return;
+    }
+    const resolved = resolveInitialDraft(
+      storageId,
+      initialDraft,
+      revisionContext,
+      initialDraftUpdatedAt,
+      draftScope,
+    );
+    lastSerializedRef.current = isDraftEmpty(resolved.draft)
+      ? null
+      : serializeDraftContent(resolved.draft);
+    setDraft(resolved.draft);
+    if (resolved.shouldClearLocal) {
+      clearDraft(storageId, draftScope, initialDraftUpdatedAt ?? undefined);
+    }
+  }, [
+    activeDraftKey,
+    storageId,
+    draftScope,
+    initialDraft,
+    revisionContext,
+    initialDraftUpdatedAt,
+  ]);
+
   // Save draft to localStorage + debounced server sync (1500ms) for assignments.
   // Gated by userEditedRef + content equality so React StrictMode remounts never fire PUT /draft.
   useEffect(() => {
+    if (!draftScopeReady) {
+      return () => cancelPendingDraftSync();
+    }
     const contentSig = isDraftEmpty(draft) ? null : serializeDraftContent(draft);
     if (!userEditedRef.current || contentSig === lastSerializedRef.current) {
       return () => cancelPendingDraftSync();
@@ -354,9 +491,9 @@ export function ExerciseSheet({
 
     if (contentSig === null) {
       lastSerializedRef.current = null;
-      clearDraft(storageId);
+      clearDraft(storageId, draftScope);
     } else {
-      lastSerializedRef.current = saveDraft(storageId, draft);
+      lastSerializedRef.current = saveDraft(storageId, draft, draftScope);
     }
 
     if (!assignmentId || submitted || attemptsExhausted || submittingRef.current) {
@@ -390,14 +527,17 @@ export function ExerciseSheet({
     }, SERVER_DRAFT_DEBOUNCE_MS);
 
     return () => cancelPendingDraftSync();
-  }, [storageId, assignmentId, draft, submitted, attemptsExhausted]);
+  }, [storageId, draftScope, draftScopeReady, assignmentId, draft, submitted, attemptsExhausted]);
 
   useEffect(() => {
+    if (!draftScopeReady || !activeDraftKey) return;
     const syncFromStorage = (event: Event) => {
       if (event instanceof CustomEvent && event.detail !== storageId) return;
-      if (event instanceof StorageEvent && event.key !== draftKey(storageId)) return;
+      if (event instanceof StorageEvent && event.key !== null && event.key !== activeDraftKey) {
+        return;
+      }
       try {
-        const nextDraft = readDraft(storageId);
+        const nextDraft = readDraft(storageId, draftScope);
         const nextSig = isDraftEmpty(nextDraft) ? null : serializeDraftContent(nextDraft);
         if (nextSig === lastSerializedRef.current) return;
         lastSerializedRef.current = nextSig;
@@ -413,7 +553,7 @@ export function ExerciseSheet({
       window.removeEventListener(DRAFT_CHANGE_EVENT, syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
-  }, [storageId]);
+  }, [storageId, draftScope, draftScopeReady, activeDraftKey]);
 
   const clearQuestionError = (questionId: string) => {
     setErrors((current) => {
@@ -516,9 +656,20 @@ export function ExerciseSheet({
     });
   };
 
+  const submitBlocked = isHomeworkSubmitBlocked({
+    sending,
+    attemptsExhausted,
+    uploadingAttachments,
+  });
+
   const handleSubmit = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (sending || attemptsExhausted) return;
+    if (submitBlocked) {
+      if (uploadingAttachments) {
+        setFormMessage(UPLOADING_WAIT_MESSAGE);
+      }
+      return;
+    }
 
     const knownIds = new Set(flatQuestions.map((question) => question.id));
     const knownHintIds = collectQuestionHintIds(homework.questions);
@@ -574,7 +725,7 @@ export function ExerciseSheet({
         const attachedNow = attachments.length;
         userEditedRef.current = false;
         lastSerializedRef.current = null;
-        clearDraft(storageId);
+        clearDraft(storageId, draftScope);
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(attachedNow);
@@ -605,7 +756,7 @@ export function ExerciseSheet({
         });
         userEditedRef.current = false;
         lastSerializedRef.current = null;
-        clearDraft(storageId);
+        clearDraft(storageId, draftScope);
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(res.attachedCount ?? 0);
@@ -1173,6 +1324,7 @@ export function ExerciseSheet({
                 setFormMessage(null);
                 setErrors({});
               }}
+              onUploadingChange={setUploadingAttachments}
               disabled={sending || attemptsExhausted}
               listenWindowPaste={!isSecondaryPane}
             />
@@ -1225,7 +1377,7 @@ export function ExerciseSheet({
               onClick={() => {
                 void handleSubmit();
               }}
-              disabled={sending}
+              disabled={sending || uploadingAttachments}
             >
               Повторить
             </button>
@@ -1243,7 +1395,11 @@ export function ExerciseSheet({
                 ? ` · ${attachments.length} ${plural(attachments.length, ['файл', 'файла', 'файлов'])}`
                 : ''}
             </span>
-            {assignmentId && syncState !== 'idle' ? (
+            {uploadingAttachments ? (
+              <span className="student-draft-sync meta" role="status" aria-live="polite">
+                Загружаем файлы, отправка откроется после завершения…
+              </span>
+            ) : assignmentId && syncState !== 'idle' ? (
               <span className="student-draft-sync meta" aria-live="polite">
                 {syncState === 'saving'
                   ? 'Сохраняем черновик…'
@@ -1256,15 +1412,17 @@ export function ExerciseSheet({
           <button
             type="submit"
             className="btn"
-            disabled={sending || attemptsExhausted}
+            disabled={submitBlocked}
           >
-            {sending
-              ? willAutoGradeOnSubmit
-                ? 'Проверяем…'
-                : 'Отправляем…'
-              : willAutoGradeOnSubmit
-                ? 'Проверить ответы'
-                : 'Отправить ответы'}
+            {uploadingAttachments
+              ? 'Загружаем файлы…'
+              : sending
+                ? willAutoGradeOnSubmit
+                  ? 'Проверяем…'
+                  : 'Отправляем…'
+                : willAutoGradeOnSubmit
+                  ? 'Проверить ответы'
+                  : 'Отправить ответы'}
           </button>
         </div>
       </div>

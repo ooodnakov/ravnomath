@@ -31,8 +31,15 @@ export interface Draft {
   skipped: string[];
 }
 
-export function draftKey(storageId: string): string {
-  return `hw-${storageId}`;
+export type DraftScope = string | null | undefined;
+
+export function normalizeDraftScope(userId?: DraftScope): string {
+  const trimmed = typeof userId === 'string' ? userId.trim() : '';
+  return trimmed ? `u:${encodeURIComponent(trimmed)}` : 'guest';
+}
+
+export function draftKey(storageId: string, userId?: DraftScope): string {
+  return `hw-${normalizeDraftScope(userId)}:${storageId}`;
 }
 
 export function emptyDraft(): Draft {
@@ -128,6 +135,7 @@ export function isDraftEmpty(draft: Draft): boolean {
 export interface StoredDraftMeta {
   draft: Draft;
   updatedAt: string | null;
+  clearedAt: string | null;
 }
 
 export function serializeDraftContent(draft: Draft): string {
@@ -139,13 +147,13 @@ export function serializeDraftContent(draft: Draft): string {
   });
 }
 
-export function readDraftWithMeta(storageId: string): StoredDraftMeta {
+export function readDraftWithMeta(storageId: string, userId?: DraftScope): StoredDraftMeta {
   try {
-    const raw = localStorage.getItem(draftKey(storageId));
-    if (!raw) return { draft: emptyDraft(), updatedAt: null };
+    const raw = localStorage.getItem(draftKey(storageId, userId));
+    if (!raw) return { draft: emptyDraft(), updatedAt: null, clearedAt: null };
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { draft: emptyDraft(), updatedAt: null };
+      return { draft: emptyDraft(), updatedAt: null, clearedAt: null };
     }
     const record = parsed as Record<string, unknown>;
     const nested = record.answers;
@@ -157,6 +165,7 @@ export function readDraftWithMeta(storageId: string): StoredDraftMeta {
     const draft = emptyDraft();
     draft.answers = stringRecord(legacy ? record : nested);
     let updatedAt: string | null = null;
+    let clearedAt: string | null = null;
     if (!legacy) {
       const checks = record.selfChecks;
       if (checks && typeof checks === 'object' && !Array.isArray(checks)) {
@@ -169,15 +178,18 @@ export function readDraftWithMeta(storageId: string): StoredDraftMeta {
       if (typeof record.updatedAt === 'string' && record.updatedAt.trim()) {
         updatedAt = record.updatedAt;
       }
+      if (typeof record.clearedAt === 'string' && record.clearedAt.trim()) {
+        clearedAt = record.clearedAt;
+      }
     }
-    return { draft, updatedAt };
+    return { draft, updatedAt, clearedAt };
   } catch {
-    return { draft: emptyDraft(), updatedAt: null };
+    return { draft: emptyDraft(), updatedAt: null, clearedAt: null };
   }
 }
 
-export function readDraft(storageId: string): Draft {
-  return readDraftWithMeta(storageId).draft;
+export function readDraft(storageId: string, userId?: DraftScope): Draft {
+  return readDraftWithMeta(storageId, userId).draft;
 }
 
 function answersToDraftStrings(answers: Answers): Record<string, string> {
@@ -226,24 +238,90 @@ function normalizeServerDraftPayload(payload: DraftPayload | null | undefined): 
   };
 }
 
+function parseTimestamp(value: string | null | undefined): number {
+  if (!value) return Number.NaN;
+  const ts = Date.parse(value);
+  return Number.isFinite(ts) ? ts : Number.NaN;
+}
+
 function pickNewerDraft(
   local: Draft,
   localUpdatedAt: string | null,
+  localClearedAt: string | null,
   server: Draft,
   serverUpdatedAt: string | null,
 ): Draft {
   const localEmpty = isDraftEmpty(local);
   const serverEmpty = isDraftEmpty(server);
   if (localEmpty && serverEmpty) return emptyDraft();
-  if (localEmpty) return server;
-  if (serverEmpty) return local;
 
-  const localTs = localUpdatedAt ? Date.parse(localUpdatedAt) : Number.NaN;
-  const serverTs = serverUpdatedAt ? Date.parse(serverUpdatedAt) : Number.NaN;
+  const localTs = parseTimestamp(localUpdatedAt);
+  const localClearedTs = parseTimestamp(localClearedAt);
+  const serverTs = parseTimestamp(serverUpdatedAt);
+
+  if (localEmpty) {
+    // Respect an explicit local clear tombstone unless the server draft was saved strictly later.
+    if (Number.isFinite(localClearedTs)) {
+      if (!Number.isFinite(serverTs) || localClearedTs >= serverTs) {
+        return emptyDraft();
+      }
+    }
+    return server;
+  }
+
+  if (serverEmpty) {
+    // If the server explicitly recorded an empty draft at or after the local draft, keep it cleared.
+    if (Number.isFinite(serverTs) && (!Number.isFinite(localTs) || serverTs >= localTs)) {
+      return emptyDraft();
+    }
+    return local;
+  }
+
   if (Number.isFinite(serverTs) && (!Number.isFinite(localTs) || serverTs >= localTs)) {
     return server;
   }
   return local;
+}
+
+export interface InitialDraftResolution {
+  draft: Draft;
+  shouldClearLocal: boolean;
+}
+
+export function resolveInitialDraft(
+  storageId: string,
+  initialDraft?: DraftPayload | null,
+  revisionContext?: RevisionDraftContext | null,
+  serverDraftUpdatedAt?: string | null,
+  userId?: DraftScope,
+): InitialDraftResolution {
+  const {
+    draft: local,
+    updatedAt: localUpdatedAt,
+    clearedAt: localClearedAt,
+  } = readDraftWithMeta(storageId, userId);
+  const server = normalizeServerDraftPayload(initialDraft);
+  const chosen = pickNewerDraft(
+    local,
+    localUpdatedAt,
+    localClearedAt,
+    server,
+    serverDraftUpdatedAt ?? null,
+  );
+  const shouldClearLocal = !isDraftEmpty(local) && isDraftEmpty(chosen);
+
+  if (revisionContext) {
+    const prevAnswers = answersToDraftStrings(revisionContext.previousAnswers);
+    return {
+      draft: {
+        ...chosen,
+        answers: { ...prevAnswers, ...chosen.answers },
+      },
+      shouldClearLocal,
+    };
+  }
+
+  return { draft: chosen, shouldClearLocal };
 }
 
 export function buildInitialDraft(
@@ -251,24 +329,19 @@ export function buildInitialDraft(
   initialDraft?: DraftPayload | null,
   revisionContext?: RevisionDraftContext | null,
   serverDraftUpdatedAt?: string | null,
+  userId?: DraftScope,
 ): Draft {
-  const { draft: local, updatedAt: localUpdatedAt } = readDraftWithMeta(storageId);
-  const server = normalizeServerDraftPayload(initialDraft);
-  const chosen = pickNewerDraft(local, localUpdatedAt, server, serverDraftUpdatedAt ?? null);
-
-  if (revisionContext) {
-    const prevAnswers = answersToDraftStrings(revisionContext.previousAnswers);
-    return {
-      ...chosen,
-      answers: { ...prevAnswers, ...chosen.answers },
-    };
-  }
-
-  return chosen;
+  return resolveInitialDraft(
+    storageId,
+    initialDraft,
+    revisionContext,
+    serverDraftUpdatedAt,
+    userId,
+  ).draft;
 }
 
-export function hasHomeworkDraft(homeworkId: string): boolean {
-  return !isDraftEmpty(readDraft(homeworkId));
+export function hasHomeworkDraft(homeworkId: string, userId?: DraftScope): boolean {
+  return !isDraftEmpty(readDraft(homeworkId, userId));
 }
 
 function notifyDraftChange(storageId: string): void {
@@ -279,12 +352,20 @@ function notifyDraftChange(storageId: string): void {
   }
 }
 
-export function saveDraft(storageId: string, draft: Draft): string | null {
+export function saveDraft(storageId: string, draft: Draft, userId?: DraftScope): string | null {
   try {
-    const key = draftKey(storageId);
+    if (isDraftEmpty(draft)) {
+      clearDraft(storageId, userId);
+      return serializeDraftContent(draft);
+    }
+    const key = draftKey(storageId, userId);
     const contentSig = serializeDraftContent(draft);
-    const existing = readDraftWithMeta(storageId);
-    if (serializeDraftContent(existing.draft) === contentSig && existing.updatedAt) {
+    const existing = readDraftWithMeta(storageId, userId);
+    if (
+      !existing.clearedAt &&
+      serializeDraftContent(existing.draft) === contentSig &&
+      existing.updatedAt
+    ) {
       return contentSig;
     }
     const envelope = JSON.stringify({
@@ -302,11 +383,32 @@ export function saveDraft(storageId: string, draft: Draft): string | null {
   }
 }
 
-export function clearDraft(storageId: string): void {
+export function clearDraft(storageId: string, userId?: DraftScope, clearedAt?: string): void {
   try {
-    const key = draftKey(storageId);
-    if (localStorage.getItem(key) === null) return;
-    localStorage.removeItem(key);
+    const key = draftKey(storageId, userId);
+    const existingRaw = localStorage.getItem(key);
+    const existing = existingRaw ? readDraftWithMeta(storageId, userId) : null;
+    const ts = clearedAt && clearedAt.trim() ? clearedAt : new Date().toISOString();
+    const existingClearedTs = parseTimestamp(existing?.clearedAt);
+    const nextClearedTs = parseTimestamp(ts);
+    if (
+      existing &&
+      isDraftEmpty(existing.draft) &&
+      Number.isFinite(existingClearedTs) &&
+      Number.isFinite(nextClearedTs) &&
+      existingClearedTs >= nextClearedTs
+    ) {
+      return;
+    }
+    const envelope = JSON.stringify({
+      answers: {},
+      selfChecks: {},
+      hintsOpened: [],
+      skipped: [],
+      updatedAt: ts,
+      clearedAt: ts,
+    });
+    localStorage.setItem(key, envelope);
     notifyDraftChange(storageId);
   } catch {
     // Ignore storage failures.

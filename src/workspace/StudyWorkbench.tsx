@@ -75,6 +75,7 @@ import './workbench.css';
 
 interface AssignmentPaneProps {
   assignmentId: string;
+  userId: string | null;
   grammaticalGender: GrammaticalGender;
   revisionContext: RevisionDraftContext | null;
   onBack: () => void;
@@ -89,6 +90,7 @@ interface AssignmentPaneProps {
 
 function AssignmentPane({
   assignmentId,
+  userId,
   grammaticalGender,
   revisionContext,
   onBack,
@@ -157,10 +159,11 @@ function AssignmentPane({
 
   return (
     <ExerciseSheet
-      key={`asgn-${assignmentId}-${revisionContext?.submissionId ?? 'base'}`}
+      key={`asgn-${assignmentId}-${userId ?? 'guest'}-${revisionContext?.submissionId ?? 'base'}`}
       homework={detail.homework}
       grammaticalGender={grammaticalGender}
       isAuthenticated
+      userId={userId}
       assignmentId={detail.assignment.id}
       assignment={detail.assignment}
       initialDraft={detail.draft.payload}
@@ -489,13 +492,17 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return { status: 'loading', note: null, error: '' };
   };
 
+  const draftUserId = user?.id ?? null;
+  const draftUserIdRef = useRef<string | null>(draftUserId);
+  draftUserIdRef.current = draftUserId;
+
   // Track localStorage drafts live and promote preview tabs with unsaved work
   useEffect(() => {
     const onDraftChange = (event: Event) => {
       setDraftVersion((version) => version + 1);
       if (event instanceof CustomEvent && typeof event.detail === 'string') {
         const storageId = event.detail;
-        if (!hasHomeworkDraft(storageId)) return;
+        if (!hasHomeworkDraft(storageId, draftUserIdRef.current)) return;
         if (storageId.startsWith('asgn-')) {
           const assignmentId = storageId.slice('asgn-'.length);
           if (assignmentId) {
@@ -519,10 +526,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     void draftVersion;
     const set = new Set<string>();
     for (const homework of homeworksState.items) {
-      if (hasHomeworkDraft(homework.id)) set.add(homework.id);
+      if (hasHomeworkDraft(homework.id, draftUserId)) set.add(homework.id);
     }
     return set;
-  }, [homeworksState.items, draftVersion]);
+  }, [homeworksState.items, draftVersion, draftUserId]);
 
   const draftItemKeys = useMemo(() => {
     void draftVersion;
@@ -531,12 +538,12 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       keys.add(makeItemKey('homework', id));
     }
     for (const assignment of assignmentsState.items) {
-      if (hasHomeworkDraft(`asgn-${assignment.id}`)) {
+      if (hasHomeworkDraft(`asgn-${assignment.id}`, draftUserId)) {
         keys.add(makeItemKey('assignment', assignment.id));
       }
     }
     return keys;
-  }, [draftIds, assignmentsState.items, draftVersion]);
+  }, [draftIds, assignmentsState.items, draftVersion, draftUserId]);
 
   const draftItemKeysRef = useRef<ReadonlySet<ItemKey>>(draftItemKeys);
   draftItemKeysRef.current = draftItemKeys;
@@ -1132,6 +1139,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       return (
         <AssignmentPane
           assignmentId={route.id}
+          userId={draftUserId}
           grammaticalGender={effectiveGender}
           revisionContext={revisionByAssignment[route.id] ?? null}
           onBack={() => navigateWorkbench(user ? '/plan' : '/')}
@@ -1261,10 +1269,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     return (
       <ExerciseSheet
-        key={`primary-${homework.id}`}
+        key={`primary-${homework.id}-${draftUserId ?? 'guest'}`}
         homework={homework}
         grammaticalGender={effectiveGender}
         isAuthenticated={Boolean(user)}
+        userId={draftUserId}
         onNavigate={navigateWorkbench}
         onBack={() => navigateWorkbench('/')}
         embedded
@@ -1304,6 +1313,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       return (
         <AssignmentPane
           assignmentId={splitItem.id}
+          userId={draftUserId}
           grammaticalGender={effectiveGender}
           revisionContext={revisionByAssignment[splitItem.id] ?? null}
           onBack={() => setSplitKey(null)}
@@ -1373,10 +1383,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     return (
       <ExerciseSheet
-        key={`secondary-${homework.id}`}
+        key={`secondary-${homework.id}-${draftUserId ?? 'guest'}`}
         homework={homework}
         grammaticalGender={effectiveGender}
         isAuthenticated={Boolean(user)}
+        userId={draftUserId}
         onNavigate={navigateWorkbench}
         onBack={() => setSplitKey(null)}
         embedded

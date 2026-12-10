@@ -127,6 +127,7 @@ export interface SolutionUploaderProps {
   onAttachmentsChange: (
     updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[],
   ) => void;
+  onUploadingChange?: (uploading: boolean) => void;
   disabled?: boolean;
   listenWindowPaste?: boolean;
 }
@@ -137,6 +138,7 @@ export function SolutionUploader({
   questionId,
   attachments,
   onAttachmentsChange,
+  onUploadingChange,
   disabled = false,
   listenWindowPaste = false,
 }: SolutionUploaderProps) {
@@ -160,6 +162,18 @@ export function SolutionUploader({
   const qrAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
   const deletedIdsRef = useRef<Set<string>>(new Set());
+  const onUploadingChangeRef = useRef(onUploadingChange);
+  onUploadingChangeRef.current = onUploadingChange;
+
+  useEffect(() => {
+    onUploadingChangeRef.current?.(uploadingCount > 0);
+  }, [uploadingCount]);
+
+  useEffect(() => {
+    return () => {
+      onUploadingChangeRef.current?.(false);
+    };
+  }, []);
 
   const target = useMemo<MediaTarget | null>(() => {
     if (assignmentId) return { assignmentId };
