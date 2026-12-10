@@ -6,14 +6,20 @@ import { flattenQuestions, type HomeworkLike } from '../../lib.ts';
 import { sha256Hex } from '../shared/crypto.ts';
 import { readJsonBody } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
-import type { AppDeps, AppEnv, DbRow, SqlClient, StorageProvider } from '../types.ts';
+import type { AppDeps, AppEnv, AppLogger, DbRow, JobQueue, SignDownloadUrlOptions, SqlClient, StorageProvider } from '../types.ts';
 import { canAccessStudent, writeAuditLog } from './auth.ts';
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 export const MAX_ATTACHMENTS_PER_QUESTION = 10;
 export const MAX_ATTACHMENTS_WHOLE_WORK = 20;
 export const MAX_ATTACHMENTS_PER_SUBMISSION = 20;
+export const DEFAULT_SIGNED_URL_TTL_SEC = 900;
+export const MEDIA_STORAGE_CLEANUP_QUEUE = 'media_storage_cleanup';
 const QR_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+export interface SignMediaUrlOptions extends SignDownloadUrlOptions {
+  maxExpSec?: number;
+}
 
 export interface DetectedMedia {
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
@@ -55,6 +61,7 @@ export interface SaveUploadedAttachmentInput {
   homeworkId?: string | null;
   questionId?: string;
   uploaderId: string;
+  signOptions?: SignMediaUrlOptions;
 }
 
 export type SaveUploadedAttachmentResult =
@@ -120,10 +127,128 @@ function sanitizeOriginalName(rawName: unknown, ext: string): string {
   return base.slice(0, 200);
 }
 
-function signMediaUrl(storage: MediaStorageLike, id: string): string {
-  if (typeof storage.signDownloadUrl === 'function') return storage.signDownloadUrl(id);
+function signMediaUrl(storage: MediaStorageLike, id: string, options?: SignMediaUrlOptions): string {
+  if (typeof storage.signDownloadUrl === 'function') {
+    const { maxExpSec, ...signOpts } = options ?? {};
+    const url = storage.signDownloadUrl(id, signOpts);
+    if (typeof maxExpSec === 'number') {
+      const match = /[?&]exp=(\d+)/.exec(url);
+      const signedExp = match ? Number(match[1]) : NaN;
+      if (Number.isFinite(signedExp) && signedExp > maxExpSec) {
+        const baseTtl = signOpts.expiresInSec ?? DEFAULT_SIGNED_URL_TTL_SEC;
+        const clampedTtl = Math.max(0, baseTtl - (signedExp - maxExpSec));
+        return storage.signDownloadUrl(id, { ...signOpts, expiresInSec: clampedTtl });
+      }
+    }
+    return url;
+  }
   if (typeof storage.signUrl === 'function') return storage.signUrl(id);
   return `/api/media/${encodeURIComponent(id)}/file`;
+}
+
+function getQrSignOptions(expiresAt: string | Date): SignMediaUrlOptions | null {
+  const expiresAtMs = new Date(expiresAt).getTime();
+  if (!Number.isFinite(expiresAtMs)) return null;
+  const nowMs = Date.now();
+  if (expiresAtMs <= nowMs) return null;
+  const maxExpSec = Math.floor(expiresAtMs / 1000);
+  const nowSec = Math.floor(nowMs / 1000);
+  const expiresInSec = Math.min(DEFAULT_SIGNED_URL_TTL_SEC, Math.max(0, maxExpSec - nowSec));
+  return { expiresInSec, maxExpSec };
+}
+
+export interface StorageCleanupDeps {
+  storage: Pick<StorageProvider, 'delete'> | null | undefined;
+  jobs?: Pick<JobQueue, 'enqueueJob'> | null | undefined;
+  logger?: Pick<AppLogger, 'warn'> | null | undefined;
+}
+
+/**
+ * Deletes a storage object and enqueues a retryable cleanup job if deletion fails.
+ */
+export async function deleteStorageKeyWithRetry(
+  deps: StorageCleanupDeps,
+  storageKey: string,
+  meta: { attachmentId?: string | null; assignmentId?: string | null } = {},
+): Promise<boolean> {
+  if (!deps.storage || typeof deps.storage.delete !== 'function' || !storageKey) {
+    return false;
+  }
+  try {
+    await deps.storage.delete(storageKey);
+    return true;
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    deps.logger?.warn?.('media_storage_delete_failed', {
+      storageKey,
+      ...meta,
+      error: errorMsg,
+    });
+    if (deps.jobs && typeof deps.jobs.enqueueJob === 'function') {
+      try {
+        await deps.jobs.enqueueJob({
+          queue: MEDIA_STORAGE_CLEANUP_QUEUE,
+          payload: {
+            storageKey,
+            ...(meta.attachmentId ? { attachmentId: meta.attachmentId } : {}),
+            ...(meta.assignmentId ? { assignmentId: meta.assignmentId } : {}),
+          },
+          runAt: new Date(Date.now() + 60_000).toISOString(),
+          maxAttempts: 5,
+        });
+      } catch (enqueueErr) {
+        deps.logger?.warn?.('media_storage_cleanup_enqueue_failed', {
+          storageKey,
+          ...meta,
+          error: enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr),
+        });
+      }
+    }
+    return false;
+  }
+}
+
+/**
+ * Deletes unique storage keys with retry-job fallback on individual failures.
+ */
+export async function deleteStorageKeysWithRetry(
+  deps: StorageCleanupDeps,
+  rows: ReadonlyArray<string | { storage_key?: string | null } | null | undefined> | null | undefined,
+  meta: { assignmentId?: string | null } = {},
+): Promise<number> {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  const seen = new Set<string>();
+  let deleted = 0;
+  for (const row of rows) {
+    const key = typeof row === 'string' ? row : row?.storage_key;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    if (await deleteStorageKeyWithRetry(deps, key, meta)) {
+      deleted += 1;
+    }
+  }
+  return deleted;
+}
+
+/**
+ * Job handler for retrying failed storage deletions without ever touching still-referenced files.
+ */
+export function createMediaStorageCleanupHandler({
+  sql,
+  storage,
+}: {
+  sql: SqlClient;
+  storage: Pick<StorageProvider, 'delete'>;
+}): (payload: DbRow) => Promise<void> {
+  return async (payload: DbRow) => {
+    const storageKey = typeof payload?.storageKey === 'string' ? payload.storageKey.trim() : '';
+    if (!storageKey) return;
+    const stillReferenced = await sql<{ id: string }>`
+      SELECT id FROM submission_attachments WHERE storage_key = ${storageKey} LIMIT 1
+    `;
+    if (stillReferenced.length > 0) return;
+    await storage.delete(storageKey);
+  };
 }
 
 function verifyMediaSignature(storage: MediaStorageLike, id: string, exp: unknown, sig: unknown): boolean {
@@ -136,6 +261,7 @@ export function formatAttachment<TAnnotation = unknown>(
   row: DbRow,
   storage: MediaStorageLike,
   annotations: TAnnotation[] = [],
+  signOptions?: SignMediaUrlOptions,
 ): FormattedAttachment<TAnnotation> {
   return {
     id: row.id,
@@ -147,7 +273,7 @@ export function formatAttachment<TAnnotation = unknown>(
     mimeType: row.mime_type,
     sizeBytes: Number(row.size_bytes),
     pageOrder: Number(row.page_order || 0),
-    url: signMediaUrl(storage, row.id),
+    url: signMediaUrl(storage, row.id, signOptions),
     createdAt: row.created_at,
     annotations,
   };
@@ -194,6 +320,7 @@ export async function saveUploadedAttachment({
   homeworkId = null,
   questionId = '',
   uploaderId,
+  signOptions,
 }: SaveUploadedAttachmentInput): Promise<SaveUploadedAttachmentResult> {
   if (!assignmentId && !homeworkId) {
     return { error: 'Укажите assignmentId или homeworkId', status: 400 };
@@ -317,11 +444,11 @@ export async function saveUploadedAttachment({
     throw err;
   }
 
-  return { attachment: formatAttachment(inserted[0], storage, []), status: 201 };
+  return { attachment: formatAttachment(inserted[0], storage, [], signOptions), status: 201 };
 }
 
 export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, storage, auth } = deps;
+  const { sql, storage, jobs, logger, auth } = deps;
   const { requireUser } = auth;
 
   const uploadLimiter = rateLimit({ windowMs: 5 * 60_000, max: 120 });
@@ -361,6 +488,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         FROM assignments a
         JOIN homework h ON h.id = a.homework_id
         WHERE a.id = ${assignmentId}
+          AND a.archived_at IS NULL
         LIMIT 1
       `;
       if (!assignmentRows.length) {
@@ -446,7 +574,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     let rows: DbRow[];
     if (assignmentId) {
       const assignmentRows = await sql`
-        SELECT id, student_id FROM assignments WHERE id = ${assignmentId} LIMIT 1
+        SELECT id, student_id FROM assignments WHERE id = ${assignmentId} AND archived_at IS NULL LIMIT 1
       `;
       if (!assignmentRows.length) {
         return c.json({ error: 'Назначение не найдено' }, 404);
@@ -569,22 +697,34 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ error: 'Файл не найден' }, 404);
     }
 
-    const rows = await sql`
-      SELECT * FROM submission_attachments WHERE id = ${id} LIMIT 1
-    `;
-    if (!rows.length) {
-      return c.json({ error: 'Файл не найден' }, 404);
-    }
-    const row = rows[0];
-
     const isAdmin = Boolean(c.get('isAdminSecret')) || user.role === 'admin';
-    const isDraftUploader = row.uploader_id === user.id && row.submission_id === null;
-    if (!isAdmin && !isDraftUploader) {
+    const deleted = isAdmin
+      ? await sql<DbRow>`
+          DELETE FROM submission_attachments
+          WHERE id = ${id}
+          RETURNING *
+        `
+      : await sql<DbRow>`
+          DELETE FROM submission_attachments
+          WHERE id = ${id}
+            AND uploader_id = ${user.id}
+            AND submission_id IS NULL
+          RETURNING *
+        `;
+    if (!deleted.length) {
+      const existing = await sql<{ id: string }>`
+        SELECT id FROM submission_attachments WHERE id = ${id} LIMIT 1
+      `;
+      if (!existing.length) {
+        return c.json({ error: 'Файл не найден' }, 404);
+      }
       return c.json({ error: 'Нельзя удалить это вложение' }, 403);
     }
+    const row = deleted[0];
 
-    await storage.delete(row.storage_key).catch(() => {});
-    await sql`DELETE FROM submission_attachments WHERE id = ${id}`;
+    await deleteStorageKeyWithRetry({ storage, jobs, logger }, row.storage_key, {
+      attachmentId: id,
+    });
 
     await writeAuditLog(sql, {
       actorId: user.id,
@@ -624,6 +764,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         FROM assignments a
         JOIN homework h ON h.id = a.homework_id
         WHERE a.id = ${assignmentId}
+          AND a.archived_at IS NULL
         LIMIT 1
       `;
       if (!assignmentRows.length) {
@@ -704,6 +845,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       JOIN homework h ON h.id = COALESCE(t.homework_id, a.homework_id)
       WHERE t.token_hash = ${tokenHash}
         AND t.expires_at > now()
+        AND (t.assignment_id IS NULL OR a.archived_at IS NULL)
       LIMIT 1
     `;
     if (!rows.length) {
@@ -711,6 +853,10 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     const tokenRow = rows[0];
+    const signOptions = getQrSignOptions(tokenRow.expires_at);
+    if (!signOptions) {
+      return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
+    }
     const questions = flattenQuestions(tokenRow.homework_data);
     const matchedQuestion = tokenRow.question_id ? questions.find((q) => q.id === tokenRow.question_id) : null;
 
@@ -744,7 +890,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           : matchedQuestion.prompt
         : '',
       expiresAt: tokenRow.expires_at,
-      attachments: attRows.map((row) => formatAttachment(row, storage, [])),
+      attachments: attRows.map((row) => formatAttachment(row, storage, [], signOptions)),
     });
   });
 
@@ -757,15 +903,22 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
     const tokenHash = sha256Hex(token);
     const rows = await sql`
-      SELECT * FROM qr_upload_tokens
-      WHERE token_hash = ${tokenHash}
-        AND expires_at > now()
+      SELECT t.*
+      FROM qr_upload_tokens t
+      LEFT JOIN assignments a ON a.id = t.assignment_id
+      WHERE t.token_hash = ${tokenHash}
+        AND t.expires_at > now()
+        AND (t.assignment_id IS NULL OR a.archived_at IS NULL)
       LIMIT 1
     `;
     if (!rows.length) {
       return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
     }
     const tokenRow = rows[0];
+    const signOptions = getQrSignOptions(tokenRow.expires_at);
+    if (!signOptions) {
+      return c.json({ error: 'Ссылка истекла или не найдена' }, 404);
+    }
 
     let formData: FormData;
     try {
@@ -783,6 +936,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       homeworkId: tokenRow.assignment_id ? null : tokenRow.homework_id || null,
       questionId: tokenRow.question_id || '',
       uploaderId: tokenRow.student_id,
+      signOptions,
     });
     if (result.error !== undefined) {
       return c.json({ error: result.error }, result.status);

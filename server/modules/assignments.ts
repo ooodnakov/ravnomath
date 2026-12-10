@@ -24,10 +24,11 @@ import {
   type ExtractHonoSchema,
 } from '../../shared/contracts/common.ts';
 import type { GradingMode } from '../../shared/contracts/homework.ts';
-import { deleteStorageKeys, readJsonBody } from '../shared/http.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 import { canAccessStudent, writeAuditLog } from './auth.ts';
+import { deleteStorageKeysWithRetry } from './media.ts';
 import { createNotification } from './notifications.ts';
 
 const VALID_ASSIGNMENT_STATUSES = new Set<AssignmentStatus>([
@@ -114,14 +115,14 @@ function formatAssignment(row: DbRow): Assignment {
 }
 
 export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, storage, jobs, auth } = deps;
+  const { sql, storage, jobs, auth, logger } = deps;
   const { requireUser, requireRole } = auth;
   const staffOnly = requireRole('teacher', 'admin');
 
   async function updateAssignmentCore(c: AppContext, id: string, body: DbRow): Promise<UpdateAssignmentResult> {
     if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
 
-    const existing = await sql`SELECT * FROM assignments WHERE id = ${id} LIMIT 1`;
+    const existing = await sql`SELECT * FROM assignments WHERE id = ${id} AND archived_at IS NULL LIMIT 1`;
     if (!existing.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
 
     const allowed = await canAccessStudent(sql, c.get('user'), existing[0].student_id, {
@@ -152,28 +153,83 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     const rows = await sql`
       UPDATE assignments
       SET title_override = ${titleOverride}, due_at = ${due.value}::timestamptz, max_attempts = ${maxAttempts}, status = ${status}, show_answers_after_review = ${showAnswersAfterReview}
-      WHERE id = ${id}
+      WHERE id = ${id} AND archived_at IS NULL
       RETURNING *
     `;
+    if (!rows.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
     return { ok: true, assignment: formatAssignment(rows[0]) };
   }
 
   async function deleteAssignmentCore(c: AppContext, id: string): Promise<DeleteResult> {
     if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
 
-    const existing = await sql`SELECT * FROM assignments WHERE id = ${id} LIMIT 1`;
-    if (!existing.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
+    const txResult = await runInTx(sql, async (txSql) => {
+      const existing = await txSql`
+        SELECT * FROM assignments WHERE id = ${id} AND archived_at IS NULL FOR UPDATE
+      `;
+      if (!existing.length) {
+        return { ok: false as const, status: 404 as const, error: 'Назначение не найдено' };
+      }
 
-    const allowed = await canAccessStudent(sql, c.get('user'), existing[0].student_id, {
-      isAdminSecret: Boolean(c.get('isAdminSecret')),
+      const allowed = await canAccessStudent(txSql, c.get('user'), existing[0].student_id, {
+        isAdminSecret: Boolean(c.get('isAdminSecret')),
+      });
+      if (!allowed) {
+        return { ok: false as const, status: 403 as const, error: 'Нет доступа к этому назначению' };
+      }
+
+      const subRows = await txSql<{ cnt: number | string }>`
+        SELECT COUNT(*)::int AS cnt FROM submissions WHERE assignment_id = ${id}
+      `;
+      const hasSubmissions = Number(subRows[0]?.cnt || 0) > 0;
+
+      if (hasSubmissions) {
+        await txSql`
+          UPDATE assignments SET archived_at = now() WHERE id = ${id} AND archived_at IS NULL
+        `;
+        await txSql`DELETE FROM drafts WHERE assignment_id = ${id}`;
+        await txSql`DELETE FROM qr_upload_tokens WHERE assignment_id = ${id}`;
+        const draftAtts = await txSql<{ storage_key: string }>`
+          DELETE FROM submission_attachments
+          WHERE assignment_id = ${id} AND submission_id IS NULL
+          RETURNING storage_key
+        `;
+        return {
+          ok: true as const,
+          action: 'archive' as const,
+          studentId: String(existing[0].student_id),
+          draftStorageKeys: draftAtts,
+        };
+      }
+
+      const draftAtts = await txSql<{ storage_key: string }>`
+        DELETE FROM submission_attachments
+        WHERE assignment_id = ${id} AND submission_id IS NULL
+        RETURNING storage_key
+      `;
+      await txSql`DELETE FROM assignments WHERE id = ${id}`;
+      return {
+        ok: true as const,
+        action: 'delete' as const,
+        studentId: String(existing[0].student_id),
+        draftStorageKeys: draftAtts,
+      };
     });
-    if (!allowed) return { ok: false, status: 403, error: 'Нет доступа к этому назначению' };
 
-    const atts = await sql<{ storage_key: string }>`
-      SELECT storage_key FROM submission_attachments WHERE assignment_id = ${id}
-    `;
-    await sql`DELETE FROM assignments WHERE id = ${id}`;
-    await deleteStorageKeys(storage, atts);
+    if (!txResult.ok) return txResult;
+
+    await deleteStorageKeysWithRetry({ storage, jobs, logger }, txResult.draftStorageKeys, {
+      assignmentId: id,
+    });
+
+    await writeAuditLog(sql, {
+      actorId: c.get('user')?.id || null,
+      action: txResult.action === 'archive' ? 'assignment.archive' : 'assignment.delete',
+      entityType: 'assignment',
+      entityId: id,
+      meta: { studentId: txResult.studentId },
+    });
+
     return { ok: true };
   }
 
@@ -194,6 +250,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         FROM assignments a
         JOIN homework h ON h.id = a.homework_id
         WHERE a.student_id = ${user.id}
+          AND a.archived_at IS NULL
         ORDER BY
           CASE WHEN a.due_at IS NULL THEN 1 ELSE 0 END ASC,
           a.due_at ASC,
@@ -226,6 +283,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         FROM assignments a
         JOIN homework h ON h.id = a.homework_id
         WHERE a.id = ${id}
+          AND a.archived_at IS NULL
         LIMIT 1
       `;
       if (!rows.length) return c.json({ error: 'Назначение не найдено' }, 404);
@@ -313,6 +371,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
           JOIN homework h ON h.id = a.homework_id
           JOIN users u ON u.id = a.student_id
           WHERE a.student_id = ${studentId}
+            AND a.archived_at IS NULL
           ORDER BY a.created_at DESC
           LIMIT 200
         `;
@@ -334,6 +393,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
             FROM assignments a
             JOIN homework h ON h.id = a.homework_id
             JOIN users u ON u.id = a.student_id
+            WHERE a.archived_at IS NULL
             ORDER BY a.created_at DESC
             LIMIT 200
           `
@@ -343,6 +403,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
             JOIN teacher_students ts ON ts.student_id = a.student_id AND ts.teacher_id = ${user!.id}
             JOIN homework h ON h.id = a.homework_id
             JOIN users u ON u.id = a.student_id
+            WHERE a.archived_at IS NULL
             ORDER BY a.created_at DESC
             LIMIT 200
           `;
@@ -453,7 +514,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
       if (!user) return c.json({ error: 'Требуется вход в систему' }, 401);
       const { id: assignmentId } = c.req.valid('param');
 
-      const rows = await sql`SELECT * FROM assignments WHERE id = ${assignmentId} LIMIT 1`;
+      const rows = await sql`SELECT * FROM assignments WHERE id = ${assignmentId} AND archived_at IS NULL LIMIT 1`;
       if (!rows.length) return c.json({ error: 'Назначение не найдено' }, 404);
 
       const allowed = await canAccessStudent(sql, user, rows[0].student_id, {
@@ -484,7 +545,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
       const { id: assignmentId } = c.req.valid('param');
       const body = c.req.valid('json');
 
-      const rows = await sql`SELECT * FROM assignments WHERE id = ${assignmentId} LIMIT 1`;
+      const rows = await sql`SELECT * FROM assignments WHERE id = ${assignmentId} AND archived_at IS NULL LIMIT 1`;
       if (!rows.length) return c.json({ error: 'Назначение не найдено' }, 404);
 
       // Strictly only the assigned student can write their own draft
