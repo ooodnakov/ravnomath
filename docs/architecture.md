@@ -14,7 +14,7 @@
 | `src/teacher/` | Кабинет преподавателя: очередь проверки, Split Review Workbench с OCR-подсветкой `bbox`, SVG-аннотации на фото, ученики и группы, курсы, банк заданий, конструктор работ, инвайты и пользователи |
 | `src/student/`, `src/notes/`, `src/admin/` | Лист заданий (`MathKeypad`, самооценка с учётом рода, общие файлы работы), каталог/читалка уроков с заметками по выделению и классическая админка `/admin` |
 | `src/math/` | Парсер `$...$` / `$$...$$`, Markdown AST, YAML frontmatter, алгебраический движок `expression.ts`, SVG-диаграммы (`plot`/`geometry`) и рендер KaTeX |
-| `server/` | Hono-сервер (`app.ts`, `app-hono.ts`), доменные модули (`modules/*`), инфраструктура (`shared/*`), миграции (`migrations/0001..0017`), MCP (`mcp*.ts`) и синхронизация уроков (`notes-sync.ts`) |
+| `server/` | Hono-сервер (`app.ts`, `app-hono.ts`), доменные модули (`modules/*`), инфраструктура (`shared/*`), миграции (`migrations/*.sql`), MCP (`mcp*.ts`) и синхронизация уроков (`notes-sync.ts`) |
 | `lib.ts` | Общая валидация, разворачивание подзаданий, санитизация ответов и серверная проверка |
 | `dev/dev-api.ts` | Локальный dev-адаптер на PGlite и вотчер `content/notes/` |
 | `tests/` | 11 наборов тестов (`bun test`) с общим снимком мигрированной PGlite (`tests/helpers/db.ts`) |
@@ -28,4 +28,4 @@
 - **Безопасность и RBAC:** пароли хэшируются Argon2id (с fallback `scrypt`), cookie-сессии `HttpOnly` + `SameSite=Lax`, сравнение секретов через `sha256` + `timingSafeEqual`. Загружаемые файлы проходят проверку magic bytes, EXIF/GPS очищаются на клиенте, а PDF отдаются с `Content-Security-Policy: default-src 'none'; sandbox`.
 - **Фоновые задачи и уведомления:** внутрипроцессная очередь `FOR UPDATE SKIP LOCKED` (`server/shared/jobs.ts`) обслуживает Web Push (RFC 8291 + VAPID), Telegram и SMTP, а планировщик `server/modules/reminders.ts` отправляет напоминания о дедлайнах и повторении FSRS.
 - **Асинхронный OCR:** при сдаче работы с вложениями создаётся задача `ocr_homework`, которую забирает внешний GPU pull-воркер по исходящему HTTPS без получения эталонных ответов; сервер самостоятельно вычисляет `autoCheck`, не меняя оценку ученика.
-- **База данных и миграции:** 17 идемпотентных SQL-миграций в `server/migrations/` (`0001`–`0017`) совместимы с PostgreSQL 16 и PGlite и зеркалируются в `scripts/schema.sql`.
+- **База данных и миграции:** последовательные идемпотентные SQL-миграции (25+, от `0001_baseline.sql`) в `server/migrations/` совместимы с PostgreSQL 16 и PGlite и зеркалируются в `scripts/schema.sql`.

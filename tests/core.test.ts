@@ -395,11 +395,19 @@ test('auth lifecycle, invites, strict RBAC isolation, curriculum, drafts, open s
   const { req, sql } = env;
 
   try {
-    // 1. Health check
+    // 1. Health check (503 before init, 200 once migrations/seeds complete)
+    const healthBefore = await req('GET', '/api/health');
+    assert.equal(healthBefore.status, 503);
+    assert.equal(healthBefore.json.ok, false);
+    assert.equal(healthBefore.json.migrations.ready, false);
+
+    await env.app.ensureInitialized();
     const health = await req('GET', '/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
     assert.equal(health.json.db, 'ok');
+    assert.equal(health.json.migrations.ready, true);
+    assert.equal(health.json.migrations.status, 'ready');
     assert.equal(health.json.storage.ok, true);
 
     // 2. Unauthenticated checks
@@ -1344,10 +1352,12 @@ test('P0/P1 core hardening: rateLimit IP/cap, prod signing secret, stale job rec
   const { req, sql } = env;
   try {
     // Sanitized /api/health
+    await env.app.ensureInitialized();
     const health = await req('GET', '/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
     assert.equal(health.json.db, 'ok');
+    assert.equal(health.json.migrations.ready, true);
     assert.equal(health.json.storage.driver, 'local');
     assert.equal('endpoint' in health.json.storage, false);
     assert.equal('bucket' in health.json.storage, false);

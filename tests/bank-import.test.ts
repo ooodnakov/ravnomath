@@ -121,6 +121,26 @@ function captureConsoleLogs(): { logs: string[]; restore: () => void } {
   };
 }
 
+function stripPathsFromLog(output: string, rawPaths: string[]): string {
+  const candidates = new Set<string>();
+  for (const raw of rawPaths) {
+    if (!raw) continue;
+    const resolved = path.resolve(raw);
+    const relative = path.relative(process.cwd(), resolved);
+    for (const variant of [raw, resolved, relative]) {
+      if (variant) {
+        candidates.add(variant);
+        candidates.add(variant.replace(/\\/g, '/'));
+      }
+    }
+  }
+  let sanitized = output;
+  for (const needle of [...candidates].sort((a, b) => b.length - a.length)) {
+    sanitized = sanitized.split(needle).join('<tmp-path>');
+  }
+  return sanitized;
+}
+
 describe('batched question bank importer (PGlite)', () => {
   test('imports 460 synthetic items in chunks, persists all rich metadata/visual/solution columns, and is idempotent on re-run', async () => {
     const { db, sql } = await createMigratedTestDb();
@@ -509,8 +529,9 @@ describe('batched question bank importer (PGlite)', () => {
       cap1.restore();
     }
     expect(dryCode).toBe(0);
-    expect(cap1.logs.join('\n')).toContain('Прочитано: 5, после фильтров: 2');
-    expect(cap1.logs.join('\n')).not.toContain('!');
+    const dryOut = cap1.logs.join('\n');
+    expect(dryOut).toContain('Прочитано: 5, после фильтров: 2');
+    expect(stripPathsFromLog(dryOut, [jsonPath, tmp])).not.toContain('!');
 
     const cap2 = captureConsoleLogs();
     let liveCode = -1;
@@ -538,7 +559,26 @@ describe('batched question bank importer (PGlite)', () => {
     const liveOut = cap2.logs.join('\n');
     expect(liveOut).toContain('добавлено=1');
     expect(liveOut).toContain('всего в БД=1');
-    expect(liveOut).not.toContain('!');
+    expect(stripPathsFromLog(liveOut, [jsonPath, pgliteDir, tmp])).not.toContain('!');
+  });
+
+  test('CLI import log punctuation check ignores "!" in temp directory paths', async () => {
+    const tmp = makeTempDir('anymath-!bang!-');
+    const jsonPath = path.join(tmp, 'bank!file.json');
+    const items = [makeBankItem(1, { id: 'qb-bang-1', verified: true })];
+    writeFileSync(jsonPath, `${JSON.stringify(items, null, 2)}\n`, 'utf8');
+
+    const cap = captureConsoleLogs();
+    let code = -1;
+    try {
+      code = await runImportCli(['--file', jsonPath, '--dry-run']);
+    } finally {
+      cap.restore();
+    }
+    expect(code).toBe(0);
+    const out = cap.logs.join('\n');
+    expect(out).toContain('Прочитано: 1, после фильтров: 1');
+    expect(stripPathsFromLog(out, [jsonPath, tmp])).not.toContain('!');
   });
 });
 
