@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createApp } from './app-hono.ts';
 import { createPool, createSql } from './db.ts';
 import { seedStarterBankIfEmpty } from './modules/bank-seed.ts';
+import { createMediaStorageCleanupHandler, MEDIA_STORAGE_CLEANUP_QUEUE } from './modules/media.ts';
 import { enqueueDueReminders } from './modules/reminders.ts';
 import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.ts';
 import { createLogger } from './shared/logger.ts';
@@ -335,7 +336,15 @@ async function bootstrapMain(): Promise<void> {
       }
 
       if (!shuttingDown) {
-        jobWorker = app.deps.jobs.startWorker({ intervalMs: 10_000 });
+        jobWorker = app.deps.jobs.startWorker({
+          intervalMs: 10_000,
+          handlers: {
+            [MEDIA_STORAGE_CLEANUP_QUEUE]: createMediaStorageCleanupHandler({
+              sql: app.deps.sql,
+              storage: app.deps.storage,
+            }),
+          },
+        });
         reminderTimer = setInterval(() => {
           void runRemindersTick();
         }, REMINDER_INTERVAL_MS);
