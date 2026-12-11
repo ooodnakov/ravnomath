@@ -167,9 +167,9 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
-    document.title = geometry ? 'Высоты треугольника — Математика' : 'Пробный урок — Математика';
+    document.title = geometry ? 'Высоты треугольника — RavnoMath' : 'Пробный урок — RavnoMath';
     return () => {
-      document.title = 'Математика';
+      document.title = 'RavnoMath';
     };
   }, [geometry]);
 
@@ -233,7 +233,7 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
           <div className="lp-header__inner">
             <LocalLink to="/" className="wordmark">
               <span className="wordmark__mark" aria-hidden="true" />
-              <span>Математика</span>
+              <span>RavnoMath</span>
             </LocalLink>
 
             <div className="lp-header__actions lp-header__actions--try">
@@ -281,7 +281,7 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
           <div className="lp-try-head">
             <h1 className="lp-try-title">Сложение дробей с разными знаменателями</h1>
             <p className="lp-try-lead">
-              Конспект с формулами KaTeX и примером личных заметок, а рядом — три задачи с
+              Конспект с формулами и примером личных заметок, а рядом — три задачи с
               подсказками, самопроверкой и разбором.
             </p>
           </div>
@@ -294,7 +294,7 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
                   <BookOpen size={16} aria-hidden="true" />
                   <span>Мини-урок · Обыкновенные дроби</span>
                 </h2>
-                <span className="lp-pill-status lp-pill-status--accent">KaTeX + заметки</span>
+                <span className="lp-pill-status lp-pill-status--accent">Формулы + заметки</span>
               </div>
 
               <div className="lp-try-panel__body">
@@ -685,7 +685,7 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
                 Сохраняйте прогресс и решайте полные темы бесплатно
               </h2>
               <p className="lp-close-sheet__text">
-                Создайте аккаунт ученика, чтобы отслеживать освоение тем по FSRS, вести заметки в
+                Создайте аккаунт ученика, чтобы отслеживать освоение тем, вести заметки в
                 уроках и загружать фотографии тетради с телефона по{'\u00A0'}QR-коду.
               </p>
             </div>
@@ -708,7 +708,7 @@ export function TrySandboxPage({ geometry }: { geometry: boolean }) {
             <div className="lp-footer__brand">
               <LocalLink to="/" className="wordmark">
                 <span className="wordmark__mark" aria-hidden="true" />
-                <span>Математика</span>
+                <span>RavnoMath</span>
               </LocalLink>
               <span className="lp-footer__note">
                 {isLocalHost ? 'Пробный урок · без регистрации' : `${landingHost} · пробный урок`}

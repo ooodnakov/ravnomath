@@ -27,10 +27,38 @@ import { PhotoReviewPreview } from './PhotoReviewPreview';
 import './landing.css';
 
 const MASTERY_TOPICS = [
-  { name: 'Обыкновенные дроби', percent: 92, status: 'Уверенно', due: false },
-  { name: 'Линейные уравнения', percent: 84, status: 'Уверенно', due: false },
-  { name: 'Квадратные корни', percent: 58, status: 'Пора повторить', due: true },
-  { name: 'Планиметрия', percent: 74, status: 'В работе', due: false },
+  {
+    name: 'Обыкновенные дроби',
+    percent: 92,
+    status: 'Уверенно',
+    accuracy: 89,
+    review: 'повторение 18 декабря',
+    due: false,
+  },
+  {
+    name: 'Линейные уравнения',
+    percent: 84,
+    status: 'Уверенно',
+    accuracy: 81,
+    review: 'повторение 21 декабря',
+    due: false,
+  },
+  {
+    name: 'Квадратные корни',
+    percent: 58,
+    status: 'Пора повторить',
+    accuracy: 54,
+    review: 'повторение сегодня',
+    due: true,
+  },
+  {
+    name: 'Планиметрия',
+    percent: 74,
+    status: 'В работе',
+    accuracy: 70,
+    review: 'повторение 16 декабря',
+    due: false,
+  },
 ] as const;
 
 function AppLink({
@@ -89,7 +117,6 @@ function LocalLink({
 
 export function LandingPage() {
   const [menuOpen, setMenuOpen] = useState(false);
-
   const appHost = getConfiguredAppHost();
   const landingHost = getDisplayLandingHost();
   const isLocalHost =
@@ -103,9 +130,9 @@ export function LandingPage() {
   const qrData = useMemo(() => encodeQrSvg(`${appOrigin}/upload/demo`, 3), [appOrigin]);
 
   useEffect(() => {
-    document.title = 'Математика — учебный план, тетрадь с формулами и проверка решений';
+    document.title = 'RavnoMath — математика с преподавателем: задачи, уроки и проверка тетрадей';
     return () => {
-      document.title = 'Математика';
+      document.title = 'RavnoMath';
     };
   }, []);
 
@@ -143,9 +170,9 @@ export function LandingPage() {
       <header className="lp-header">
         <div className="lp-wrap">
           <div className="lp-header__inner">
-            <a className="wordmark" href="#lp-top" aria-label="Математика — наверх">
+            <a className="wordmark" href="#lp-top" aria-label="RavnoMath — наверх">
               <span className="wordmark__mark" aria-hidden="true" />
-              <span>Математика</span>
+              <span>RavnoMath</span>
             </a>
 
             <nav className="lp-nav" aria-label="Разделы страницы">
@@ -158,18 +185,15 @@ export function LandingPage() {
               <a className="lp-nav__link" href="#mastery-tools">
                 Повторение и план
               </a>
-              <LocalLink to="/try" className="lp-nav__link">
-                Попробовать урок
-              </LocalLink>
             </nav>
 
             <div className="lp-header__actions">
               <AppLink path="/login" className="btn btn--quiet lp-header__login lp-btn-step">
                 Войти
               </AppLink>
-              <AppLink path="/" className="btn lp-header__cta lp-btn-step">
-                Открыть платформу
-              </AppLink>
+              <LocalLink to="/try" className="btn lp-header__cta lp-btn-step">
+                Попробовать урок
+              </LocalLink>
               <button
                 type="button"
                 className="lp-menu-toggle"
@@ -229,16 +253,23 @@ export function LandingPage() {
                 </LocalLink>
               </nav>
               <div className="lp-mobile-drawer__actions">
+                <LocalLink
+                  to="/try"
+                  className="btn btn--block"
+                  onAfterClick={() => setMenuOpen(false)}
+                >
+                  Попробовать урок
+                </LocalLink>
                 <AppLink
                   path="/"
-                  className="btn btn--block"
+                  className="btn btn--secondary btn--block"
                   onAfterClick={() => setMenuOpen(false)}
                 >
                   Открыть платформу
                 </AppLink>
                 <AppLink
                   path="/login"
-                  className="btn btn--secondary btn--block"
+                  className="btn btn--quiet btn--block"
                   onAfterClick={() => setMenuOpen(false)}
                 >
                   Войти в кабинет
@@ -256,37 +287,35 @@ export function LandingPage() {
             <div className="lp-hero__grid">
               <div className="lp-hero__copy">
                 <h1 id="lp-hero-title" className="lp-hero__title">
-                  Задачи, уроки и проверка тетрадей в одном рабочем пространстве
+                  Математика с преподавателем — без файлов и переписок
                 </h1>
 
                 <p className="lp-hero__lead">
-                  Ученик решает задания в браузере или фотографирует решение с телефона по QR-коду,
-                  делает личные заметки в уроках и отслеживает повторение тем по FSRS. Преподаватель
-                  ставит пометки прямо на снимке тетради.
+                  Ученик решает задачи и отправляет фото тетради. Преподаватель проверяет решение
+                  прямо на снимке и видит, какие темы стоит повторить.
                 </p>
 
                 <div className="lp-hero__actions">
-                  <AppLink path="/" className="btn lp-btn-step">
-                    Открыть платформу
-                    <ArrowRight size={17} aria-hidden="true" />
-                  </AppLink>
-                  <LocalLink to="/try" className="btn btn--secondary lp-btn-step">
+                  <LocalLink to="/try" className="btn lp-btn-step">
                     Попробовать урок
+                    <ArrowRight size={17} aria-hidden="true" />
                   </LocalLink>
+                  <AppLink path="/" className="btn btn--secondary lp-btn-step">
+                    Открыть задания
+                  </AppLink>
+                  <AppLink path="/teacher" className="lp-hero__teacher">
+                    Я преподаватель
+                  </AppLink>
                 </div>
 
                 <div className="lp-hero__facts">
                   <span className="lp-hero__fact">
                     <Check size={15} aria-hidden="true" />
-                    Открытые задания и уроки без регистрации
+                    Уроки и задания открыты всем — без регистрации
                   </span>
                   <span className="lp-hero__fact">
                     <Check size={15} aria-hidden="true" />
-                    Вход через Telegram или по электронной почте
-                  </span>
-                  <span className="lp-hero__fact">
-                    <Check size={15} aria-hidden="true" />
-                    Личный кабинет по приглашению преподавателя
+                    Личный план и проверка — по приглашению преподавателя
                   </span>
                 </div>
               </div>
@@ -409,7 +438,7 @@ export function LandingPage() {
                 <li className="lp-step-row">
                   <h3 className="lp-step-row__title">Две панели и личные заметки в уроках</h3>
                   <p className="lp-step-row__text">
-                    Держите урок с формулами KaTeX слева, а бланк домашнего задания справа.
+                    Держите урок с формулами слева, а бланк домашнего задания справа.
                     Выделяйте фрагменты текста и прикрепляйте к ним личные заметки — все они
                     сохраняются в профиле.
                   </p>
@@ -457,11 +486,11 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-section__head">
               <h2 id="lp-tools-title" className="lp-section__title">
-                Повторение тем по FSRS, банк задач и уроки в Markdown
+                Повторение тем, банк задач и уроки с формулами
               </h2>
               <p className="lp-section__lead">
-                Результаты автопроверки и оценки преподавателя обновляют карту владения темами, а все
-                курсы, планы и задания хранятся в одной структурированной базе.
+                Система подсказывает, когда вернуться к теме, а курсы, планы и задания хранятся в
+                одном месте.
               </p>
             </div>
 
@@ -470,8 +499,8 @@ export function LandingPage() {
                 <div className="lp-card__head">
                   <h3 className="lp-card__title">Карта владения темами</h3>
                   <p className="lp-card__text">
-                    Для каждой темы считаются стабильность памяти и срок следующего повторения по
-                    FSRS. Ученик и преподаватель видят, где пробелы.
+                    Для каждой темы видно, насколько уверенно она закреплена, когда её стоит
+                    повторить и где остались пробелы — у ученика и у преподавателя.
                   </p>
                 </div>
 
@@ -492,9 +521,15 @@ export function LandingPage() {
                           style={{ width: `${topic.percent}%` }}
                         />
                       </div>
+                      <span className="lp-mastery-row__meta num">
+                        Точность {topic.accuracy}% · {topic.review}
+                      </span>
                     </div>
                   ))}
                 </div>
+                <p className="lp-mastery-note">
+                  Процент — уровень освоения по проверенным работам, а не школьная оценка.
+                </p>
               </article>
 
               <article className="lp-card">
@@ -535,14 +570,16 @@ export function LandingPage() {
                 <div className="lp-card__head">
                   <h3 className="lp-card__title">Уроки, заметки и MCP</h3>
                   <p className="lp-card__text">
-                    Уроки пишутся на Markdown с блоками «Правило», «Пример» и «Важно», таблицами,
-                    формулами KaTeX и личными заметками. В профиле выпускаются персональные
-                    MCP-ключи для AI-ассистентов.
+                    Уроки с правилами, примерами и личными заметками. В профиле выпускаются
+                    персональные MCP-ключи для AI-ассистентов.
                   </p>
                 </div>
 
                 <div className="lp-md-preview">
-                  <pre className="lp-md-code">{`> **Правило.** Дискриминант:\n> $$D = b^2 - 4ac$$`}</pre>
+                  <div className="lp-md-lesson">
+                    <span className="lp-md-lesson__tag">Урок · Квадратные уравнения</span>
+                    <span className="lp-md-lesson__title">Дискриминант и корни</span>
+                  </div>
                   <div className="lp-callout">
                     <span className="lp-callout__label">Правило</span>
                     <MathText text="Дискриминант квадратного уравнения: $$D = b^2 - 4ac$$" />
@@ -556,6 +593,11 @@ export function LandingPage() {
                 </div>
               </article>
             </div>
+
+            <p className="lp-tech-note">
+              Под капотом: FSRS для интервального повторения, KaTeX для формул, Markdown для уроков
+              и MCP для AI-ассистентов.
+            </p>
           </div>
         </section>
 
@@ -571,9 +613,7 @@ export function LandingPage() {
                 Два сценария входа в платформу
               </h2>
               <p className="lp-section__lead">
-                Базовые задания и уроки открыты сразу. Персональный план, загрузка фотографий
-                тетради, проверка преподавателя и уведомления в Telegram и на почту доступны после
-                входа по приглашению.
+                Уроки и задания открыты сразу. Личный план, фото тетради и проверка преподавателя — после входа по приглашению. Кабинет преподавателя выдаёт администратор платформы.
               </p>
             </div>
 
@@ -649,7 +689,7 @@ export function LandingPage() {
             <div className="lp-footer__brand">
               <a className="wordmark" href="#lp-top">
                 <span className="wordmark__mark" aria-hidden="true" />
-                <span>Математика</span>
+                <span>RavnoMath</span>
               </a>
               <span className="lp-footer__note">
                 {isLocalHost

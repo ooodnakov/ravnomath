@@ -43,8 +43,8 @@ function evaluateFraction(numRaw: string, denRaw: string): CheckResult {
 
 export function HeroNotebookPreview() {
   const [heroTab, setHeroTab] = useState<HeroTab>('sheet');
-  const [numerator, setNumerator] = useState('19');
-  const [denominator, setDenominator] = useState('12');
+  const [numerator, setNumerator] = useState('');
+  const [denominator, setDenominator] = useState('');
   const [checkResult, setCheckResult] = useState<CheckResult>({ state: 'idle' });
 
   function handleCheck(event: FormEvent) {
@@ -108,6 +108,9 @@ export function HeroNotebookPreview() {
                 </p>
 
                 <form className="lp-frac-form" onSubmit={handleCheck}>
+                  <span className="lp-frac-label" aria-hidden="true">
+                    Ответ
+                  </span>
                   <div
                     className={`lp-frac-input${
                       checkResult.state === 'correct'
@@ -173,6 +176,9 @@ export function HeroNotebookPreview() {
                       </button>
                     </div>
                   </div>
+                  <p className="lp-frac-hint">
+                    Запишите числитель и знаменатель — эквивалентные дроби тоже засчитываются.
+                  </p>
                 </form>
 
                 {checkResult.state === 'correct' ? (
