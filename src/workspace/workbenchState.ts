@@ -12,6 +12,35 @@ export const ASSIGNMENTS_ERROR = 'Не получилось загрузить �
 export const MOBILE_DRAWER_QUERY = '(max-width: 960px)';
 export const DESKTOP_SPLIT_QUERY = '(min-width: 1100px)';
 
+const SIDEBAR_WIDTH_KEY = 'anymath:sidebar-width';
+export const SIDEBAR_WIDTH_DEFAULT = 268;
+export const SIDEBAR_WIDTH_MIN = 256;
+export const SIDEBAR_WIDTH_MAX = 420;
+
+export function clampSidebarWidth(width: number): number {
+  if (!Number.isFinite(width)) return SIDEBAR_WIDTH_DEFAULT;
+  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(width)));
+}
+
+export function readPersistedSidebarWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (raw === null) return SIDEBAR_WIDTH_DEFAULT;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampSidebarWidth(parsed) : SIDEBAR_WIDTH_DEFAULT;
+  } catch {
+    return SIDEBAR_WIDTH_DEFAULT;
+  }
+}
+
+export function writePersistedSidebarWidth(width: number): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(clampSidebarWidth(width)));
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
 export const ROLE_LABELS: Record<PlatformUser['role'], string> = {
   student: 'Ученик',
   teacher: 'Преподаватель',

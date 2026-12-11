@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import {
+  ArrowUpRight,
   BookOpen,
   Check,
   ChevronDown,
@@ -20,7 +21,9 @@ import {
   Trash2,
   TrendingUp,
   UserPlus,
+  UserRound,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { ApiError } from '../api';
 import { formatDate, formatDateTime, lessonNoteCountLabel, selfCheckLabels } from '../format';
 import { MathText } from '../math/MathText';
@@ -135,6 +138,119 @@ const TIMEZONE_SUGGESTIONS = [
   'UTC',
 ];
 
+type ProfileSectionKey = 'personal' | 'email' | 'mcp' | 'security' | 'notes' | 'nav';
+
+type ProfileNavGroupId = 'account' | 'tools' | 'study';
+
+interface ProfileNavItem {
+  key: ProfileSectionKey;
+  label: string;
+  group: ProfileNavGroupId;
+  icon: LucideIcon;
+}
+
+const PROFILE_NAV_GROUPS: ReadonlyArray<{ id: ProfileNavGroupId; label: string }> = [
+  { id: 'account', label: 'Аккаунт' },
+  { id: 'tools', label: 'Инструменты' },
+  { id: 'study', label: 'Учёба' },
+];
+
+const PROFILE_NAV_ITEMS: ReadonlyArray<ProfileNavItem> = [
+  { key: 'personal', label: 'Личные данные', group: 'account', icon: UserRound },
+  { key: 'email', label: 'Почта и уведомления', group: 'account', icon: Mail },
+  { key: 'security', label: 'Безопасность', group: 'account', icon: Shield },
+  { key: 'mcp', label: 'Ключи доступа MCP', group: 'tools', icon: KeyRound },
+  { key: 'notes', label: 'Заметки по урокам', group: 'study', icon: NotebookPen },
+  { key: 'nav', label: 'Быстрые переходы', group: 'study', icon: ArrowUpRight },
+];
+
+function findScrollContainer(element: HTMLElement | null): HTMLElement | null {
+  if (!element) return null;
+  let node: HTMLElement | null = element.parentElement;
+  while (node) {
+    const { overflowY } = window.getComputedStyle(node);
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+      node.scrollHeight > node.clientHeight + 1
+    ) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function ProfileSectionNav({
+  items,
+  activeKey,
+  variant,
+  onSelect,
+}: {
+  items: ReadonlyArray<ProfileNavItem>;
+  activeKey: ProfileSectionKey;
+  variant: 'rail' | 'chips';
+  onSelect: (key: ProfileSectionKey) => void;
+}) {
+  if (items.length === 0) return null;
+
+  if (variant === 'chips') {
+    return (
+      <nav className="profile-chips" aria-label="Разделы настроек">
+        {items.map((item) => {
+          const Icon = item.icon;
+          const active = item.key === activeKey;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`profile-chip${active ? ' profile-chip--active' : ''}`}
+              aria-current={active ? 'true' : undefined}
+              onClick={() => onSelect(item.key)}
+            >
+              <Icon size={15} aria-hidden="true" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+    );
+  }
+
+  return (
+    <nav className="profile-rail" aria-label="Разделы настроек">
+      <p className="profile-rail__title">Настройки</p>
+      {PROFILE_NAV_GROUPS.map((group) => {
+        const groupItems = items.filter((item) => item.group === group.id);
+        if (groupItems.length === 0) return null;
+        return (
+          <div key={group.id} className="profile-rail__group">
+            <p className="profile-rail__group-label">{group.label}</p>
+            <ul className="profile-rail__list">
+              {groupItems.map((item) => {
+                const Icon = item.icon;
+                const active = item.key === activeKey;
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      className={`profile-rail__item${active ? ' profile-rail__item--active' : ''}`}
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => onSelect(item.key)}
+                    >
+                      <Icon size={16} aria-hidden="true" />
+                      <span>{item.label}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
 function GenderPreview({ gender }: { gender: GrammaticalGender }) {
   const labels = selfCheckLabels(gender);
   return (
@@ -172,6 +288,81 @@ export function ProfileView({
   onNavigate,
 }: ProfileViewProps) {
   const uid = useId();
+  const [activeSection, setActiveSection] = useState<ProfileSectionKey>('personal');
+  const navLockRef = useRef(0);
+
+  const navItems = useMemo(
+    () =>
+      PROFILE_NAV_ITEMS.filter(
+        (item) =>
+          Boolean(user) ||
+          item.key === 'personal' ||
+          item.key === 'notes' ||
+          item.key === 'nav',
+      ),
+    [user],
+  );
+
+  const handleSectionSelect = useCallback((key: ProfileSectionKey) => {
+    setActiveSection(key);
+    navLockRef.current = Date.now() + 700;
+    if (typeof window === 'undefined') return;
+    const target = document.getElementById(`profile-section-${key}`);
+    if (!target) return;
+    const reduceMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    window.requestAnimationFrame(() => target.focus({ preventScroll: true }));
+  }, []);
+
+  useEffect(() => {
+    if (navItems.length === 0) return;
+
+    const collect = () =>
+      navItems
+        .map((item) => document.getElementById(`profile-section-${item.key}`))
+        .filter((element): element is HTMLElement => element !== null);
+    if (collect().length === 0) return;
+
+    const update = () => {
+      if (Date.now() < navLockRef.current) return;
+      const elements = collect();
+      if (elements.length === 0) return;
+
+      const scroller = findScrollContainer(elements[0]);
+      const threshold = (scroller ? scroller.getBoundingClientRect().top : 0) + 80;
+
+      let next = navItems[0].key;
+      let bestTop = Number.NEGATIVE_INFINITY;
+      for (const item of navItems) {
+        const element = document.getElementById(`profile-section-${item.key}`);
+        if (!element) continue;
+        const top = element.getBoundingClientRect().top;
+        if (top - threshold <= 0 && top > bestTop) {
+          bestTop = top;
+          next = item.key;
+        }
+      }
+
+      const atBottom = scroller
+        ? scroller.scrollHeight > scroller.clientHeight + 8 &&
+          scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4
+        : document.documentElement.scrollHeight > window.innerHeight + 8 &&
+          window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4;
+      if (atBottom) next = navItems[navItems.length - 1].key;
+
+      setActiveSection((current) => (current === next ? current : next));
+    };
+
+    update();
+    document.addEventListener('scroll', update, { capture: true, passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      document.removeEventListener('scroll', update, true);
+      window.removeEventListener('resize', update);
+    };
+  }, [navItems]);
 
   // Profile form state (authenticated)
   const [fullName, setFullName] = useState(user?.fullName ?? '');
@@ -870,111 +1061,414 @@ export function ProfileView({
           </p>
         </header>
 
-        <div className="profile-sections">
-          {/* Section 1: Personal info & grammatical gender */}
-          <section className="sheet profile-card" aria-labelledby={`${uid}-personal-heading`}>
-            <div className="profile-card__head">
-              <div>
-                <h2 id={`${uid}-personal-heading`} className="profile-card__title">
-                  Личные данные и формы слов
-                </h2>
-                <p className="profile-card__lead">
-                  {user
-                    ? 'Изменения применяются сразу во всех открытых вкладках с заданиями.'
-                    : 'Без входа настройка сохраняется в этом браузере.'}
-                </p>
-              </div>
-              {user ? (
-                <span className="status-pill status-pill--accent">
-                  {ROLE_LABELS[user.role]}
-                </span>
-              ) : (
-                <span className="status-pill status-pill--neutral">Гостевой режим</span>
-              )}
-            </div>
+        <ProfileSectionNav
+          items={navItems}
+          activeKey={activeSection}
+          variant="chips"
+          onSelect={handleSectionSelect}
+        />
 
-            {user ? (
-              <>
-                <div className="profile-identity">
-                  <div className="profile-identity__info">
-                    <span className="profile-identity__name">{user.fullName}</span>
-                    <div className="profile-identity__meta meta">
-                      <span translate="no">
-                        {isSyntheticTelegramEmail(user.email)
-                          ? user.telegramUsername
-                            ? `Telegram · @${user.telegramUsername}`
-                            : 'Вход через Telegram'
-                          : user.email}
-                      </span>
-                      {user.grade ? <span>· {user.grade}</span> : null}
-                      {!isSyntheticTelegramEmail(user.email) && user.emailVerified ? (
-                        <span className="status-pill status-pill--success">Почта подтверждена</span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
+        <div className="profile-layout">
+          <ProfileSectionNav
+            items={navItems}
+            activeKey={activeSection}
+            variant="rail"
+            onSelect={handleSectionSelect}
+          />
 
-                {profileNotice ? (
-                  <p
-                    className={`notice${profileNotice.tone === 'error' ? ' notice--error' : ''}`}
-                    role={profileNotice.tone === 'error' ? 'alert' : 'status'}
-                    aria-live="polite"
-                  >
-                    {profileNotice.text}
+          <div className="profile-sections">
+            {/* Section 1: Personal info & grammatical gender */}
+            <section
+              id="profile-section-personal"
+              tabIndex={-1}
+              className="sheet profile-card"
+              aria-labelledby={`${uid}-personal-heading`}
+            >
+              <div className="profile-card__head">
+                <div>
+                  <h2 id={`${uid}-personal-heading`} className="profile-card__title">
+                    Личные данные и формы слов
+                  </h2>
+                  <p className="profile-card__lead">
+                    {user
+                      ? 'Изменения применяются сразу во всех открытых вкладках с заданиями.'
+                      : 'Без входа настройка сохраняется в этом браузере.'}
                   </p>
-                ) : null}
+                </div>
+                {user ? (
+                  <span className="status-pill status-pill--accent">
+                    {ROLE_LABELS[user.role]}
+                  </span>
+                ) : (
+                  <span className="status-pill status-pill--neutral">Гостевой режим</span>
+                )}
+              </div>
 
-                <form className="profile-form" onSubmit={handleSaveProfile} noValidate>
-                  <div className="profile-grid">
-                    <div className="field">
-                      <label className="field__label" htmlFor={`${uid}-fullname`}>
-                        Имя и фамилия
-                      </label>
-                      <input
-                        id={`${uid}-fullname`}
-                        type="text"
-                        autoComplete="name"
-                        className="input"
-                        maxLength={120}
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        required
-                      />
-                    </div>
-
-                    <div className="field">
-                      <label className="field__label" htmlFor={`${uid}-grade`}>
-                        Класс или экзамен
-                      </label>
-                      <input
-                        id={`${uid}-grade`}
-                        type="text"
-                        list={`${uid}-grades`}
-                        className="input"
-                        maxLength={60}
-                        placeholder="Например, 7 класс или ОГЭ"
-                        value={grade}
-                        onChange={(e) => setGrade(e.target.value)}
-                      />
-                      <datalist id={`${uid}-grades`}>
-                        {GRADE_SUGGESTIONS.map((item) => (
-                          <option key={item} value={item} />
-                        ))}
-                      </datalist>
+              {user ? (
+                <>
+                  <div className="profile-identity">
+                    <div className="profile-identity__info">
+                      <span className="profile-identity__name">{user.fullName}</span>
+                      <div className="profile-identity__meta meta">
+                        <span translate="no">
+                          {isSyntheticTelegramEmail(user.email)
+                            ? user.telegramUsername
+                              ? `Telegram · @${user.telegramUsername}`
+                              : 'Вход через Telegram'
+                            : user.email}
+                        </span>
+                        {user.grade ? <span>· {user.grade}</span> : null}
+                        {!isSyntheticTelegramEmail(user.email) && user.emailVerified ? (
+                          <span className="status-pill status-pill--success">Почта подтверждена</span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
+
+                  {profileNotice ? (
+                    <p
+                      className={`notice${profileNotice.tone === 'error' ? ' notice--error' : ''}`}
+                      role={profileNotice.tone === 'error' ? 'alert' : 'status'}
+                      aria-live="polite"
+                    >
+                      {profileNotice.text}
+                    </p>
+                  ) : null}
+
+                  <form className="profile-form" onSubmit={handleSaveProfile} noValidate>
+                    <div className="profile-grid">
+                      <div className="field">
+                        <label className="field__label" htmlFor={`${uid}-fullname`}>
+                          Имя и фамилия
+                        </label>
+                        <input
+                          id={`${uid}-fullname`}
+                          type="text"
+                          autoComplete="name"
+                          className="input"
+                          maxLength={120}
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          required
+                        />
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor={`${uid}-grade`}>
+                          Класс или экзамен
+                        </label>
+                        <input
+                          id={`${uid}-grade`}
+                          type="text"
+                          list={`${uid}-grades`}
+                          className="input"
+                          maxLength={60}
+                          placeholder="Например, 7 класс или ОГЭ"
+                          value={grade}
+                          onChange={(e) => setGrade(e.target.value)}
+                        />
+                        <datalist id={`${uid}-grades`}>
+                          {GRADE_SUGGESTIONS.map((item) => (
+                            <option key={item} value={item} />
+                          ))}
+                        </datalist>
+                      </div>
+                    </div>
+
+                    <div className="field">
+                      <span className="field__label" id={`${uid}-gender-label`}>
+                        Формы слов в самооценке
+                      </span>
+                      <div
+                        className="gender-picker"
+                        role="radiogroup"
+                        aria-labelledby={`${uid}-gender-label`}
+                      >
+                        {GENDER_OPTIONS.map((opt) => {
+                          const active = gender === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={`gender-picker__btn${active ? ' gender-picker__btn--active' : ''}`}
+                              onClick={() => setGender(opt.value)}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <GenderPreview gender={gender} />
+
+                    {tgConfig.enabled || tgConfig.botNotificationsEnabled || user.telegramId ? (
+                      <div className="profile-telegram-stack">
+                        <div className="profile-telegram-box">
+                          <div className="profile-telegram-box__info">
+                            <div className="profile-telegram-box__title-row">
+                              <TelegramIcon size={16} />
+                              <span className="profile-telegram-box__title">Telegram</span>
+                              {user.telegramId ? (
+                                <span className="status-pill status-pill--success">Подключён</span>
+                              ) : (
+                                <span className="status-pill status-pill--neutral">Не подключён</span>
+                              )}
+                            </div>
+                            <p className="meta">
+                              {user.telegramId
+                                ? user.telegramUsername
+                                  ? `@${user.telegramUsername} · ID ${user.telegramId}`
+                                  : `ID ${user.telegramId} — привязка Telegram и уведомления активны`
+                                : tgConfig.enabled && tgConfig.botNotificationsEnabled
+                                  ? 'Подключите через вход Telegram или привяжите через бота, чтобы получать уведомления о заданиях и отправлять фото в чате.'
+                                  : tgConfig.enabled
+                                    ? 'Подключите в один клик, чтобы входить без пароля и получать уведомления о заданиях и проверках.'
+                                    : 'Привяжите через бота, чтобы получать уведомления о заданиях, открывать план и отправлять фото тетради прямо в чате.'}
+                            </p>
+                            {user.telegramId ? <TelegramBotCapabilitiesNote /> : null}
+                          </div>
+                          <div className="profile-telegram-box__actions">
+                            {user.telegramId ? (
+                              <>
+                                {tgConfig.botNotificationsEnabled ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn--secondary profile-tg-btn"
+                                    disabled={tgBusy !== null}
+                                    onClick={() => void handleTestTelegram()}
+                                  >
+                                    {tgBusy === 'test' ? 'Отправляем…' : 'Тестовое сообщение'}
+                                  </button>
+                                ) : null}
+                                {!isSyntheticTelegramEmail(user.email) ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn--quiet profile-tg-btn"
+                                    disabled={tgBusy !== null}
+                                    onClick={() => void handleUnlinkTelegram()}
+                                  >
+                                    {tgBusy === 'unlink' ? 'Отвязываем…' : 'Отвязать'}
+                                  </button>
+                                ) : null}
+                              </>
+                            ) : (
+                              <>
+                                {tgConfig.enabled ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn--secondary profile-tg-btn"
+                                    disabled={tgBusy !== null}
+                                    onClick={() => void handleLinkTelegram()}
+                                  >
+                                    <TelegramIcon size={16} />
+                                    <span>
+                                      {tgBusy === 'link' ? 'Переходим в Telegram…' : 'Подключить Telegram'}
+                                    </span>
+                                  </button>
+                                ) : null}
+                                {tgConfig.botNotificationsEnabled ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn--secondary profile-tg-btn"
+                                    disabled={tgBusy !== null}
+                                    onClick={() => void handleRequestTelegramLinkCode()}
+                                  >
+                                    <TelegramIcon size={16} />
+                                    <span>
+                                      {tgBusy === 'bot-code'
+                                        ? 'Готовим ссылку…'
+                                        : tgLinkCode
+                                          ? 'Обновить код'
+                                          : 'Привязать через бота'}
+                                    </span>
+                                  </button>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {!user.telegramId && tgLinkCode
+                          ? (() => {
+                              const safeDeepLink =
+                                tgLinkCode.deepLink && /^https:\/\//i.test(tgLinkCode.deepLink)
+                                  ? tgLinkCode.deepLink
+                                  : '';
+                              const startCommand = `/start link_${tgLinkCode.code}`;
+                              return (
+                                <div
+                                  className="profile-tg-link-card"
+                                  role="region"
+                                  aria-label="Привязка аккаунта через Telegram-бота"
+                                >
+                                  <div className="profile-tg-link-card__head">
+                                    <div>
+                                      <strong className="profile-tg-link-card__title">
+                                        Привязка через Telegram-бота
+                                      </strong>
+                                      <p className="meta">
+                                        {safeDeepLink
+                                          ? 'Ссылка действует 10 минут. Откройте бота, нажмите «Запустить» в Telegram и затем нажмите «Проверить привязку».'
+                                          : 'Команда действует 10 минут. Скопируйте её, отправьте боту в Telegram и затем нажмите «Проверить привязку».'}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="btn btn--quiet profile-tg-btn"
+                                      onClick={() => {
+                                        setTgLinkCode(null);
+                                        setTgLinkNotice(null);
+                                      }}
+                                    >
+                                      Скрыть
+                                    </button>
+                                  </div>
+
+                                  {tgLinkNotice ? (
+                                    <p
+                                      className={`notice${tgLinkNotice.tone === 'error' ? ' notice--error' : ''}`}
+                                      role={tgLinkNotice.tone === 'error' ? 'alert' : 'status'}
+                                      aria-live="polite"
+                                    >
+                                      {tgLinkNotice.text}
+                                    </p>
+                                  ) : null}
+
+                                  <div className="profile-tg-link-card__actions">
+                                    {safeDeepLink ? (
+                                      <a
+                                        href={safeDeepLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="btn profile-tg-btn"
+                                      >
+                                        <TelegramIcon size={16} />
+                                        <span>Открыть бота в Telegram</span>
+                                      </a>
+                                    ) : null}
+                                    <button
+                                      type="button"
+                                      className={`btn${safeDeepLink ? ' btn--secondary' : ''} profile-tg-btn`}
+                                      disabled={tgBusy !== null}
+                                      onClick={() => void handleCheckTelegramLink()}
+                                    >
+                                      <RefreshCw size={15} aria-hidden="true" />
+                                      <span>
+                                        {tgBusy === 'check' ? 'Проверяем…' : 'Проверить привязку'}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  <div className="profile-tg-link-card__command">
+                                    <span className="meta">
+                                      {safeDeepLink
+                                        ? 'Если ссылка не открылась, отправьте боту команду вручную'
+                                        : 'Команда для отправки боту'}
+                                    </span>
+                                    <div className="profile-tg-link-card__code-row">
+                                      <code className="profile-mcp-code profile-mcp-code--box" translate="no">
+                                        {startCommand}
+                                      </code>
+                                      <button
+                                        type="button"
+                                        className="btn btn--secondary profile-mcp-copy"
+                                        onClick={() =>
+                                          void copyToClipboard('tg-link-cmd', startCommand, (msg) =>
+                                            setTgLinkNotice({ tone: 'error', text: msg }),
+                                          )
+                                        }
+                                      >
+                                        {copiedKey === 'tg-link-cmd' ? (
+                                          <Check size={15} aria-hidden="true" />
+                                        ) : (
+                                          <Copy size={15} aria-hidden="true" />
+                                        )}
+                                        <span>
+                                          {copiedKey === 'tg-link-cmd'
+                                            ? 'Скопировано'
+                                            : 'Скопировать команду'}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })()
+                          : null}
+                      </div>
+                    ) : null}
+
+                    <div className="profile-grid">
+                      <div className="field">
+                        <label className="field__label" htmlFor={`${uid}-telegram`}>
+                          Контакт Telegram
+                        </label>
+                        <input
+                          id={`${uid}-telegram`}
+                          type="text"
+                          className="input"
+                          maxLength={64}
+                          placeholder="Например, @username"
+                          value={telegramContact}
+                          onChange={(e) => setTelegramContact(e.target.value)}
+                        />
+                        <p className="field__hint">
+                          Контакт для связи и отображения в профиле; для входа и уведомлений
+                          подключите Telegram выше.
+                        </p>
+                      </div>
+
+                      <div className="field">
+                        <label className="field__label" htmlFor={`${uid}-timezone`}>
+                          Часовой пояс
+                        </label>
+                        <input
+                          id={`${uid}-timezone`}
+                          type="text"
+                          list={`${uid}-timezones`}
+                          className="input"
+                          maxLength={64}
+                          placeholder="Europe/Moscow"
+                          value={timezone}
+                          onChange={(e) => setTimezone(e.target.value)}
+                        />
+                        <datalist id={`${uid}-timezones`}>
+                          {TIMEZONE_SUGGESTIONS.map((tz) => (
+                            <option key={tz} value={tz} />
+                          ))}
+                        </datalist>
+                      </div>
+                    </div>
+
+                    <div className="profile-actions">
+                      <button type="submit" className="btn" disabled={savingProfile}>
+                        {savingProfile ? 'Сохраняем…' : 'Сохранить'}
+                      </button>
+                    </div>
+                  </form>
+                </>
+              ) : (
+                <>
+                  {profileNotice ? (
+                    <p className="notice" role="status" aria-live="polite">
+                      {profileNotice.text}
+                    </p>
+                  ) : null}
 
                   <div className="field">
-                    <span className="field__label" id={`${uid}-gender-label`}>
+                    <span className="field__label" id={`${uid}-guest-gender-label`}>
                       Формы слов в самооценке
                     </span>
                     <div
                       className="gender-picker"
                       role="radiogroup"
-                      aria-labelledby={`${uid}-gender-label`}
+                      aria-labelledby={`${uid}-guest-gender-label`}
                     >
                       {GENDER_OPTIONS.map((opt) => {
-                        const active = gender === opt.value;
+                        const active = activeGender === opt.value;
                         return (
                           <button
                             key={opt.value}
@@ -982,7 +1476,7 @@ export function ProfileView({
                             role="radio"
                             aria-checked={active}
                             className={`gender-picker__btn${active ? ' gender-picker__btn--active' : ''}`}
-                            onClick={() => setGender(opt.value)}
+                            onClick={() => handleGuestGenderSelect(opt.value)}
                           >
                             {opt.label}
                           </button>
@@ -991,761 +1485,462 @@ export function ProfileView({
                     </div>
                   </div>
 
-                  <GenderPreview gender={gender} />
+                  <GenderPreview gender={activeGender} />
 
-                  {tgConfig.enabled || tgConfig.botNotificationsEnabled || user.telegramId ? (
-                    <div className="profile-telegram-stack">
-                      <div className="profile-telegram-box">
-                        <div className="profile-telegram-box__info">
-                          <div className="profile-telegram-box__title-row">
-                            <TelegramIcon size={16} />
-                            <span className="profile-telegram-box__title">Telegram</span>
-                            {user.telegramId ? (
-                              <span className="status-pill status-pill--success">Подключён</span>
-                            ) : (
-                              <span className="status-pill status-pill--neutral">Не подключён</span>
-                            )}
-                          </div>
-                          <p className="meta">
-                            {user.telegramId
-                              ? user.telegramUsername
-                                ? `@${user.telegramUsername} · ID ${user.telegramId}`
-                                : `ID ${user.telegramId} — привязка Telegram и уведомления активны`
-                              : tgConfig.enabled && tgConfig.botNotificationsEnabled
-                                ? 'Подключите через вход Telegram или привяжите через бота, чтобы получать уведомления о заданиях и отправлять фото в чате.'
-                                : tgConfig.enabled
-                                  ? 'Подключите в один клик, чтобы входить без пароля и получать уведомления о заданиях и проверках.'
-                                  : 'Привяжите через бота, чтобы получать уведомления о заданиях, открывать план и отправлять фото тетради прямо в чате.'}
-                          </p>
-                          {user.telegramId ? <TelegramBotCapabilitiesNote /> : null}
-                        </div>
-                        <div className="profile-telegram-box__actions">
-                          {user.telegramId ? (
-                            <>
-                              {tgConfig.botNotificationsEnabled ? (
-                                <button
-                                  type="button"
-                                  className="btn btn--secondary profile-tg-btn"
-                                  disabled={tgBusy !== null}
-                                  onClick={() => void handleTestTelegram()}
-                                >
-                                  {tgBusy === 'test' ? 'Отправляем…' : 'Тестовое сообщение'}
-                                </button>
-                              ) : null}
-                              {!isSyntheticTelegramEmail(user.email) ? (
-                                <button
-                                  type="button"
-                                  className="btn btn--quiet profile-tg-btn"
-                                  disabled={tgBusy !== null}
-                                  onClick={() => void handleUnlinkTelegram()}
-                                >
-                                  {tgBusy === 'unlink' ? 'Отвязываем…' : 'Отвязать'}
-                                </button>
-                              ) : null}
-                            </>
-                          ) : (
-                            <>
-                              {tgConfig.enabled ? (
-                                <button
-                                  type="button"
-                                  className="btn btn--secondary profile-tg-btn"
-                                  disabled={tgBusy !== null}
-                                  onClick={() => void handleLinkTelegram()}
-                                >
-                                  <TelegramIcon size={16} />
-                                  <span>
-                                    {tgBusy === 'link' ? 'Переходим в Telegram…' : 'Подключить Telegram'}
-                                  </span>
-                                </button>
-                              ) : null}
-                              {tgConfig.botNotificationsEnabled ? (
-                                <button
-                                  type="button"
-                                  className="btn btn--secondary profile-tg-btn"
-                                  disabled={tgBusy !== null}
-                                  onClick={() => void handleRequestTelegramLinkCode()}
-                                >
-                                  <TelegramIcon size={16} />
-                                  <span>
-                                    {tgBusy === 'bot-code'
-                                      ? 'Готовим ссылку…'
-                                      : tgLinkCode
-                                        ? 'Обновить код'
-                                        : 'Привязать через бота'}
-                                  </span>
-                                </button>
-                              ) : null}
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      {!user.telegramId && tgLinkCode
-                        ? (() => {
-                            const safeDeepLink =
-                              tgLinkCode.deepLink && /^https:\/\//i.test(tgLinkCode.deepLink)
-                                ? tgLinkCode.deepLink
-                                : '';
-                            const startCommand = `/start link_${tgLinkCode.code}`;
-                            return (
-                              <div
-                                className="profile-tg-link-card"
-                                role="region"
-                                aria-label="Привязка аккаунта через Telegram-бота"
-                              >
-                                <div className="profile-tg-link-card__head">
-                                  <div>
-                                    <strong className="profile-tg-link-card__title">
-                                      Привязка через Telegram-бота
-                                    </strong>
-                                    <p className="meta">
-                                      {safeDeepLink
-                                        ? 'Ссылка действует 10 минут. Откройте бота, нажмите «Запустить» в Telegram и затем нажмите «Проверить привязку».'
-                                        : 'Команда действует 10 минут. Скопируйте её, отправьте боту в Telegram и затем нажмите «Проверить привязку».'}
-                                    </p>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    className="btn btn--quiet profile-tg-btn"
-                                    onClick={() => {
-                                      setTgLinkCode(null);
-                                      setTgLinkNotice(null);
-                                    }}
-                                  >
-                                    Скрыть
-                                  </button>
-                                </div>
-
-                                {tgLinkNotice ? (
-                                  <p
-                                    className={`notice${tgLinkNotice.tone === 'error' ? ' notice--error' : ''}`}
-                                    role={tgLinkNotice.tone === 'error' ? 'alert' : 'status'}
-                                    aria-live="polite"
-                                  >
-                                    {tgLinkNotice.text}
-                                  </p>
-                                ) : null}
-
-                                <div className="profile-tg-link-card__actions">
-                                  {safeDeepLink ? (
-                                    <a
-                                      href={safeDeepLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="btn profile-tg-btn"
-                                    >
-                                      <TelegramIcon size={16} />
-                                      <span>Открыть бота в Telegram</span>
-                                    </a>
-                                  ) : null}
-                                  <button
-                                    type="button"
-                                    className={`btn${safeDeepLink ? ' btn--secondary' : ''} profile-tg-btn`}
-                                    disabled={tgBusy !== null}
-                                    onClick={() => void handleCheckTelegramLink()}
-                                  >
-                                    <RefreshCw size={15} aria-hidden="true" />
-                                    <span>
-                                      {tgBusy === 'check' ? 'Проверяем…' : 'Проверить привязку'}
-                                    </span>
-                                  </button>
-                                </div>
-
-                                <div className="profile-tg-link-card__command">
-                                  <span className="meta">
-                                    {safeDeepLink
-                                      ? 'Если ссылка не открылась, отправьте боту команду вручную'
-                                      : 'Команда для отправки боту'}
-                                  </span>
-                                  <div className="profile-tg-link-card__code-row">
-                                    <code className="profile-mcp-code profile-mcp-code--box" translate="no">
-                                      {startCommand}
-                                    </code>
-                                    <button
-                                      type="button"
-                                      className="btn btn--secondary profile-mcp-copy"
-                                      onClick={() =>
-                                        void copyToClipboard('tg-link-cmd', startCommand, (msg) =>
-                                          setTgLinkNotice({ tone: 'error', text: msg }),
-                                        )
-                                      }
-                                    >
-                                      {copiedKey === 'tg-link-cmd' ? (
-                                        <Check size={15} aria-hidden="true" />
-                                      ) : (
-                                        <Copy size={15} aria-hidden="true" />
-                                      )}
-                                      <span>
-                                        {copiedKey === 'tg-link-cmd'
-                                          ? 'Скопировано'
-                                          : 'Скопировать команду'}
-                                      </span>
-                                    </button>
-                                  </div>
-                                </div>
-                              </div>
-                            );
-                          })()
-                        : null}
-                    </div>
-                  ) : null}
-
-                  <div className="profile-grid">
-                    <div className="field">
-                      <label className="field__label" htmlFor={`${uid}-telegram`}>
-                        Контакт Telegram
-                      </label>
-                      <input
-                        id={`${uid}-telegram`}
-                        type="text"
-                        className="input"
-                        maxLength={64}
-                        placeholder="Например, @username"
-                        value={telegramContact}
-                        onChange={(e) => setTelegramContact(e.target.value)}
-                      />
-                      <p className="field__hint">
-                        Контакт для связи и отображения в профиле; для входа и уведомлений
-                        подключите Telegram выше.
-                      </p>
-                    </div>
-
-                    <div className="field">
-                      <label className="field__label" htmlFor={`${uid}-timezone`}>
-                        Часовой пояс
-                      </label>
-                      <input
-                        id={`${uid}-timezone`}
-                        type="text"
-                        list={`${uid}-timezones`}
-                        className="input"
-                        maxLength={64}
-                        placeholder="Europe/Moscow"
-                        value={timezone}
-                        onChange={(e) => setTimezone(e.target.value)}
-                      />
-                      <datalist id={`${uid}-timezones`}>
-                        {TIMEZONE_SUGGESTIONS.map((tz) => (
-                          <option key={tz} value={tz} />
-                        ))}
-                      </datalist>
+                  <div className="profile-guest-cta">
+                    <p className="profile-identity__name">Войдите, чтобы синхронизировать профиль</p>
+                    <p className="meta">
+                      С аккаунтом заметки по урокам, учебный план, прогресс по темам и настройки
+                      сохраняются на сервере и доступны с любого устройства.
+                    </p>
+                    <div className="profile-guest-cta__actions">
+                      <a
+                        href="/login"
+                        className="btn profile-quick-link"
+                        onClick={handleNavClick('/login')}
+                      >
+                        <LogIn size={16} aria-hidden="true" />
+                        <span>Войти</span>
+                      </a>
+                      <a
+                        href="/register"
+                        className="btn btn--secondary profile-quick-link"
+                        onClick={handleNavClick('/register')}
+                      >
+                        <UserPlus size={16} aria-hidden="true" />
+                        <span>Зарегистрироваться</span>
+                      </a>
                     </div>
                   </div>
+                </>
+              )}
+            </section>
 
-                  <div className="profile-actions">
-                    <button type="submit" className="btn" disabled={savingProfile}>
-                      {savingProfile ? 'Сохраняем…' : 'Сохранить'}
-                    </button>
+            {/* Section 2: Email binding & notification preferences (signed-in users) */}
+            {user ? (
+              <section
+                id="profile-section-email"
+                tabIndex={-1}
+                className="sheet profile-card"
+                aria-labelledby={`${uid}-email-heading`}
+              >
+                <div className="profile-card__head">
+                  <div>
+                    <h2 id={`${uid}-email-heading`} className="profile-card__title">
+                      Почта и уведомления
+                    </h2>
+                    <p className="profile-card__lead">
+                      {isSyntheticTelegramEmail(user.email)
+                        ? 'Привяжите электронную почту, чтобы получать письма о заданиях и проверках и при необходимости восстанавливать пароль.'
+                        : 'Управление адресом электронной почты и почтовыми уведомлениями.'}
+                    </p>
                   </div>
-                </form>
-              </>
-            ) : (
-              <>
-                {profileNotice ? (
-                  <p className="notice" role="status" aria-live="polite">
-                    {profileNotice.text}
+                  {isSyntheticTelegramEmail(user.email) ? (
+                    <span className="status-pill status-pill--warn">Почта не привязана</span>
+                  ) : user.emailVerified ? (
+                    <span className="status-pill status-pill--success">Подтверждена</span>
+                  ) : (
+                    <span className="status-pill status-pill--warn">Не подтверждена</span>
+                  )}
+                </div>
+
+                {emailNotice ? (
+                  <p
+                    className={`notice${emailNotice.tone === 'error' ? ' notice--error' : ''}`}
+                    role={emailNotice.tone === 'error' ? 'alert' : 'status'}
+                    aria-live="polite"
+                  >
+                    {emailNotice.text}
                   </p>
                 ) : null}
 
-                <div className="field">
-                  <span className="field__label" id={`${uid}-guest-gender-label`}>
-                    Формы слов в самооценке
-                  </span>
-                  <div
-                    className="gender-picker"
-                    role="radiogroup"
-                    aria-labelledby={`${uid}-guest-gender-label`}
-                  >
-                    {GENDER_OPTIONS.map((opt) => {
-                      const active = activeGender === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          className={`gender-picker__btn${active ? ' gender-picker__btn--active' : ''}`}
-                          onClick={() => handleGuestGenderSelect(opt.value)}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <GenderPreview gender={activeGender} />
-
-                <div className="profile-guest-cta">
-                  <p className="profile-identity__name">Войдите, чтобы синхронизировать профиль</p>
-                  <p className="meta">
-                    С аккаунтом заметки по урокам, учебный план, прогресс по темам и настройки
-                    сохраняются на сервере и доступны с любого устройства.
-                  </p>
-                  <div className="profile-guest-cta__actions">
-                    <a
-                      href="/login"
-                      className="btn profile-quick-link"
-                      onClick={handleNavClick('/login')}
-                    >
-                      <LogIn size={16} aria-hidden="true" />
-                      <span>Войти</span>
-                    </a>
-                    <a
-                      href="/register"
-                      className="btn btn--secondary profile-quick-link"
-                      onClick={handleNavClick('/register')}
-                    >
-                      <UserPlus size={16} aria-hidden="true" />
-                      <span>Зарегистрироваться</span>
-                    </a>
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
-
-          {/* Section 2: Email binding & notification preferences (signed-in users) */}
-          {user ? (
-            <section className="sheet profile-card" aria-labelledby={`${uid}-email-heading`}>
-              <div className="profile-card__head">
-                <div>
-                  <h2 id={`${uid}-email-heading`} className="profile-card__title">
-                    Почта и уведомления
-                  </h2>
-                  <p className="profile-card__lead">
-                    {isSyntheticTelegramEmail(user.email)
-                      ? 'Привяжите электронную почту, чтобы получать письма о заданиях и проверках и при необходимости восстанавливать пароль.'
-                      : 'Управление адресом электронной почты и почтовыми уведомлениями.'}
-                  </p>
-                </div>
-                {isSyntheticTelegramEmail(user.email) ? (
-                  <span className="status-pill status-pill--warn">Почта не привязана</span>
-                ) : user.emailVerified ? (
-                  <span className="status-pill status-pill--success">Подтверждена</span>
-                ) : (
-                  <span className="status-pill status-pill--warn">Не подтверждена</span>
-                )}
-              </div>
-
-              {emailNotice ? (
-                <p
-                  className={`notice${emailNotice.tone === 'error' ? ' notice--error' : ''}`}
-                  role={emailNotice.tone === 'error' ? 'alert' : 'status'}
-                  aria-live="polite"
-                >
-                  {emailNotice.text}
-                </p>
-              ) : null}
-
-              {!isSyntheticTelegramEmail(user.email) && !user.emailVerified && emailVerifyEnabled ? (
-                <div className="profile-telegram-box">
-                  <div className="profile-telegram-box__info">
-                    <div className="profile-telegram-box__title-row">
-                      <Mail size={16} aria-hidden="true" />
-                      <span className="profile-telegram-box__title">Подтверждение почты</span>
+                {!isSyntheticTelegramEmail(user.email) && !user.emailVerified && emailVerifyEnabled ? (
+                  <div className="profile-telegram-box">
+                    <div className="profile-telegram-box__info">
+                      <div className="profile-telegram-box__title-row">
+                        <Mail size={16} aria-hidden="true" />
+                        <span className="profile-telegram-box__title">Подтверждение почты</span>
+                      </div>
+                      <p className="meta">
+                        Мы отправили ссылку на <span translate="no">{user.email}</span>
+                        {getConfiguredSupportEmail() ? (
+                          <>
+                            {' '}
+                            с адреса <span translate="no">{getConfiguredSupportEmail()}</span>
+                          </>
+                        ) : null}
+                        .
+                      </p>
                     </div>
-                    <p className="meta">
-                      Мы отправили ссылку на <span translate="no">{user.email}</span>
-                      {getConfiguredSupportEmail() ? (
-                        <>
-                          {' '}
-                          с адреса <span translate="no">{getConfiguredSupportEmail()}</span>
-                        </>
-                      ) : null}
-                      .
-                    </p>
+                    <div className="profile-telegram-box__actions">
+                      <button
+                        type="button"
+                        className="btn btn--secondary profile-tg-btn"
+                        disabled={resendingEmail}
+                        onClick={() => void handleResendVerificationEmail()}
+                      >
+                        {resendingEmail ? 'Отправляем…' : 'Отправить письмо ещё раз'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="profile-telegram-box__actions">
+                ) : null}
+
+                <form className="profile-form" onSubmit={handleSaveEmail} noValidate>
+                  <div className="profile-inline-form">
+                    <div className="field profile-inline-form__field">
+                      <label className="field__label" htmlFor={`${uid}-new-email`}>
+                        {isSyntheticTelegramEmail(user.email)
+                          ? 'Электронная почта'
+                          : 'Новый адрес электронной почты'}
+                      </label>
+                      <input
+                        id={`${uid}-new-email`}
+                        type="email"
+                        inputMode="email"
+                        autoComplete="email"
+                        spellCheck={false}
+                        maxLength={160}
+                        className="input"
+                        placeholder={
+                          isSyntheticTelegramEmail(user.email)
+                            ? 'name@example.ru…'
+                            : user.email
+                        }
+                        value={newEmail}
+                        onChange={(e) => setNewEmail(e.target.value)}
+                        required
+                      />
+                    </div>
                     <button
-                      type="button"
-                      className="btn btn--secondary profile-tg-btn"
-                      disabled={resendingEmail}
-                      onClick={() => void handleResendVerificationEmail()}
+                      type="submit"
+                      className="btn btn--secondary profile-inline-form__btn"
+                      disabled={savingEmail || !newEmail.trim()}
                     >
-                      {resendingEmail ? 'Отправляем…' : 'Отправить письмо ещё раз'}
+                      <Mail size={16} aria-hidden="true" />
+                      <span>
+                        {savingEmail
+                          ? 'Сохраняем…'
+                          : isSyntheticTelegramEmail(user.email)
+                            ? 'Привязать почту'
+                            : 'Сменить почту'}
+                      </span>
                     </button>
                   </div>
-                </div>
-              ) : null}
+                  <p className="profile-field-hint">
+                    После сохранения на указанный адрес придёт письмо со ссылкой для подтверждения.
+                  </p>
+                </form>
 
-              <form className="profile-form" onSubmit={handleSaveEmail} noValidate>
-                <div className="profile-inline-form">
+                <div className="profile-toggle-row">
+                  <label className="profile-toggle-label" htmlFor={`${uid}-email-notif`}>
+                    <input
+                      id={`${uid}-email-notif`}
+                      type="checkbox"
+                      className="profile-toggle-checkbox"
+                      checked={emailNotifications}
+                      disabled={savingEmailPref}
+                      onChange={(e) => void handleToggleEmailNotifications(e.target.checked)}
+                    />
+                    <span className="profile-toggle-text">
+                      <span className="profile-toggle-title">Получать уведомления на почту</span>
+                      <span className="meta">
+                        {isSyntheticTelegramEmail(user.email)
+                          ? 'Письма начнут приходить после привязки и подтверждения почты.'
+                          : !user.emailVerified
+                            ? 'Письма о заданиях и проверках начнут приходить после подтверждения почты.'
+                            : 'Письма о новых заданиях, проверке работы и возврате на доработку.'}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </section>
+            ) : null}
+
+            {/* Section 2b: Browser/PWA Web Push & notification categories */}
+            {user ? <PushSettingsCard user={user} /> : null}
+
+            {/* Section 3: Personal MCP keys for all signed-in roles */}
+            {user ? (
+              <section
+                id="profile-section-mcp"
+                tabIndex={-1}
+                className="sheet profile-card"
+                aria-labelledby={`${uid}-mcp-heading`}
+              >
+                <div className="profile-card__head">
+                  <div>
+                    <h2 id={`${uid}-mcp-heading`} className="profile-card__title">
+                      Ключи доступа MCP
+                    </h2>
+                    <p className="profile-card__lead">{MCP_SCOPE_DESCRIPTIONS[user.role]}</p>
+                  </div>
+                  <span className="status-pill status-pill--accent">{ROLE_LABELS[user.role]}</span>
+                </div>
+
+                <div className="profile-mcp-endpoint">
+                  <div className="profile-mcp-endpoint__info">
+                    <span className="meta">Адрес MCP-сервера</span>
+                    <code className="profile-mcp-code" translate="no">
+                      {mcpEndpoint}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn--secondary profile-mcp-copy"
+                    onClick={() => void copyToClipboard('mcp-endpoint', mcpEndpoint)}
+                  >
+                    {copiedKey === 'mcp-endpoint' ? (
+                      <Check size={15} aria-hidden="true" />
+                    ) : (
+                      <Copy size={15} aria-hidden="true" />
+                    )}
+                    <span>
+                      {copiedKey === 'mcp-endpoint' ? 'Скопировано' : 'Скопировать адрес'}
+                    </span>
+                  </button>
+                </div>
+
+                {mcpNotice ? (
+                  <p
+                    className={`notice${mcpNotice.tone === 'error' ? ' notice--error' : ''}`}
+                    role={mcpNotice.tone === 'error' ? 'alert' : 'status'}
+                    aria-live="polite"
+                  >
+                    {mcpNotice.text}
+                  </p>
+                ) : null}
+
+                <form className="profile-inline-form" onSubmit={handleCreateMcpToken} noValidate>
                   <div className="field profile-inline-form__field">
-                    <label className="field__label" htmlFor={`${uid}-new-email`}>
-                      {isSyntheticTelegramEmail(user.email)
-                        ? 'Электронная почта'
-                        : 'Новый адрес электронной почты'}
+                    <label className="field__label" htmlFor={`${uid}-mcp-label`}>
+                      Название нового ключа
                     </label>
                     <input
-                      id={`${uid}-new-email`}
-                      type="email"
-                      inputMode="email"
-                      autoComplete="email"
-                      spellCheck={false}
-                      maxLength={160}
+                      id={`${uid}-mcp-label`}
+                      type="text"
+                      autoComplete="off"
+                      maxLength={100}
                       className="input"
-                      placeholder={
-                        isSyntheticTelegramEmail(user.email)
-                          ? 'name@example.ru…'
-                          : user.email
-                      }
-                      value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
+                      placeholder="Например, Claude Desktop или ChatGPT…"
+                      value={mcpLabel}
+                      onChange={(e) => setMcpLabel(e.target.value)}
                       required
                     />
                   </div>
                   <button
                     type="submit"
-                    className="btn btn--secondary profile-inline-form__btn"
-                    disabled={savingEmail || !newEmail.trim()}
+                    className="btn profile-inline-form__btn"
+                    disabled={creatingMcpToken || !mcpLabel.trim()}
                   >
-                    <Mail size={16} aria-hidden="true" />
-                    <span>
-                      {savingEmail
-                        ? 'Сохраняем…'
-                        : isSyntheticTelegramEmail(user.email)
-                          ? 'Привязать почту'
-                          : 'Сменить почту'}
-                    </span>
+                    <KeyRound size={16} aria-hidden="true" />
+                    <span>{creatingMcpToken ? 'Создаём…' : 'Выпустить ключ'}</span>
                   </button>
-                </div>
-                <p className="profile-field-hint">
-                  После сохранения на указанный адрес придёт письмо со ссылкой для подтверждения.
-                </p>
-              </form>
+                </form>
 
-              <div className="profile-toggle-row">
-                <label className="profile-toggle-label" htmlFor={`${uid}-email-notif`}>
-                  <input
-                    id={`${uid}-email-notif`}
-                    type="checkbox"
-                    className="profile-toggle-checkbox"
-                    checked={emailNotifications}
-                    disabled={savingEmailPref}
-                    onChange={(e) => void handleToggleEmailNotifications(e.target.checked)}
-                  />
-                  <span className="profile-toggle-text">
-                    <span className="profile-toggle-title">Получать уведомления на почту</span>
-                    <span className="meta">
-                      {isSyntheticTelegramEmail(user.email)
-                        ? 'Письма начнут приходить после привязки и подтверждения почты.'
-                        : !user.emailVerified
-                          ? 'Письма о заданиях и проверках начнут приходить после подтверждения почты.'
-                          : 'Письма о новых заданиях, проверке работы и возврате на доработку.'}
-                    </span>
-                  </span>
-                </label>
-              </div>
-            </section>
-          ) : null}
-
-          {/* Section 2b: Browser/PWA Web Push & notification categories */}
-          {user ? <PushSettingsCard user={user} /> : null}
-
-          {/* Section 3: Personal MCP keys for all signed-in roles */}
-          {user ? (
-            <section className="sheet profile-card" aria-labelledby={`${uid}-mcp-heading`}>
-              <div className="profile-card__head">
-                <div>
-                  <h2 id={`${uid}-mcp-heading`} className="profile-card__title">
-                    Ключи доступа MCP
-                  </h2>
-                  <p className="profile-card__lead">{MCP_SCOPE_DESCRIPTIONS[user.role]}</p>
-                </div>
-                <span className="status-pill status-pill--accent">{ROLE_LABELS[user.role]}</span>
-              </div>
-
-              <div className="profile-mcp-endpoint">
-                <div className="profile-mcp-endpoint__info">
-                  <span className="meta">Адрес MCP-сервера</span>
-                  <code className="profile-mcp-code" translate="no">
-                    {mcpEndpoint}
-                  </code>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn--secondary profile-mcp-copy"
-                  onClick={() => void copyToClipboard('mcp-endpoint', mcpEndpoint)}
-                >
-                  {copiedKey === 'mcp-endpoint' ? (
-                    <Check size={15} aria-hidden="true" />
-                  ) : (
-                    <Copy size={15} aria-hidden="true" />
-                  )}
-                  <span>
-                    {copiedKey === 'mcp-endpoint' ? 'Скопировано' : 'Скопировать адрес'}
-                  </span>
-                </button>
-              </div>
-
-              {mcpNotice ? (
-                <p
-                  className={`notice${mcpNotice.tone === 'error' ? ' notice--error' : ''}`}
-                  role={mcpNotice.tone === 'error' ? 'alert' : 'status'}
-                  aria-live="polite"
-                >
-                  {mcpNotice.text}
-                </p>
-              ) : null}
-
-              <form className="profile-inline-form" onSubmit={handleCreateMcpToken} noValidate>
-                <div className="field profile-inline-form__field">
-                  <label className="field__label" htmlFor={`${uid}-mcp-label`}>
-                    Название нового ключа
-                  </label>
-                  <input
-                    id={`${uid}-mcp-label`}
-                    type="text"
-                    autoComplete="off"
-                    maxLength={100}
-                    className="input"
-                    placeholder="Например, Claude Desktop или ChatGPT…"
-                    value={mcpLabel}
-                    onChange={(e) => setMcpLabel(e.target.value)}
-                    required
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="btn profile-inline-form__btn"
-                  disabled={creatingMcpToken || !mcpLabel.trim()}
-                >
-                  <KeyRound size={16} aria-hidden="true" />
-                  <span>{creatingMcpToken ? 'Создаём…' : 'Выпустить ключ'}</span>
-                </button>
-              </form>
-
-              {freshMcpToken ? (
-                <div className="profile-mcp-secret" role="status" aria-live="polite">
-                  <div className="profile-mcp-secret__head">
-                    <div>
-                      <strong className="profile-mcp-secret__title">
-                        Ключ «{freshMcpToken.label}» создан
-                      </strong>
-                      <p className="meta">
-                        Скопируйте секрет сейчас — после обновления страницы показать его снова
-                        нельзя.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      onClick={() => setFreshMcpToken(null)}
-                    >
-                      Скрыть
-                    </button>
-                  </div>
-
-                  <div className="profile-mcp-secret__block">
-                    <span className="meta">Секретный ключ</span>
-                    <div className="profile-mcp-secret__row">
-                      <code className="profile-mcp-code profile-mcp-code--box" translate="no">
-                        {freshMcpToken.token}
-                      </code>
-                      <button
-                        type="button"
-                        className="btn btn--secondary profile-mcp-copy"
-                        onClick={() => void copyToClipboard('mcp-token', freshMcpToken.token)}
-                      >
-                        {copiedKey === 'mcp-token' ? (
-                          <Check size={15} aria-hidden="true" />
-                        ) : (
-                          <Copy size={15} aria-hidden="true" />
-                        )}
-                        <span>
-                          {copiedKey === 'mcp-token' ? 'Скопировано' : 'Скопировать ключ'}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="profile-mcp-secret__block">
-                    <div className="profile-mcp-secret__snippet-head">
-                      <span className="meta">Конфигурация MCP (JSON)</span>
-                      <button
-                        type="button"
-                        className="btn btn--secondary profile-mcp-copy"
-                        onClick={() =>
-                          void copyToClipboard(
-                            'mcp-json',
-                            buildMcpConfigSnippet(freshMcpToken.endpoint, freshMcpToken.token),
-                          )
-                        }
-                      >
-                        {copiedKey === 'mcp-json' ? (
-                          <Check size={15} aria-hidden="true" />
-                        ) : (
-                          <Copy size={15} aria-hidden="true" />
-                        )}
-                        <span>
-                          {copiedKey === 'mcp-json' ? 'Скопировано' : 'Скопировать JSON'}
-                        </span>
-                      </button>
-                    </div>
-                    <pre className="profile-mcp-pre" translate="no">
-                      <code>
-                        {buildMcpConfigSnippet(freshMcpToken.endpoint, freshMcpToken.token)}
-                      </code>
-                    </pre>
-                  </div>
-                </div>
-              ) : null}
-
-              {mcpStatus === 'loading' ? (
-                <p className="meta" role="status" aria-live="polite">
-                  Загружаем ключи доступа…
-                </p>
-              ) : mcpStatus === 'error' ? (
-                <div className="notice notice--error student-error" role="alert">
-                  <span>{mcpError}</span>
-                  <button
-                    type="button"
-                    className="btn btn--quiet student-error__action"
-                    onClick={() => setMcpReloadToken((t) => t + 1)}
-                  >
-                    <RefreshCw size={15} aria-hidden="true" />
-                    <span>Повторить</span>
-                  </button>
-                </div>
-              ) : mcpTokens.length === 0 ? (
-                <p className="meta">Персональных ключей доступа пока нет.</p>
-              ) : (
-                <div className="profile-mcp-list">
-                  {mcpTokens.map((tok) => {
-                    const isConfirming = confirmDeleteMcpId === tok.id;
-                    const isDeleting = deletingMcpId === tok.id;
-                    return (
-                      <div key={tok.id} className="profile-mcp-item">
-                        <div className="profile-mcp-item__info">
-                          <span className="profile-mcp-item__label">{tok.label}</span>
-                          <span className="meta num">
-                            Создан {formatDate(tok.createdAt)} ·{' '}
-                            {tok.lastUsedAt
-                              ? `Последнее использование: ${formatDateTime(tok.lastUsedAt)}`
-                              : 'Ещё не использовался'}
-                          </span>
-                        </div>
-                        <div className="profile-mcp-item__actions">
-                          {isConfirming ? (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn--secondary"
-                                disabled={isDeleting}
-                                onClick={() => setConfirmDeleteMcpId(null)}
-                              >
-                                Отмена
-                              </button>
-                              <button
-                                type="button"
-                                className="btn profile-danger-btn"
-                                disabled={isDeleting}
-                                onClick={() => void handleDeleteMcpToken(tok.id)}
-                              >
-                                {isDeleting ? 'Удаляем…' : 'Подтвердить'}
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn--quiet profile-danger-link"
-                              disabled={deletingMcpId !== null}
-                              onClick={() => setConfirmDeleteMcpId(tok.id)}
-                            >
-                              <Trash2 size={15} aria-hidden="true" />
-                              <span>Удалить</span>
-                            </button>
-                          )}
-                        </div>
+                {freshMcpToken ? (
+                  <div className="profile-mcp-secret" role="status" aria-live="polite">
+                    <div className="profile-mcp-secret__head">
+                      <div>
+                        <strong className="profile-mcp-secret__title">
+                          Ключ «{freshMcpToken.label}» создан
+                        </strong>
+                        <p className="meta">
+                          Скопируйте секрет сейчас — после обновления страницы показать его снова
+                          нельзя.
+                        </p>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        onClick={() => setFreshMcpToken(null)}
+                      >
+                        Скрыть
+                      </button>
+                    </div>
 
-              <OAuthConnectionsPanel endpoint={mcpEndpoint} />
-            </section>
-          ) : null}
+                    <div className="profile-mcp-secret__block">
+                      <span className="meta">Секретный ключ</span>
+                      <div className="profile-mcp-secret__row">
+                        <code className="profile-mcp-code profile-mcp-code--box" translate="no">
+                          {freshMcpToken.token}
+                        </code>
+                        <button
+                          type="button"
+                          className="btn btn--secondary profile-mcp-copy"
+                          onClick={() => void copyToClipboard('mcp-token', freshMcpToken.token)}
+                        >
+                          {copiedKey === 'mcp-token' ? (
+                            <Check size={15} aria-hidden="true" />
+                          ) : (
+                            <Copy size={15} aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedKey === 'mcp-token' ? 'Скопировано' : 'Скопировать ключ'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
 
-          {/* Section 4: Security (signed-in users only) */}
-          {user ? (
-            <section className="sheet profile-card" aria-labelledby={`${uid}-security-heading`}>
-              <div className="profile-card__head">
-                <div>
-                  <h2 id={`${uid}-security-heading`} className="profile-card__title">
-                    Безопасность
-                  </h2>
-                  <p className="profile-card__lead">
-                    Смена пароля завершит вход на остальных устройствах, сохранив текущую сессию.
+                    <div className="profile-mcp-secret__block">
+                      <div className="profile-mcp-secret__snippet-head">
+                        <span className="meta">Конфигурация MCP (JSON)</span>
+                        <button
+                          type="button"
+                          className="btn btn--secondary profile-mcp-copy"
+                          onClick={() =>
+                            void copyToClipboard(
+                              'mcp-json',
+                              buildMcpConfigSnippet(freshMcpToken.endpoint, freshMcpToken.token),
+                            )
+                          }
+                        >
+                          {copiedKey === 'mcp-json' ? (
+                            <Check size={15} aria-hidden="true" />
+                          ) : (
+                            <Copy size={15} aria-hidden="true" />
+                          )}
+                          <span>
+                            {copiedKey === 'mcp-json' ? 'Скопировано' : 'Скопировать JSON'}
+                          </span>
+                        </button>
+                      </div>
+                      <pre className="profile-mcp-pre" translate="no">
+                        <code>
+                          {buildMcpConfigSnippet(freshMcpToken.endpoint, freshMcpToken.token)}
+                        </code>
+                      </pre>
+                    </div>
+                  </div>
+                ) : null}
+
+                {mcpStatus === 'loading' ? (
+                  <p className="meta" role="status" aria-live="polite">
+                    Загружаем ключи доступа…
                   </p>
-                </div>
-                <Shield size={18} className="muted" aria-hidden="true" />
-              </div>
-
-              {passwordNotice ? (
-                <p
-                  className={`notice${passwordNotice.tone === 'error' ? ' notice--error' : ''}`}
-                  role={passwordNotice.tone === 'error' ? 'alert' : 'status'}
-                  aria-live="polite"
-                >
-                  {passwordNotice.text}
-                </p>
-              ) : null}
-
-              <form className="profile-form" onSubmit={handleChangePassword} noValidate>
-                <div className="field">
-                  <label className="field__label" htmlFor={`${uid}-cur-pass`}>
-                    Текущий пароль
-                  </label>
-                  <div className="auth-password-wrap">
-                    <input
-                      id={`${uid}-cur-pass`}
-                      type={showCurrentPassword ? 'text' : 'password'}
-                      autoComplete="current-password"
-                      className="input auth-password-input"
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      required
-                    />
+                ) : mcpStatus === 'error' ? (
+                  <div className="notice notice--error student-error" role="alert">
+                    <span>{mcpError}</span>
                     <button
                       type="button"
-                      className="auth-password-toggle"
-                      aria-label={showCurrentPassword ? 'Скрыть текущий пароль' : 'Показать текущий пароль'}
-                      onClick={() => setShowCurrentPassword((v) => !v)}
+                      className="btn btn--quiet student-error__action"
+                      onClick={() => setMcpReloadToken((t) => t + 1)}
                     >
-                      {showCurrentPassword ? (
-                        <EyeOff size={18} aria-hidden="true" />
-                      ) : (
-                        <Eye size={18} aria-hidden="true" />
-                      )}
+                      <RefreshCw size={15} aria-hidden="true" />
+                      <span>Повторить</span>
                     </button>
                   </div>
+                ) : mcpTokens.length === 0 ? (
+                  <p className="meta">Персональных ключей доступа пока нет.</p>
+                ) : (
+                  <div className="profile-mcp-list">
+                    {mcpTokens.map((tok) => {
+                      const isConfirming = confirmDeleteMcpId === tok.id;
+                      const isDeleting = deletingMcpId === tok.id;
+                      return (
+                        <div key={tok.id} className="profile-mcp-item">
+                          <div className="profile-mcp-item__info">
+                            <span className="profile-mcp-item__label">{tok.label}</span>
+                            <span className="meta num">
+                              Создан {formatDate(tok.createdAt)} ·{' '}
+                              {tok.lastUsedAt
+                                ? `Последнее использование: ${formatDateTime(tok.lastUsedAt)}`
+                                : 'Ещё не использовался'}
+                            </span>
+                          </div>
+                          <div className="profile-mcp-item__actions">
+                            {isConfirming ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn--secondary"
+                                  disabled={isDeleting}
+                                  onClick={() => setConfirmDeleteMcpId(null)}
+                                >
+                                  Отмена
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn profile-danger-btn"
+                                  disabled={isDeleting}
+                                  onClick={() => void handleDeleteMcpToken(tok.id)}
+                                >
+                                  {isDeleting ? 'Удаляем…' : 'Подтвердить'}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn--quiet profile-danger-link"
+                                disabled={deletingMcpId !== null}
+                                onClick={() => setConfirmDeleteMcpId(tok.id)}
+                              >
+                                <Trash2 size={15} aria-hidden="true" />
+                                <span>Удалить</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <OAuthConnectionsPanel endpoint={mcpEndpoint} />
+              </section>
+            ) : null}
+
+            {/* Section 4: Security (signed-in users only) */}
+            {user ? (
+              <section
+                id="profile-section-security"
+                tabIndex={-1}
+                className="sheet profile-card"
+                aria-labelledby={`${uid}-security-heading`}
+              >
+                <div className="profile-card__head">
+                  <div>
+                    <h2 id={`${uid}-security-heading`} className="profile-card__title">
+                      Безопасность
+                    </h2>
+                    <p className="profile-card__lead">
+                      Смена пароля завершит вход на остальных устройствах, сохранив текущую сессию.
+                    </p>
+                  </div>
+                  <Shield size={18} className="muted" aria-hidden="true" />
                 </div>
 
-                <div className="profile-grid">
+                {passwordNotice ? (
+                  <p
+                    className={`notice${passwordNotice.tone === 'error' ? ' notice--error' : ''}`}
+                    role={passwordNotice.tone === 'error' ? 'alert' : 'status'}
+                    aria-live="polite"
+                  >
+                    {passwordNotice.text}
+                  </p>
+                ) : null}
+
+                <form className="profile-form" onSubmit={handleChangePassword} noValidate>
                   <div className="field">
-                    <label className="field__label" htmlFor={`${uid}-new-pass`}>
-                      Новый пароль
+                    <label className="field__label" htmlFor={`${uid}-cur-pass`}>
+                      Текущий пароль
                     </label>
                     <div className="auth-password-wrap">
                       <input
-                        id={`${uid}-new-pass`}
-                        type={showNewPassword ? 'text' : 'password'}
-                        autoComplete="new-password"
+                        id={`${uid}-cur-pass`}
+                        type={showCurrentPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
                         className="input auth-password-input"
-                        placeholder="Не меньше 6 символов"
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
                         required
                       />
                       <button
                         type="button"
                         className="auth-password-toggle"
-                        aria-label={showNewPassword ? 'Скрыть новый пароль' : 'Показать новый пароль'}
-                        onClick={() => setShowNewPassword((v) => !v)}
+                        aria-label={showCurrentPassword ? 'Скрыть текущий пароль' : 'Показать текущий пароль'}
+                        onClick={() => setShowCurrentPassword((v) => !v)}
                       >
-                        {showNewPassword ? (
+                        {showCurrentPassword ? (
                           <EyeOff size={18} aria-hidden="true" />
                         ) : (
                           <Eye size={18} aria-hidden="true" />
@@ -1754,210 +1949,252 @@ export function ProfileView({
                     </div>
                   </div>
 
-                  <div className="field">
-                    <label className="field__label" htmlFor={`${uid}-confirm-pass`}>
-                      Повторите новый пароль
-                    </label>
-                    <input
-                      id={`${uid}-confirm-pass`}
-                      type={showNewPassword ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      className="input"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      required
-                    />
-                  </div>
-                </div>
+                  <div className="profile-grid">
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-new-pass`}>
+                        Новый пароль
+                      </label>
+                      <div className="auth-password-wrap">
+                        <input
+                          id={`${uid}-new-pass`}
+                          type={showNewPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          className="input auth-password-input"
+                          placeholder="Не меньше 6 символов"
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          required
+                        />
+                        <button
+                          type="button"
+                          className="auth-password-toggle"
+                          aria-label={showNewPassword ? 'Скрыть новый пароль' : 'Показать новый пароль'}
+                          onClick={() => setShowNewPassword((v) => !v)}
+                        >
+                          {showNewPassword ? (
+                            <EyeOff size={18} aria-hidden="true" />
+                          ) : (
+                            <Eye size={18} aria-hidden="true" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
 
-                <div className="profile-actions">
+                    <div className="field">
+                      <label className="field__label" htmlFor={`${uid}-confirm-pass`}>
+                        Повторите новый пароль
+                      </label>
+                      <input
+                        id={`${uid}-confirm-pass`}
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        className="input"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="profile-actions">
+                    <button
+                      type="submit"
+                      className="btn btn--secondary"
+                      disabled={savingPassword}
+                    >
+                      {savingPassword ? 'Обновляем пароль…' : 'Сменить пароль'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            ) : null}
+
+            {/* Section 3: Personal lesson notes */}
+            <section
+              id="profile-section-notes"
+              tabIndex={-1}
+              className="sheet profile-card"
+              aria-labelledby={`${uid}-notes-heading`}
+            >
+              <div className="profile-card__head">
+                <div>
+                  <h2 id={`${uid}-notes-heading`} className="profile-card__title">
+                    Мои заметки по урокам
+                  </h2>
+                  <p className="profile-card__lead">
+                    {user
+                      ? 'Все личные заметки, которые вы оставили во время чтения уроков.'
+                      : 'Локальные заметки по урокам, сохранённые в этом браузере.'}
+                  </p>
+                </div>
+                {lessonNotesStatus === 'ready' ? (
+                  <span className="status-pill status-pill--neutral num">
+                    {lessonNoteCountLabel(lessonNotes.length)}
+                  </span>
+                ) : null}
+              </div>
+
+              {lessonNotesStatus === 'loading' ? (
+                <p className="meta" role="status" aria-live="polite">
+                  Загружаем заметки…
+                </p>
+              ) : lessonNotesStatus === 'error' ? (
+                <div className="notice notice--error student-error" role="alert">
+                  <span>{lessonNotesError}</span>
                   <button
-                    type="submit"
-                    className="btn btn--secondary"
-                    disabled={savingPassword}
+                    type="button"
+                    className="btn btn--quiet student-error__action"
+                    onClick={() => setNotesReloadToken((t) => t + 1)}
                   >
-                    {savingPassword ? 'Обновляем пароль…' : 'Сменить пароль'}
+                    <RefreshCw size={15} aria-hidden="true" />
+                    <span>Повторить</span>
                   </button>
                 </div>
-              </form>
-            </section>
-          ) : null}
-
-          {/* Section 3: Personal lesson notes */}
-          <section className="sheet profile-card" aria-labelledby={`${uid}-notes-heading`}>
-            <div className="profile-card__head">
-              <div>
-                <h2 id={`${uid}-notes-heading`} className="profile-card__title">
-                  Мои заметки по урокам
-                </h2>
-                <p className="profile-card__lead">
-                  {user
-                    ? 'Все личные заметки, которые вы оставили во время чтения уроков.'
-                    : 'Локальные заметки по урокам, сохранённые в этом браузере.'}
-                </p>
-              </div>
-              {lessonNotesStatus === 'ready' ? (
-                <span className="status-pill status-pill--neutral num">
-                  {lessonNoteCountLabel(lessonNotes.length)}
-                </span>
-              ) : null}
-            </div>
-
-            {lessonNotesStatus === 'loading' ? (
-              <p className="meta" role="status" aria-live="polite">
-                Загружаем заметки…
-              </p>
-            ) : lessonNotesStatus === 'error' ? (
-              <div className="notice notice--error student-error" role="alert">
-                <span>{lessonNotesError}</span>
-                <button
-                  type="button"
-                  className="btn btn--quiet student-error__action"
-                  onClick={() => setNotesReloadToken((t) => t + 1)}
-                >
-                  <RefreshCw size={15} aria-hidden="true" />
-                  <span>Повторить</span>
-                </button>
-              </div>
-            ) : lessonNotes.length === 0 ? (
-              <div className="profile-guest-cta">
-                <p className="profile-identity__name">Заметок пока нет</p>
-                <p className="meta">
-                  Откройте любой урок и выделите фрагмент текста, чтобы оставить к нему заметку.
-                </p>
-                <div className="profile-guest-cta__actions">
-                  <a
-                    href="/notes"
-                    className="btn btn--secondary profile-quick-link"
-                    onClick={handleNavClick('/notes')}
-                  >
-                    <BookOpen size={16} aria-hidden="true" />
-                    <span>Открыть уроки</span>
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <div className="profile-notes-list">
-                {lessonNotes.map((entry) => {
-                  const fallbackMeta = lessonMetaById.get(entry.noteId);
-                  const lessonTitle = entry.lessonTitle || fallbackMeta?.title || 'Урок';
-                  const lessonTopic = entry.lessonTopic || fallbackMeta?.topic || '';
-                  const stamp = formatDateTime(entry.updatedAt || entry.createdAt);
-
-                  return (
+              ) : lessonNotes.length === 0 ? (
+                <div className="profile-guest-cta">
+                  <p className="profile-identity__name">Заметок пока нет</p>
+                  <p className="meta">
+                    Откройте любой урок и выделите фрагмент текста, чтобы оставить к нему заметку.
+                  </p>
+                  <div className="profile-guest-cta__actions">
                     <a
-                      key={entry.id}
-                      href={`/notes/${encodeURIComponent(entry.noteId)}`}
-                      className="profile-note-item"
-                      onClick={handleOpenNoteClick(entry.noteId)}
+                      href="/notes"
+                      className="btn btn--secondary profile-quick-link"
+                      onClick={handleNavClick('/notes')}
                     >
-                      <div className="profile-note-item__head">
-                        <span className="profile-note-item__lesson">
-                          <NotebookPen size={15} aria-hidden="true" />
-                          <span>{lessonTitle}</span>
-                        </span>
-                        {lessonTopic ? (
-                          <span className="status-pill status-pill--neutral">{lessonTopic}</span>
-                        ) : null}
-                      </div>
-                      {entry.quote ? (
-                        <blockquote className="profile-note-item__quote">
-                          «{entry.quote}»
-                        </blockquote>
-                      ) : null}
-                      <div className="profile-note-item__content">
-                        <MathText text={entry.content} />
-                      </div>
-                      <div className="profile-note-item__foot">
-                        <span className="num">{stamp}</span>
-                        <span className="profile-note-item__jump">
-                          <span>К уроку</span>
-                          <ChevronRight size={15} aria-hidden="true" />
-                        </span>
-                      </div>
+                      <BookOpen size={16} aria-hidden="true" />
+                      <span>Открыть уроки</span>
                     </a>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+                  </div>
+                </div>
+              ) : (
+                <div className="profile-notes-list">
+                  {lessonNotes.map((entry) => {
+                    const fallbackMeta = lessonMetaById.get(entry.noteId);
+                    const lessonTitle = entry.lessonTitle || fallbackMeta?.title || 'Урок';
+                    const lessonTopic = entry.lessonTopic || fallbackMeta?.topic || '';
+                    const stamp = formatDateTime(entry.updatedAt || entry.createdAt);
 
-          {/* Section 4: Quick links & logout */}
-          <section className="sheet profile-card" aria-labelledby={`${uid}-nav-heading`}>
-            <h2 id={`${uid}-nav-heading`} className="profile-card__title">
-              Быстрые переходы
-            </h2>
-            <div className="profile-quick-links">
-              {user ? (
-                <>
-                  <a
-                    href="/plan"
-                    className="btn btn--secondary profile-quick-link"
-                    onClick={handleNavClick('/plan')}
-                  >
-                    <ClipboardList size={16} aria-hidden="true" />
-                    <span>Мой план</span>
-                  </a>
-                  <a
-                    href="/mastery"
-                    className="btn btn--secondary profile-quick-link"
-                    onClick={handleNavClick('/mastery')}
-                  >
-                    <TrendingUp size={16} aria-hidden="true" />
-                    <span>Прогресс</span>
-                  </a>
-                </>
-              ) : null}
-              <a
-                href="/"
-                className="btn btn--secondary profile-quick-link"
-                onClick={handleNavClick('/')}
-              >
-                <ClipboardList size={16} aria-hidden="true" />
-                <span>Задания</span>
-              </a>
-              <a
-                href="/notes"
-                className="btn btn--secondary profile-quick-link"
-                onClick={handleNavClick('/notes')}
-              >
-                <BookOpen size={16} aria-hidden="true" />
-                <span>Уроки</span>
-              </a>
-              {user && (user.role === 'teacher' || user.role === 'admin') ? (
+                    return (
+                      <a
+                        key={entry.id}
+                        href={`/notes/${encodeURIComponent(entry.noteId)}`}
+                        className="profile-note-item"
+                        onClick={handleOpenNoteClick(entry.noteId)}
+                      >
+                        <div className="profile-note-item__head">
+                          <span className="profile-note-item__lesson">
+                            <NotebookPen size={15} aria-hidden="true" />
+                            <span>{lessonTitle}</span>
+                          </span>
+                          {lessonTopic ? (
+                            <span className="status-pill status-pill--neutral">{lessonTopic}</span>
+                          ) : null}
+                        </div>
+                        {entry.quote ? (
+                          <blockquote className="profile-note-item__quote">
+                            «{entry.quote}»
+                          </blockquote>
+                        ) : null}
+                        <div className="profile-note-item__content">
+                          <MathText text={entry.content} />
+                        </div>
+                        <div className="profile-note-item__foot">
+                          <span className="num">{stamp}</span>
+                          <span className="profile-note-item__jump">
+                            <span>К уроку</span>
+                            <ChevronRight size={15} aria-hidden="true" />
+                          </span>
+                        </div>
+                      </a>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Section 4: Quick links & logout */}
+            <section
+              id="profile-section-nav"
+              tabIndex={-1}
+              className="sheet profile-card"
+              aria-labelledby={`${uid}-nav-heading`}
+            >
+              <h2 id={`${uid}-nav-heading`} className="profile-card__title">
+                Быстрые переходы
+              </h2>
+              <div className="profile-quick-links">
+                {user ? (
+                  <>
+                    <a
+                      href="/plan"
+                      className="btn btn--secondary profile-quick-link"
+                      onClick={handleNavClick('/plan')}
+                    >
+                      <ClipboardList size={16} aria-hidden="true" />
+                      <span>Мой план</span>
+                    </a>
+                    <a
+                      href="/mastery"
+                      className="btn btn--secondary profile-quick-link"
+                      onClick={handleNavClick('/mastery')}
+                    >
+                      <TrendingUp size={16} aria-hidden="true" />
+                      <span>Прогресс</span>
+                    </a>
+                  </>
+                ) : null}
                 <a
-                  href="/teacher"
+                  href="/"
                   className="btn btn--secondary profile-quick-link"
-                  onClick={handleNavClick('/teacher')}
+                  onClick={handleNavClick('/')}
                 >
-                  <GraduationCap size={16} aria-hidden="true" />
-                  <span>Кабинет преподавателя</span>
+                  <ClipboardList size={16} aria-hidden="true" />
+                  <span>Задания</span>
                 </a>
-              ) : null}
-            </div>
-
-            {user ? (
-              <div className="profile-logout-row">
-                <span className="meta">
-                  Вы вошли как{' '}
-                  {isSyntheticTelegramEmail(user.email)
-                    ? user.telegramUsername
-                      ? `@${user.telegramUsername} (Telegram)`
-                      : 'Telegram'
-                    : user.email}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  disabled={loggingOut}
-                  onClick={() => void handleLogoutClick()}
+                <a
+                  href="/notes"
+                  className="btn btn--secondary profile-quick-link"
+                  onClick={handleNavClick('/notes')}
                 >
-                  <LogOut size={16} aria-hidden="true" />
-                  <span>{loggingOut ? 'Выходим…' : 'Выйти'}</span>
-                </button>
+                  <BookOpen size={16} aria-hidden="true" />
+                  <span>Уроки</span>
+                </a>
+                {user && (user.role === 'teacher' || user.role === 'admin') ? (
+                  <a
+                    href="/teacher"
+                    className="btn btn--secondary profile-quick-link"
+                    onClick={handleNavClick('/teacher')}
+                  >
+                    <GraduationCap size={16} aria-hidden="true" />
+                    <span>Кабинет преподавателя</span>
+                  </a>
+                ) : null}
               </div>
-            ) : null}
-          </section>
+
+              {user ? (
+                <div className="profile-logout-row">
+                  <span className="meta">
+                    Вы вошли как{' '}
+                    {isSyntheticTelegramEmail(user.email)
+                      ? user.telegramUsername
+                        ? `@${user.telegramUsername} (Telegram)`
+                        : 'Telegram'
+                      : user.email}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    disabled={loggingOut}
+                    onClick={() => void handleLogoutClick()}
+                  >
+                    <LogOut size={16} aria-hidden="true" />
+                    <span>{loggingOut ? 'Выходим…' : 'Выйти'}</span>
+                  </button>
+                </div>
+              ) : null}
+            </section>
+          </div>
         </div>
       </div>
     </div>

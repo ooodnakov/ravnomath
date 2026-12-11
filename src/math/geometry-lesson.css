@@ -90,7 +90,7 @@
   max-width: 100%;
   margin: 0;
   padding: 6px 12px;
-  border: 1px solid rgba(31, 79, 216, 0.18);
+  border: 1px solid rgba(var(--accent-rgb), 0.18);
   border-radius: 999px;
   background: var(--surface-tint, #f2f5fd);
   color: var(--accent-strong);
@@ -367,7 +367,7 @@
 
 .geometry-lesson--embedded .geometry-lesson__question {
   padding: 13px 16px;
-  border: 1px solid rgba(31, 79, 216, 0.18);
+  border: 1px solid rgba(var(--accent-rgb), 0.18);
   border-radius: 10px;
 }
 

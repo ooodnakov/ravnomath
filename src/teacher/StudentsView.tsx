@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { ChevronRight, GraduationCap, Search, Trash2, UserPlus, Users } from 'lucide-react';
 import { ApiError } from '../api';
+import { showToast } from '../components/AppToaster';
 import { plural } from '../format';
 import { GroupsPanel } from './GroupsPanel';
 import { deleteTeacherStudent, fetchStudentMastery } from './teacherApi';
@@ -29,7 +29,6 @@ export function StudentsView({
   onGoToInvites,
   onStudentDeleted,
 }: StudentsViewProps) {
-  const toast = Toast.useToastManager();
   const [subTab, setSubTab] = useState<'students' | 'groups'>('students');
   const [query, setQuery] = useState('');
   const [masteryByStudent, setMasteryByStudent] = useState<Record<string, TopicMasteryItem[]>>({});
@@ -90,7 +89,7 @@ export function StudentsView({
       const res = await deleteTeacherStudent(pendingDelete.id, 'delete');
       const deletedId = pendingDelete.id;
       setPendingDelete(null);
-      toast.add({
+      showToast({
         title:
           res.mode === 'unlinked'
             ? 'Ученик откреплён от вашего списка'
@@ -100,7 +99,7 @@ export function StudentsView({
       });
       onStudentDeleted?.(deletedId, res.mode);
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить ученика',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

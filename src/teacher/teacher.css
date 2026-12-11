@@ -448,7 +448,7 @@ select.teacher-select--compact {
 }
 
 .teacher-segmented__btn--active {
-  border-color: rgba(31, 79, 216, 0.22);
+  border-color: rgba(var(--accent-rgb), 0.22);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 600;
@@ -483,7 +483,7 @@ select.teacher-select--compact {
 }
 
 .teacher-pill--accent {
-  border-color: rgba(31, 79, 216, 0.2);
+  border-color: rgba(var(--accent-rgb), 0.2);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 600;
@@ -541,7 +541,7 @@ select.teacher-select--compact {
 }
 
 .teacher-status--submitted {
-  border-color: rgba(31, 79, 216, 0.22);
+  border-color: rgba(var(--accent-rgb), 0.22);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -813,7 +813,7 @@ select.teacher-select--compact {
   color: var(--danger);
 }
 
-/* Dialogs & Toasts */
+/* Dialogs */
 
 .teacher-dialog-backdrop {
   position: fixed;
@@ -890,74 +890,6 @@ select.teacher-select--compact {
     border-color: var(--danger-strong, #8f1d17);
     background: var(--danger-strong, #8f1d17);
   }
-}
-
-.teacher-toast-viewport {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 100;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: min(360px, calc(100vw - 32px));
-}
-
-.teacher-toast {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 12px 12px 12px 16px;
-  border-radius: 12px;
-  background: var(--ink);
-  color: #ffffff;
-  box-shadow: 0 12px 28px -16px rgba(18, 24, 32, 0.55);
-  transition:
-    opacity 180ms var(--ease-out),
-    transform 180ms var(--ease-out);
-}
-
-.teacher-toast[data-type='error'] {
-  background: var(--danger);
-}
-
-.teacher-toast[data-starting-style],
-.teacher-toast[data-ending-style] {
-  opacity: 0;
-  transform: translateY(8px);
-}
-
-.teacher-toast__content {
-  flex: 1;
-  min-width: 0;
-}
-
-.teacher-toast__title {
-  font-size: var(--text-sm);
-  font-weight: 600;
-}
-
-.teacher-toast__description {
-  margin-top: 2px;
-  font-size: var(--text-sm);
-  opacity: 0.88;
-  overflow-wrap: anywhere;
-}
-
-.teacher-toast__close {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  margin: -10px -10px -10px 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
 }
 
 /* Responsive Breakpoints */
@@ -1140,7 +1072,6 @@ select.teacher-select--compact {
 
 @media (prefers-reduced-motion: reduce) {
   .teacher-tabindicator,
-  .teacher-toast,
   .teacher-dialog-popup,
   .teacher-dialog-backdrop {
     transition: none;

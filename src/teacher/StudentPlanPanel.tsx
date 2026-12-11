@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Toast } from '@base-ui/react/toast';
 import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { formatDate } from '../format';
 import type { Note } from '../types';
 import {
@@ -63,8 +63,6 @@ export function StudentPlanPanel({
   onRefreshPlans,
   onRequestDeletePlan,
 }: StudentPlanPanelProps) {
-  const toast = Toast.useToastManager();
-
   const [newPlanTitle, setNewPlanTitle] = useState('');
   const [creatingPlan, setCreatingPlan] = useState(false);
 
@@ -86,9 +84,9 @@ export function StudentPlanPanel({
       onPlansChange((prev) => [created, ...prev]);
       onSelectPlan(created.id);
       setNewPlanTitle('');
-      toast.add({ title: 'Учебный план создан', type: 'success', timeout: 3000 });
+      showToast({ title: 'Учебный план создан', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось создать план',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -104,7 +102,7 @@ export function StudentPlanPanel({
     if (!activePlan || addingItem) return;
     const title = itemTitle.trim();
     if (!title) {
-      toast.add({ title: 'Укажите название шага', type: 'error', timeout: 3500 });
+      showToast({ title: 'Укажите название шага', type: 'error', timeout: 3500 });
       return;
     }
 
@@ -124,9 +122,9 @@ export function StudentPlanPanel({
       setItemDueDate('');
       setItemLessonId('');
       setItemAssignmentId('');
-      toast.add({ title: 'Шаг добавлен в план', type: 'success', timeout: 3000 });
+      showToast({ title: 'Шаг добавлен в план', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось добавить шаг',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -156,7 +154,7 @@ export function StudentPlanPanel({
         ),
       );
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось обновить шаг',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -185,7 +183,7 @@ export function StudentPlanPanel({
       ]);
       await onRefreshPlans();
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось изменить порядок',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -206,9 +204,9 @@ export function StudentPlanPanel({
           p.id === plan.id ? { ...p, items: p.items.filter((it) => it.id !== itemId) } : p,
         ),
       );
-      toast.add({ title: 'Шаг удалён', type: 'success', timeout: 2500 });
+      showToast({ title: 'Шаг удалён', type: 'success', timeout: 2500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить шаг',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

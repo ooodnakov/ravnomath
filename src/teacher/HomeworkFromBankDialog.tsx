@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Dialog } from '@base-ui/react/dialog';
-import { Toast } from '@base-ui/react/toast';
 import {
   ArrowDown,
   ArrowUp,
@@ -14,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
 import type { HomeworkFormat } from '../questions';
@@ -314,7 +314,6 @@ export function HomeworkFromBankDialog({
   onCreated,
 }: HomeworkFromBankDialogProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const toast = Toast.useToastManager();
 
   const [selectedItems, setSelectedItems] = useState<QuestionBankItem[]>([]);
   const [customNumbers, setCustomNumbers] = useState<Record<string, string>>({});
@@ -766,7 +765,7 @@ export function HomeworkFromBankDialog({
       });
 
       const assignedCount = createdAssignments.length;
-      toast.add({
+      showToast({
         title:
           assignedCount > 0
             ? `Работа создана и назначена (${assignedCount} ${plural(assignedCount, ['ученику', 'ученикам', 'ученикам'])})`

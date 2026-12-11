@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, KeyboardEvent } from 'react';
 import { Field } from '@base-ui/react/field';
-import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, BookMarked, Download, Plus, Trash2, Upload } from 'lucide-react';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { ApiError, createNote, fetchTextbooks, updateNote } from '../api';
 import type { ContentApiMode } from '../api';
 import { sectionCountLabel, textbookCountLabel } from '../format';
@@ -72,7 +72,6 @@ export function LessonEditorForm({
   onCancel,
   onSaved,
 }: LessonEditorFormProps) {
-  const toast = Toast.useToastManager();
   const uid = useId();
   const topicListId = `${uid}-topics`;
   const subjectListId = `${uid}-subjects`;
@@ -281,13 +280,13 @@ export function LessonEditorForm({
       }
       setErrors({});
       setSubmitError(null);
-      toast.add({
+      showToast({
         title: `Загружен файл «${file.name}»`,
         type: 'success',
         timeout: 3500,
       });
     } catch {
-      toast.add({
+      showToast({
         title: 'Не получилось прочитать файл',
         description: file.name,
         type: 'error',
@@ -365,7 +364,7 @@ export function LessonEditorForm({
       const response = initialNote
         ? await updateNote(secret, initialNote.id, payload, apiMode)
         : await createNote(secret, payload, apiMode);
-      toast.add({
+      showToast({
         title: initialNote ? 'Урок сохранён' : 'Урок опубликован',
         type: 'success',
         timeout: 4000,

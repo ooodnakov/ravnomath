@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Toast } from '@base-ui/react/toast';
 import { Cpu, ExternalLink, RotateCcw } from 'lucide-react';
 import { ApiError } from '../api';
+import { showToast } from '../components/AppToaster';
 import { formatDateTime, plural } from '../format';
 import { fetchOcrStatus, rerunSubmissionOcr } from './teacherApi';
 import type {
@@ -70,7 +70,6 @@ export function OcrMonitorView({
   onStatusUpdated,
   onOpenSubmission,
 }: OcrMonitorViewProps) {
-  const toast = Toast.useToastManager();
   const [status, setStatus] = useState<OcrDashboardStatus | null>(initialStatus);
   const [loading, setLoading] = useState(!initialStatus);
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +130,7 @@ export function OcrMonitorView({
     setRerunningId(run.id);
     try {
       await rerunSubmissionOcr(run.submissionId);
-      toast.add({
+      showToast({
         title: 'Работа поставлена в очередь OCR',
         description: `${run.homeworkTitle} · ${run.studentName}`,
         type: 'success',
@@ -139,7 +138,7 @@ export function OcrMonitorView({
       });
       await reload(true);
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось перезапустить OCR',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

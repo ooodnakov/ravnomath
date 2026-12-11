@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { Check, Copy, KeyRound, Link2, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { formatDate, formatDateTime } from '../format';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
@@ -77,7 +77,6 @@ export interface InvitesMcpPanelProps {
 
 export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const toast = Toast.useToastManager();
   const { copiedKey, copy } = useCopyFlag();
   const isAdmin = currentUser.role === 'admin';
 
@@ -147,11 +146,11 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
     const maxUses = Number(inviteMaxUses);
     const expiresInDays = Number(inviteDays);
     if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) {
-      toast.add({ title: 'Лимит использований должен быть от 1 до 100', type: 'error', timeout: 4000 });
+      showToast({ title: 'Лимит использований должен быть от 1 до 100', type: 'error', timeout: 4000 });
       return;
     }
     if (!Number.isFinite(expiresInDays) || expiresInDays < 1 || expiresInDays > 365) {
-      toast.add({ title: 'Срок действия должен быть от 1 до 365 дней', type: 'error', timeout: 4000 });
+      showToast({ title: 'Срок действия должен быть от 1 до 365 дней', type: 'error', timeout: 4000 });
       return;
     }
 
@@ -166,9 +165,9 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
       const url = `${appOrigin}/invite/${encodeURIComponent(res.code)}`;
       setFreshInvite({ code: res.code, url });
       setInvites((prev) => [res.invite, ...prev]);
-      toast.add({ title: 'Приглашение создано', type: 'success', timeout: 3000 });
+      showToast({ title: 'Приглашение создано', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось создать приглашение',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -185,9 +184,9 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
     try {
       await deleteInvite(id);
       setInvites((prev) => prev.filter((item) => item.id !== id));
-      toast.add({ title: 'Приглашение отозвано', type: 'success', timeout: 3000 });
+      showToast({ title: 'Приглашение отозвано', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось отозвать приглашение',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -209,9 +208,9 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
       setFreshToken({ token: res.token, url, label: res.item.label });
       setTokens((prev) => [res.item, ...prev]);
       setTokenLabel('');
-      toast.add({ title: 'Персональный MCP-токен создан', type: 'success', timeout: 3500 });
+      showToast({ title: 'Персональный MCP-токен создан', type: 'success', timeout: 3500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось создать MCP-токен',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -228,9 +227,9 @@ export function InvitesMcpPanel({ currentUser, courses }: InvitesMcpPanelProps) 
     try {
       await deleteMcpToken(id);
       setTokens((prev) => prev.filter((t) => t.id !== id));
-      toast.add({ title: 'MCP-токен отозван', type: 'success', timeout: 3000 });
+      showToast({ title: 'MCP-токен отозван', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось отозвать токен',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

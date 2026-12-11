@@ -78,7 +78,7 @@
 }
 
 .admin-hw__badge--test {
-  border-color: rgba(31, 79, 216, 0.24);
+  border-color: rgba(var(--accent-rgb), 0.24);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -117,7 +117,7 @@
 }
 
 .admin-hw__pill--active {
-  border-color: rgba(31, 79, 216, 0.28);
+  border-color: rgba(var(--accent-rgb), 0.28);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 600;

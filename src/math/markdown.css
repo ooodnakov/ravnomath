@@ -120,7 +120,7 @@
 }
 
 .md-quote--rule {
-  border-color: rgba(31, 79, 216, 0.2);
+  border-color: rgba(var(--accent-rgb), 0.2);
   background: var(--surface-tint, #f2f5fd);
 }
 

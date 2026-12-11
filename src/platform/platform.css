@@ -19,7 +19,7 @@
 }
 
 .status-pill--accent {
-  border-color: rgba(31, 79, 216, 0.2);
+  border-color: rgba(var(--accent-rgb), 0.2);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -693,7 +693,7 @@
   }
 
   .plan-row--interactive:hover .plan-row__marker:not(.plan-row__marker--done) {
-    border-color: rgba(31, 79, 216, 0.28);
+    border-color: rgba(var(--accent-rgb), 0.28);
     background: var(--surface-tint, #f2f5fd);
     color: var(--accent-strong);
   }
@@ -786,7 +786,7 @@
   gap: 16px 24px;
   flex-wrap: wrap;
   padding: 20px 22px;
-  border-color: rgba(31, 79, 216, 0.22);
+  border-color: rgba(var(--accent-rgb), 0.22);
   background: var(--surface-tint, #f2f5fd);
   box-shadow: none;
 }
@@ -1604,7 +1604,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 12px 14px;
-  border: 1px solid rgba(31, 79, 216, 0.18);
+  border: 1px solid rgba(var(--accent-rgb), 0.18);
   border-radius: 10px;
   background: var(--accent-soft);
 }
@@ -1810,7 +1810,7 @@
 }
 
 .annot-chip--active {
-  border-color: rgba(31, 79, 216, 0.32);
+  border-color: rgba(var(--accent-rgb), 0.32);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 600;

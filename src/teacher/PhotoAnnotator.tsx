@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import { Toast } from '@base-ui/react/toast';
 import { ExternalLink, FileText, Paperclip } from 'lucide-react';
 import { ApiError } from '../api';
+import { showToast } from '../components/AppToaster';
 import { AnnotatorNotesPanel } from './AnnotatorNotesPanel';
 import { AnnotatorSvgLayer, type OcrHighlightBox } from './AnnotatorSvgLayer';
 import { AnnotatorToolbar } from './AnnotatorToolbar';
@@ -45,8 +45,6 @@ export function PhotoAnnotator({
   onAnnotationCreated,
   onAnnotationDeleted,
 }: PhotoAnnotatorProps) {
-  const toast = Toast.useToastManager();
-
   const [showAllFiles, setShowAllFiles] = useState(false);
   const visibleAttachments = useMemo(() => {
     if (attachments.length > 0 && !showAllFiles) return attachments;
@@ -310,9 +308,9 @@ export function PhotoAnnotator({
       setPendingDraft(null);
       setDraftComment('');
       setSelectedAnnId(created.id);
-      toast.add({ title: 'Пометка сохранена', type: 'success', timeout: 3000 });
+      showToast({ title: 'Пометка сохранена', type: 'success', timeout: 3000 });
     } catch (error) {
-      toast.add({
+      showToast({
         title: 'Не получилось сохранить пометку',
         description: error instanceof ApiError ? error.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -330,9 +328,9 @@ export function PhotoAnnotator({
       await deleteAttachmentAnnotation(activeAttachment.id, annotationId);
       onAnnotationDeleted(activeAttachment.id, annotationId);
       if (selectedAnnId === annotationId) setSelectedAnnId(null);
-      toast.add({ title: 'Пометка удалена', type: 'success', timeout: 3000 });
+      showToast({ title: 'Пометка удалена', type: 'success', timeout: 3000 });
     } catch (error) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить пометку',
         description: error instanceof ApiError ? error.message : 'Попробуйте ещё раз.',
         type: 'error',

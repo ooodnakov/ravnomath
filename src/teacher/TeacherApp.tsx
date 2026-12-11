@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
-import { Toast } from '@base-ui/react/toast';
-import { RefreshCw, UserRound, X } from 'lucide-react';
+import { RefreshCw, UserRound } from 'lucide-react';
 import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
 import { HomeworksManager } from '../admin/HomeworksManager';
 import { NotesManager } from '../admin/NotesManager';
 import { AppSelect } from '../components/AppSelect';
 import type { AppSelectOption } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import {
   decodeRouteSegment,
   isPlainLeftClick,
@@ -265,14 +265,12 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
   }
 
   return (
-    <Toast.Provider>
-      <TeacherWorkspace
-        user={user}
-        onNavigate={go}
-        onAnchor={handleAnchor}
-        onLogout={() => void handleLogout()}
-      />
-    </Toast.Provider>
+    <TeacherWorkspace
+      user={user}
+      onNavigate={go}
+      onAnchor={handleAnchor}
+      onLogout={() => void handleLogout()}
+    />
   );
 }
 
@@ -284,7 +282,6 @@ interface TeacherWorkspaceProps {
 }
 
 function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorkspaceProps) {
-  const toast = Toast.useToastManager();
   const isAdmin = user.role === 'admin';
 
   const [loc, setLoc] = useState(() => ({
@@ -515,7 +512,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     setDashboardRefreshToken((t) => t + 1);
     const ok = await loadCoreData(true);
     if (ok) {
-      toast.add({ title: 'Данные обновлены', type: 'success', timeout: 3000 });
+      showToast({ title: 'Данные обновлены', type: 'success', timeout: 3000 });
     }
   };
 
@@ -964,32 +961,6 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           ) : null}
         </Tabs.Root>
       </main>
-
-      <Toast.Portal>
-        <Toast.Viewport className="teacher-toast-viewport" aria-label="Уведомления">
-          <TeacherToastList />
-        </Toast.Viewport>
-      </Toast.Portal>
-    </>
-  );
-}
-
-function TeacherToastList() {
-  const { toasts } = Toast.useToastManager();
-
-  return (
-    <>
-      {toasts.map((toast) => (
-        <Toast.Root className="teacher-toast" key={toast.id} toast={toast}>
-          <Toast.Content className="teacher-toast__content">
-            <Toast.Title className="teacher-toast__title" />
-            <Toast.Description className="teacher-toast__description" />
-          </Toast.Content>
-          <Toast.Close className="teacher-toast__close" aria-label="Закрыть">
-            <X size={16} aria-hidden="true" />
-          </Toast.Close>
-        </Toast.Root>
-      ))}
     </>
   );
 }

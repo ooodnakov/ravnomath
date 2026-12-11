@@ -17,8 +17,9 @@
   --accent: #1f4fd8;
   --accent-strong: #173fae;
   --accent-soft: #e7ecfb;
+  --accent-rgb: 31, 79, 216;
   --chart-secondary: #7ea1f0;
-  --focus-ring: rgba(31, 79, 216, 0.16);
+  --focus-ring: rgba(var(--accent-rgb), 0.16);
   --success: #146b45;
   --success-soft: #e5f3eb;
   --warn: #8a5300;
@@ -133,7 +134,7 @@ p {
 a {
   color: var(--accent-strong);
   text-underline-offset: 3px;
-  text-decoration-color: rgba(31, 79, 216, 0.4);
+  text-decoration-color: rgba(var(--accent-rgb), 0.4);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -339,7 +340,7 @@ svg {
   width: fit-content;
   max-width: 100%;
   padding: 3px 10px;
-  border: 1px solid rgba(31, 79, 216, 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.14);
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-strong);

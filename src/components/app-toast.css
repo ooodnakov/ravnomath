@@ -1,0 +1,80 @@
+/* Sonner toasts — paper surface, graphite text, single accent */
+
+.app-toast {
+  padding: 12px 34px 12px 14px;
+  gap: 10px;
+  align-items: flex-start;
+  font-family: var(--font-ui);
+  color: var(--ink);
+  transform-origin: var(--transform-origin, bottom right);
+}
+
+.app-toast__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
+.app-toast__description {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+.app-toast__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 1px 2px 0 0;
+  color: var(--accent);
+}
+
+.app-toast[data-type='success'] .app-toast__icon {
+  color: var(--success);
+}
+
+.app-toast[data-type='error'] .app-toast__icon {
+  color: var(--danger);
+}
+
+.app-toaster [data-sonner-toast] .app-toast__close {
+  position: absolute;
+  top: 6px !important;
+  right: 6px !important;
+  left: auto !important;
+  transform: none !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px !important;
+  height: 24px !important;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-3);
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .app-toast__close:hover {
+    background: rgba(21, 27, 32, 0.07);
+    color: var(--ink);
+  }
+}
+
+@media (max-width: 600px) {
+  .app-toaster [data-sonner-toast] {
+    width: 100%;
+  }
+}

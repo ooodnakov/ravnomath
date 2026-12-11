@@ -1,9 +1,9 @@
 import { useId, useState } from 'react';
 import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
-import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, Plus, X } from 'lucide-react';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { ApiError, publishHomework, updateHomework } from '../api';
 import type { ContentApiMode } from '../api';
 import { isDiagramKind } from '../math/diagram';
@@ -1282,7 +1282,6 @@ export function HomeworkEditor({
 }: HomeworkEditorProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const topicsListId = `${uid}-topics`;
-  const toast = Toast.useToastManager();
   const isEditing = Boolean(initialHomework);
   const showHeader = Boolean(onCancel || initialHomework);
 
@@ -1652,12 +1651,12 @@ export function HomeworkEditor({
     try {
       if (isEditing && initialHomework) {
         const response = await updateHomework(secret, initialHomework.id, payload, apiMode);
-        toast.add({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
+        showToast({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
         onSaved?.(response.homework);
         onPublished?.();
       } else {
         const response = await publishHomework(secret, payload, apiMode);
-        toast.add({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
+        showToast({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
         if (!onCancel) {
           resetConstructor();
         }
@@ -1704,13 +1703,13 @@ export function HomeworkEditor({
     try {
       if (isEditing && initialHomework) {
         const response = await updateHomework(secret, initialHomework.id, parsed, apiMode);
-        toast.add({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
+        showToast({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
         setJsonError(null);
         onSaved?.(response.homework);
         onPublished?.();
       } else {
         const response = await publishHomework(secret, parsed, apiMode);
-        toast.add({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
+        showToast({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
         if (!onCancel) {
           setJsonText('');
         }

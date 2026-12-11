@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Collapsible } from '@base-ui/react/collapsible';
-import { Toast } from '@base-ui/react/toast';
 import { Check, ChevronDown, Clock, Minus, Trash2, X } from 'lucide-react';
 import { ApiError, deleteSubmission, saveComment } from '../api';
+import { showToast } from '../components/AppToaster';
 import { SELF_CHECK_LABELS, formatAnswer, formatDateTime, plural, topicOf } from '../format';
 import { MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
@@ -105,7 +105,6 @@ export function ResultsView({
   onRequestClearAll?: () => void;
   clearingAll?: boolean;
 }) {
-  const toast = Toast.useToastManager();
   const [savedComments, setSavedComments] = useState<CommentMap>(() =>
     commentsFromSubmissions(submissions),
   );
@@ -130,11 +129,11 @@ export function ResultsView({
 
     try {
       await deleteSubmission(secret, id);
-      toast.add({ title: 'Ответы удалены', type: 'success', timeout: 4000 });
+      showToast({ title: 'Ответы удалены', type: 'success', timeout: 4000 });
       setPendingDelete(null);
       onDeleted(id);
     } catch (error) {
-      toast.add({
+      showToast({
         title:
           error instanceof ApiError && error.message ? error.message : GENERIC_ERROR,
         type: 'error',
@@ -160,9 +159,9 @@ export function ResultsView({
         delete next[key];
         return next;
       });
-      toast.add({ title: 'Комментарий сохранён', type: 'success', timeout: 4000 });
+      showToast({ title: 'Комментарий сохранён', type: 'success', timeout: 4000 });
     } catch (error) {
-      toast.add({
+      showToast({
         title:
           error instanceof ApiError && error.message ? error.message : GENERIC_ERROR,
         type: 'error',

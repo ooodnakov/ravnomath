@@ -6,6 +6,10 @@ import 'katex/dist/katex.min.css';
 import './styles.css';
 import './components/app-select.css';
 import { App } from './App';
+import { AppToaster } from './components/AppToaster';
+import { initAccent } from './theme';
+
+initAccent();
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Root element is missing');
@@ -13,5 +17,6 @@ if (!root) throw new Error('Root element is missing');
 createRoot(root).render(
   <StrictMode>
     <App />
+    <AppToaster />
   </StrictMode>,
 );

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { ArrowLeft, ChevronRight, MessageSquare, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
+import { showToast } from '../components/AppToaster';
 import { formatDate, formatDateTime, plural } from '../format';
 import type { Homework, Note } from '../types';
 import { StudentAssignPanel } from './StudentAssignPanel';
@@ -52,8 +52,6 @@ export function StudentDetailView({
   onSubmissionDeleted,
   onDeleted,
 }: StudentDetailViewProps) {
-  const toast = Toast.useToastManager();
-
   const [detail, setDetail] = useState<StudentDetailData | null>(null);
   const [mastery, setMastery] = useState<TopicMasteryItem[]>([]);
   const [plans, setPlans] = useState<StudyPlan[]>([]);
@@ -154,7 +152,7 @@ export function StudentDetailView({
       if (confirmDelete.kind === 'student') {
         const res = await deleteTeacherStudent(confirmDelete.id, 'delete');
         setConfirmDelete(null);
-        toast.add({
+        showToast({
           title:
             res.mode === 'unlinked'
               ? 'Ученик откреплён от вашего списка'
@@ -180,7 +178,7 @@ export function StudentDetailView({
             ? { ...prev, submissions: prev.submissions.filter((item) => item.id !== deletedId) }
             : prev,
         );
-        toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
+        showToast({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
         if (onSubmissionDeleted) {
           onSubmissionDeleted(deletedId);
         } else {
@@ -202,16 +200,16 @@ export function StudentDetailView({
       if (confirmDelete.kind === 'plan') {
         await deleteStudyPlan(confirmDelete.id);
         await refreshPlans();
-        toast.add({ title: 'План удалён', type: 'success', timeout: 3000 });
+        showToast({ title: 'План удалён', type: 'success', timeout: 3000 });
       } else {
         await deleteTeacherAssignment(confirmDelete.id);
         setAssignments((prev) => prev.filter((a) => a.id !== confirmDelete.id));
         onDataMutated?.();
-        toast.add({ title: 'Назначение удалено', type: 'success', timeout: 3000 });
+        showToast({ title: 'Назначение удалено', type: 'success', timeout: 3000 });
       }
       setConfirmDelete(null);
     } catch (err) {
-      toast.add({
+      showToast({
         title:
           confirmDelete.kind === 'student'
             ? 'Не получилось удалить ученика'

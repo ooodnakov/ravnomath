@@ -3,10 +3,10 @@ import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
-import { Toast } from '@base-ui/react/toast';
-import { RefreshCw, X } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { AppHeader } from '../components/AppHeader';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import {
   ApiError,
   adminInit,
@@ -191,49 +191,47 @@ export function AdminApp() {
 
   if (secret) {
     return (
-      <Toast.Provider>
-        <AdminWorkspace
-          secret={secret}
-          results={results}
-          homeworks={homeworks}
-          notes={notes}
-          loading={loading}
-          loadError={loadError}
-          onRefresh={handleRefresh}
-          onLogout={handleLogout}
-          onSubmissionDeleted={(id) =>
-            setResults((current) => (current ? current.filter((item) => item.id !== id) : current))
-          }
-          onHomeworkSaved={(saved) => {
-            if (!saved) return;
-            setHomeworks((current) => {
-              const list = current ?? [];
-              const exists = list.some((item) => item.id === saved.id);
-              return exists
-                ? list.map((item) => (item.id === saved.id ? saved : item))
-                : [saved, ...list];
-            });
-          }}
-          onHomeworkDeleted={(id) =>
-            setHomeworks((current) =>
-              current ? current.filter((item) => item.id !== id) : current,
-            )
-          }
-          onNoteSaved={(saved) =>
-            setNotes((current) => {
-              const list = current ?? [];
-              const rest = list.filter((item) => item.id !== saved.id);
-              return [saved, ...rest];
-            })
-          }
-          onNoteDeleted={(id) =>
-            setNotes((current) => (current ? current.filter((item) => item.id !== id) : current))
-          }
-          onReload={() => {
-            void loadData(secret);
-          }}
-        />
-      </Toast.Provider>
+      <AdminWorkspace
+        secret={secret}
+        results={results}
+        homeworks={homeworks}
+        notes={notes}
+        loading={loading}
+        loadError={loadError}
+        onRefresh={handleRefresh}
+        onLogout={handleLogout}
+        onSubmissionDeleted={(id) =>
+          setResults((current) => (current ? current.filter((item) => item.id !== id) : current))
+        }
+        onHomeworkSaved={(saved) => {
+          if (!saved) return;
+          setHomeworks((current) => {
+            const list = current ?? [];
+            const exists = list.some((item) => item.id === saved.id);
+            return exists
+              ? list.map((item) => (item.id === saved.id ? saved : item))
+              : [saved, ...list];
+          });
+        }}
+        onHomeworkDeleted={(id) =>
+          setHomeworks((current) =>
+            current ? current.filter((item) => item.id !== id) : current,
+          )
+        }
+        onNoteSaved={(saved) =>
+          setNotes((current) => {
+            const list = current ?? [];
+            const rest = list.filter((item) => item.id !== saved.id);
+            return [saved, ...rest];
+          })
+        }
+        onNoteDeleted={(id) =>
+          setNotes((current) => (current ? current.filter((item) => item.id !== id) : current))
+        }
+        onReload={() => {
+          void loadData(secret);
+        }}
+      />
     );
   }
 
@@ -325,8 +323,6 @@ function AdminWorkspace({
   onNoteSaved,
   onNoteDeleted,
 }: AdminWorkspaceProps) {
-  const toast = Toast.useToastManager();
-
   const resultsCount = results?.length ?? 0;
   const homeworksCount = homeworks?.length ?? 0;
   const notesCount = notes?.length ?? 0;
@@ -340,10 +336,10 @@ function AdminWorkspace({
     try {
       await deleteAllSubmissions(secret);
       setConfirmClearOpen(false);
-      toast.add({ title: 'Все ответы удалены', type: 'success', timeout: 4000 });
+      showToast({ title: 'Все ответы удалены', type: 'success', timeout: 4000 });
       const refreshed = await onRefresh();
       if (!refreshed.ok && refreshed.message !== INVALID_KEY_MESSAGE) {
-        toast.add({
+        showToast({
           title: 'Список не обновился',
           description: refreshed.message,
           type: 'error',
@@ -351,7 +347,7 @@ function AdminWorkspace({
         });
       }
     } catch (error) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить ответы',
         description: messageOf(error),
         type: 'error',
@@ -378,11 +374,11 @@ function AdminWorkspace({
   const handleRefresh = async () => {
     const result = await onRefresh();
     if (result.ok) {
-      toast.add({ title: 'Данные обновлены', type: 'success', timeout: 4000 });
+      showToast({ title: 'Данные обновлены', type: 'success', timeout: 4000 });
       return;
     }
     if (result.message !== INVALID_KEY_MESSAGE) {
-      toast.add({
+      showToast({
         title: 'Не получилось обновить данные',
         description: result.message,
         type: 'error',
@@ -394,7 +390,7 @@ function AdminWorkspace({
   const handlePublished = async () => {
     const refreshed = await onRefresh();
     if (!refreshed.ok && refreshed.message !== INVALID_KEY_MESSAGE) {
-      toast.add({
+      showToast({
         title: 'Список не обновился',
         description: refreshed.message,
         type: 'error',
@@ -590,12 +586,6 @@ function AdminWorkspace({
           </AlertDialog.Popup>
         </AlertDialog.Portal>
       </AlertDialog.Root>
-
-      <Toast.Portal>
-        <Toast.Viewport className="admin-toast-viewport" aria-label="Уведомления">
-          <ToastList />
-        </Toast.Viewport>
-      </Toast.Portal>
     </>
   );
 }
@@ -608,25 +598,5 @@ function LoadError({ message, onRetry }: { message: string; onRetry: () => void 
         Повторить
       </button>
     </div>
-  );
-}
-
-function ToastList() {
-  const { toasts } = Toast.useToastManager();
-
-  return (
-    <>
-      {toasts.map((toast) => (
-        <Toast.Root className="admin-toast" key={toast.id} toast={toast}>
-          <Toast.Content className="admin-toast__content">
-            <Toast.Title className="admin-toast__title" />
-            <Toast.Description className="admin-toast__description" />
-          </Toast.Content>
-          <Toast.Close className="admin-toast__close" aria-label="Закрыть">
-            <X size={16} aria-hidden="true" />
-          </Toast.Close>
-        </Toast.Root>
-      ))}
-    </>
   );
 }

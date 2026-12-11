@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { ChevronRight, Paperclip, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { formatDateTime } from '../format';
 import { SUBMISSION_STATUS_LABELS } from './SplitReviewWorkbench';
 import { deleteTeacherSubmission } from './teacherApi';
@@ -34,7 +34,6 @@ export function ReviewQueueView({
   onOpenSubmission,
   onSubmissionDeleted,
 }: ReviewQueueViewProps) {
-  const toast = Toast.useToastManager();
   const [statusFilter, setStatusFilter] = useState<QueueFilter>('pending');
   const [studentFilter, setStudentFilter] = useState<string>('');
   const [topicFilter, setTopicFilter] = useState<string>('');
@@ -48,10 +47,10 @@ export function ReviewQueueView({
       await deleteTeacherSubmission(pendingDelete.id);
       const deletedId = pendingDelete.id;
       setPendingDelete(null);
-      toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
+      showToast({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
       onSubmissionDeleted?.(deletedId);
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить ответы',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

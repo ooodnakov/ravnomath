@@ -72,7 +72,7 @@
   max-width: 100%;
   margin: 8px 0;
   padding: 20px 22px;
-  border: 1px solid rgba(31, 79, 216, 0.22);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
   border-radius: 14px;
   background: var(--surface);
   color: var(--ink);
@@ -108,7 +108,7 @@
   align-items: center;
   gap: 6px;
   padding: 3px 10px;
-  border: 1px solid rgba(31, 79, 216, 0.22);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-strong);
@@ -416,7 +416,7 @@
 }
 
 .ix-callout--hint {
-  border-color: rgba(31, 79, 216, 0.24);
+  border-color: rgba(var(--accent-rgb), 0.24);
   background: var(--accent-soft);
   color: var(--ink);
 }
@@ -457,7 +457,7 @@
 }
 
 .ix-step--active {
-  border-color: rgba(31, 79, 216, 0.3);
+  border-color: rgba(var(--accent-rgb), 0.3);
   background: var(--surface);
 }
 
@@ -670,7 +670,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 12px 14px;
-  border: 1px solid rgba(31, 79, 216, 0.25);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
   border-radius: 10px;
   background: var(--accent-soft);
   font-size: var(--text-sm);

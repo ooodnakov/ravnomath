@@ -1117,7 +1117,7 @@
   gap: 10px;
   margin-top: 12px;
   padding: 14px 16px;
-  border: 1px solid rgba(31, 79, 216, 0.24);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
   border-radius: 10px;
   background: var(--surface-tint, #f2f5fd);
 }
@@ -1162,7 +1162,7 @@
 }
 
 .split-ocr-badge--conf-high {
-  border-color: rgba(31, 79, 216, 0.28);
+  border-color: rgba(var(--accent-rgb), 0.28);
   color: var(--accent);
 }
 
@@ -1214,7 +1214,7 @@
 }
 
 .annotator-file-tab--ocr {
-  border-color: rgba(31, 79, 216, 0.45);
+  border-color: rgba(var(--accent-rgb), 0.45);
 }
 
 @media (hover: hover) and (pointer: fine) {

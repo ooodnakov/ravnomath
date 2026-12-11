@@ -381,7 +381,7 @@
 
 .admin-comment__input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--focus-ring, rgba(31, 79, 216, 0.16));
+  box-shadow: 0 0 0 3px var(--focus-ring, rgba(var(--accent-rgb), 0.16));
 }
 
 .admin-comment__input:focus-visible {

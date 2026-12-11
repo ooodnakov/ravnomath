@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Toast } from '@base-ui/react/toast';
 import { ListPlus, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { formatDate, questionCountLabel } from '../format';
 import {
   HOMEWORK_FORMAT_LABELS,
@@ -53,8 +53,6 @@ export function StudentAssignPanel({
   onRequestDeleteAssignment,
   onDataMutated,
 }: StudentAssignPanelProps) {
-  const toast = Toast.useToastManager();
-
   const [assignHwId, setAssignHwId] = useState('');
   const [assignTitleOverride, setAssignTitleOverride] = useState('');
   const [assignDueDate, setAssignDueDate] = useState('');
@@ -73,7 +71,7 @@ export function StudentAssignPanel({
     if (!assignHwId || assigning) return;
     const attempts = Number(assignMaxAttempts);
     if (!Number.isInteger(attempts) || attempts < 1 || attempts > 50) {
-      toast.add({ title: 'Число попыток должно быть от 1 до 50', type: 'error', timeout: 4000 });
+      showToast({ title: 'Число попыток должно быть от 1 до 50', type: 'error', timeout: 4000 });
       return;
     }
 
@@ -106,9 +104,9 @@ export function StudentAssignPanel({
       setAssignTitleOverride('');
       setAssignDueDate('');
       onDataMutated?.();
-      toast.add({ title: 'Работа назначена ученику', type: 'success', timeout: 3500 });
+      showToast({ title: 'Работа назначена ученику', type: 'success', timeout: 3500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось назначить работу',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

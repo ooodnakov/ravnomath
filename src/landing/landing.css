@@ -626,7 +626,7 @@
 
 .lp-pill-status--accent {
   background: var(--accent-soft);
-  border-color: rgba(31, 79, 216, 0.2);
+  border-color: rgba(var(--accent-rgb), 0.2);
   color: var(--accent-strong);
 }
 
@@ -661,8 +661,8 @@
 }
 
 .lp-note-hl {
-  background: rgba(31, 79, 216, 0.13);
-  box-shadow: inset 0 -2px 0 rgba(31, 79, 216, 0.45);
+  background: rgba(var(--accent-rgb), 0.13);
+  box-shadow: inset 0 -2px 0 rgba(var(--accent-rgb), 0.45);
   border-radius: 3px;
   padding: 0 3px;
   color: inherit;
@@ -2040,7 +2040,7 @@
 
 .lp-try-hint-box {
   padding: 12px 14px;
-  border: 1px solid rgba(31, 79, 216, 0.16);
+  border: 1px solid rgba(var(--accent-rgb), 0.16);
   border-radius: 10px;
   background: var(--surface-tint, #f2f5fd);
   font-size: 14px;
@@ -2062,7 +2062,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 14px 16px;
-  border: 1px solid rgba(31, 79, 216, 0.24);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
   border-radius: 10px;
   background: var(--accent-soft);
 }

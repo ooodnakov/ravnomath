@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { Plus } from 'lucide-react';
 import { ApiError } from '../api';
+import { showToast } from '../components/AppToaster';
 import { CoursesPanel } from './CoursesPanel';
 import { HomeworkFromBankDialog } from './HomeworkFromBankDialog';
 import { BANK_SUBJECT_SUGGESTIONS, emptyBankForm } from './QuestionBankForm';
@@ -40,7 +40,6 @@ export function CoursesBankView({
   onHomeworkCreated,
 }: CoursesBankViewProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const toast = Toast.useToastManager();
 
   const [subTab, setSubTab] = useState<SubTab>('courses');
 
@@ -172,7 +171,7 @@ export function CoursesBankView({
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      toast.add({
+      showToast({
         title: 'Не получилось подгрузить задания',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -181,7 +180,7 @@ export function CoursesBankView({
     } finally {
       if (!controller.signal.aborted) setBankLoadingMore(false);
     }
-  }, [activeQueryParams, bankItems.length, bankLoading, bankLoadingMore, bankTotal, toast]);
+  }, [activeQueryParams, bankItems.length, bankLoading, bankLoadingMore, bankTotal]);
 
   const knownTopics = useMemo(() => {
     const set = new Set<string>();
@@ -222,17 +221,17 @@ export function CoursesBankView({
       if (pendingDelete.kind === 'course') {
         await deleteCourse(pendingDelete.id);
         onCoursesChange(courses.filter((c) => c.id !== pendingDelete.id));
-        toast.add({ title: 'Курс удалён', type: 'success', timeout: 3000 });
+        showToast({ title: 'Курс удалён', type: 'success', timeout: 3000 });
       } else {
         await deleteBankQuestion(pendingDelete.id);
         setBankItems((prev) => prev.filter((it) => it.id !== pendingDelete.id));
         setBankTotal((prev) => Math.max(0, prev - 1));
         setSelectedBankItems((prev) => prev.filter((it) => it.id !== pendingDelete.id));
-        toast.add({ title: 'Задание удалено из банка', type: 'success', timeout: 3000 });
+        showToast({ title: 'Задание удалено из банка', type: 'success', timeout: 3000 });
       }
       setPendingDelete(null);
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить запись',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

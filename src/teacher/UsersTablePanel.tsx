@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { Plus, Search, Trash2, Unlink } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { formatDate } from '../format';
 import {
   deleteAdminUser,
@@ -28,7 +28,6 @@ export interface UsersTablePanelProps {
 
 export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanelProps) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const toast = Toast.useToastManager();
 
   const [users, setUsers] = useState<PlatformUser[]>([]);
   const [links, setLinks] = useState<TeacherStudentLink[]>([]);
@@ -152,9 +151,9 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
       const updated = await patchAdminUser(user.id, { role: nextRole });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
       onUsersMutated?.();
-      toast.add({ title: `Роль обновлена: ${updated.fullName}`, type: 'success', timeout: 3000 });
+      showToast({ title: `Роль обновлена: ${updated.fullName}`, type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось сменить роль',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -172,13 +171,13 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
       const updated = await patchAdminUser(user.id, { active: !user.active });
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
       onUsersMutated?.();
-      toast.add({
+      showToast({
         title: updated.active ? 'Аккаунт включён' : 'Аккаунт отключён',
         type: 'success',
         timeout: 3000,
       });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось обновить статус',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -202,9 +201,9 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
       await loadUsers(true);
       setLinkNotes('');
       onUsersMutated?.();
-      toast.add({ title: 'Ученик закреплён за преподавателем', type: 'success', timeout: 3000 });
+      showToast({ title: 'Ученик закреплён за преподавателем', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось создать связь',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -226,7 +225,7 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
           prev.filter((l) => !(l.teacherId === teacherId && l.studentId === studentId)),
         );
         onUsersMutated?.();
-        toast.add({ title: 'Связь удалена', type: 'success', timeout: 3000 });
+        showToast({ title: 'Связь удалена', type: 'success', timeout: 3000 });
       } else {
         const deletedId = confirmAction.user.id;
         await deleteAdminUser(deletedId);
@@ -235,11 +234,11 @@ export function UsersTablePanel({ currentUser, onUsersMutated }: UsersTablePanel
           prev.filter((l) => l.teacherId !== deletedId && l.studentId !== deletedId),
         );
         onUsersMutated?.();
-        toast.add({ title: 'Пользователь удалён', type: 'success', timeout: 3500 });
+        showToast({ title: 'Пользователь удалён', type: 'success', timeout: 3500 });
       }
       setConfirmAction(null);
     } catch (err) {
-      toast.add({
+      showToast({
         title:
           confirmAction.kind === 'unlink'
             ? 'Не получилось удалить связь'

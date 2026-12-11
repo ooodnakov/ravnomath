@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import {
   ArrowLeft,
   ChevronDown,
@@ -11,6 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { ApiError } from '../api';
+import { showToast } from '../components/AppToaster';
 import { formatDateTime, plural } from '../format';
 import type { OcrHighlightBox } from './AnnotatorSvgLayer';
 import { PhotoAnnotator } from './PhotoAnnotator';
@@ -97,8 +97,6 @@ export function SplitReviewWorkbench({
   onFinalized,
   onDeleted,
 }: SplitReviewWorkbenchProps) {
-  const toast = Toast.useToastManager();
-
   const [detail, setDetail] = useState<TeacherSubmissionDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -192,7 +190,7 @@ export function SplitReviewWorkbench({
   const persistQuestion = useCallback(
     async (
       question: TeacherQuestion,
-      showToast = false,
+      notifySaved = false,
     ): Promise<{ ok: true; review?: QuestionReview; stale?: boolean } | { ok: false }> => {
       const currentDetail = detailRef.current;
       const draft = draftsRef.current[question.id];
@@ -201,7 +199,7 @@ export function SplitReviewWorkbench({
       const maxPts = questionMaxPoints(question);
       const parsedPoints = Number(draft.points.replace(',', '.'));
       if (!Number.isFinite(parsedPoints) || parsedPoints < 0 || parsedPoints > maxPts) {
-        toast.add({
+        showToast({
           title: `Баллы должны быть от 0 до ${maxPts}`,
           type: 'error',
           timeout: 4500,
@@ -274,8 +272,8 @@ export function SplitReviewWorkbench({
           });
           setLastSavedId(question.id);
 
-          if (showToast) {
-            toast.add({ title: 'Оценка сохранена', type: 'success', timeout: 2500 });
+          if (notifySaved) {
+            showToast({ title: 'Оценка сохранена', type: 'success', timeout: 2500 });
           }
           return { ok: true, review: saved };
         }
@@ -288,7 +286,7 @@ export function SplitReviewWorkbench({
         ) {
           return { ok: false };
         }
-        toast.add({
+        showToast({
           title: 'Не получилось сохранить оценку',
           description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
           type: 'error',
@@ -305,7 +303,7 @@ export function SplitReviewWorkbench({
         }
       }
     },
-    [toast],
+    [],
   );
 
   const selectQuestion = useCallback(
@@ -410,7 +408,7 @@ export function SplitReviewWorkbench({
             : prev,
         );
         onFinalized(merged);
-        toast.add({
+        showToast({
           title:
             status === 'reviewed'
               ? 'Проверка завершена'
@@ -425,7 +423,7 @@ export function SplitReviewWorkbench({
         ) {
           return;
         }
-        toast.add({
+        showToast({
           title: 'Не получилось завершить проверку',
           description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
           type: 'error',
@@ -440,7 +438,7 @@ export function SplitReviewWorkbench({
         }
       }
     },
-    [finalizing, summaryComment, persistQuestion, onFinalized, toast],
+    [finalizing, summaryComment, persistQuestion, onFinalized],
   );
 
   useEffect(() => {
@@ -613,7 +611,7 @@ export function SplitReviewWorkbench({
       setDetail((prev) =>
         prev && prev.id === targetSubmissionId ? { ...prev, ocr: nextOcr } : prev,
       );
-      toast.add({ title: 'Распознавание поставлено в очередь', type: 'success', timeout: 3000 });
+      showToast({ title: 'Распознавание поставлено в очередь', type: 'success', timeout: 3000 });
     } catch (err) {
       if (
         activeSubmissionIdRef.current !== targetSubmissionId ||
@@ -621,7 +619,7 @@ export function SplitReviewWorkbench({
       ) {
         return;
       }
-      toast.add({
+      showToast({
         title: 'Не получилось запустить распознавание',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -635,7 +633,7 @@ export function SplitReviewWorkbench({
         setRerunningOcr(false);
       }
     }
-  }, [rerunningOcr, submissionId, toast]);
+  }, [rerunningOcr, submissionId]);
 
   const handleDeleteSubmission = useCallback(async () => {
     const curDetail = detailRef.current;
@@ -652,7 +650,7 @@ export function SplitReviewWorkbench({
         return;
       }
       setConfirmDeleteOpen(false);
-      toast.add({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
+      showToast({ title: 'Ответы удалены', type: 'success', timeout: 3000 });
       if (onDeleted) {
         onDeleted(targetSubmissionId);
       } else {
@@ -665,7 +663,7 @@ export function SplitReviewWorkbench({
       ) {
         return;
       }
-      toast.add({
+      showToast({
         title: 'Не получилось удалить ответы',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -679,7 +677,7 @@ export function SplitReviewWorkbench({
         setDeletingSubmission(false);
       }
     }
-  }, [deletingSubmission, onDeleted, onBack, toast]);
+  }, [deletingSubmission, onDeleted, onBack]);
 
   const questions = detail?.questions ?? [];
   const currentQuestion = questions[selectedIndex] ?? null;

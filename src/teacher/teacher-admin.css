@@ -1460,7 +1460,7 @@
 .secret-reveal__code {
   flex: 1 1 260px;
   padding: 10px 12px;
-  border: 1px solid rgba(31, 79, 216, 0.25);
+  border: 1px solid rgba(var(--accent-rgb), 0.25);
   border-radius: 8px;
   background: var(--surface);
   color: var(--ink);

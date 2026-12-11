@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { Check, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { plural, questionCountLabel } from '../format';
 import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
@@ -35,7 +35,6 @@ export interface GroupsPanelProps {
 
 export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanelProps) {
   const uid = useId();
-  const toast = Toast.useToastManager();
 
   const [groups, setGroups] = useState<StudentGroup[]>([]);
   const [homeworks, setHomeworks] = useState<Homework[]>([]);
@@ -125,9 +124,9 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
       setNewDescription('');
       setNewStudentIds(new Set());
       setCreatingOpen(false);
-      toast.add({ title: `Группа «${created.title}» создана`, type: 'success', timeout: 3500 });
+      showToast({ title: `Группа «${created.title}» создана`, type: 'success', timeout: 3500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось создать группу',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -159,9 +158,9 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
       });
       setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
       setEditingGroupId(null);
-      toast.add({ title: 'Группа обновлена', type: 'success', timeout: 3000 });
+      showToast({ title: 'Группа обновлена', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось обновить группу',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -182,7 +181,7 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
         : await addGroupMembers(group.id, [studentId]);
       setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось изменить состав группы',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -208,7 +207,7 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
 
     const attempts = Number(assignMaxAttempts);
     if (!Number.isInteger(attempts) || attempts < 1 || attempts > 50) {
-      toast.add({ title: 'Число попыток должно быть от 1 до 50', type: 'error', timeout: 4000 });
+      showToast({ title: 'Число попыток должно быть от 1 до 50', type: 'error', timeout: 4000 });
       return;
     }
 
@@ -225,14 +224,14 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
       setAssignDueDate('');
       setAssignGroupId(null);
       onAssigned?.();
-      toast.add({
+      showToast({
         title: `Работа назначена: ${result.assignedCount} ${plural(result.assignedCount, ['ученику', 'ученикам', 'ученикам'])}`,
         description: `Группа «${group.title}» получила задание и уведомления.`,
         type: 'success',
         timeout: 4000,
       });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось назначить работу группе',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -251,9 +250,9 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
       await deleteTeacherGroup(target.id);
       setGroups((prev) => prev.filter((g) => g.id !== target.id));
       setPendingDelete(null);
-      toast.add({ title: `Группа «${target.title}» удалена`, type: 'success', timeout: 3500 });
+      showToast({ title: `Группа «${target.title}» удалена`, type: 'success', timeout: 3500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить группу',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',

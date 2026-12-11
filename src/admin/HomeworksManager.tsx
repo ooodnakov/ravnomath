@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Toast } from '@base-ui/react/toast';
 import { ClipboardList, ExternalLink, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { ApiError, deleteHomework } from '../api';
 import type { ContentApiMode } from '../api';
 import { TOPIC_FALLBACK, formatDate, plural, questionCountLabel } from '../format';
@@ -75,7 +75,6 @@ export function HomeworksManager({
   onHomeworkSaved,
   onHomeworkDeleted,
 }: HomeworksManagerProps) {
-  const toast = Toast.useToastManager();
   const searchId = useId();
 
   const [editing, setEditing] = useState<'new' | AdminHomeworkRow | null>(null);
@@ -165,10 +164,10 @@ export function HomeworksManager({
     try {
       await deleteHomework(secret, pendingDelete.id, apiMode);
       onHomeworkDeleted(pendingDelete.id);
-      toast.add({ title: 'Работа удалена', type: 'success', timeout: 4000 });
+      showToast({ title: 'Работа удалена', type: 'success', timeout: 4000 });
       setPendingDelete(null);
     } catch (error) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить работу',
         description: error instanceof ApiError ? error.message : 'Попробуйте ещё раз.',
         type: 'error',

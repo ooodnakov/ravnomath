@@ -177,7 +177,7 @@
 }
 
 .admin-topic-pill--active {
-  border-color: rgba(31, 79, 216, 0.28);
+  border-color: rgba(var(--accent-rgb), 0.28);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 600;
@@ -528,7 +528,7 @@
 .note-editor__snippet:active {
   transform: scale(0.97);
   background: var(--accent-soft);
-  border-color: rgba(31, 79, 216, 0.24);
+  border-color: rgba(var(--accent-rgb), 0.24);
   color: var(--accent-strong);
 }
 

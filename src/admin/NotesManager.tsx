@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, DragEvent, FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
-import { Toast } from '@base-ui/react/toast';
 import { BookMarked, Download, ExternalLink, FileText, Pencil, Plus, Search, Trash2, Upload, X } from 'lucide-react';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import {
   ApiError,
   createNote,
@@ -97,7 +97,6 @@ export function NotesManager({
   onNoteSaved,
   onNoteDeleted,
 }: NotesManagerProps) {
-  const toast = Toast.useToastManager();
   const [editing, setEditing] = useState<'new' | Note | null>(null);
   const [view, setView] = useState<ManagerView>('lessons');
   const [pendingDelete, setPendingDelete] = useState<Note | null>(null);
@@ -360,21 +359,21 @@ export function NotesManager({
 
     if (imported > 0 && skipped.length === 0) {
       void loadTextbooks();
-      toast.add({
+      showToast({
         title: `Импортировано: ${noteCountLabel(imported)}`,
         type: 'success',
         timeout: 4500,
       });
     } else if (imported > 0 && skipped.length > 0) {
       void loadTextbooks();
-      toast.add({
+      showToast({
         title: `Импортировано: ${noteCountLabel(imported)}, пропущено: ${skipped.length}`,
         description: skippedPreview,
         type: 'success',
         timeout: 7000,
       });
     } else if (skipped.length > 0) {
-      toast.add({
+      showToast({
         title: 'Не получилось импортировать файлы',
         description: skippedPreview,
         type: 'error',
@@ -431,10 +430,10 @@ export function NotesManager({
       await deleteNote(secret, pendingDelete.id, apiMode);
       onNoteDeleted(pendingDelete.id);
       void loadTextbooks();
-      toast.add({ title: 'Урок удалён', type: 'success', timeout: 4000 });
+      showToast({ title: 'Урок удалён', type: 'success', timeout: 4000 });
       setPendingDelete(null);
     } catch (error) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить урок',
         description: error instanceof ApiError ? error.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -498,7 +497,7 @@ export function NotesManager({
       setTextbooks((prev) => [...prev.filter((item) => item.id !== res.textbook.id), res.textbook]);
       setTbForm(EMPTY_TEXTBOOK_FORM);
       setShowAddTextbook(false);
-      toast.add({
+      showToast({
         title: `Учебник «${res.textbook.title}» добавлен`,
         type: 'success',
         timeout: 4000,
@@ -520,10 +519,10 @@ export function NotesManager({
     try {
       await deleteTextbook(secret, pendingDeleteTextbook.id);
       setTextbooks((prev) => prev.filter((item) => item.id !== pendingDeleteTextbook.id));
-      toast.add({ title: 'Учебник удалён', type: 'success', timeout: 4000 });
+      showToast({ title: 'Учебник удалён', type: 'success', timeout: 4000 });
       setPendingDeleteTextbook(null);
     } catch (error) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить учебник',
         description: error instanceof ApiError ? error.message : 'Попробуйте ещё раз.',
         type: 'error',

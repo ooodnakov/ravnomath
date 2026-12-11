@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 import { ArrowLeftRight, X } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
 import { isPlainLeftClick, navigate } from '../navigation';
@@ -55,12 +59,18 @@ import {
   openTabInList,
   parseItemKey,
   promoteTabsByKeys,
+  readPersistedSidebarWidth,
   readPersistedState,
   reorderTabs,
   routeToActiveKey,
   routeToItem,
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  clampSidebarWidth,
   togglePinTab,
   useMediaQuery,
+  writePersistedSidebarWidth,
   writePersistedState,
 } from './workbenchState';
 import type {
@@ -203,6 +213,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => initialStateRef.current!.sidebarCollapsed,
   );
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readPersistedSidebarWidth());
+  const [sidebarResizing, setSidebarResizing] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileDrawerAnimated, setMobileDrawerAnimated] = useState(false);
 
@@ -247,6 +259,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const isDesktopSplitAllowed = useMediaQuery(DESKTOP_SPLIT_QUERY);
 
   const recentKeysRef = useRef<ItemKey[]>([]);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const sidebarResizeActiveRef = useRef(false);
+  const sidebarResizeLatestXRef = useRef(0);
+  const sidebarResizeFrameRef = useRef(0);
+  const sidebarResizeWidthRef = useRef(sidebarWidth);
   const primaryScrollRef = useRef<HTMLDivElement | null>(null);
   const secondaryScrollRef = useRef<HTMLDivElement | null>(null);
   const drawerCloseBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -661,6 +678,25 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     });
   }, [tabs, activeKey, splitKey, sidebarCollapsed]);
 
+  // Sidebar width: applied as a CSS variable so dragging stays off the render path
+  useLayoutEffect(() => {
+    shellRef.current?.style.setProperty('--wb-sidebar-width', `${sidebarWidth}px`);
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    writePersistedSidebarWidth(sidebarWidth);
+  }, [sidebarWidth]);
+
+  useEffect(
+    () => () => {
+      if (sidebarResizeFrameRef.current) {
+        window.cancelAnimationFrame(sidebarResizeFrameRef.current);
+        sidebarResizeFrameRef.current = 0;
+      }
+    },
+    [],
+  );
+
   // Update document title
   useEffect(() => {
     if (route.view === 'plan') {
@@ -1072,6 +1108,50 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const isDesktopSidebarHidden = !isMobileDrawerMode && sidebarCollapsed;
   const showTopbarSidebarToggle = isMobileDrawerMode || sidebarCollapsed;
 
+  const handleSidebarResizeStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    sidebarResizeActiveRef.current = true;
+    sidebarResizeLatestXRef.current = event.clientX;
+    sidebarResizeWidthRef.current = sidebarWidth;
+    setSidebarResizing(true);
+  };
+
+  const handleSidebarResizeMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!sidebarResizeActiveRef.current) return;
+    sidebarResizeLatestXRef.current = event.clientX;
+    if (sidebarResizeFrameRef.current) return;
+    sidebarResizeFrameRef.current = window.requestAnimationFrame(() => {
+      sidebarResizeFrameRef.current = 0;
+      const shell = shellRef.current;
+      if (!sidebarResizeActiveRef.current || !shell) return;
+      const next = clampSidebarWidth(
+        sidebarResizeLatestXRef.current - shell.getBoundingClientRect().left,
+      );
+      sidebarResizeWidthRef.current = next;
+      shell.style.setProperty('--wb-sidebar-width', `${next}px`);
+    });
+  };
+
+  const finishSidebarResize = () => {
+    if (!sidebarResizeActiveRef.current) return;
+    sidebarResizeActiveRef.current = false;
+    if (sidebarResizeFrameRef.current) {
+      window.cancelAnimationFrame(sidebarResizeFrameRef.current);
+      sidebarResizeFrameRef.current = 0;
+    }
+    setSidebarResizing(false);
+    setSidebarWidth(sidebarResizeWidthRef.current);
+  };
+
+  const handleSidebarResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowRight' ? 16 : -16;
+    setSidebarWidth((width) => clampSidebarWidth(width + delta));
+  };
+
   const renderPrimaryPane = () => {
     if (route.view === 'plan') {
       return (
@@ -1419,14 +1499,36 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
   return (
     <div
+      ref={shellRef}
       className="wb-shell"
       data-sidebar-collapsed={isDesktopSidebarHidden || undefined}
       data-drawer-open={effectiveMobileDrawerOpen || undefined}
       data-drawer-animated={(isMobileDrawerMode && mobileDrawerAnimated) || undefined}
+      data-sidebar-resizing={sidebarResizing || undefined}
     >
       <a className="skip-link" href="#main-content">
         К содержимому
       </a>
+
+      {!isMobileDrawerMode ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Ширина боковой панели"
+          aria-valuemin={SIDEBAR_WIDTH_MIN}
+          aria-valuemax={SIDEBAR_WIDTH_MAX}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          className="wb-sidebar-resize"
+          title="Потяните, чтобы изменить ширину. Двойной клик — сбросить"
+          onPointerDown={handleSidebarResizeStart}
+          onPointerMove={handleSidebarResizeMove}
+          onPointerUp={finishSidebarResize}
+          onPointerCancel={finishSidebarResize}
+          onKeyDown={handleSidebarResizeKeyDown}
+          onDoubleClick={() => setSidebarWidth(SIDEBAR_WIDTH_DEFAULT)}
+        />
+      ) : null}
 
       {/* Mobile drawer backdrop */}
       {isMobileDrawerMode ? (

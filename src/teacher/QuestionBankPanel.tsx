@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Toast } from '@base-ui/react/toast';
 import { Check, ListPlus, Pencil, Search, Trash2, X } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { formatAnswer, plural } from '../format';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
@@ -104,7 +104,6 @@ export function QuestionBankPanel({
   onClearSelection,
   onOpenHomeworkBuilder,
 }: QuestionBankPanelProps) {
-  const toast = Toast.useToastManager();
   const [savingBankItem, setSavingBankItem] = useState(false);
 
   const selectedOrderMap = useMemo(() => {
@@ -141,11 +140,11 @@ export function QuestionBankPanel({
       if (bankForm.editingId) {
         const updated = await updateBankQuestion(bankForm.editingId, built.payload);
         onItemUpdated(updated);
-        toast.add({ title: 'Задание обновлено', type: 'success', timeout: 3000 });
+        showToast({ title: 'Задание обновлено', type: 'success', timeout: 3000 });
       } else {
         const created = await createBankQuestion(built.payload);
         onItemCreated(created);
-        toast.add({ title: 'Задание добавлено в банк', type: 'success', timeout: 3000 });
+        showToast({ title: 'Задание добавлено в банк', type: 'success', timeout: 3000 });
       }
       onBankFormChange(() => emptyBankForm());
       onShowFormChange(false);

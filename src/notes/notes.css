@@ -117,7 +117,7 @@
 }
 
 .notes-grade-tab--student:not(.notes-grade-tab--active) {
-  border-color: rgba(31, 79, 216, 0.32);
+  border-color: rgba(var(--accent-rgb), 0.32);
   color: var(--ink);
 }
 
@@ -187,7 +187,7 @@
 }
 
 .notes-subject-tab--active {
-  border-color: rgba(31, 79, 216, 0.32);
+  border-color: rgba(var(--accent-rgb), 0.32);
   background: var(--accent-soft);
   color: var(--accent-strong);
   font-weight: 600;
@@ -227,7 +227,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 14px;
-  border: 1px solid rgba(31, 79, 216, 0.24);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
   border-radius: 10px;
   background: var(--accent-soft);
 }
@@ -347,7 +347,7 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 9px;
-  border: 1px solid rgba(31, 79, 216, 0.24);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-strong);
@@ -681,7 +681,7 @@
 @media (hover: hover) and (pointer: fine) {
   .note-row:hover .note-row__icon,
   .note-row:hover .note-row__index {
-    border-color: rgba(31, 79, 216, 0.22);
+    border-color: rgba(var(--accent-rgb), 0.22);
     background: var(--accent-soft);
     color: var(--accent-strong);
   }
@@ -1066,7 +1066,7 @@
 }
 
 .note-jump-notes-btn[aria-expanded='true'] {
-  border-color: rgba(31, 79, 216, 0.35);
+  border-color: rgba(var(--accent-rgb), 0.35);
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
@@ -1079,7 +1079,7 @@
   }
 
   .note-jump-notes-btn[aria-expanded='true']:hover {
-    border-color: rgba(31, 79, 216, 0.45);
+    border-color: rgba(var(--accent-rgb), 0.45);
     background: var(--accent-soft);
     color: var(--accent-strong);
   }
@@ -1195,7 +1195,7 @@
   width: 100%;
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid rgba(31, 79, 216, 0.2);
+  border: 1px solid rgba(var(--accent-rgb), 0.2);
   border-radius: 8px;
   background: var(--accent-soft);
   color: var(--ink);
@@ -1208,7 +1208,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .note-drawer-item__quote-btn:hover {
-    background: rgba(31, 79, 216, 0.14);
+    background: rgba(var(--accent-rgb), 0.14);
   }
 }
 
@@ -1260,20 +1260,20 @@
   position: absolute;
   display: block;
   border-radius: 3px;
-  background: rgba(31, 79, 216, 0.13);
-  box-shadow: inset 0 -2px 0 rgba(31, 79, 216, 0.45);
+  background: rgba(var(--accent-rgb), 0.13);
+  box-shadow: inset 0 -2px 0 rgba(var(--accent-rgb), 0.45);
   transition:
     background-color 140ms var(--ease-out),
     box-shadow 140ms var(--ease-out);
 }
 
 .note-hl-rect--active {
-  background: rgba(31, 79, 216, 0.22);
+  background: rgba(var(--accent-rgb), 0.22);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .note-hl-rect--draft {
-  background: rgba(31, 79, 216, 0.17);
+  background: rgba(var(--accent-rgb), 0.17);
   outline: 1px dashed var(--accent);
   outline-offset: -1px;
 }
@@ -1301,7 +1301,7 @@
   justify-content: center;
   width: 24px;
   height: 24px;
-  border: 1px solid rgba(31, 79, 216, 0.35);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
   border-radius: 999px;
   background: var(--surface);
   color: var(--accent-strong);
@@ -2129,7 +2129,7 @@
   gap: 12px 16px;
   margin-top: 12px;
   padding: 14px 16px;
-  border: 1px solid rgba(31, 79, 216, 0.24);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
   border-radius: 12px;
   background: var(--accent-soft);
 }
@@ -2157,7 +2157,7 @@
 }
 
 .note-finish-card--done {
-  border-color: rgba(31, 79, 216, 0.24);
+  border-color: rgba(var(--accent-rgb), 0.24);
 }
 
 .note-finish-card__copy {

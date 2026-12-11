@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, RefObject } from 'react';
+import type { CSSProperties } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -7,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ClipboardList,
   Columns2,
   GraduationCap,
@@ -15,9 +17,10 @@ import {
   MessageSquare,
   PanelLeftClose,
   Search,
-  UserRound,
+  Settings,
   X,
 } from 'lucide-react';
+import { Popover } from '@base-ui/react/popover';
 import { isPlainLeftClick } from '../navigation';
 import { flattenQuestions } from '../questions';
 import {
@@ -35,6 +38,7 @@ import type { StudentRoute } from '../navigation';
 import { NotificationsPopover } from '../platform/NotificationsPopover';
 import { assignmentStatusMeta } from '../platform/StudyPlanView';
 import type { PlatformUser, StudentAssignment } from '../platform/studentTypes';
+import { ACCENT_PRESETS, applyAccent, readAccentId } from '../theme';
 import type { Homework, Note } from '../types';
 import {
   ROLE_LABELS,
@@ -115,6 +119,8 @@ export function WorkbenchSidebar({
   const [assignmentsOpen, setAssignmentsOpen] = useState(true);
   const [homeworksOpen, setHomeworksOpen] = useState(true);
   const [notesOpen, setNotesOpen] = useState(true);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [accentId, setAccentId] = useState(() => readAccentId());
   const [folderOverrides, setFolderOverrides] = useState<Record<string, boolean>>({});
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const userTouchedGradeRef = useRef(false);
@@ -318,6 +324,11 @@ export function WorkbenchSidebar({
     onNavigate(to);
   };
 
+  const handleProfileMenuNavigate = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    setProfileOpen(false);
+    handleNavLinkClick(to)(event);
+  };
+
   const handleItemLinkClick =
     (kind: ItemKind, id: string) => (event: MouseEvent<HTMLAnchorElement>) => {
       if (!isPlainLeftClick(event)) return;
@@ -344,6 +355,14 @@ export function WorkbenchSidebar({
       ? `${ROLE_LABELS[user.role]} · ${user.grade}`
       : ROLE_LABELS[user.role]
     : '';
+  const userInitials = useMemo(() => {
+    if (!user) return '';
+    const parts = user.fullName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return '';
+    const first = parts[0]?.[0] ?? '';
+    const last = parts.length > 1 ? parts[parts.length - 1]?.[0] ?? '' : '';
+    return `${first}${last}`.toUpperCase();
+  }, [user]);
 
   return (
     <aside
@@ -366,89 +385,37 @@ export function WorkbenchSidebar({
           <span className="wordmark__mark" aria-hidden="true" />
           <span>Математика</span>
         </a>
-        <button
-          ref={drawerCloseBtnRef}
-          type="button"
-          className="wb-icon-btn"
-          aria-label={isMobileDrawerMode ? 'Закрыть меню' : 'Свернуть боковую панель'}
-          title={isMobileDrawerMode ? 'Закрыть меню' : 'Свернуть панель'}
-          onClick={() => {
-            if (isMobileDrawerMode) {
-              onCloseMobileDrawer();
-              requestAnimationFrame(() => openSidebarBtnRef.current?.focus());
-            } else {
-              onCollapseSidebar();
-            }
-          }}
-        >
-          {isMobileDrawerMode ? (
-            <X size={18} aria-hidden="true" />
-          ) : (
-            <PanelLeftClose size={18} aria-hidden="true" />
-          )}
-        </button>
-      </div>
-
-      {/* User account strip */}
-      {authChecked ? (
-        <div className="wb-user-strip">
-          {user ? (
-            <>
-              <div className="wb-user-strip__top">
-                <a
-                  href="/profile"
-                  className="wb-user-strip__meta wb-user-strip__profile-link"
-                  data-active={route.view === 'profile' || undefined}
-                  aria-current={route.view === 'profile' ? 'page' : undefined}
-                  title="Открыть профиль и настройки"
-                  onClick={handleNavLinkClick('/profile')}
-                >
-                  <span className="wb-user-strip__name">{user.fullName}</span>
-                  <span className="wb-user-strip__role">{userSubtitle}</span>
-                </a>
-                <div className="wb-user-strip__controls">
-                  {!isMobileDrawerMode ? (
-                    <NotificationsPopover
-                      unreadCount={unreadNotifications}
-                      onUnreadChange={onUnreadChange}
-                      onNavigate={onNavigate}
-                    />
-                  ) : null}
-                  <button
-                    type="button"
-                    className="wb-icon-btn"
-                    aria-label="Выйти из аккаунта"
-                    title="Выйти"
-                    disabled={loggingOut}
-                    onClick={() => void onLogout()}
-                  >
-                    <LogOut size={16} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-              {isStaff ? (
-                <a
-                  href="/teacher"
-                  className="wb-user-strip__teacher"
-                  onClick={handleNavLinkClick('/teacher')}
-                >
-                  <GraduationCap size={15} aria-hidden="true" />
-                  <span>Кабинет преподавателя</span>
-                </a>
-              ) : null}
-            </>
-          ) : (
-            <a
-              href="/login"
-              className="wb-user-strip__login"
-              onClick={handleNavLinkClick('/login')}
-            >
-              <LogIn size={16} aria-hidden="true" />
-              <span>Войти в личный кабинет</span>
-            </a>
-          )}
+        <div className="wb-sidebar__head-actions">
+          {authChecked && user ? (
+            <NotificationsPopover
+              unreadCount={unreadNotifications}
+              onUnreadChange={onUnreadChange}
+              onNavigate={onNavigate}
+            />
+          ) : null}
+          <button
+            ref={drawerCloseBtnRef}
+            type="button"
+            className="wb-icon-btn"
+            aria-label={isMobileDrawerMode ? 'Закрыть меню' : 'Свернуть боковую панель'}
+            title={isMobileDrawerMode ? 'Закрыть меню' : 'Свернуть панель'}
+            onClick={() => {
+              if (isMobileDrawerMode) {
+                onCloseMobileDrawer();
+                requestAnimationFrame(() => openSidebarBtnRef.current?.focus());
+              } else {
+                onCollapseSidebar();
+              }
+            }}
+          >
+            {isMobileDrawerMode ? (
+              <X size={18} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={18} aria-hidden="true" />
+            )}
+          </button>
         </div>
-      ) : null}
+      </div>
 
       <div className="wb-sidebar__search-wrap">
         <div className="wb-sidebar__search">
@@ -582,16 +549,6 @@ export function WorkbenchSidebar({
                 </a>
               </>
             )}
-            <a
-              href="/profile"
-              className="wb-nav-link"
-              data-active={route.view === 'profile' || undefined}
-              aria-current={route.view === 'profile' ? 'page' : undefined}
-              onClick={handleNavLinkClick('/profile')}
-            >
-              <UserRound size={16} className="wb-nav-icon" aria-hidden="true" />
-              <span className="wb-nav-label">Профиль</span>
-            </a>
           </div>
         ) : null}
 
@@ -1079,6 +1036,156 @@ export function WorkbenchSidebar({
           </>
         )}
       </nav>
+
+      {authChecked ? (
+        <div className="wb-sidebar__foot">
+          {user ? (
+            <Popover.Root open={profileOpen} onOpenChange={setProfileOpen}>
+              <Popover.Trigger
+                type="button"
+                className="wb-profile-trigger"
+                data-active={route.view === 'profile' || undefined}
+                aria-label={`Аккаунт и настройки: ${user.fullName}`}
+              >
+                <span className="wb-avatar" aria-hidden="true">
+                  {userInitials}
+                </span>
+                <span className="wb-profile-trigger__meta">
+                  <span className="wb-profile-trigger__name">{user.fullName}</span>
+                  <span className="wb-profile-trigger__role">{userSubtitle}</span>
+                </span>
+                <ChevronUp
+                  size={15}
+                  className="wb-profile-trigger__chevron"
+                  aria-hidden="true"
+                />
+              </Popover.Trigger>
+
+              <Popover.Portal>
+                <Popover.Positioner
+                  side="top"
+                  align="start"
+                  sideOffset={6}
+                  collisionPadding={10}
+                  className="wb-profile-positioner"
+                >
+                  <Popover.Popup className="wb-profile-popup">
+                    <Popover.Title className="sr-only">Аккаунт и настройки</Popover.Title>
+                    <div className="wb-profile-card">
+                      <span className="wb-avatar wb-avatar--lg" aria-hidden="true">
+                        {userInitials}
+                      </span>
+                      <span className="wb-profile-card__meta">
+                        <span className="wb-profile-card__name">{user.fullName}</span>
+                        <span className="wb-profile-card__role">{userSubtitle}</span>
+                      </span>
+                    </div>
+
+                    <div className="wb-profile-menu">
+                      <a
+                        href="/profile"
+                        className="wb-profile-menu__item"
+                        data-active={route.view === 'profile' || undefined}
+                        aria-current={route.view === 'profile' ? 'page' : undefined}
+                        onClick={handleProfileMenuNavigate('/profile')}
+                      >
+                        <Settings size={16} aria-hidden="true" />
+                        <span>Профиль и настройки</span>
+                        {route.view === 'profile' ? (
+                          <Check
+                            size={15}
+                            className="wb-profile-menu__mark"
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </a>
+                      {isStaff ? (
+                        <a
+                          href="/teacher"
+                          className="wb-profile-menu__item"
+                          onClick={handleProfileMenuNavigate('/teacher')}
+                        >
+                          <GraduationCap size={16} aria-hidden="true" />
+                          <span>Кабинет преподавателя</span>
+                        </a>
+                      ) : null}
+                      <a
+                        href="/messages"
+                        className="wb-profile-menu__item"
+                        data-active={route.view === 'messages' || undefined}
+                        aria-current={route.view === 'messages' ? 'page' : undefined}
+                        onClick={handleProfileMenuNavigate('/messages')}
+                      >
+                        <MessageSquare size={16} aria-hidden="true" />
+                        <span>Сообщения</span>
+                        {unreadMessages > 0 ? (
+                          <span
+                            className="wb-profile-menu__badge num"
+                            aria-label={`Непрочитанных: ${unreadMessages}`}
+                          >
+                            {unreadMessages > 99 ? '99+' : unreadMessages}
+                          </span>
+                        ) : null}
+                      </a>
+                    </div>
+
+                    <div className="wb-profile-accent">
+                      <span className="wb-profile-accent__label">Цвет акцента</span>
+                      <div
+                        className="wb-profile-accent__row"
+                        role="radiogroup"
+                        aria-label="Цвет акцента сайта"
+                      >
+                        {ACCENT_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={accentId === preset.id}
+                            aria-label={preset.label}
+                            title={preset.label}
+                            className="wb-accent-swatch"
+                            style={{ '--swatch': preset.accent } as CSSProperties}
+                            onClick={() => setAccentId(applyAccent(preset.id))}
+                          >
+                            <span className="wb-accent-swatch__dot" aria-hidden="true">
+                              {accentId === preset.id ? <Check size={13} aria-hidden="true" /> : null}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="wb-profile-menu wb-profile-menu--foot">
+                      <button
+                        type="button"
+                        className="wb-profile-menu__item"
+                        disabled={loggingOut}
+                        onClick={() => {
+                          setProfileOpen(false);
+                          void onLogout();
+                        }}
+                      >
+                        <LogOut size={16} aria-hidden="true" />
+                        <span>{loggingOut ? 'Выходим…' : 'Выйти из аккаунта'}</span>
+                      </button>
+                    </div>
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+          ) : (
+            <a
+              href="/login"
+              className="wb-sidebar__login"
+              onClick={handleNavLinkClick('/login')}
+            >
+              <LogIn size={16} aria-hidden="true" />
+              <span>Войти в личный кабинет</span>
+            </a>
+          )}
+        </div>
+      ) : null}
     </aside>
   );
 }

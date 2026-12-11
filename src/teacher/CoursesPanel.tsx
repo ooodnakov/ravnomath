@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Toast } from '@base-ui/react/toast';
 import {
   BookOpen,
   Check,
@@ -14,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
+import { showToast } from '../components/AppToaster';
 import { plural } from '../format';
 import {
   createCourse,
@@ -54,8 +54,6 @@ export function CoursesPanel({
   onReloadCourses,
   onRequestDeleteCourse,
 }: CoursesPanelProps) {
-  const toast = Toast.useToastManager();
-
   const [courseTitle, setCourseTitle] = useState('');
   const [courseGrade, setCourseGrade] = useState('');
   const [courseStatus, setCourseStatus] = useState<CourseStatus>('active');
@@ -105,9 +103,9 @@ export function CoursesPanel({
       setCourseTitle('');
       setCourseGrade('');
       setCourseDesc('');
-      toast.add({ title: 'Курс создан', type: 'success', timeout: 3000 });
+      showToast({ title: 'Курс создан', type: 'success', timeout: 3000 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось создать курс',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -135,9 +133,9 @@ export function CoursesPanel({
         courses.map((c) => (c.id === course.id ? { ...c, modules: [...c.modules, created] } : c)),
       );
       setModuleDrafts((prev) => ({ ...prev, [course.id]: { title: '', topic: '' } }));
-      toast.add({ title: 'Модуль добавлен', type: 'success', timeout: 2500 });
+      showToast({ title: 'Модуль добавлен', type: 'success', timeout: 2500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось добавить модуль',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -167,13 +165,13 @@ export function CoursesPanel({
     if (!editingModule || busyModuleCourse) return;
     const title = editingModule.title.trim();
     if (!title) {
-      toast.add({ title: 'Укажите название модуля', type: 'error', timeout: 3500 });
+      showToast({ title: 'Укажите название модуля', type: 'error', timeout: 3500 });
       return;
     }
     const rawOrder = editingModule.sortOrder.trim();
     const parsedOrder = rawOrder === '' ? Number.NaN : Number(rawOrder);
     if (!Number.isInteger(parsedOrder)) {
-      toast.add({
+      showToast({
         title: 'Порядок сортировки должен быть целым числом',
         type: 'error',
         timeout: 4000,
@@ -199,9 +197,9 @@ export function CoursesPanel({
         }),
       );
       setEditingModule(null);
-      toast.add({ title: 'Модуль обновлён', type: 'success', timeout: 2500 });
+      showToast({ title: 'Модуль обновлён', type: 'success', timeout: 2500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось обновить модуль',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
@@ -223,9 +221,9 @@ export function CoursesPanel({
         ),
       );
       setEditingModule((prev) => (prev?.moduleId === moduleId ? null : prev));
-      toast.add({ title: 'Модуль удалён', type: 'success', timeout: 2500 });
+      showToast({ title: 'Модуль удалён', type: 'success', timeout: 2500 });
     } catch (err) {
-      toast.add({
+      showToast({
         title: 'Не получилось удалить модуль',
         description: err instanceof ApiError ? err.message : 'Попробуйте ещё раз.',
         type: 'error',
