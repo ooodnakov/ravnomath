@@ -51,6 +51,33 @@ import intersectingChords from './geometry-constructions/intersecting-chords';
 import homothetyScaling from './geometry-constructions/homothety-scaling';
 import polygonSimilarityScale from './geometry-constructions/polygon-similarity-scale';
 import twoCirclesIntersection from './geometry-constructions/two-circles-intersection';
+import spaceAxiomsPlane from './geometry-constructions/space-axioms-plane';
+import parallelPlanesSection from './geometry-constructions/parallel-planes-section';
+import tetrahedronCrossSection from './geometry-constructions/tetrahedron-cross-section';
+import threePerpendicularsTheorem from './geometry-constructions/three-perpendiculars-theorem';
+import dihedralAngle3d from './geometry-constructions/dihedral-angle-3d';
+import pyramidHeightApothem from './geometry-constructions/pyramid-height-apothem';
+import lineAndPointPlane from './geometry-constructions/line-and-point-plane';
+import skewLinesAngle from './geometry-constructions/skew-lines-angle';
+import parallelProjectionRatio from './geometry-constructions/parallel-projection-ratio';
+import orthogonalProjectionArea from './geometry-constructions/orthogonal-projection-area';
+import traceMethodCube from './geometry-constructions/trace-method-cube';
+import prismLateralUnfold from './geometry-constructions/prism-lateral-unfold';
+import parallelepipedDiagonal3d from './geometry-constructions/parallelepiped-diagonal-3d';
+import eulerPolyhedronPrism from './geometry-constructions/euler-polyhedron-prism';
+import vectors3dParallelepiped from './geometry-constructions/vectors-3d-parallelepiped';
+import coordinates3dDistance from './geometry-constructions/coordinates-3d-distance';
+import cylinderConeAxial from './geometry-constructions/cylinder-cone-axial';
+import spherePlaneSection from './geometry-constructions/sphere-plane-section';
+import cavalieriPrismVolume from './geometry-constructions/cavalieri-prism-volume';
+import planeNormalDistance from './geometry-constructions/plane-normal-distance';
+import coneParallelSection from './geometry-constructions/cone-parallel-section';
+import sphereTangentPlane from './geometry-constructions/sphere-tangent-plane';
+import pyramidPrismVolumeRatio from './geometry-constructions/pyramid-prism-volume-ratio';
+import revolutionConeCylinder from './geometry-constructions/revolution-cone-cylinder';
+import homothety3dVolume from './geometry-constructions/homothety-3d-volume';
+import sphereInscribedCube from './geometry-constructions/sphere-inscribed-cube';
+import line3dParametric from './geometry-constructions/line-3d-parametric';
 import './geometry-lesson.css';
 
 const constructions: Record<GeometryBlockSpec['construction'], GeometryConstruction> = {
@@ -101,6 +128,33 @@ const constructions: Record<GeometryBlockSpec['construction'], GeometryConstruct
   'homothety-scaling': homothetyScaling,
   'polygon-similarity-scale': polygonSimilarityScale,
   'two-circles-intersection': twoCirclesIntersection,
+  'space-axioms-plane': spaceAxiomsPlane,
+  'parallel-planes-section': parallelPlanesSection,
+  'tetrahedron-cross-section': tetrahedronCrossSection,
+  'three-perpendiculars-theorem': threePerpendicularsTheorem,
+  'dihedral-angle-3d': dihedralAngle3d,
+  'pyramid-height-apothem': pyramidHeightApothem,
+  'line-and-point-plane': lineAndPointPlane,
+  'skew-lines-angle': skewLinesAngle,
+  'parallel-projection-ratio': parallelProjectionRatio,
+  'orthogonal-projection-area': orthogonalProjectionArea,
+  'trace-method-cube': traceMethodCube,
+  'prism-lateral-unfold': prismLateralUnfold,
+  'parallelepiped-diagonal-3d': parallelepipedDiagonal3d,
+  'euler-polyhedron-prism': eulerPolyhedronPrism,
+  'vectors-3d-parallelepiped': vectors3dParallelepiped,
+  'coordinates-3d-distance': coordinates3dDistance,
+  'cylinder-cone-axial': cylinderConeAxial,
+  'sphere-plane-section': spherePlaneSection,
+  'cavalieri-prism-volume': cavalieriPrismVolume,
+  'plane-normal-distance': planeNormalDistance,
+  'cone-parallel-section': coneParallelSection,
+  'sphere-tangent-plane': sphereTangentPlane,
+  'pyramid-prism-volume-ratio': pyramidPrismVolumeRatio,
+  'revolution-cone-cylinder': revolutionConeCylinder,
+  'homothety-3d-volume': homothety3dVolume,
+  'sphere-inscribed-cube': sphereInscribedCube,
+  'line-3d-parametric': line3dParametric,
 };
 
 interface GeometryModelProps extends GeometryBlockSpec {

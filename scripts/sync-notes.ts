@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import { computeFallbackOrder, loadMarkdownNotes } from '../server/notes-sync.ts';
 import { resolveNotesDir } from '../server/shared/content-paths.ts';
-import { humanizeSlug, parseNoteMarkdown } from '../src/math/frontmatter.ts';
+import { formatNoteMarkdown, humanizeSlug, parseNoteMarkdown, slugifyFilename } from '../src/math/frontmatter.ts';
 
 const DEFAULT_SITE = 'http://localhost:5173';
 
@@ -147,14 +147,22 @@ function isSameNote(remote: RemoteSyncNote, local: LocalSyncNote): boolean {
 const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const force = args.includes('--force');
+const pull = args.includes('--pull');
+const pullAll = args.includes('--all');
+const promote = args.includes('--promote');
 const help = args.includes('--help') || args.includes('-h');
 const paths = args.filter((arg) => !arg.startsWith('--') && arg !== '-h');
 
 if (help) {
   console.log(`Использование:
   bun scripts/sync-notes.ts [пути...] [--dry-run] [--force]
+  bun scripts/sync-notes.ts --pull [--all] [--promote] [--dry-run]
 
-Синхронизирует локальные .md-файлы (по умолчанию NOTES_DIR или <CONTENT_DIR>/notes) с сервером.
+Синхронизирует локальные .md-файлы (по умолчанию NOTES_DIR или <CONTENT_DIR>/notes) с сервером:
+  без --pull   отправляет локальные .md-файлы на сервер (пропускает source=db без --force)
+  --pull       выгружает изменённые в БД/MCP конспекты (source=db; с --all — все) в локальные .md-файлы
+  --promote    вместе с --pull переводит выгруженные заметки обратно в source=repo на сервере
+
 Переменные окружения (.env.local / .env):
   SITE_URL       адрес сайта (по умолчанию ${DEFAULT_SITE})
   ADMIN_SECRET   ключ администратора (для локального dev подходит ключ по умолчанию)
@@ -173,12 +181,6 @@ if (!adminSecret) {
   process.exit(1);
 }
 
-const notes = collectTargets(paths, defaultNotesDir);
-if (!notes.length) {
-  console.log('Подходящих .md-файлов не найдено.');
-  process.exit(0);
-}
-
 const headers = {
   Authorization: `Bearer ${adminSecret}`,
   'Content-Type': 'application/json',
@@ -191,6 +193,101 @@ if (!listRes.ok) {
   process.exit(1);
 }
 const { notes: remoteNotes } = (await listRes.json()) as { notes?: RemoteSyncNote[] };
+
+if (pull) {
+  const localNotes = loadMarkdownNotes(defaultNotesDir);
+  const localById = new Map<string, LocalSyncNote>(localNotes.map((note) => [note.id, note]));
+  const targets = (remoteNotes || []).filter((note) => {
+    if (note.id.startsWith('repo:examples/')) return false;
+    return pullAll || note.source === 'db';
+  });
+
+  let pulled = 0;
+  let createdLocal = 0;
+  let unchangedLocal = 0;
+  let promoted = 0;
+
+  for (const remote of targets) {
+    const existing = localById.get(remote.id);
+    const textbooks = (remote.textbooks || []).map((ref) => ({
+      textbookId: ref.textbookId,
+      ...(ref.section ? { section: ref.section } : {}),
+      ...(ref.pages ? { pages: ref.pages } : {}),
+    }));
+    const formatted = formatNoteMarkdown({
+      id: remote.id,
+      title: remote.title,
+      topic: remote.topic || '',
+      grade: typeof remote.grade === 'number' ? remote.grade : null,
+      subject: remote.subject || '',
+      order: typeof remote.order === 'number' ? remote.order : null,
+      summary: remote.summary || '',
+      textbooks,
+      content: remote.content,
+    });
+
+    if (existing) {
+      const targetPath = path.join(defaultNotesDir, existing.rel);
+      if (isSameNote(remote, existing)) {
+        unchangedLocal += 1;
+      } else {
+        console.log(`<- обновить ${existing.rel} (${remote.id})`);
+        if (!dryRun) {
+          writeFileSync(targetPath, formatted, 'utf8');
+        }
+        pulled += 1;
+      }
+    } else {
+      const folder = remote.topic ? slugifyFilename(remote.topic, 'misc') : 'misc';
+      const fileSlug = slugifyFilename(remote.id.replace(/^[^:]+:/, ''), slugifyFilename(remote.title));
+      const rel = `${folder}/${fileSlug}.md`;
+      const targetPath = path.join(defaultNotesDir, rel);
+      console.log(`<- создать ${rel} (${remote.id})`);
+      if (!dryRun) {
+        mkdirSync(path.dirname(targetPath), { recursive: true });
+        writeFileSync(targetPath, formatted, 'utf8');
+      }
+      createdLocal += 1;
+    }
+
+    if (promote && remote.source === 'db' && !dryRun) {
+      const res = await fetch(`${siteUrl}/api/admin/notes`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          id: remote.id,
+          source: 'repo',
+          title: remote.title,
+          topic: remote.topic || '',
+          summary: remote.summary || '',
+          order: typeof remote.order === 'number' ? remote.order : 1000,
+          grade: typeof remote.grade === 'number' ? remote.grade : null,
+          subject: remote.subject || '',
+          content: remote.content,
+          textbooks,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.text();
+        throw new Error(`Ошибка перевода в source=repo для ${remote.id} (${res.status}): ${err}`);
+      }
+      promoted += 1;
+    }
+  }
+
+  const prefix = dryRun ? '[dry-run] ' : '';
+  console.log(
+    `\n${prefix}Выгрузка завершена: обновлено ${pulled}, создано ${createdLocal}, без изменений ${unchangedLocal}${promote ? `, переведено в repo: ${promoted}` : ''}.`,
+  );
+  process.exit(0);
+}
+
+const notes = collectTargets(paths, defaultNotesDir);
+if (!notes.length) {
+  console.log('Подходящих .md-файлов не найдено.');
+  process.exit(0);
+}
+
 const byId = new Map<string, RemoteSyncNote>((remoteNotes || []).map((note) => [note.id, note]));
 
 let created = 0;
