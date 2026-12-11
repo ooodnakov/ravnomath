@@ -17,18 +17,10 @@ PORT="${PORT:-8095}"
 SITE_URL="${SYNC_SITE_URL:-http://127.0.0.1:${PORT}}"
 CONTENT_HOST_DIR="${CONTENT_HOST_DIR:-./content}"
 LOCK_FILE="${SYNC_LOCK_FILE:-/tmp/anymath-notes-sync.lock}"
+IMAGE_NAME="${SYNC_DOCKER_IMAGE:-anymath:local}"
 
 if [ -z "${ADMIN_SECRET:-}" ]; then
   echo "[sync-notes-cron] ADMIN_SECRET is not set in .env" >&2
-  exit 1
-fi
-
-BUN_BIN="$(command -v bun || true)"
-if [ -z "$BUN_BIN" ] && [ -x "$HOME/.bun/bin/bun" ]; then
-  BUN_BIN="$HOME/.bun/bin/bun"
-fi
-if [ -z "$BUN_BIN" ]; then
-  echo "[sync-notes-cron] bun binary not found" >&2
   exit 1
 fi
 
@@ -43,7 +35,24 @@ if [ ! -d "$CONTENT_HOST_DIR/.git" ]; then
 fi
 
 # 1. Pull DB/MCP edits (source='db') into local content repo and promote them back to source='repo'
-SITE_URL="$SITE_URL" ADMIN_SECRET="$ADMIN_SECRET" "$BUN_BIN" scripts/sync-notes.ts --pull --promote
+if command -v docker >/dev/null 2>&1 && docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
+  docker run --rm --network host \
+    -v "$PWD/${CONTENT_HOST_DIR#./}:/app/content" \
+    -v "$PWD/scripts:/app/scripts:ro" \
+    -e SITE_URL="$SITE_URL" \
+    -e ADMIN_SECRET="$ADMIN_SECRET" \
+    "$IMAGE_NAME" bun scripts/sync-notes.ts --pull --promote
+else
+  BUN_BIN="$(command -v bun || true)"
+  if [ -z "$BUN_BIN" ] && [ -x "$HOME/.bun/bin/bun" ]; then
+    BUN_BIN="$HOME/.bun/bin/bun"
+  fi
+  if [ -z "$BUN_BIN" ]; then
+    echo "[sync-notes-cron] neither docker image ${IMAGE_NAME} nor bun binary found" >&2
+    exit 1
+  fi
+  SITE_URL="$SITE_URL" ADMIN_SECRET="$ADMIN_SECRET" "$BUN_BIN" scripts/sync-notes.ts --pull --promote
+fi
 
 if [ -n "$(git -C "$CONTENT_HOST_DIR" status --porcelain)" ]; then
   git -C "$CONTENT_HOST_DIR" add -A
