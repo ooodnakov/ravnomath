@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
 import assert from 'node:assert/strict';
-import { parseGeometryBlock } from '../src/math/geometry.ts';
+import { GEOMETRY_CONSTRUCTIONS, parseGeometryBlock } from '../src/math/geometry.ts';
 import { parseInteractiveBlock } from '../src/math/interactive.ts';
 import { renderMarkdownToTelegramHtml } from '../server/modules/telegram/markdown.ts';
 import { parseMarkdown } from '../src/math/markdown.ts';
@@ -48,12 +48,7 @@ test('geometry construction: rejects malformed, unsupported and unsafe descripti
 });
 
 test('geometry construction: runtime and authoring CLI support all lesson models', () => {
-  for (const construction of [
-    'triangle-altitudes',
-    'pythagorean-squares',
-    'similar-triangles',
-    'inscribed-angle',
-  ]) {
+  for (const construction of GEOMETRY_CONSTRUCTIONS) {
     const source = JSON.stringify({ construction, prompt: 'Сделайте наблюдение' });
     const runtime = parseInteractiveBlock('geometry-interactive', source);
     assert.ok(runtime.ok && runtime.kind === 'geometry-interactive');

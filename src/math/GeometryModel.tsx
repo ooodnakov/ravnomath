@@ -8,6 +8,49 @@ import triangleAltitudes from './geometry-constructions/triangle-altitudes';
 import pythagoreanSquares from './geometry-constructions/pythagorean-squares';
 import similarTriangles from './geometry-constructions/similar-triangles';
 import inscribedAngle from './geometry-constructions/inscribed-angle';
+import rightTriangleLeg5 from './geometry-constructions/right-triangle-leg-5';
+import circleSectorArea from './geometry-constructions/circle-sector-area';
+import supplementaryVerticalAngles from './geometry-constructions/supplementary-vertical-angles';
+import triangleCongruenceSas from './geometry-constructions/triangle-congruence-sas';
+import isoscelesTriangle from './geometry-constructions/isosceles-triangle';
+import parallelLinesTransversal from './geometry-constructions/parallel-lines-transversal';
+import triangleInequality from './geometry-constructions/triangle-inequality';
+import rightTriangle30Deg from './geometry-constructions/right-triangle-30-deg';
+import perpendicularBisectorCompass from './geometry-constructions/perpendicular-bisector-compass';
+import segmentMidpointMeasure from './geometry-constructions/segment-midpoint-measure';
+import parallelInteriorAngles from './geometry-constructions/parallel-interior-angles';
+import exteriorAngleTriangle from './geometry-constructions/exterior-angle-triangle';
+import perpendicularAndOblique from './geometry-constructions/perpendicular-and-oblique';
+import angleBisectorLocus from './geometry-constructions/angle-bisector-locus';
+import triangleSssConstruction from './geometry-constructions/triangle-sss-construction';
+import axialSymmetry from './geometry-constructions/axial-symmetry';
+import chordPerpendicularRadius from './geometry-constructions/chord-perpendicular-radius';
+import parallelogramDiagonals from './geometry-constructions/parallelogram-diagonals';
+import rhombusDiagonals from './geometry-constructions/rhombus-diagonals';
+import trapezoidMidline from './geometry-constructions/trapezoid-midline';
+import cyclicQuadrilateral from './geometry-constructions/cyclic-quadrilateral';
+import isoscelesTrapezoidHeight from './geometry-constructions/isosceles-trapezoid-height';
+import triangleAreaShear from './geometry-constructions/triangle-area-shear';
+import angleBisectorTheorem from './geometry-constructions/angle-bisector-theorem';
+import similarAreasRatio from './geometry-constructions/similar-areas-ratio';
+import rightTriangleTrig from './geometry-constructions/right-triangle-trig';
+import twoTangentsCircle from './geometry-constructions/two-tangents-circle';
+import medianDoubling from './geometry-constructions/median-doubling';
+import vectorAddition from './geometry-constructions/vector-addition';
+import coordinateDistanceMidpoint from './geometry-constructions/coordinate-distance-midpoint';
+import unitSemicircleTrig from './geometry-constructions/unit-semicircle-trig';
+import lawOfCosines from './geometry-constructions/law-of-cosines';
+import dotProductAngle from './geometry-constructions/dot-product-angle';
+import regularPolygonInscribed from './geometry-constructions/regular-polygon-inscribed';
+import circleSectorArc from './geometry-constructions/circle-sector-arc';
+import vectorTriangleMedian from './geometry-constructions/vector-triangle-median';
+import circleEquationRadius from './geometry-constructions/circle-equation-radius';
+import triangleAreaSine from './geometry-constructions/triangle-area-sine';
+import circularSegmentArea from './geometry-constructions/circular-segment-area';
+import intersectingChords from './geometry-constructions/intersecting-chords';
+import homothetyScaling from './geometry-constructions/homothety-scaling';
+import polygonSimilarityScale from './geometry-constructions/polygon-similarity-scale';
+import twoCirclesIntersection from './geometry-constructions/two-circles-intersection';
 import './geometry-lesson.css';
 
 const constructions: Record<GeometryBlockSpec['construction'], GeometryConstruction> = {
@@ -15,6 +58,49 @@ const constructions: Record<GeometryBlockSpec['construction'], GeometryConstruct
   'pythagorean-squares': pythagoreanSquares,
   'similar-triangles': similarTriangles,
   'inscribed-angle': inscribedAngle,
+  'right-triangle-leg-5': rightTriangleLeg5,
+  'circle-sector-area': circleSectorArea,
+  'supplementary-vertical-angles': supplementaryVerticalAngles,
+  'triangle-congruence-sas': triangleCongruenceSas,
+  'isosceles-triangle': isoscelesTriangle,
+  'parallel-lines-transversal': parallelLinesTransversal,
+  'triangle-inequality': triangleInequality,
+  'right-triangle-30-deg': rightTriangle30Deg,
+  'perpendicular-bisector-compass': perpendicularBisectorCompass,
+  'segment-midpoint-measure': segmentMidpointMeasure,
+  'parallel-interior-angles': parallelInteriorAngles,
+  'exterior-angle-triangle': exteriorAngleTriangle,
+  'perpendicular-and-oblique': perpendicularAndOblique,
+  'angle-bisector-locus': angleBisectorLocus,
+  'triangle-sss-construction': triangleSssConstruction,
+  'axial-symmetry': axialSymmetry,
+  'chord-perpendicular-radius': chordPerpendicularRadius,
+  'parallelogram-diagonals': parallelogramDiagonals,
+  'rhombus-diagonals': rhombusDiagonals,
+  'trapezoid-midline': trapezoidMidline,
+  'cyclic-quadrilateral': cyclicQuadrilateral,
+  'isosceles-trapezoid-height': isoscelesTrapezoidHeight,
+  'triangle-area-shear': triangleAreaShear,
+  'angle-bisector-theorem': angleBisectorTheorem,
+  'similar-areas-ratio': similarAreasRatio,
+  'right-triangle-trig': rightTriangleTrig,
+  'two-tangents-circle': twoTangentsCircle,
+  'median-doubling': medianDoubling,
+  'vector-addition': vectorAddition,
+  'coordinate-distance-midpoint': coordinateDistanceMidpoint,
+  'unit-semicircle-trig': unitSemicircleTrig,
+  'law-of-cosines': lawOfCosines,
+  'dot-product-angle': dotProductAngle,
+  'regular-polygon-inscribed': regularPolygonInscribed,
+  'circle-sector-arc': circleSectorArc,
+  'vector-triangle-median': vectorTriangleMedian,
+  'circle-equation-radius': circleEquationRadius,
+  'triangle-area-sine': triangleAreaSine,
+  'circular-segment-area': circularSegmentArea,
+  'intersecting-chords': intersectingChords,
+  'homothety-scaling': homothetyScaling,
+  'polygon-similarity-scale': polygonSimilarityScale,
+  'two-circles-intersection': twoCirclesIntersection,
 };
 
 interface GeometryModelProps extends GeometryBlockSpec {
