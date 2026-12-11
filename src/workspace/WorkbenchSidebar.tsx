@@ -1175,11 +1175,7 @@ export function WorkbenchSidebar({
 
                     <div className="wb-profile-theme">
                       <span className="wb-profile-accent__label">Тема</span>
-                      <div
-                        className="wb-theme-switch"
-                        role="radiogroup"
-                        aria-label="Тема оформления"
-                      >
+                      <div className="wb-theme-switch" role="radiogroup" aria-label="Тема оформления">
                         {THEME_OPTIONS.map((option) => {
                           const Icon = option.icon;
                           return (
@@ -1188,14 +1184,15 @@ export function WorkbenchSidebar({
                               type="button"
                               role="radio"
                               aria-checked={themeMode === option.id}
+                              aria-label={option.label}
+                              title={option.label}
                               className="wb-theme-option"
                               onClick={() => {
                                 applyThemeMode(option.id);
                                 setThemeMode(option.id);
                               }}
                             >
-                              <Icon size={14} aria-hidden="true" />
-                              <span>{option.label}</span>
+                              <Icon size={17} aria-hidden="true" />
                             </button>
                           );
                         })}
