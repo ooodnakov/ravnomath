@@ -43,7 +43,7 @@
 .results-toolbar__clear {
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid rgba(179, 38, 30, 0.24);
+  border: 1px solid rgba(var(--danger-rgb), 0.24);
   color: var(--danger);
   font-size: var(--text-sm);
   transition:
@@ -375,7 +375,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .admin-comment__input:hover {
-    border-color: rgba(21, 27, 32, 0.36);
+    border-color: rgba(var(--ink-rgb), 0.36);
   }
 }
 

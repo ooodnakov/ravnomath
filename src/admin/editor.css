@@ -68,7 +68,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .editor-mode:hover {
-    background: rgba(21, 27, 32, 0.04);
+    background: rgba(var(--ink-rgb), 0.04);
     color: var(--ink-2);
   }
 }

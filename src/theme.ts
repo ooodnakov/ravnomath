@@ -2,19 +2,15 @@ export interface AccentPreset {
   id: string;
   label: string;
   accent: string;
-  strong: string;
-  soft: string;
   rgb: string;
-  tint: string;
-  light: string;
 }
 
 export const ACCENT_PRESETS: readonly AccentPreset[] = [
-  { id: 'cobalt', label: 'Кобальт', accent: '#1f4fd8', strong: '#173fae', soft: '#e7ecfb', rgb: '31, 79, 216', tint: '#f2f5fd', light: '#7ea1f0' },
-  { id: 'teal', label: 'Бирюза', accent: '#0f7480', strong: '#0b5b65', soft: '#e0eff0', rgb: '15, 116, 128', tint: '#eef6f6', light: '#5fa6ae' },
-  { id: 'forest', label: 'Изумруд', accent: '#1d6b46', strong: '#155237', soft: '#e3f0e9', rgb: '29, 107, 70', tint: '#edf5f0', light: '#5f9c7c' },
-  { id: 'terracotta', label: 'Терракота', accent: '#a24a28', strong: '#82391e', soft: '#f6e7df', rgb: '162, 74, 40', tint: '#faf1ec', light: '#c58a6d' },
-  { id: 'graphite', label: 'Графит', accent: '#45535b', strong: '#333f46', soft: '#eaedee', rgb: '69, 83, 91', tint: '#f1f3f4', light: '#8a99a1' },
+  { id: 'cobalt', label: 'Кобальт', accent: '#1f4fd8', rgb: '31, 79, 216' },
+  { id: 'teal', label: 'Бирюза', accent: '#0f7480', rgb: '15, 116, 128' },
+  { id: 'forest', label: 'Изумруд', accent: '#1d6b46', rgb: '29, 107, 70' },
+  { id: 'terracotta', label: 'Терракота', accent: '#a24a28', rgb: '162, 74, 40' },
+  { id: 'graphite', label: 'Графит', accent: '#45535b', rgb: '69, 83, 91' },
 ];
 
 export const DEFAULT_ACCENT_ID = ACCENT_PRESETS[0].id;
@@ -39,11 +35,7 @@ export function applyAccent(id: string): string {
   const preset = ACCENT_PRESETS.find((item) => item.id === id) ?? ACCENT_PRESETS[0];
   const root = document.documentElement;
   root.style.setProperty('--accent', preset.accent);
-  root.style.setProperty('--accent-strong', preset.strong);
-  root.style.setProperty('--accent-soft', preset.soft);
   root.style.setProperty('--accent-rgb', preset.rgb);
-  root.style.setProperty('--surface-tint', preset.tint);
-  root.style.setProperty('--chart-secondary', preset.light);
   root.dataset.accent = preset.id;
   try {
     window.localStorage.setItem(ACCENT_STORAGE_KEY, preset.id);
@@ -55,4 +47,65 @@ export function applyAccent(id: string): string {
 
 export function initAccent(): void {
   applyAccent(readAccentId());
+}
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+export type ResolvedTheme = 'light' | 'dark';
+
+const THEME_STORAGE_KEY = 'anymath:theme';
+const DARK_QUERY = '(prefers-color-scheme: dark)';
+
+export function isThemeMode(value: string): value is ThemeMode {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
+
+export function readThemeMode(): ThemeMode {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored && isThemeMode(stored)) return stored;
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+  return 'system';
+}
+
+export function resolveTheme(mode: ThemeMode): ResolvedTheme {
+  if (mode === 'system') {
+    return typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(DARK_QUERY).matches
+      ? 'dark'
+      : 'light';
+  }
+  return mode;
+}
+
+export function applyThemeMode(mode: ThemeMode): ResolvedTheme {
+  const resolved = resolveTheme(mode);
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.style.colorScheme = resolved;
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+  return resolved;
+}
+
+export function initTheme(): void {
+  applyThemeMode(readThemeMode());
+  watchSystemTheme(() => {
+    if (readThemeMode() === 'system') applyThemeMode('system');
+  });
+}
+
+export function watchSystemTheme(onChange: (resolved: ResolvedTheme) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const query = window.matchMedia(DARK_QUERY);
+  const listener = () => onChange(query.matches ? 'dark' : 'light');
+  query.addEventListener('change', listener);
+  return () => query.removeEventListener('change', listener);
 }

@@ -527,7 +527,7 @@
 .annotator-file-tab__count {
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(21, 27, 32, 0.08);
+  background: rgba(var(--ink-rgb), 0.08);
   font-size: 12px;
 }
 
@@ -1076,7 +1076,7 @@
 }
 
 .split-btn-revision {
-  border-color: rgba(179, 38, 30, 0.35);
+  border-color: rgba(var(--danger-rgb), 0.35);
   color: var(--danger);
 }
 
@@ -1167,19 +1167,19 @@
 }
 
 .split-ocr-badge--conf-low {
-  border-color: rgba(138, 83, 0, 0.28);
+  border-color: rgba(var(--warn-rgb), 0.28);
   background: var(--warn-soft);
   color: var(--warn);
 }
 
 .split-ocr-badge--ok {
-  border-color: rgba(20, 107, 69, 0.28);
+  border-color: rgba(var(--success-rgb), 0.28);
   background: var(--success-soft);
   color: var(--success);
 }
 
 .split-ocr-badge--bad {
-  border-color: rgba(179, 38, 30, 0.35);
+  border-color: rgba(var(--danger-rgb), 0.35);
   background: var(--danger-soft);
   color: var(--danger);
 }

@@ -490,14 +490,14 @@ select.teacher-select--compact {
 }
 
 .teacher-pill--warn {
-  border-color: rgba(138, 83, 0, 0.22);
+  border-color: rgba(var(--warn-rgb), 0.22);
   background: var(--teacher-warn-soft);
   color: var(--teacher-warn);
   font-weight: 600;
 }
 
 .teacher-pill--verified {
-  border-color: rgba(20, 107, 69, 0.24);
+  border-color: rgba(var(--success-rgb), 0.24);
   background: var(--success-soft);
   color: var(--success);
   font-weight: 600;
@@ -547,19 +547,19 @@ select.teacher-select--compact {
 }
 
 .teacher-status--in_review {
-  border-color: rgba(138, 83, 0, 0.24);
+  border-color: rgba(var(--warn-rgb), 0.24);
   background: var(--teacher-warn-soft);
   color: var(--teacher-warn);
 }
 
 .teacher-status--needs_revision {
-  border-color: rgba(179, 38, 30, 0.24);
+  border-color: rgba(var(--danger-rgb), 0.24);
   background: var(--danger-soft);
   color: var(--danger);
 }
 
 .teacher-status--reviewed {
-  border-color: rgba(20, 107, 69, 0.24);
+  border-color: rgba(var(--success-rgb), 0.24);
   background: var(--success-soft);
   color: var(--success);
 }
@@ -802,13 +802,13 @@ select.teacher-select--compact {
 }
 
 .teacher-status-toggle--on {
-  border-color: rgba(20, 107, 69, 0.3);
+  border-color: rgba(var(--success-rgb), 0.3);
   background: var(--success-soft);
   color: var(--success);
 }
 
 .teacher-status-toggle--off {
-  border-color: rgba(179, 38, 30, 0.3);
+  border-color: rgba(var(--danger-rgb), 0.3);
   background: var(--danger-soft);
   color: var(--danger);
 }
@@ -819,7 +819,7 @@ select.teacher-select--compact {
   position: fixed;
   inset: 0;
   min-height: 100dvh;
-  background: rgba(21, 27, 32, 0.42);
+  background: rgba(var(--ink-rgb), 0.42);
   z-index: 60;
   transition: opacity 160ms var(--ease-out);
 }

@@ -181,7 +181,7 @@ describe('Geometry DSL enhancements (grid, ticks, arrow, polygon fill, dashed ci
 
     expect(html).toContain('md-diagram__svg--geometry');
     expect(html).toContain('md-diagram__grid');
-    expect(html).toContain('rgba(31, 79, 216, 0.08)');
+    expect(html).toContain('rgba(var(--accent-rgb), 0.08)');
     expect(html).toContain('md-diagram__arrow');
     expect(html.match(/md-diagram__seg-tick/g)?.length).toBe(2);
     expect(html).toContain('stroke-dasharray');
@@ -292,8 +292,8 @@ describe('Number line DSL (kind: numberline)', () => {
     expect(html).toContain('md-diagram__svg--numberline');
     expect(html).toContain('<pattern');
     expect(html).toContain('nl-hatch');
-    expect(html).toContain('fill="#ffffff"');
-    expect(html).toContain('fill="#1f4fd8"');
+    expect(html).toContain('fill="var(--surface)"');
+    expect(html).toContain('fill="var(--accent)"');
     expect(html).toContain('Числовой луч');
   });
 });
@@ -402,7 +402,7 @@ describe('Chart DSL (kind: chart — bar & line)', () => {
       }),
     );
     expect(barHtml).toContain('md-diagram__svg--chart');
-    expect(barHtml).toContain('fill="#1f4fd8"');
+    expect(barHtml).toContain('fill="var(--accent)"');
     expect(barHtml).toContain('>10<');
     expect(barHtml).toContain('>14<');
     expect(barHtml).not.toContain('Gradient');

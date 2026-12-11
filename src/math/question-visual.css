@@ -82,7 +82,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .question-solution__summary:hover {
-    background: rgba(21, 27, 32, 0.035);
+    background: rgba(var(--ink-rgb), 0.035);
   }
 }
 

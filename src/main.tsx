@@ -7,8 +7,9 @@ import './styles.css';
 import './components/app-select.css';
 import { App } from './App';
 import { AppToaster } from './components/AppToaster';
-import { initAccent } from './theme';
+import { initAccent, initTheme } from './theme';
 
+initTheme();
 initAccent();
 
 const root = document.getElementById('root');

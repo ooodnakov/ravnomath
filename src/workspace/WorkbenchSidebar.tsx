@@ -15,9 +15,12 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
+  Monitor,
+  Moon,
   PanelLeftClose,
   Search,
   Settings,
+  Sun,
   X,
 } from 'lucide-react';
 import { Popover } from '@base-ui/react/popover';
@@ -38,7 +41,14 @@ import type { StudentRoute } from '../navigation';
 import { NotificationsPopover } from '../platform/NotificationsPopover';
 import { assignmentStatusMeta } from '../platform/StudyPlanView';
 import type { PlatformUser, StudentAssignment } from '../platform/studentTypes';
-import { ACCENT_PRESETS, applyAccent, readAccentId } from '../theme';
+import {
+  ACCENT_PRESETS,
+  applyAccent,
+  applyThemeMode,
+  readAccentId,
+  readThemeMode,
+} from '../theme';
+import type { ThemeMode } from '../theme';
 import type { Homework, Note } from '../types';
 import {
   ROLE_LABELS,
@@ -46,6 +56,12 @@ import {
   makeItemKey,
 } from './workbenchState';
 import type { ActiveKey, ItemKey, ItemKind, ResourceState } from './workbenchState';
+
+const THEME_OPTIONS: ReadonlyArray<{ id: ThemeMode; label: string; icon: typeof Sun }> = [
+  { id: 'light', label: 'Светлая', icon: Sun },
+  { id: 'dark', label: 'Тёмная', icon: Moon },
+  { id: 'system', label: 'Система', icon: Monitor },
+];
 
 export interface WorkbenchSidebarProps {
   route: StudentRoute;
@@ -121,6 +137,7 @@ export function WorkbenchSidebar({
   const [notesOpen, setNotesOpen] = useState(true);
   const [profileOpen, setProfileOpen] = useState(false);
   const [accentId, setAccentId] = useState(() => readAccentId());
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode());
   const [folderOverrides, setFolderOverrides] = useState<Record<string, boolean>>({});
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const userTouchedGradeRef = useRef(false);
@@ -1153,6 +1170,35 @@ export function WorkbenchSidebar({
                             </span>
                           </button>
                         ))}
+                      </div>
+                    </div>
+
+                    <div className="wb-profile-theme">
+                      <span className="wb-profile-accent__label">Тема</span>
+                      <div
+                        className="wb-theme-switch"
+                        role="radiogroup"
+                        aria-label="Тема оформления"
+                      >
+                        {THEME_OPTIONS.map((option) => {
+                          const Icon = option.icon;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={themeMode === option.id}
+                              className="wb-theme-option"
+                              onClick={() => {
+                                applyThemeMode(option.id);
+                                setThemeMode(option.id);
+                              }}
+                            >
+                              <Icon size={14} aria-hidden="true" />
+                              <span>{option.label}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 

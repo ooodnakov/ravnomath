@@ -208,7 +208,7 @@
   overflow-x: hidden;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: rgba(21, 27, 32, 0.16) transparent;
+  scrollbar-color: rgba(var(--ink-rgb), 0.16) transparent;
 }
 
 .chat-sidebar__state {
@@ -447,7 +447,7 @@
   flex-direction: column;
   gap: 8px;
   scrollbar-width: thin;
-  scrollbar-color: rgba(21, 27, 32, 0.16) transparent;
+  scrollbar-color: rgba(var(--ink-rgb), 0.16) transparent;
 }
 
 .chat-timeline__more {
@@ -896,13 +896,13 @@
 }
 
 .chat-action-btn--danger .chat-action-btn__visual {
-  border-color: rgba(179, 38, 30, 0.3);
+  border-color: rgba(var(--danger-rgb), 0.3);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .chat-action-btn--danger:hover .chat-action-btn__visual {
     background: var(--danger-soft);
-    border-color: rgba(179, 38, 30, 0.48);
+    border-color: rgba(var(--danger-rgb), 0.48);
     color: var(--danger);
   }
 }
@@ -1167,7 +1167,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .chat-pending-item__remove:hover .chat-pending-item__remove-visual {
-    background: rgba(21, 27, 32, 0.08);
+    background: rgba(var(--ink-rgb), 0.08);
     color: var(--ink);
   }
 }
@@ -1373,7 +1373,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .chat-composer__input:hover {
-    border-color: rgba(21, 27, 32, 0.36);
+    border-color: rgba(var(--ink-rgb), 0.36);
   }
 }
 

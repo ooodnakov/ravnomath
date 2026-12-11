@@ -26,6 +26,7 @@ import type {
 } from './interactive';
 import { parseInline } from './markdown';
 import type { InlineNode } from './markdown';
+import { diagramColor } from './MathDiagram';
 import { MathFormula, MathText } from './MathText';
 import './interactive.css';
 
@@ -800,7 +801,7 @@ function ExploreBlockView({
                   markerHeight="6"
                   orient="auto-start-reverse"
                 >
-                  <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(21, 27, 32, 0.56)" />
+                  <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(var(--ink-rgb), 0.56)" />
                 </marker>
               </defs>
 
@@ -809,8 +810,8 @@ function ExploreBlockView({
                 y={PLOT_PAD_TOP}
                 width={innerW}
                 height={innerH}
-                fill="#ffffff"
-                stroke="rgba(21, 27, 32, 0.1)"
+                fill="var(--surface)"
+                stroke="rgba(var(--ink-rgb), 0.1)"
                 strokeWidth={1}
               />
 
@@ -823,7 +824,7 @@ function ExploreBlockView({
                     y1={PLOT_PAD_TOP}
                     x2={sx}
                     y2={PLOT_PAD_TOP + innerH}
-                    stroke="rgba(21, 27, 32, 0.08)"
+                    stroke="rgba(var(--ink-rgb), 0.08)"
                     strokeWidth={1}
                   />
                 );
@@ -837,7 +838,7 @@ function ExploreBlockView({
                     y1={sy}
                     x2={PLOT_PAD_LEFT + innerW}
                     y2={sy}
-                    stroke="rgba(21, 27, 32, 0.08)"
+                    stroke="rgba(var(--ink-rgb), 0.08)"
                     strokeWidth={1}
                   />
                 );
@@ -848,7 +849,7 @@ function ExploreBlockView({
                 y1={axisY}
                 x2={PLOT_PAD_LEFT + innerW + 8}
                 y2={axisY}
-                stroke="rgba(21, 27, 32, 0.56)"
+                stroke="rgba(var(--ink-rgb), 0.56)"
                 strokeWidth={1.3}
                 markerEnd={`url(#${arrowId})`}
               />
@@ -857,7 +858,7 @@ function ExploreBlockView({
                 y1={PLOT_PAD_TOP + innerH}
                 x2={axisX}
                 y2={PLOT_PAD_TOP - 8}
-                stroke="rgba(21, 27, 32, 0.56)"
+                stroke="rgba(var(--ink-rgb), 0.56)"
                 strokeWidth={1.3}
                 markerEnd={`url(#${arrowId})`}
               />
@@ -867,7 +868,7 @@ function ExploreBlockView({
                 y={axisY + 4}
                 fontSize={12}
                 fontStyle="italic"
-                fill="#46535c"
+                fill="var(--ink-2)"
               >
                 x
               </text>
@@ -876,7 +877,7 @@ function ExploreBlockView({
                 y={PLOT_PAD_TOP - 4}
                 fontSize={12}
                 fontStyle="italic"
-                fill="#46535c"
+                fill="var(--ink-2)"
               >
                 y
               </text>
@@ -892,7 +893,7 @@ function ExploreBlockView({
                       y1={axisY - 3}
                       x2={sx}
                       y2={axisY + 3}
-                      stroke="rgba(21, 27, 32, 0.48)"
+                      stroke="rgba(var(--ink-rgb), 0.48)"
                       strokeWidth={1}
                     />
                     <text
@@ -900,7 +901,7 @@ function ExploreBlockView({
                       y={Math.min(PLOT_HEIGHT - 8, labelY)}
                       textAnchor="middle"
                       fontSize={11}
-                      fill="#5d6a73"
+                      fill="var(--ink-3)"
                       className="md-diagram__tick"
                     >
                       {formatExploreTick(tx)}
@@ -920,7 +921,7 @@ function ExploreBlockView({
                       y1={sy}
                       x2={axisX + 3}
                       y2={sy}
-                      stroke="rgba(21, 27, 32, 0.48)"
+                      stroke="rgba(var(--ink-rgb), 0.48)"
                       strokeWidth={1}
                     />
                     <text
@@ -928,7 +929,7 @@ function ExploreBlockView({
                       y={sy + 3.5}
                       textAnchor="end"
                       fontSize={11}
-                      fill="#5d6a73"
+                      fill="var(--ink-3)"
                       className="md-diagram__tick"
                     >
                       {formatExploreTick(ty)}
@@ -943,7 +944,7 @@ function ExploreBlockView({
                   y={axisY + 14}
                   textAnchor="end"
                   fontSize={11}
-                  fill="#5d6a73"
+                  fill="var(--ink-3)"
                   className="md-diagram__tick"
                 >
                   0
@@ -962,7 +963,7 @@ function ExploreBlockView({
                           key={`seg-${segIdx}`}
                           points={pts}
                           fill="none"
-                          stroke={fn.color}
+                          stroke={diagramColor(fn.color)}
                           strokeWidth={2.3}
                           strokeDasharray={fn.dashed ? '6 4' : undefined}
                           strokeLinecap="round"
@@ -985,8 +986,8 @@ function ExploreBlockView({
                       cx={sx}
                       cy={sy}
                       r={4.5}
-                      fill="#ffffff"
-                      stroke="#1f4fd8"
+                      fill="var(--surface)"
+                      stroke="var(--accent)"
                       strokeWidth={2.2}
                     />
                     {pt.label ? (
@@ -996,7 +997,7 @@ function ExploreBlockView({
                         textAnchor={labelOnLeft ? 'end' : 'start'}
                         fontSize={12}
                         fontWeight={500}
-                        fill="#151b20"
+                        fill="var(--ink)"
                         className="md-diagram__label"
                       >
                         {pt.label}
@@ -1018,7 +1019,7 @@ function ExploreBlockView({
                         ? 'ix-explore-swatch ix-explore-swatch--dashed'
                         : 'ix-explore-swatch'
                     }
-                    style={{ borderTopColor: fn.color }}
+                    style={{ borderTopColor: diagramColor(fn.color) }}
                   />
                   <MathText text={fn.label} />
                 </span>

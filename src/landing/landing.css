@@ -346,7 +346,7 @@
 @media (hover: hover) and (pointer: fine) {
   .lp-tab:not(.lp-tab--active):hover {
     color: var(--ink);
-    background: rgba(21, 27, 32, 0.05);
+    background: rgba(var(--ink-rgb), 0.05);
   }
 }
 
@@ -559,13 +559,13 @@
 }
 
 .lp-feedback--ok {
-  border-color: rgba(20, 107, 69, 0.28);
+  border-color: rgba(var(--success-rgb), 0.28);
   background: var(--success-soft);
   color: var(--success);
 }
 
 .lp-feedback--err {
-  border-color: rgba(179, 38, 30, 0.25);
+  border-color: rgba(var(--danger-rgb), 0.25);
   background: var(--surface-danger-tint, #fdf4f3);
   color: var(--danger-strong, #8f1d17);
 }
@@ -614,13 +614,13 @@
 
 .lp-pill-status--success {
   background: var(--success-soft);
-  border-color: rgba(20, 107, 69, 0.2);
+  border-color: rgba(var(--success-rgb), 0.2);
   color: var(--success);
 }
 
 .lp-pill-status--warn {
   background: var(--warn-soft);
-  border-color: rgba(138, 83, 0, 0.2);
+  border-color: rgba(var(--warn-rgb), 0.2);
   color: var(--warn);
 }
 
@@ -1147,7 +1147,7 @@
 }
 
 .lp-verdict-pill--selected {
-  border-color: rgba(138, 83, 0, 0.35);
+  border-color: rgba(var(--warn-rgb), 0.35);
   background: var(--warn-soft);
   color: var(--warn);
   font-weight: 600;
@@ -1719,7 +1719,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .lp-try-switcher__item:not(.lp-try-switcher__item--active):hover {
-    background: rgba(21, 27, 32, 0.05);
+    background: rgba(var(--ink-rgb), 0.05);
     color: var(--ink);
   }
 }

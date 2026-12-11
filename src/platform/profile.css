@@ -232,7 +232,7 @@
 @media (hover: hover) and (pointer: fine) {
   .gender-picker__btn:not(.gender-picker__btn--active):hover {
     color: var(--ink);
-    background: rgba(21, 27, 32, 0.04);
+    background: rgba(var(--ink-rgb), 0.04);
   }
 }
 
@@ -669,7 +669,7 @@
 
 .profile-danger-btn:disabled {
   background: var(--danger-soft);
-  border-color: rgba(179, 38, 30, 0.2);
+  border-color: rgba(var(--danger-rgb), 0.2);
   color: var(--danger-strong, #8f1d17);
 }
 

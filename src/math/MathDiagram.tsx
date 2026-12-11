@@ -21,6 +21,22 @@ const PLOT_PAD_RIGHT = 24;
 const PLOT_PAD_TOP = 20;
 const PLOT_PAD_BOTTOM = 34;
 
+// Curve colors reach the SVG as fixed hex literals from the diagram parsers, so
+// map them onto theme tokens at render time. Keys are the palette hex digits
+// without the leading hash sign, so this table never becomes a palette of its own.
+const DIAGRAM_COLOR_TOKENS: Record<string, string> = {
+  '151b20': 'var(--ink)',
+  '46535c': 'var(--ink-2)',
+  '5d6a73': 'var(--ink-3)',
+  '1f4fd8': 'var(--accent)',
+  '2d6a4f': 'var(--success)',
+  '8a5300': 'var(--warn)',
+};
+
+export function diagramColor(color: string): string {
+  return DIAGRAM_COLOR_TOKENS[color.replace('#', '').toLowerCase()] ?? color;
+}
+
 function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
   const [xMin, xMax] = data.xRange;
   const [yMin, yMax] = data.yRange;
@@ -73,7 +89,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(21, 27, 32, 0.56)" />
+              <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(var(--ink-rgb), 0.56)" />
             </marker>
           </defs>
 
@@ -83,8 +99,8 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
             y={PLOT_PAD_TOP}
             width={innerW}
             height={innerH}
-            fill="#ffffff"
-            stroke="rgba(21, 27, 32, 0.1)"
+            fill="var(--surface)"
+            stroke="rgba(var(--ink-rgb), 0.1)"
             strokeWidth={1}
           />
 
@@ -98,7 +114,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                 y1={PLOT_PAD_TOP}
                 x2={sx}
                 y2={PLOT_PAD_TOP + innerH}
-                stroke="rgba(21, 27, 32, 0.08)"
+                stroke="rgba(var(--ink-rgb), 0.08)"
                 strokeWidth={1}
               />
             );
@@ -112,7 +128,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                 y1={sy}
                 x2={PLOT_PAD_LEFT + innerW}
                 y2={sy}
-                stroke="rgba(21, 27, 32, 0.08)"
+                stroke="rgba(var(--ink-rgb), 0.08)"
                 strokeWidth={1}
               />
             );
@@ -124,7 +140,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
             y1={axisY}
             x2={PLOT_PAD_LEFT + innerW + 8}
             y2={axisY}
-            stroke="rgba(21, 27, 32, 0.56)"
+            stroke="rgba(var(--ink-rgb), 0.56)"
             strokeWidth={1.3}
             markerEnd={`url(#${arrowId})`}
           />
@@ -133,7 +149,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
             y1={PLOT_PAD_TOP + innerH}
             x2={axisX}
             y2={PLOT_PAD_TOP - 8}
-            stroke="rgba(21, 27, 32, 0.56)"
+            stroke="rgba(var(--ink-rgb), 0.56)"
             strokeWidth={1.3}
             markerEnd={`url(#${arrowId})`}
           />
@@ -144,7 +160,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
             y={axisY + 4}
             fontSize={12}
             fontStyle="italic"
-            fill="#46535c"
+            fill="var(--ink-2)"
           >
             x
           </text>
@@ -153,7 +169,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
             y={PLOT_PAD_TOP - 4}
             fontSize={12}
             fontStyle="italic"
-            fill="#46535c"
+            fill="var(--ink-2)"
           >
             y
           </text>
@@ -170,7 +186,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                   y1={axisY - 3}
                   x2={sx}
                   y2={axisY + 3}
-                  stroke="rgba(21, 27, 32, 0.48)"
+                  stroke="rgba(var(--ink-rgb), 0.48)"
                   strokeWidth={1}
                 />
                 <text
@@ -178,7 +194,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                   y={Math.min(PLOT_HEIGHT - 8, labelY)}
                   textAnchor="middle"
                   fontSize={11}
-                  fill="#5d6a73"
+                  fill="var(--ink-3)"
                   className="md-diagram__tick"
                 >
                   {formatTickNumber(tx)}
@@ -197,7 +213,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                   y1={sy}
                   x2={axisX + 3}
                   y2={sy}
-                  stroke="rgba(21, 27, 32, 0.48)"
+                  stroke="rgba(var(--ink-rgb), 0.48)"
                   strokeWidth={1}
                 />
                 <text
@@ -205,7 +221,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                   y={sy + 3.5}
                   textAnchor="end"
                   fontSize={11}
-                  fill="#5d6a73"
+                  fill="var(--ink-3)"
                   className="md-diagram__tick"
                 >
                   {formatTickNumber(ty)}
@@ -219,7 +235,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
               y={axisY + 14}
               textAnchor="end"
               fontSize={11}
-              fill="#5d6a73"
+              fill="var(--ink-3)"
               className="md-diagram__tick"
             >
               0
@@ -239,7 +255,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                       key={`seg-${segIdx}`}
                       points={pts}
                       fill="none"
-                      stroke={fn.color}
+                      stroke={diagramColor(fn.color)}
                       strokeWidth={2.2}
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -269,8 +285,8 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                   cx={sx}
                   cy={sy}
                   r={4.2}
-                  fill="#1f4fd8"
-                  stroke="#ffffff"
+                  fill="var(--accent)"
+                  stroke="var(--surface)"
                   strokeWidth={1.8}
                 />
                 {pt.label ? (
@@ -280,7 +296,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                     textAnchor={alignRight ? 'end' : 'start'}
                     fontSize={12}
                     fontWeight={500}
-                    fill="#151b20"
+                    fill="var(--ink)"
                     className="md-diagram__label"
                   >
                     {pt.label}
@@ -301,7 +317,7 @@ function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
                 <span key={`leg-${idx}`} className="md-diagram__legend-item">
                   <span
                     className="md-diagram__swatch"
-                    style={{ backgroundColor: fn.color }}
+                    style={{ backgroundColor: diagramColor(fn.color) }}
                     aria-hidden="true"
                   />
                   <MathText text={fn.label} />
@@ -387,8 +403,8 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 y={vy}
                 width={vw}
                 height={vh}
-                fill="#ffffff"
-                stroke="rgba(21, 27, 32, 0.12)"
+                fill="var(--surface)"
+                stroke="rgba(var(--ink-rgb), 0.12)"
                 strokeWidth={m.scale * 0.9}
               />
               {gridLines.xs.map((gx) => (
@@ -398,7 +414,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   y1={vy}
                   x2={gx}
                   y2={vy + vh}
-                  stroke="rgba(21, 27, 32, 0.1)"
+                  stroke="rgba(var(--ink-rgb), 0.1)"
                   strokeWidth={m.scale * 0.85}
                 />
               ))}
@@ -409,7 +425,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   y1={gy}
                   x2={vx + vw}
                   y2={gy}
-                  stroke="rgba(21, 27, 32, 0.1)"
+                  stroke="rgba(var(--ink-rgb), 0.1)"
                   strokeWidth={m.scale * 0.85}
                 />
               ))}
@@ -427,8 +443,8 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               <polygon
                 key={`poly-${idx}`}
                 points={pts}
-                fill={poly.fill ? 'rgba(31, 79, 216, 0.08)' : 'rgba(31, 79, 216, 0.06)'}
-                stroke="#151b20"
+                fill={poly.fill ? 'rgba(var(--accent-rgb), 0.08)' : 'rgba(var(--accent-rgb), 0.06)'}
+                stroke="var(--ink)"
                 strokeWidth={m.strokeWidth}
                 strokeLinejoin="round"
               />
@@ -442,8 +458,8 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 cx={circle.cx}
                 cy={circle.cy}
                 r={circle.r}
-                fill="rgba(31, 79, 216, 0.04)"
-                stroke={circle.dashed ? '#46535c' : '#151b20'}
+                fill="rgba(var(--accent-rgb), 0.04)"
+                stroke={circle.dashed ? 'var(--ink-2)' : 'var(--ink)'}
                 strokeWidth={m.strokeWidth}
                 strokeDasharray={
                   circle.dashed ? `${fmtSvg(m.dashLength)} ${fmtSvg(m.dashGap)}` : undefined
@@ -454,7 +470,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   x={circle.cx + circle.r * 0.72 + m.circleLabelOffset}
                   y={circle.cy - circle.r * 0.72}
                   fontSize={m.labelSize}
-                  fill="#46535c"
+                  fill="var(--ink-2)"
                   className="md-diagram__label"
                   style={labelStyle}
                 >
@@ -487,7 +503,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 key={`ra-${idx}`}
                 points={`${fmtSvg(q1x)},${fmtSvg(q1y)} ${fmtSvg(q2x)},${fmtSvg(q2y)} ${fmtSvg(q3x)},${fmtSvg(q3y)}`}
                 fill="none"
-                stroke="#1f4fd8"
+                stroke="var(--accent)"
                 strokeWidth={m.rightAngleStrokeWidth}
                 strokeLinejoin="miter"
               />
@@ -524,7 +540,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 <path
                   d={`M ${fmtSvg(startX)} ${fmtSvg(startY)} A ${fmtSvg(radius)} ${fmtSvg(radius)} 0 0 ${sweepFlag} ${fmtSvg(endX)} ${fmtSvg(endY)}`}
                   fill="none"
-                  stroke="#2d6a4f"
+                  stroke="var(--success)"
                   strokeWidth={m.angleStrokeWidth}
                 />
                 {ang.label ? (
@@ -534,7 +550,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                     textAnchor="middle"
                     fontSize={m.labelSize * 0.92}
                     fontWeight={500}
-                    fill="#2d6a4f"
+                    fill="var(--success)"
                     className="md-diagram__label"
                     style={labelStyle}
                   >
@@ -557,7 +573,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
             const segLen = Math.hypot(dx, dy);
             const dirVec = unitVec(dx, dy);
             const norm = unitVec(-dy, dx);
-            const segStroke = seg.dashed ? '#46535c' : '#151b20';
+            const segStroke = seg.dashed ? 'var(--ink-2)' : 'var(--ink)';
 
             let lx = mx;
             let ly = my;
@@ -651,7 +667,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                     textAnchor="middle"
                     fontSize={m.labelSize * 0.94}
                     fontWeight={500}
-                    fill="#1f4fd8"
+                    fill="var(--accent)"
                     className="md-diagram__label"
                     style={labelStyle}
                   >
@@ -673,8 +689,8 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   cx={pt.x}
                   cy={pt.y}
                   r={m.pointRadius}
-                  fill="#151b20"
-                  stroke="#ffffff"
+                  fill="var(--ink)"
+                  stroke="var(--surface)"
                   strokeWidth={m.pointOutlineWidth}
                 />
                 <text
@@ -683,7 +699,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   textAnchor="middle"
                   fontSize={m.labelSize}
                   fontWeight={600}
-                  fill="#151b20"
+                  fill="var(--ink)"
                   className="md-diagram__label"
                   style={labelStyle}
                 >
@@ -766,7 +782,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
               markerHeight="6"
               orient="auto"
             >
-              <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(21, 27, 32, 0.72)" />
+              <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(var(--ink-rgb), 0.72)" />
             </marker>
             <pattern
               id={hatchId}
@@ -780,7 +796,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                 y1={0}
                 x2={0}
                 y2={7}
-                stroke="rgba(31, 79, 216, 0.42)"
+                stroke="rgba(var(--accent-rgb), 0.42)"
                 strokeWidth={1.6}
               />
             </pattern>
@@ -809,7 +825,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                   y={bandTop}
                   width={rightX - leftX}
                   height={bandH}
-                  fill="rgba(31, 79, 216, 0.08)"
+                  fill="rgba(var(--accent-rgb), 0.08)"
                 />
                 <rect
                   x={leftX}
@@ -823,7 +839,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                   y1={bandTop}
                   x2={rightX}
                   y2={bandTop}
-                  stroke="rgba(31, 79, 216, 0.58)"
+                  stroke="rgba(var(--accent-rgb), 0.58)"
                   strokeWidth={1.3}
                 />
                 {fromVisible ? (
@@ -832,7 +848,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                     y1={bandTop}
                     x2={leftX}
                     y2={axisY}
-                    stroke="rgba(31, 79, 216, 0.58)"
+                    stroke="rgba(var(--accent-rgb), 0.58)"
                     strokeWidth={1.2}
                     strokeDasharray={iv.fromOpen ? '3 2.5' : undefined}
                   />
@@ -843,7 +859,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                     y1={bandTop}
                     x2={rightX}
                     y2={axisY}
-                    stroke="rgba(31, 79, 216, 0.58)"
+                    stroke="rgba(var(--accent-rgb), 0.58)"
                     strokeWidth={1.2}
                     strokeDasharray={iv.toOpen ? '3 2.5' : undefined}
                   />
@@ -852,13 +868,13 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                 {leftInf ? (
                   <polygon
                     points={`${fmtSvg(leftX - 6)},${fmtSvg(bandTop + bandH / 2)} ${fmtSvg(leftX + 2)},${fmtSvg(bandTop + bandH / 2 - 4)} ${fmtSvg(leftX + 2)},${fmtSvg(bandTop + bandH / 2 + 4)}`}
-                    fill="#1f4fd8"
+                    fill="var(--accent)"
                   />
                 ) : null}
                 {rightInf ? (
                   <polygon
                     points={`${fmtSvg(rightX + 6)},${fmtSvg(bandTop + bandH / 2)} ${fmtSvg(rightX - 2)},${fmtSvg(bandTop + bandH / 2 - 4)} ${fmtSvg(rightX - 2)},${fmtSvg(bandTop + bandH / 2 + 4)}`}
-                    fill="#1f4fd8"
+                    fill="var(--accent)"
                   />
                 ) : null}
                 {iv.label ? (
@@ -868,7 +884,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                     textAnchor="middle"
                     fontSize={12}
                     fontWeight={500}
-                    fill="#1f4fd8"
+                    fill="var(--accent)"
                     className="md-diagram__label"
                   >
                     {iv.label}
@@ -884,7 +900,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
             y1={axisY}
             x2={NL_PAD_LEFT + innerW + 18}
             y2={axisY}
-            stroke="rgba(21, 27, 32, 0.72)"
+            stroke="rgba(var(--ink-rgb), 0.72)"
             strokeWidth={1.8}
             markerEnd={`url(#${arrowId})`}
           />
@@ -901,7 +917,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                 y1={axisY}
                 x2={rightX}
                 y2={axisY}
-                stroke="#1f4fd8"
+                stroke="var(--accent)"
                 strokeWidth={3.4}
                 strokeLinecap="round"
               />
@@ -918,7 +934,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                   y1={axisY - 4.5}
                   x2={sx}
                   y2={axisY + 4.5}
-                  stroke="rgba(21, 27, 32, 0.56)"
+                  stroke="rgba(var(--ink-rgb), 0.56)"
                   strokeWidth={1.2}
                 />
                 <text
@@ -926,7 +942,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                   y={axisY + 21}
                   textAnchor="middle"
                   fontSize={11.5}
-                  fill="#46535c"
+                  fill="var(--ink-2)"
                   className="md-diagram__tick"
                 >
                   {formatTickNumber(tx)}
@@ -946,7 +962,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                 textAnchor="middle"
                 fontSize={11.5}
                 fontWeight={500}
-                fill="#151b20"
+                fill="var(--ink)"
                 className="md-diagram__tick"
               >
                 {formatTickNumber(val)}
@@ -969,8 +985,8 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                 cx={toSvgX(mk.x)}
                 cy={axisY}
                 r={4.8}
-                fill={mk.open ? '#ffffff' : '#1f4fd8'}
-                stroke={mk.open ? '#1f4fd8' : '#ffffff'}
+                fill={mk.open ? 'var(--surface)' : 'var(--accent)'}
+                stroke={mk.open ? 'var(--accent)' : 'var(--surface)'}
                 strokeWidth={mk.open ? 2.2 : 1.6}
               />
             ));
@@ -987,8 +1003,8 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                   cx={sx}
                   cy={axisY}
                   r={5.2}
-                  fill={pt.open ? '#ffffff' : '#1f4fd8'}
-                  stroke={pt.open ? '#1f4fd8' : '#ffffff'}
+                  fill={pt.open ? 'var(--surface)' : 'var(--accent)'}
+                  stroke={pt.open ? 'var(--accent)' : 'var(--surface)'}
                   strokeWidth={pt.open ? 2.2 : 1.8}
                 />
                 {pt.label ? (
@@ -998,7 +1014,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                     textAnchor="middle"
                     fontSize={12.5}
                     fontWeight={600}
-                    fill="#151b20"
+                    fill="var(--ink)"
                     className="md-diagram__label"
                   >
                     {pt.label}
@@ -1075,8 +1091,8 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
             y={padTop}
             width={innerW}
             height={innerH}
-            fill="#ffffff"
-            stroke="rgba(21, 27, 32, 0.1)"
+            fill="var(--surface)"
+            stroke="rgba(var(--ink-rgb), 0.1)"
             strokeWidth={1}
           />
 
@@ -1090,7 +1106,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                 y1={sy}
                 x2={padLeft + innerW}
                 y2={sy}
-                stroke="rgba(21, 27, 32, 0.08)"
+                stroke="rgba(var(--ink-rgb), 0.08)"
                 strokeWidth={1}
               />
             );
@@ -1105,7 +1121,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                   y1={padTop}
                   x2={catX(i)}
                   y2={padTop + innerH}
-                  stroke="rgba(21, 27, 32, 0.05)"
+                  stroke="rgba(var(--ink-rgb), 0.05)"
                   strokeWidth={1}
                 />
               ))
@@ -1118,7 +1134,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
               y1={baseY}
               x2={padLeft + innerW}
               y2={baseY}
-              stroke="rgba(21, 27, 32, 0.42)"
+              stroke="rgba(var(--ink-rgb), 0.42)"
               strokeWidth={1.2}
             />
           ) : null}
@@ -1129,7 +1145,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
             y1={padTop}
             x2={padLeft}
             y2={padTop + innerH}
-            stroke="rgba(21, 27, 32, 0.56)"
+            stroke="rgba(var(--ink-rgb), 0.56)"
             strokeWidth={1.3}
           />
           <line
@@ -1137,7 +1153,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
             y1={padTop + innerH}
             x2={padLeft + innerW}
             y2={padTop + innerH}
-            stroke="rgba(21, 27, 32, 0.56)"
+            stroke="rgba(var(--ink-rgb), 0.56)"
             strokeWidth={1.3}
           />
 
@@ -1151,7 +1167,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                   y1={sy}
                   x2={padLeft}
                   y2={sy}
-                  stroke="rgba(21, 27, 32, 0.48)"
+                  stroke="rgba(var(--ink-rgb), 0.48)"
                   strokeWidth={1}
                 />
                 <text
@@ -1159,7 +1175,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                   y={sy + 3.5}
                   textAnchor="end"
                   fontSize={11}
-                  fill="#5d6a73"
+                  fill="var(--ink-3)"
                   className="md-diagram__tick"
                 >
                   {formatTickNumber(ty)}
@@ -1184,7 +1200,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                     width={barW}
                     height={rectH}
                     rx={2}
-                    fill="#1f4fd8"
+                    fill="var(--accent)"
                   />
                 );
               })}
@@ -1194,7 +1210,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
               <polyline
                 points={linePoints}
                 fill="none"
-                stroke="#1f4fd8"
+                stroke="var(--accent)"
                 strokeWidth={2.2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -1222,8 +1238,8 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                     cx={sx}
                     cy={sy}
                     r={4.2}
-                    fill="#1f4fd8"
-                    stroke="#ffffff"
+                    fill="var(--accent)"
+                    stroke="var(--surface)"
                     strokeWidth={1.8}
                   />
                 ) : null}
@@ -1234,7 +1250,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                     textAnchor="middle"
                     fontSize={11}
                     fontWeight={500}
-                    fill="#151b20"
+                    fill="var(--ink)"
                     className="md-diagram__label md-diagram__tick"
                   >
                     {formatTickNumber(item.value)}
@@ -1245,7 +1261,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                   y1={padTop + innerH}
                   x2={sx}
                   y2={padTop + innerH + 3.5}
-                  stroke="rgba(21, 27, 32, 0.42)"
+                  stroke="rgba(var(--ink-rgb), 0.42)"
                   strokeWidth={1}
                 />
                 <text
@@ -1253,7 +1269,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
                   y={padTop + innerH + 17}
                   textAnchor="middle"
                   fontSize={xTickFontSize}
-                  fill="#46535c"
+                  fill="var(--ink-2)"
                 >
                   {item.label}
                 </text>
@@ -1269,7 +1285,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
               textAnchor="middle"
               fontSize={12}
               fontWeight={500}
-              fill="#46535c"
+              fill="var(--ink-2)"
             >
               {data.xLabel}
             </text>
@@ -1281,7 +1297,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
               textAnchor="middle"
               fontSize={12}
               fontWeight={500}
-              fill="#46535c"
+              fill="var(--ink-2)"
               transform={`rotate(-90 15 ${padTop + innerH / 2})`}
             >
               {data.yLabel}

@@ -68,7 +68,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .app-toast__close:hover {
-    background: rgba(21, 27, 32, 0.07);
+    background: rgba(var(--ink-rgb), 0.07);
     color: var(--ink);
   }
 }

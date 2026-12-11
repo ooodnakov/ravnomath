@@ -15,7 +15,7 @@
 }
 
 .md-progress--complete {
-  border-color: rgba(20, 107, 69, 0.28);
+  border-color: rgba(var(--success-rgb), 0.28);
   background: var(--success-soft);
 }
 
@@ -79,7 +79,7 @@
 }
 
 .ix-card--solved {
-  border-color: rgba(20, 107, 69, 0.32);
+  border-color: rgba(var(--success-rgb), 0.32);
 }
 
 .ix-card--error {
@@ -119,7 +119,7 @@
 }
 
 .ix-badge--solved {
-  border-color: rgba(20, 107, 69, 0.28);
+  border-color: rgba(var(--success-rgb), 0.28);
   background: var(--success-soft);
   color: var(--success);
 }
@@ -404,13 +404,13 @@
 }
 
 .ix-callout--correct {
-  border-color: rgba(20, 107, 69, 0.32);
+  border-color: rgba(var(--success-rgb), 0.32);
   background: var(--success-soft);
   color: var(--ink);
 }
 
 .ix-callout--incorrect {
-  border-color: rgba(179, 38, 30, 0.32);
+  border-color: rgba(var(--danger-rgb), 0.32);
   background: var(--danger-soft);
   color: var(--ink);
 }
@@ -678,7 +678,7 @@
 }
 
 .ix-goal--solved {
-  border-color: rgba(20, 107, 69, 0.34);
+  border-color: rgba(var(--success-rgb), 0.34);
   background: var(--success-soft);
 }
 

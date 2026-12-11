@@ -175,12 +175,24 @@ export default function GeometryModel({
   const Heading = isStandalone ? 'h1' : 'h3';
   const containerRef = useRef<HTMLDivElement>(null);
   const moveRef = useRef<((x: number) => void) | null>(null);
+  const valueRef = useRef(model.initial);
   const [value, setValue] = useState(model.initial);
+  const [themeVersion, setThemeVersion] = useState(0);
   const description = model.describe(value);
 
   useEffect(() => {
+    valueRef.current = model.initial;
     setValue(model.initial);
   }, [model]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const observer = new MutationObserver(() => {
+      setThemeVersion((version) => version + 1);
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-accent'] });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -214,14 +226,18 @@ export default function GeometryModel({
       moveRef.current?.(next);
     });
     moveRef.current = (next) => {
+      valueRef.current = next;
       update(next);
       setValue(next);
     };
+    // A theme-driven rebuild starts from the construction's initial position.
+    const current = valueRef.current;
+    if (Math.abs(current - model.initial) > 1e-12) update(current);
     return () => {
       moveRef.current = null;
       JXG.JSXGraph.freeBoard(board);
     };
-  }, [model]);
+  }, [model, themeVersion]);
 
   return (
     <section

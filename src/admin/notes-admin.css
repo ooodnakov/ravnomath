@@ -473,7 +473,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .note-editor__mode:not(.note-editor__mode--active):hover {
-    background: rgba(21, 27, 32, 0.045);
+    background: rgba(var(--ink-rgb), 0.045);
     color: var(--ink-2);
   }
 }
@@ -649,7 +649,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .admin-notes__view-tab:not(.admin-notes__view-tab--active):hover {
-    background: rgba(21, 27, 32, 0.045);
+    background: rgba(var(--ink-rgb), 0.045);
     color: var(--ink-2);
   }
 }
