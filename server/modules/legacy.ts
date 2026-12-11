@@ -1430,6 +1430,11 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   });
 
   // Legacy pathless admin note aliases (canonical GET/POST/PUT {id}/DELETE {id} live in notesRouter)
+  app.post('/api/admin/notes/sync', adminOnly, async (c) => {
+    const result = await syncRepoNotes({ sql });
+    return c.json({ ok: true, ...result });
+  });
+
   app.put('/api/admin/notes', adminOnly, async (c) => {
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
