@@ -4,6 +4,7 @@ import { ListPlus, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
+import { DatePicker } from '../components/DatePicker';
 import { formatDate, questionCountLabel } from '../format';
 import {
   HOMEWORK_FORMAT_LABELS,
@@ -186,12 +187,10 @@ export function StudentAssignPanel({
               <label className="field__label" htmlFor="assign-due-date">
                 Срок сдачи
               </label>
-              <input
+              <DatePicker
                 id="assign-due-date"
-                className="input"
-                type="date"
                 value={assignDueDate}
-                onChange={(event) => setAssignDueDate(event.target.value)}
+                onChange={setAssignDueDate}
               />
             </div>
 

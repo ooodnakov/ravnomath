@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Check, Plus, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
+import { DatePicker } from '../components/DatePicker';
 import { formatDate } from '../format';
 import type { Note } from '../types';
 import {
@@ -448,12 +449,10 @@ export function StudentPlanPanel({
                 <label className="field__label" htmlFor="plan-item-due">
                   Срок
                 </label>
-                <input
+                <DatePicker
                   id="plan-item-due"
-                  className="input"
-                  type="date"
                   value={itemDueDate}
-                  onChange={(event) => setItemDueDate(event.target.value)}
+                  onChange={setItemDueDate}
                 />
               </div>
             </div>

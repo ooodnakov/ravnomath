@@ -1,0 +1,206 @@
+/* Date picker built on react-day-picker inside a Base UI popover */
+
+.app-datepicker__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.app-datepicker__trigger:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.app-datepicker__trigger[data-empty] .app-datepicker__value {
+  color: var(--ink-3);
+}
+
+.app-datepicker__value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-datepicker__icon {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.app-datepicker__trigger[data-popup-open] .app-datepicker__icon {
+  color: var(--accent);
+}
+
+.app-datepicker__positioner {
+  z-index: 70;
+}
+
+.app-datepicker__popup {
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popover);
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out);
+}
+
+.app-datepicker__popup[data-starting-style],
+.app-datepicker__popup[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.app-datepicker__popup .rdp-root {
+  --rdp-accent-color: var(--accent);
+  --rdp-accent-background-color: var(--accent-soft);
+  --rdp-today-color: var(--accent-strong);
+  --rdp-day-width: 34px;
+  --rdp-day-height: 34px;
+  --rdp-day_button-width: 34px;
+  --rdp-day_button-height: 34px;
+  --rdp-day_button-border-radius: 8px;
+  --rdp-day_button-border: 1px solid transparent;
+  --rdp-selected-border: 1px solid var(--accent);
+  --rdp-nav_button-width: 30px;
+  --rdp-nav_button-height: 30px;
+  --rdp-nav-height: 34px;
+  --rdp-outside-opacity: 0.38;
+  --rdp-disabled-opacity: 0.35;
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.app-datepicker__popup .rdp-month_caption {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  height: 34px;
+  padding-inline-start: 4px;
+}
+
+.app-datepicker__popup .rdp-nav {
+  gap: 2px;
+  height: 34px;
+}
+
+.app-datepicker__popup .rdp-button_previous,
+.app-datepicker__popup .rdp-button_next {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.app-datepicker__popup .rdp-button_previous:hover,
+.app-datepicker__popup .rdp-button_next:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.app-datepicker__popup .rdp-chevron {
+  width: 15px;
+  height: 15px;
+}
+
+.app-datepicker__popup .rdp-weekday {
+  padding: 6px 0 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  opacity: 1;
+  text-transform: none;
+}
+
+.app-datepicker__popup .rdp-day_button {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+
+.app-datepicker__popup .rdp-day:not(.rdp-selected) .rdp-day_button:hover {
+  background: var(--surface-2);
+}
+
+.app-datepicker__popup .rdp-today:not(.rdp-outside):not(.rdp-selected) .rdp-day_button {
+  color: var(--accent-strong);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
+
+.app-datepicker__popup .rdp-selected {
+  font-size: inherit;
+  font-weight: 600;
+}
+
+.app-datepicker__popup .rdp-selected .rdp-day_button {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.app-datepicker__popup .rdp-day_button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.app-datepicker__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.app-datepicker__action {
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.app-datepicker__action:hover {
+  background: var(--accent-soft);
+}
+
+@media (max-width: 400px) {
+  .app-datepicker__popup {
+    padding: 10px;
+  }
+
+  .app-datepicker__popup .rdp-root {
+    --rdp-day-width: 32px;
+    --rdp-day-height: 32px;
+    --rdp-day_button-width: 32px;
+    --rdp-day_button-height: 32px;
+  }
+}

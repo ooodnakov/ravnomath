@@ -14,6 +14,7 @@ import {
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
+import { DatePicker } from '../components/DatePicker';
 import { plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
 import type { HomeworkFormat } from '../questions';
@@ -1374,13 +1375,11 @@ export function HomeworkFromBankDialog({
                           <label className="field__label" htmlFor={`${uid}-due-date`}>
                             Срок сдачи
                           </label>
-                          <input
+                          <DatePicker
                             id={`${uid}-due-date`}
-                            className="input"
-                            type="date"
-                            disabled={submitting}
                             value={dueDate}
-                            onChange={(event) => setDueDate(event.target.value)}
+                            disabled={submitting}
+                            onChange={setDueDate}
                           />
                         </div>
 

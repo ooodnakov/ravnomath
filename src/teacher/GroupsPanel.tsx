@@ -5,6 +5,7 @@ import { Check, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-re
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
+import { DatePicker } from '../components/DatePicker';
 import { plural, questionCountLabel } from '../format';
 import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
@@ -673,12 +674,10 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
                             <label className="field__label" htmlFor={`${uid}-due-${group.id}`}>
                               Срок сдачи
                             </label>
-                            <input
+                            <DatePicker
                               id={`${uid}-due-${group.id}`}
-                              className="input"
-                              type="date"
                               value={assignDueDate}
-                              onChange={(e) => setAssignDueDate(e.target.value)}
+                              onChange={setAssignDueDate}
                             />
                           </div>
 
