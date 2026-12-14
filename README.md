@@ -1,5 +1,7 @@
 # RavnoMath
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/ooodnakov-ravnomath-dn3mth?v=4e118d1384cc459031453d3fbaae99c2)](https://m8ven.ai/mcp/ooodnakov-ravnomath-dn3mth?s=readme)
+
 **[ravnomath.ru](https://ravnomath.ru)** · [Попробовать без регистрации](https://ravnomath.ru/try) · [Документация](https://ooodnakov.github.io/ravnomath/)
 
 Self-hosted платформа для занятий и домашних работ по математике: уроки в Markdown + KaTeX с SVG-графиками и чертежами, автопроверка алгебраических выражений, загрузка фото тетради по QR или через Telegram, проверка работ преподавателем с аннотациями на снимках, интервальное повторение тем (FSRS) и MCP-сервер для ИИ-ассистентов.
