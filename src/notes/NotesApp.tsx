@@ -401,7 +401,7 @@ export function NoteReader({
       ref={containerRef}
     >
       {!isSecondaryPane ? (
-        <div className="note-breadcrumbs">
+        <nav className="note-breadcrumbs" aria-label="Навигация по уроку">
           <a href="/notes" className="btn btn--quiet note-back" onClick={handleBack}>
             <ArrowLeft size={17} aria-hidden="true" />
             <span>Все уроки</span>
@@ -435,7 +435,7 @@ export function NoteReader({
               </span>
             </>
           ) : null}
-        </div>
+        </nav>
       ) : null}
 
       {status === 'loading' ? (

@@ -52,6 +52,8 @@ export function DatePicker({
   const [open, setOpen] = useState(false);
   const selected = parseIsoDate(value);
   const label = selected ? RU_DATE.format(selected).replace(/\s*г\.$/, '') : placeholder;
+  const supportsFinePointer =
+    typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: fine)').matches);
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -80,7 +82,7 @@ export function DatePicker({
               locale={RU_LOCALE}
               selected={selected}
               defaultMonth={selected}
-              autoFocus
+              autoFocus={supportsFinePointer}
               onSelect={(date) => {
                 if (!date) return;
                 onChange(toIsoDate(date));

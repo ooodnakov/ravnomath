@@ -137,13 +137,18 @@ export function PhotoAnnotator({
 
     const targetRegion = focusRequest.region;
     const rafId = window.requestAnimationFrame(() => {
+      const reduceMotion =
+        typeof window !== 'undefined' &&
+        Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+      const scrollBehavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
+
       const sectionEl = sectionRef.current;
       if (sectionEl) {
         const rect = sectionEl.getBoundingClientRect();
         const needsViewportScroll =
           rect.top < 0 || rect.top > window.innerHeight * 0.6 || rect.bottom < 120;
         if (needsViewportScroll) {
-          sectionEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          sectionEl.scrollIntoView({ behavior: scrollBehavior, block: 'start' });
         }
       }
 
@@ -173,7 +178,7 @@ export function PhotoAnnotator({
           0,
           Math.round(vx * currentMetrics.boxW + 12 - stage.clientWidth * 0.5),
         );
-        stage.scrollTo({ top: targetTop, left: targetLeft, behavior: 'smooth' });
+        stage.scrollTo({ top: targetTop, left: targetLeft, behavior: scrollBehavior });
       }
     });
 
