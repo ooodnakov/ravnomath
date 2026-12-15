@@ -42,6 +42,8 @@ import type {
 import { HomeworkCatalog } from '../student/HomeworkCatalog';
 import { DRAFT_CHANGE_EVENT, hasHomeworkDraft } from '../student/draftStorage';
 import type { GrammaticalGender, Homework, Note } from '../types';
+import { MobileBottomNav, MOBILE_BOTTOM_NAV_QUERY } from './MobileBottomNav';
+import { QuickSwitcherDialog } from './QuickSwitcherDialog';
 import { SplitPanePicker } from './SplitPanePicker';
 import { WorkbenchSidebar } from './WorkbenchSidebar';
 import { WorkbenchTabBar } from './WorkbenchTabBar';
@@ -251,6 +253,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const [sidebarResizing, setSidebarResizing] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileDrawerAnimated, setMobileDrawerAnimated] = useState(false);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [recentKeysSnapshot, setRecentKeysSnapshot] = useState<ItemKey[]>([]);
 
   // Platform auth, gender preference & student state
   const [user, setUser] = useState<PlatformUser | null>(null);
@@ -290,6 +294,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const [draftVersion, setDraftVersion] = useState(0);
 
   const isMobileDrawerMode = useMediaQuery(MOBILE_DRAWER_QUERY);
+  const isMobileBottomNav = useMediaQuery(MOBILE_BOTTOM_NAV_QUERY);
   const isDesktopSplitAllowed = useMediaQuery(DESKTOP_SPLIT_QUERY);
 
   const recentKeysRef = useRef<ItemKey[]>([]);
@@ -786,6 +791,27 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [effectiveMobileDrawerOpen]);
+
+  // Global Quick Switcher shortcut (Ctrl+K / Cmd+K, works on both EN and RU layouts)
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      if (event.code !== 'KeyK' && event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setMobileDrawerOpen(false);
+      setRecentKeysSnapshot([...recentKeysRef.current]);
+      setQuickSwitcherOpen((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const openQuickSwitcher = useCallback(() => {
+    setMobileDrawerOpen(false);
+    setRecentKeysSnapshot([...recentKeysRef.current]);
+    setQuickSwitcherOpen(true);
+  }, []);
 
   const navigateWorkbench = useCallback((to: string) => {
     navigate(to, { scrollTop: false });
@@ -1539,6 +1565,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       data-drawer-open={effectiveMobileDrawerOpen || undefined}
       data-drawer-animated={(isMobileDrawerMode && mobileDrawerAnimated) || undefined}
       data-sidebar-resizing={sidebarResizing || undefined}
+      data-bottom-nav={isMobileBottomNav || undefined}
     >
       <a className="skip-link" href="#main-content">
         К содержимому
@@ -1651,12 +1678,17 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           onOpenInSplit={handleOpenInSplit}
           onUnreadChange={setUnreadNotifications}
           onToggleSplit={handleToggleSplit}
+          onOpenQuickSwitcher={openQuickSwitcher}
         />
 
         {/* Workspace panes */}
         <div className={`wb-panes${isSplitActive ? ' wb-panes--split' : ''}`}>
           <main id="main-content" className="wb-pane wb-pane--primary">
-            <div className="wb-pane__scroll" ref={primaryScrollRef}>
+            <div
+              className="wb-pane__scroll"
+              ref={primaryScrollRef}
+              data-chat-active={(route.view === 'messages' && Boolean(user)) || undefined}
+            >
               <Suspense fallback={PANE_FALLBACK}>{renderPrimaryPane()}</Suspense>
             </div>
           </main>
@@ -1714,7 +1746,36 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
             </section>
           ) : null}
         </div>
+
+        {isMobileBottomNav ? (
+          <MobileBottomNav
+            route={route}
+            user={user}
+            chatUnread={unreadMessages}
+            onNavigate={navigateWorkbench}
+          />
+        ) : null}
       </div>
+
+      <QuickSwitcherDialog
+        open={quickSwitcherOpen}
+        onOpenChange={setQuickSwitcherOpen}
+        user={user}
+        activeKey={activeKey}
+        tabs={tabs}
+        recentKeys={recentKeysSnapshot}
+        assignments={assignmentsState.items}
+        homeworks={homeworksState.items}
+        notes={notesState.items}
+        unreadMessages={unreadMessages}
+        completedLessonIds={completedLessonIds}
+        draftIds={draftIds}
+        isDesktopSplitAllowed={isDesktopSplitAllowed}
+        onNavigate={navigateWorkbench}
+        onOpenItem={openItem}
+        onOpenAssignmentSmart={openAssignmentSmart}
+        onOpenInSplit={handleOpenInSplit}
+      />
     </div>
   );
 }

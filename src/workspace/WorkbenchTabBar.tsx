@@ -17,6 +17,7 @@ import {
   PanelLeftOpen,
   Pin,
   PinOff,
+  Search,
   UserRound,
   X,
 } from 'lucide-react';
@@ -152,6 +153,7 @@ export interface WorkbenchTabBarProps {
   onOpenInSplit: (kind: ItemKind, id: string) => void;
   onUnreadChange: (count: number) => void;
   onToggleSplit: () => void;
+  onOpenQuickSwitcher: () => void;
 }
 
 export function WorkbenchTabBar({
@@ -187,6 +189,7 @@ export function WorkbenchTabBar({
   onOpenInSplit,
   onUnreadChange,
   onToggleSplit,
+  onOpenQuickSwitcher,
 }: WorkbenchTabBarProps) {
   const tabTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const tabItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -200,6 +203,9 @@ export function WorkbenchTabBar({
   const [dropIndicator, setDropIndicator] = useState<DropIndicatorState | null>(null);
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null);
   const [railOverflow, setRailOverflow] = useState({ left: false, right: false });
+  const isApplePlatform =
+    typeof navigator !== 'undefined' &&
+    /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
 
   const showDocumentTabs = !isMobileDrawerMode && tabs.length > 0;
   const showCollapsedOverviewLinks = !isMobileDrawerMode && sidebarCollapsed && !showDocumentTabs;
@@ -1013,6 +1019,20 @@ export function WorkbenchTabBar({
       ) : null}
 
       <div className="wb-topbar__right">
+        <button
+          type="button"
+          className="wb-search-trigger"
+          aria-label="Быстрый поиск (Ctrl+K)"
+          title={isApplePlatform ? 'Быстрый поиск (⌘K)' : 'Быстрый поиск (Ctrl+K)'}
+          onClick={onOpenQuickSwitcher}
+        >
+          <Search size={16} aria-hidden="true" />
+          <span className="wb-search-trigger__label">Поиск</span>
+          <kbd className="wb-search-trigger__kbd" aria-hidden="true">
+            {isApplePlatform ? '⌘K' : 'Ctrl K'}
+          </kbd>
+        </button>
+
         {authChecked && showTopbarSidebarToggle ? (
           user ? (
             <NotificationsPopover
