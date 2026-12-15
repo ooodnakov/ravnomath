@@ -37,9 +37,11 @@ Environment variables (also read from .env when present):
   UPLOADS_VOLUME          Docker volume fallback for local uploads (default: anymath_anymath_uploads)
   S3_RCLONE_SOURCE        Optional preconfigured rclone source (e.g. rustfs:anymath)
   S3_ENDPOINT             S3 endpoint URL when S3 storage is configured (default: http://s3:9000)
+  S3_BACKUP_ENDPOINT      Optional host-reachable S3 endpoint override for rclone
   S3_BUCKET               S3 bucket name (automatically snapshotted via rclone when S3 is configured)
   S3_ACCESS_KEY_ID        S3 access key ID
   S3_SECRET_ACCESS_KEY    S3 secret access key
+  S3_REGION               Optional S3 region (default: us-east-1)
   S3_PREFIX               Optional S3 object key prefix
   S3_VIRTUAL_HOSTED_STYLE Set to true if bucket uses virtual-hosted-style URLs
   RCLONE_REMOTE           Optional offsite rclone destination (e.g. b2:anymath-backups)
@@ -86,6 +88,8 @@ PG_DB="${PG_DB:-anymath}"
 APP_CONTAINER="${APP_CONTAINER:-anymath}"
 UPLOADS_VOLUME="${UPLOADS_VOLUME:-anymath_anymath_uploads}"
 S3_RCLONE_SOURCE="${S3_RCLONE_SOURCE:-}"
+S3_BACKUP_ENDPOINT="${S3_BACKUP_ENDPOINT:-}"
+S3_REGION="${S3_REGION:-}"
 S3_PREFIX="${S3_PREFIX:-}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
 TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
@@ -107,6 +111,94 @@ is_s3_configured() {
     || [ -n "${S3_BUCKET:-}" ] \
     || [ -n "${S3_ACCESS_KEY_ID:-}" ] \
     || [ -n "${S3_SECRET_ACCESS_KEY:-}" ]
+}
+
+resolve_docker_bridge_ip() {
+  local target_host="$1"
+  local container_id="" running_ids="" app_nets="" net_ips="" fallback_ip="" net="" ip="" driver=""
+
+  container_id="$(docker inspect -f '{{if .State.Running}}{{.Id}}{{end}}' "$target_host" 2>/dev/null || true)"
+  if [ -z "$container_id" ]; then
+    running_ids="$(docker ps -q 2>/dev/null || true)"
+    if [ -n "$running_ids" ]; then
+      # shellcheck disable=SC2086
+      container_id="$(docker inspect -f '{{.Id}} {{range .NetworkSettings.Networks}}{{range .Aliases}}{{.}} {{end}}{{range .DNSNames}}{{.}} {{end}}{{end}}' $running_ids 2>/dev/null \
+        | awk -v h="$target_host" '{ for (i = 2; i <= NF; i++) if (!found && $i == h) { print $1; found = 1 } }' || true)"
+    fi
+  fi
+
+  if [ -z "$container_id" ]; then
+    return 0
+  fi
+
+  app_nets="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$APP_CONTAINER" 2>/dev/null || true)"
+  net_ips="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{if $v.IPAddress}}{{$k}} {{$v.IPAddress}}{{"\n"}}{{end}}{{end}}' "$container_id" 2>/dev/null || true)"
+
+  while read -r net ip; do
+    if [ -z "$net" ] || [ -z "$ip" ]; then
+      continue
+    fi
+    driver="$(docker network inspect -f '{{.Driver}}' "$net" 2>/dev/null || true)"
+    if [ "$driver" != "bridge" ]; then
+      continue
+    fi
+    case " $app_nets " in
+      *" $net "*)
+        printf '%s\n' "$ip"
+        return 0
+        ;;
+    esac
+    if [ -z "$fallback_ip" ]; then
+      fallback_ip="$ip"
+    fi
+  done <<< "$net_ips"
+
+  if [ -n "$fallback_ip" ]; then
+    printf '%s\n' "$fallback_ip"
+  fi
+  return 0
+}
+
+resolve_s3_endpoint() {
+  local raw="$1"
+  if [ -n "$S3_BACKUP_ENDPOINT" ]; then
+    printf '%s\n' "$S3_BACKUP_ENDPOINT"
+    return 0
+  fi
+
+  if [[ ! "$raw" =~ ^([a-zA-Z][a-zA-Z0-9+.-]*://)([^/:?#]+)(.*)$ ]]; then
+    printf '%s\n' "$raw"
+    return 0
+  fi
+
+  local scheme="${BASH_REMATCH[1]}"
+  local host="${BASH_REMATCH[2]}"
+  local rest="${BASH_REMATCH[3]}"
+
+  if [[ "$host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ "$host" == *:* ]] || [[ "$host" == *@* ]]; then
+    printf '%s\n' "$raw"
+    return 0
+  fi
+
+  if command -v getent >/dev/null 2>&1 && getent ahosts "$host" >/dev/null 2>&1; then
+    printf '%s\n' "$raw"
+    return 0
+  fi
+
+  if ! command -v docker >/dev/null 2>&1; then
+    printf '%s\n' "$raw"
+    return 0
+  fi
+
+  local bridge_ip
+  bridge_ip="$(resolve_docker_bridge_ip "$host")"
+  if [ -n "$bridge_ip" ]; then
+    printf '%s%s%s\n' "$scheme" "$bridge_ip" "$rest"
+    return 0
+  fi
+
+  printf '%s\n' "$raw"
+  return 0
 }
 
 CURRENT_STEP="init"
@@ -217,14 +309,21 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
       if [ "${S3_VIRTUAL_HOSTED_STYLE:-false}" = "true" ]; then
         S3_FORCE_PATH_STYLE="false"
       fi
+      RAW_S3_ENDPOINT="${S3_ENDPOINT:-http://s3:9000}"
+      EFFECTIVE_S3_ENDPOINT="$(resolve_s3_endpoint "$RAW_S3_ENDPOINT")"
       echo "[backup] Mirroring S3 bucket '${S3_BUCKET}'${S3_PREFIX_CLEAN:+ (prefix '${S3_PREFIX_CLEAN}')}..."
+      if [ "$EFFECTIVE_S3_ENDPOINT" != "$RAW_S3_ENDPOINT" ]; then
+        echo "[backup] Resolved S3 endpoint '${RAW_S3_ENDPOINT}' -> '${EFFECTIVE_S3_ENDPOINT}'"
+      fi
+      RCLONE_CONFIG=/dev/null \
       RCLONE_CONFIG_ANYMATHS3_TYPE=s3 \
       RCLONE_CONFIG_ANYMATHS3_PROVIDER=Other \
-      RCLONE_CONFIG_ANYMATHS3_ENDPOINT="${S3_ENDPOINT:-http://s3:9000}" \
+      RCLONE_CONFIG_ANYMATHS3_ENDPOINT="$EFFECTIVE_S3_ENDPOINT" \
       RCLONE_CONFIG_ANYMATHS3_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" \
       RCLONE_CONFIG_ANYMATHS3_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" \
+      RCLONE_CONFIG_ANYMATHS3_REGION="${S3_REGION:-us-east-1}" \
       RCLONE_CONFIG_ANYMATHS3_FORCE_PATH_STYLE="$S3_FORCE_PATH_STYLE" \
-        rclone sync "$S3_REMOTE_PATH" "$S3_MIRROR_DIR"
+        rclone --config /dev/null sync "$S3_REMOTE_PATH" "$S3_MIRROR_DIR"
     fi
 
     S3_ARCHIVE_TMP="${S3_ARCHIVE_FILE}.tmp"
