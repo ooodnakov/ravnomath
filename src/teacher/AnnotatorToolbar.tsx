@@ -32,6 +32,8 @@ export function AnnotatorToolbar({
           type="button"
           className={`annotator-tool${mode === 'view' ? ' annotator-tool--active' : ''}`}
           aria-pressed={mode === 'view'}
+          aria-label="Просмотр (V)"
+          title="Просмотр (V)"
           onClick={() => onModeChange('view')}
         >
           <MousePointer2 size={15} aria-hidden="true" />
@@ -41,6 +43,8 @@ export function AnnotatorToolbar({
           type="button"
           className={`annotator-tool${mode === 'pin' ? ' annotator-tool--active' : ''}`}
           aria-pressed={mode === 'pin'}
+          aria-label="Пин (P)"
+          title="Пин (P)"
           onClick={() => onModeChange('pin')}
         >
           <MapPin size={15} aria-hidden="true" />
@@ -50,6 +54,8 @@ export function AnnotatorToolbar({
           type="button"
           className={`annotator-tool${mode === 'rect' ? ' annotator-tool--active' : ''}`}
           aria-pressed={mode === 'rect'}
+          aria-label="Рамка (R)"
+          title="Рамка (R)"
           onClick={() => onModeChange('rect')}
         >
           <Square size={15} aria-hidden="true" />
@@ -80,7 +86,8 @@ export function AnnotatorToolbar({
         <button
           type="button"
           className="annotator-icon-btn"
-          aria-label="Уменьшить"
+          aria-label="Уменьшить (−)"
+          title="Уменьшить (−)"
           disabled={zoom <= ZOOM_STEPS[0]}
           onClick={() => onZoomStep(-1)}
         >
@@ -89,7 +96,8 @@ export function AnnotatorToolbar({
         <button
           type="button"
           className="annotator-zoom-reset num"
-          aria-label="Сбросить масштаб до 100%"
+          aria-label="Сбросить масштаб до 100% (0)"
+          title="100% (0)"
           onClick={onZoomReset}
         >
           {Math.round(zoom * 100)}%
@@ -97,7 +105,8 @@ export function AnnotatorToolbar({
         <button
           type="button"
           className="annotator-icon-btn"
-          aria-label="Увеличить"
+          aria-label="Увеличить (+)"
+          title="Увеличить (+)"
           disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
           onClick={() => onZoomStep(1)}
         >
@@ -107,6 +116,7 @@ export function AnnotatorToolbar({
           type="button"
           className="annotator-icon-btn"
           aria-label={`Повернуть на 90 градусов, сейчас ${rotation} градусов`}
+          title="Повернуть на 90°"
           onClick={onRotate}
         >
           <RotateCw size={16} aria-hidden="true" />

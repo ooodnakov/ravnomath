@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
 import { ArrowLeft, Plus, X } from 'lucide-react';
@@ -1285,38 +1285,74 @@ export function HomeworkEditor({
   const isEditing = Boolean(initialHomework);
   const showHeader = Boolean(onCancel || initialHomework);
 
-  const [title, setTitle] = useState(() =>
-    initialHomework ? initialHomework.data.title || initialHomework.title || '' : '',
-  );
-  const [description, setDescription] = useState(() =>
-    initialHomework ? (initialHomework.data.description ?? '') : '',
-  );
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() =>
-    initialHomework ? homeworkToDrafts(initialHomework.data) : [createQuestion()],
-  );
-  const [homeworkFormat, setHomeworkFormat] = useState<HomeworkFormat>(() =>
-    initialHomework
+  const [initialState] = useState(() => ({
+    title: initialHomework ? initialHomework.data.title || initialHomework.title || '' : '',
+    description: initialHomework ? (initialHomework.data.description ?? '') : '',
+    drafts: initialHomework ? homeworkToDrafts(initialHomework.data) : [createQuestion()],
+    homeworkFormat: initialHomework
       ? resolveHomeworkFormat({
           gradingMode: initialHomework.grading_mode ?? initialHomework.data.gradingMode,
           allowAttachments:
             initialHomework.data.allowAttachments ?? initialHomework.allow_attachments,
           questions: initialHomework.data.questions,
         })
-      : 'test',
-  );
-  const [alwaysManualReview, setAlwaysManualReview] = useState<boolean>(() =>
-    initialHomework
+      : ('test' as HomeworkFormat),
+    alwaysManualReview: initialHomework
       ? (initialHomework.grading_mode ?? initialHomework.data.gradingMode) === 'manual'
       : false,
+    jsonText: initialHomework ? JSON.stringify(initialHomework.data, null, 2) : '',
+  }));
+
+  const [title, setTitle] = useState(initialState.title);
+  const [description, setDescription] = useState(initialState.description);
+  const [drafts, setDrafts] = useState<QuestionDraft[]>(initialState.drafts);
+  const [homeworkFormat, setHomeworkFormat] = useState<HomeworkFormat>(initialState.homeworkFormat);
+  const [alwaysManualReview, setAlwaysManualReview] = useState<boolean>(
+    initialState.alwaysManualReview,
   );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
 
-  const [jsonText, setJsonText] = useState(() =>
-    initialHomework ? JSON.stringify(initialHomework.data, null, 2) : '',
-  );
+  const [jsonText, setJsonText] = useState(initialState.jsonText);
   const [jsonError, setJsonError] = useState<string | null>(null);
+
+  const [savedSnapshot, setSavedSnapshot] = useState(() => ({
+    constructor: JSON.stringify({
+      title: initialState.title,
+      description: initialState.description,
+      drafts: initialState.drafts,
+      homeworkFormat: initialState.homeworkFormat,
+      alwaysManualReview: initialState.alwaysManualReview,
+    }),
+    json: initialState.jsonText,
+  }));
+
+  const currentConstructorSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        title,
+        description,
+        drafts,
+        homeworkFormat,
+        alwaysManualReview,
+      }),
+    [title, description, drafts, homeworkFormat, alwaysManualReview],
+  );
+
+  const isDirty =
+    currentConstructorSnapshot !== savedSnapshot.constructor ||
+    jsonText !== savedSnapshot.json;
+
+  useEffect(() => {
+    if (!isDirty || publishing) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty, publishing]);
 
   const clearError = (key: string) => {
     setErrors((current) => {
@@ -1487,13 +1523,24 @@ export function HomeworkEditor({
   };
 
   const resetConstructor = () => {
+    const freshDrafts = [createQuestion()];
     setTitle('');
     setDescription('');
-    setDrafts([createQuestion()]);
+    setDrafts(freshDrafts);
     setHomeworkFormat('test');
     setAlwaysManualReview(false);
     setErrors({});
     setFormError(null);
+    setSavedSnapshot((prev) => ({
+      ...prev,
+      constructor: JSON.stringify({
+        title: '',
+        description: '',
+        drafts: freshDrafts,
+        homeworkFormat: 'test' as HomeworkFormat,
+        alwaysManualReview: false,
+      }),
+    }));
   };
 
   const draftsHaveOpen = drafts.some((draft) =>
@@ -1651,6 +1698,7 @@ export function HomeworkEditor({
     try {
       if (isEditing && initialHomework) {
         const response = await updateHomework(secret, initialHomework.id, payload, apiMode);
+        setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
         showToast({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
         onSaved?.(response.homework);
         onPublished?.();
@@ -1659,6 +1707,8 @@ export function HomeworkEditor({
         showToast({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
         if (!onCancel) {
           resetConstructor();
+        } else {
+          setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
         }
         onSaved?.(response.homework);
         onPublished?.();
@@ -1703,6 +1753,7 @@ export function HomeworkEditor({
     try {
       if (isEditing && initialHomework) {
         const response = await updateHomework(secret, initialHomework.id, parsed, apiMode);
+        setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
         showToast({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
         setJsonError(null);
         onSaved?.(response.homework);
@@ -1712,6 +1763,9 @@ export function HomeworkEditor({
         showToast({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
         if (!onCancel) {
           setJsonText('');
+          setSavedSnapshot((prev) => ({ ...prev, json: '' }));
+        } else {
+          setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
         }
         setJsonError(null);
         onSaved?.(response.homework);

@@ -662,6 +662,7 @@
   min-height: 280px;
   overflow: auto;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
   padding: 12px;
   border: 1.5px solid var(--line);
   border-radius: 12px;
@@ -674,6 +675,12 @@
 }
 
 .annotator-stage--dragging {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.annotator-stage--pinching {
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -711,6 +718,7 @@
 
 .annotator-svg--view {
   cursor: default;
+  touch-action: pan-x pan-y;
 }
 
 .annotator-svg--pin,

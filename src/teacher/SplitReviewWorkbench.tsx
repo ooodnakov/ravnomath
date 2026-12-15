@@ -111,6 +111,8 @@ export function SplitReviewWorkbench({
   const [rerunningOcr, setRerunningOcr] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingSubmission, setDeletingSubmission] = useState(false);
+  const [questionAnnotatorDirty, setQuestionAnnotatorDirty] = useState(false);
+  const [wholeAnnotatorDirty, setWholeAnnotatorDirty] = useState(false);
 
   const photoFocusSeqRef = useRef(0);
 
@@ -159,6 +161,8 @@ export function SplitReviewWorkbench({
         setWholeWorkExpanded(true);
         setPhotoFocusRequest(null);
         setConfirmDeleteOpen(false);
+        setQuestionAnnotatorDirty(false);
+        setWholeAnnotatorDirty(false);
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (
@@ -485,6 +489,44 @@ export function SplitReviewWorkbench({
     }
     return map;
   }, [detail?.reviews]);
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!detail) return false;
+    if (questionAnnotatorDirty || wholeAnnotatorDirty) return true;
+    const savedSummary = (detail.summaryComment ?? '').trim();
+    if (summaryComment.trim() !== savedSummary) return true;
+    const baseline = buildInitialDrafts(detail);
+    for (const q of detail.questions) {
+      const draft = drafts[q.id];
+      if (!draft?.dirty) continue;
+      const base = baseline[q.id];
+      if (!base) return true;
+      const draftPts = Number(draft.points.replace(',', '.'));
+      const basePts = Number(base.points.replace(',', '.'));
+      const pointsDiffer =
+        Number.isFinite(draftPts) && Number.isFinite(basePts)
+          ? Math.abs(draftPts - basePts) > 1e-6
+          : draft.points.trim() !== base.points.trim();
+      if (
+        draft.verdict !== base.verdict ||
+        pointsDiffer ||
+        draft.commentMd.trim() !== base.commentMd.trim()
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [detail, drafts, summaryComment, questionAnnotatorDirty, wholeAnnotatorDirty]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges || deletingSubmission) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges, deletingSubmission]);
 
   const computedTotals = useMemo(() => {
     if (!detail) return { score: 0, max: 0 };
@@ -949,6 +991,8 @@ export function SplitReviewWorkbench({
             preferredAttachmentId={preferredWholeWorkAttachmentId}
             focusRequest={photoFocusRequest}
             ocrHighlightsByAttachment={ocrHighlightsByAttachment}
+            shortcutsDisabled={confirmDeleteOpen}
+            onHasPendingDraftChange={setWholeAnnotatorDirty}
             onAnnotationCreated={handleAnnotationCreated}
             onAnnotationDeleted={handleAnnotationDeleted}
           />
@@ -1040,6 +1084,13 @@ export function SplitReviewWorkbench({
           <kbd className="teacher-kbd">Ctrl</kbd>+<kbd className="teacher-kbd">Enter</kbd> завершить
           проверку
         </span>
+        {detail.attachments.length > 0 ? (
+          <span>
+            <kbd className="teacher-kbd">V</kbd> / <kbd className="teacher-kbd">P</kbd> /{' '}
+            <kbd className="teacher-kbd">R</kbd> разметка · <kbd className="teacher-kbd">+</kbd> /{' '}
+            <kbd className="teacher-kbd">−</kbd> / <kbd className="teacher-kbd">0</kbd> масштаб
+          </span>
+        ) : null}
       </div>
 
       {questions.length === 0 ? (
@@ -1072,6 +1123,8 @@ export function SplitReviewWorkbench({
                       key={`question-${detail.id}`}
                       attachments={currentAttachments}
                       allAttachments={questionAttachments}
+                      shortcutsDisabled={confirmDeleteOpen}
+                      onHasPendingDraftChange={setQuestionAnnotatorDirty}
                       onAnnotationCreated={handleAnnotationCreated}
                       onAnnotationDeleted={handleAnnotationDeleted}
                     />
@@ -1087,6 +1140,8 @@ export function SplitReviewWorkbench({
                   attachments={currentAttachments}
                   allAttachments={detail.attachments}
                   focusRequest={photoFocusRequest}
+                  shortcutsDisabled={confirmDeleteOpen}
+                  onHasPendingDraftChange={setQuestionAnnotatorDirty}
                   onAnnotationCreated={handleAnnotationCreated}
                   onAnnotationDeleted={handleAnnotationDeleted}
                 />

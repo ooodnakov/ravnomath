@@ -1,15 +1,42 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { ChevronRight, Paperclip, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
 import { formatDateTime } from '../format';
-import { SUBMISSION_STATUS_LABELS } from './SplitReviewWorkbench';
+import { SUBMISSION_STATUS_LABELS } from './teacherFormat';
 import { deleteTeacherSubmission } from './teacherApi';
 import type { ReviewQueueItem, StudentSummary } from './teacherTypes';
 
 type QueueFilter = 'pending' | 'needs_revision' | 'reviewed' | 'all';
+
+const ALLOWED_QUEUE_FILTERS: ReadonlySet<QueueFilter> = new Set([
+  'pending',
+  'needs_revision',
+  'reviewed',
+  'all',
+]);
+
+function readQueueFiltersFromLocation(): {
+  status: QueueFilter;
+  student: string;
+  topic: string;
+} {
+  if (typeof window === 'undefined') {
+    return { status: 'pending', student: '', topic: '' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawStatus = params.get('status')?.trim() ?? '';
+  const status: QueueFilter = ALLOWED_QUEUE_FILTERS.has(rawStatus as QueueFilter)
+    ? (rawStatus as QueueFilter)
+    : 'pending';
+  const rawStudent = params.get('student')?.trim() ?? '';
+  const student = rawStudent.length <= 128 ? rawStudent : '';
+  const rawTopic = params.get('topic')?.trim() ?? '';
+  const topic = rawTopic.length <= 160 ? rawTopic : '';
+  return { status, student, topic };
+}
 
 export interface ReviewQueueViewProps {
   items: ReviewQueueItem[];
@@ -34,9 +61,10 @@ export function ReviewQueueView({
   onOpenSubmission,
   onSubmissionDeleted,
 }: ReviewQueueViewProps) {
-  const [statusFilter, setStatusFilter] = useState<QueueFilter>('pending');
-  const [studentFilter, setStudentFilter] = useState<string>('');
-  const [topicFilter, setTopicFilter] = useState<string>('');
+  const [initialFilters] = useState(readQueueFiltersFromLocation);
+  const [statusFilter, setStatusFilter] = useState<QueueFilter>(initialFilters.status);
+  const [studentFilter, setStudentFilter] = useState<string>(initialFilters.student);
+  const [topicFilter, setTopicFilter] = useState<string>(initialFilters.topic);
   const [pendingDelete, setPendingDelete] = useState<ReviewQueueItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -95,6 +123,41 @@ export function ReviewQueueView({
     }
     return [...set].sort((a, b) => a.localeCompare(b, 'ru'));
   }, [items]);
+
+  useEffect(() => {
+    if (loading || error) return;
+    if (studentFilter && !studentOptions.some(([id]) => id === studentFilter)) {
+      setStudentFilter('');
+    }
+    if (topicFilter && !topicOptions.includes(topicFilter)) {
+      setTopicFilter('');
+    }
+  }, [loading, error, studentFilter, studentOptions, topicFilter, topicOptions]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (statusFilter === 'pending') {
+      url.searchParams.delete('status');
+    } else {
+      url.searchParams.set('status', statusFilter);
+    }
+    if (studentFilter) {
+      url.searchParams.set('student', studentFilter);
+    } else {
+      url.searchParams.delete('student');
+    }
+    if (topicFilter) {
+      url.searchParams.set('topic', topicFilter);
+    } else {
+      url.searchParams.delete('topic');
+    }
+    const nextUrl = `${url.pathname}${url.search}${url.hash}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, [statusFilter, studentFilter, topicFilter]);
 
   const filtered = useMemo(() => {
     return items.filter((item) => {

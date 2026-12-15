@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { ExternalLink, FileText, Paperclip } from 'lucide-react';
 import { ApiError } from '../api';
@@ -8,6 +8,7 @@ import { AnnotatorSvgLayer, type OcrHighlightBox } from './AnnotatorSvgLayer';
 import { AnnotatorToolbar } from './AnnotatorToolbar';
 import {
   COLOR_OPTIONS,
+  ZOOM_STEPS,
   clamp01,
   clientPointToNormalized,
   computeAnnotatorMetrics,
@@ -19,6 +20,31 @@ import {
 import type { AnnotatorMode, DragRectState, PendingDraft, RotationDeg } from './annotatorMath';
 import { createAttachmentAnnotation, deleteAttachmentAnnotation } from './teacherApi';
 import type { PhotoAnnotation, SubmissionAttachment } from './teacherTypes';
+
+const MIN_ZOOM = ZOOM_STEPS[0];
+const MAX_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1];
+
+function clampZoom(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(value * 100) / 100));
+}
+
+function stepZoom(currentZoom: number, delta: number): number {
+  const exactIdx = ZOOM_STEPS.findIndex((step) => Math.abs(step - currentZoom) < 0.01);
+  if (exactIdx >= 0) {
+    return nextZoomValue(currentZoom, delta);
+  }
+  if (delta > 0) {
+    return ZOOM_STEPS.find((step) => step > currentZoom + 0.005) ?? MAX_ZOOM;
+  }
+  if (delta < 0) {
+    for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
+      if (ZOOM_STEPS[i] < currentZoom - 0.005) return ZOOM_STEPS[i];
+    }
+    return MIN_ZOOM;
+  }
+  return clampZoom(currentZoom);
+}
 
 export interface PhotoFocusRequest {
   seq: number;
@@ -32,6 +58,8 @@ export interface PhotoAnnotatorProps {
   preferredAttachmentId?: string | null;
   focusRequest?: PhotoFocusRequest | null;
   ocrHighlightsByAttachment?: ReadonlyMap<string, OcrHighlightBox[]>;
+  shortcutsDisabled?: boolean;
+  onHasPendingDraftChange?: (hasDraft: boolean) => void;
   onAnnotationCreated: (attachmentId: string, annotation: PhotoAnnotation) => void;
   onAnnotationDeleted: (attachmentId: string, annotationId: string) => void;
 }
@@ -42,6 +70,8 @@ export function PhotoAnnotator({
   preferredAttachmentId = null,
   focusRequest = null,
   ocrHighlightsByAttachment,
+  shortcutsDisabled = false,
+  onHasPendingDraftChange,
   onAnnotationCreated,
   onAnnotationDeleted,
 }: PhotoAnnotatorProps) {
@@ -68,6 +98,7 @@ export function PhotoAnnotator({
   const [stageWidth, setStageWidth] = useState<number>(620);
   const [dragRect, setDragRect] = useState<DragRectState | null>(null);
   const [stageFocused, setStageFocused] = useState(false);
+  const [isPinching, setIsPinching] = useState(false);
 
   const sectionRef = useRef<HTMLElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -76,10 +107,55 @@ export function PhotoAnnotator({
   const focusTimerRef = useRef<number | null>(null);
   const lastHandledFocusSeqRef = useRef<number>(0);
 
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const draftCommentRef = useRef(draftComment);
+  draftCommentRef.current = draftComment;
+  const escapeStateRef = useRef({
+    hasPendingDraft: false,
+    hasDragRect: false,
+    hasSelection: false,
+  });
+  escapeStateRef.current = {
+    hasPendingDraft: pendingDraft !== null,
+    hasDragRect: dragRect !== null,
+    hasSelection: selectedAnnId !== null,
+  };
+
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{ initialDistance: number; initialZoom: number } | null>(null);
+  const lastTouchPinAtRef = useRef<number>(0);
+
+  const clearTouchPointer = useCallback((pointerId: number) => {
+    if (!touchPointersRef.current.has(pointerId)) return;
+    touchPointersRef.current.delete(pointerId);
+    if (touchPointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+      setIsPinching(false);
+    } else if (touchPointersRef.current.size === 2) {
+      const pts = [...touchPointersRef.current.values()];
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchStateRef.current =
+        dist > 8 ? { initialDistance: dist, initialZoom: zoomRef.current } : null;
+    }
+  }, []);
+
+  const clearAllTouchPointers = useCallback(() => {
+    touchPointersRef.current.clear();
+    pinchStateRef.current = null;
+    setIsPinching(false);
+  }, []);
+
   const activeAttachment = useMemo(() => {
     if (visibleAttachments.length === 0) return null;
     return visibleAttachments.find((item) => item.id === activeId) ?? visibleAttachments[0];
   }, [visibleAttachments, activeId]);
+
+  const isPdf = Boolean(
+    activeAttachment &&
+      (activeAttachment.mimeType === 'application/pdf' ||
+        activeAttachment.originalName.toLowerCase().endsWith('.pdf')),
+  );
 
   useEffect(() => {
     if (!activeAttachment) return;
@@ -90,12 +166,13 @@ export function PhotoAnnotator({
     setPendingDraft(null);
     setDraftComment('');
     setDragRect(null);
+    clearAllTouchPointers();
     setImgSize(
       activeAttachment.width && activeAttachment.height
         ? { width: activeAttachment.width, height: activeAttachment.height }
         : null,
     );
-  }, [activeAttachment?.id]);
+  }, [activeAttachment?.id, clearAllTouchPointers]);
 
   useEffect(() => {
     if (attachments.length > 0) {
@@ -212,6 +289,92 @@ export function PhotoAnnotator({
     }
   }, [pendingDraft]);
 
+  useEffect(() => {
+    onHasPendingDraftChange?.(pendingDraft !== null);
+  }, [pendingDraft, onHasPendingDraftChange]);
+
+  useEffect(() => {
+    return () => {
+      onHasPendingDraftChange?.(false);
+    };
+  }, [onHasPendingDraftChange]);
+
+  useEffect(() => {
+    const onWindowPointerEnd = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') {
+        clearTouchPointer(event.pointerId);
+      }
+    };
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+    window.addEventListener('blur', clearAllTouchPointers);
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+      window.removeEventListener('blur', clearAllTouchPointers);
+    };
+  }, [clearTouchPointer, clearAllTouchPointers]);
+
+  useEffect(() => {
+    if (!activeAttachment || isPdf || shortcutsDisabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditable =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if (event.key === 'Escape') {
+        if (target === commentInputRef.current) {
+          event.preventDefault();
+          setPendingDraft(null);
+          setDraftComment('');
+          setDragRect(null);
+          return;
+        }
+        if (isEditable) return;
+        const { hasPendingDraft, hasDragRect, hasSelection } = escapeStateRef.current;
+        if (hasPendingDraft || hasDragRect || hasSelection) {
+          event.preventDefault();
+          setPendingDraft(null);
+          setDraftComment('');
+          setDragRect(null);
+          setSelectedAnnId(null);
+        }
+        return;
+      }
+
+      if (isEditable) return;
+
+      const key = event.key.toLowerCase();
+      if (key === 'v' || key === 'м') {
+        event.preventDefault();
+        setMode('view');
+      } else if (key === 'p' || key === 'з') {
+        event.preventDefault();
+        setMode('pin');
+      } else if (key === 'r' || key === 'к') {
+        event.preventDefault();
+        setMode('rect');
+      } else if (event.key === '+' || event.key === '=') {
+        event.preventDefault();
+        setZoom((cur) => stepZoom(cur, 1));
+      } else if (event.key === '-' || event.key === '−') {
+        event.preventDefault();
+        setZoom((cur) => stepZoom(cur, -1));
+      } else if (event.key === '0') {
+        event.preventDefault();
+        setZoom(1);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeAttachment, isPdf, shortcutsDisabled]);
+
   const hasExtraFiles =
     allAttachments !== undefined &&
     allAttachments.length > attachments.length &&
@@ -237,15 +400,60 @@ export function PhotoAnnotator({
     );
   }
 
-  const isPdf =
-    activeAttachment.mimeType === 'application/pdf' ||
-    activeAttachment.originalName.toLowerCase().endsWith('.pdf');
-
   const metrics = computeAnnotatorMetrics(imgSize, stageWidth, zoom, rotation);
   const { natW, natH, renderW, renderH, boxW, boxH } = metrics;
 
+  const handleStagePointerDownCapture = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== 'touch' || isPdf) return;
+    touchPointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touchPointersRef.current.size === 2) {
+      const pts = [...touchPointersRef.current.values()];
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (dist > 8) {
+        pinchStateRef.current = { initialDistance: dist, initialZoom: zoomRef.current };
+        setIsPinching(true);
+      }
+      setDragRect(null);
+      if (
+        lastTouchPinAtRef.current > 0 &&
+        Date.now() - lastTouchPinAtRef.current < 350 &&
+        draftCommentRef.current === ''
+      ) {
+        setPendingDraft(null);
+        lastTouchPinAtRef.current = 0;
+      }
+    } else if (touchPointersRef.current.size > 2) {
+      pinchStateRef.current = null;
+    }
+  };
+
+  const handleStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== 'touch' || !touchPointersRef.current.has(event.pointerId)) return;
+    touchPointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (touchPointersRef.current.size !== 2) return;
+
+    const pts = [...touchPointersRef.current.values()];
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    if (dist <= 8) return;
+
+    if (!pinchStateRef.current) {
+      pinchStateRef.current = { initialDistance: dist, initialZoom: zoomRef.current };
+      setIsPinching(true);
+      return;
+    }
+
+    const { initialDistance, initialZoom } = pinchStateRef.current;
+    setZoom(clampZoom(initialZoom * (dist / initialDistance)));
+  };
+
+  const handleStagePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== 'touch') return;
+    clearTouchPointer(event.pointerId);
+  };
+
   const handleSvgPointerDown = (event: ReactPointerEvent<SVGSVGElement>) => {
     if (event.button !== 0 || isPdf || mode === 'view') return;
+    if (event.pointerType === 'touch' && touchPointersRef.current.size >= 2) return;
     const target = event.target as Element | null;
     if (target?.closest('[data-annotation-marker="true"]')) return;
 
@@ -253,6 +461,11 @@ export function PhotoAnnotator({
     if (!pt) return;
 
     if (mode === 'pin') {
+      if (event.pointerType === 'touch') {
+        lastTouchPinAtRef.current = Date.now();
+      } else {
+        lastTouchPinAtRef.current = 0;
+      }
       setSelectedAnnId(null);
       setPendingDraft({ kind: 'pin', geometry: { x: pt.x, y: pt.y } });
       setDraftComment('');
@@ -411,7 +624,7 @@ export function PhotoAnnotator({
           rotation={rotation}
           onModeChange={setMode}
           onColorChange={setColor}
-          onZoomStep={(delta) => setZoom((cur) => nextZoomValue(cur, delta))}
+          onZoomStep={(delta) => setZoom((cur) => stepZoom(cur, delta))}
           onZoomReset={() => setZoom(1)}
           onRotate={() => setRotation((prev) => (((prev + 90) % 360) as RotationDeg))}
         />
@@ -434,7 +647,11 @@ export function PhotoAnnotator({
       ) : (
         <div
           ref={stageRef}
-          className={`annotator-stage${dragRect ? ' annotator-stage--dragging' : ''}${stageFocused ? ' annotator-stage--focused' : ''}`}
+          className={`annotator-stage${dragRect ? ' annotator-stage--dragging' : ''}${isPinching ? ' annotator-stage--pinching' : ''}${stageFocused ? ' annotator-stage--focused' : ''}`}
+          onPointerDownCapture={handleStagePointerDownCapture}
+          onPointerMove={handleStagePointerMove}
+          onPointerUp={handleStagePointerEnd}
+          onPointerCancel={handleStagePointerEnd}
         >
           <div
             className="annotator-rotator"
