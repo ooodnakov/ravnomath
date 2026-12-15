@@ -17,6 +17,9 @@ description: Работает с учебной платформой AnyMath («
 4. `get_my_mastery` — FSRS-освоение тем (`masteryScore`, `dueForReview`).
 5. `list_lessons` / `get_lesson` — каталог и чтение уроков в Markdown + KaTeX.
 6. `list_my_lesson_notes` / `save_my_lesson_note` / `delete_my_lesson_note` — личные заметки ученика к урокам.
+7. `submit_my_assignment` (`assignment_id`, `answers`, опционально `skipped`, `hints_opened`, `self_checks`, `idempotency_key` и `photos[]` до 6 файлов JPEG/PNG/WebP/PDF в base64, каждый до 15 МБ) — сдать работу прямо через MCP, при необходимости с фото тетради; повторная отправка с тем же `idempotency_key` возвращает ту же работу. `get_my_submission_photo` (`submission_id`, `attachment_id`) возвращает снимок своей сдачи inline или по ссылке для PDF и файлов больше 8 МБ.
+
+В чате ученику доступны `list_chat_threads`, `get_chat_messages`, `send_chat_message` (до 4 фото или PDF до 8 МБ в base64), `get_chat_attachment`, `edit_chat_message`, `delete_chat_message`, `toggle_chat_reaction`, `mark_chat_read`.
 
 ## Режим преподавателя и администратора
 
@@ -31,9 +34,9 @@ description: Работает с учебной платформой AnyMath («
 
 1. `get_submission` (`submission_id`) — задания, ответы, самооценки, прошлые попытки и распознанный рукописный текст `submission.ocr.matches` с привязкой к заданиям.
 2. `get_submission_photos` (`submission_id`, опционально `question_id` и `limit` 1–8) — снимки тетради: JPEG, PNG и WEBP приходят inline image-блоками, PDF и файлы больше 8 МБ — подписанной ссылкой `url` и `skippedReason`.
-3. Сверь решение на снимке с условием; OCR-текст используй как подсказку, где искать шаг, но не как вердикт: формулы и индексы распознаются с ошибками, спорные места подтверждай по изображению.
-4. `review_submission` (`submission_id`, `reviews[]` с `question_id`, `verdict`: `correct`, `partial`, `incorrect`, `revision`, `points`, `max_points`, `comment_md`, опционально `summary_comment` и `status`: `reviewed` или `needs_revision`) — выставь баллы по заданиям. `status: "reviewed"` закрывает работу, `needs_revision` возвращает её ученику на доработку, `in_review` только сохраняет вердикты.
-5. `annotate_submission_photo` (`attachment_id`, `kind`: `pin` или `rect`, `x`, `y`, `w`, `h`, `comment_md`, `color`) — поставь пометку на проблемный шаг, чтобы ученик увидел ошибку на своём снимке. Координаты — доли от ширины и высоты снимка.
+3. Сверь решение на снимке с условием; OCR-текст используй как подсказку, где искать шаг, но не как вердикт: формулы и индексы распознаются с ошибками, спорные места подтверждай по изображению. Если распознавания ещё нет или оно устарело, вызови `request_submission_ocr` (`submission_id`, опционально `force: true`), а результат проверь через `get_submission_ocr` (`submission_id`: статус, совпадения по заданиям и `workerOnline`).
+4. `review_submission` (`submission_id`, `reviews[]` с `question_id`, `verdict`: `correct`, `partial`, `incorrect`, `revision`, `points`, `max_points`, `comment_md`, опционально `summary_comment` и `status`: `reviewed` или `needs_revision`) — выставь баллы по заданиям. Если `points` не указаны, для `correct` берётся максимум задания, для `incorrect` — 0; для `partial` и `revision` баллы обязательны. Вердикты и финализация применяются одной транзакцией: при ошибке в любом задании не сохраняется ни одна оценка. `status: "reviewed"` закрывает работу, `needs_revision` возвращает её ученику на доработку, `in_review` только сохраняет вердикты.
+5. `annotate_submission_photo` (`attachment_id`, `kind`: `pin` или `rect`, `x`, `y`, `w`, `h`, `comment_md`, `color`) — поставь пометку на проблемный шаг, чтобы ученик увидел ошибку на своём снимке. Координаты — доли от ширины и высоты снимка; ошибочную пометку удали через `delete_submission_annotation` (`annotation_id`).
 6. Перед финализацией перечисли пользователю вердикты и баллы; финализируй работу только после его подтверждения.
 
 ### Банк заданий и публикация домашней работы
@@ -96,7 +99,15 @@ description: Работает с учебной платформой AnyMath («
 ### Назначить работу и обновить учебный план
 
 1. `create_assignment` (`student_id`, `homework_id`, опционально `title_override`, `due_at` в ISO, `max_attempts`, `show_answers_after_review`) — назначает работу ученику с уведомлением.
-2. `manage_study_plan` — управление учебным планом (`action`: `list`, `create_plan`, `add_item`, `update_item`, `delete_item`; виды шагов: `lesson`, `assignment`, `milestone`; статусы: `todo`, `in_progress`, `submitted`, `needs_revision`, `done`).
+2. `update_assignment` (`assignment_id`, опционально `status`, `max_attempts` 1–50, `due_at` в ISO или `null`, `title_override`, `show_answers_after_review`) — меняет параметры назначения; `delete_assignment` (`assignment_id`) удаляет его или архивирует, если уже есть отправки.
+3. `manage_study_plan` — управление учебным планом (`action`: `list`, `create_plan`, `add_item`, `update_item`, `delete_item`; виды шагов: `lesson`, `assignment`, `milestone`; статусы: `todo`, `in_progress`, `submitted`, `needs_revision`, `done`).
+
+### Аналитика, приглашения и привязка учеников
+
+- `get_teacher_analytics` (`days`: 7, 30 или 90, по умолчанию 30) — сводка по ученикам, сдачам, среднему баллу и слабым темам; преподаватель видит своих учеников, администратор — всю платформу.
+- `create_student_invite` (`max_uses` 1–100, `expires_in_days` 1–365, опционально `teacher_id` только для администратора) — код приглашения и ссылка для регистрации ученика.
+- `link_student` (`student_id`, опционально `notes` и `teacher_id` только для администратора) — привязать существующего ученика к преподавателю.
+- В чате преподавателю доступны `send_chat_message` (до 4 вложений JPEG/PNG/WebP/PDF до 8 МБ в base64) и `get_chat_attachment` (`attachment_id`), возвращающий изображение inline или ссылку.
 
 ### Добавить или обновить урок
 

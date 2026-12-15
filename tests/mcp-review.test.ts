@@ -21,6 +21,7 @@ const REVIEW_TOOL_NAMES = [
   'get_submission_photos',
   'review_submission',
   'annotate_submission_photo',
+  'delete_submission_annotation',
 ] as const;
 
 interface SubmissionPayload {
@@ -398,6 +399,118 @@ test('MCP review tools load submissions, return photo bytes, apply reviews, anno
     // SDK tool output is untyped at this boundary.
     const noStoragePayload = noStorageDetail.structuredContent as unknown as SubmissionPayload;
     assert.equal(noStoragePayload.submission.attachments[0].url.includes('/api/media/'), true);
+  } finally {
+    await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
+    await env.cleanup();
+  }
+}, 60000);
+
+test('MCP review defaults, atomic review batches, and annotation deletion RBAC', async () => {
+  const env = await makeEnv();
+  const clients: Client[] = [];
+  try {
+    const { teacher1, teacher2, submissionId, attachmentId } = await env.bootstrapActors();
+    const teacherClient = await env.connectMcp('teacher', teacher1.user.id);
+    const otherTeacherClient = await env.connectMcp('teacher', teacher2.user.id);
+    clients.push(teacherClient, otherTeacherClient);
+
+    // partial без баллов отклоняется до любых записей
+    const partial = await teacherClient.callTool({
+      name: 'review_submission',
+      arguments: {
+        submission_id: submissionId,
+        reviews: [{ question_id: 'q1', verdict: 'partial' }],
+      },
+    });
+    assert.equal(partial.isError, true);
+    const partialContent = partial.content as unknown as { type: string; text?: string }[];
+    assert.equal(
+      String(partialContent[0]?.text).includes('Для вердикта partial или revision укажите баллы'),
+      true,
+    );
+    const afterPartial = await env.sql`
+      SELECT id FROM submission_reviews WHERE submission_id = ${submissionId}
+    `;
+    assert.equal(afterPartial.length, 0);
+
+    // атомарность: валидная оценка q2 откатывается вместе с несуществующим заданием
+    const atomic = await teacherClient.callTool({
+      name: 'review_submission',
+      arguments: {
+        submission_id: submissionId,
+        reviews: [
+          { question_id: 'q2', verdict: 'correct', points: 1 },
+          { question_id: 'missing-question', verdict: 'correct' },
+        ],
+      },
+    });
+    assert.equal(atomic.isError, true);
+    const afterAtomic = await env.sql`
+      SELECT question_id FROM submission_reviews WHERE submission_id = ${submissionId}
+    `;
+    assert.equal(afterAtomic.length, 0);
+    const [afterAtomicStatus] = await env.sql<{ status: string }>`
+      SELECT status FROM submissions WHERE id = ${submissionId}
+    `;
+    assert.equal(afterAtomicStatus.status, 'submitted');
+
+    // correct без баллов получает максимум задания (q2: maxPoints=2)
+    const correct = await teacherClient.callTool({
+      name: 'review_submission',
+      arguments: {
+        submission_id: submissionId,
+        reviews: [{ question_id: 'q2', verdict: 'correct' }],
+      },
+    });
+    assert.equal(correct.isError, undefined);
+    const correctBody = correct.structuredContent as unknown as {
+      status: string;
+      reviews: { questionId: string; verdict: string; points: number; maxPoints: number }[];
+    };
+    assert.equal(correctBody.status, 'in_review');
+    assert.equal(correctBody.reviews.length, 1);
+    assert.equal(correctBody.reviews[0].points, 2);
+    assert.equal(correctBody.reviews[0].maxPoints, 2);
+
+    // удаление пометки: чужой преподаватель получает ошибку и пометка остаётся
+    const pinned = await teacherClient.callTool({
+      name: 'annotate_submission_photo',
+      arguments: { attachment_id: attachmentId, kind: 'pin', x: 0.2, y: 0.3, comment_md: 'Проверить шаг' },
+    });
+    assert.equal(pinned.isError, undefined);
+    const pinnedPayload = pinned.structuredContent as unknown as { annotation: { id: string } };
+    const annotationId = pinnedPayload.annotation.id;
+
+    const foreignDelete = await otherTeacherClient.callTool({
+      name: 'delete_submission_annotation',
+      arguments: { annotation_id: annotationId },
+    });
+    assert.equal(foreignDelete.isError, true);
+    const foreignDeleteContent = foreignDelete.content as unknown as { type: string; text?: string }[];
+    assert.equal(String(foreignDeleteContent[0]?.text).includes('Нет доступа'), true);
+    const afterForeign = await env.sql<{ id: string }>`
+      SELECT id FROM attachment_annotations WHERE id = ${annotationId}
+    `;
+    assert.equal(afterForeign.length, 1);
+
+    const ownDelete = await teacherClient.callTool({
+      name: 'delete_submission_annotation',
+      arguments: { annotation_id: annotationId },
+    });
+    assert.equal(ownDelete.isError, undefined);
+    const ownDeleteBody = ownDelete.structuredContent as unknown as { annotationId: string; deleted: boolean };
+    assert.equal(ownDeleteBody.annotationId, annotationId);
+    assert.equal(ownDeleteBody.deleted, true);
+    const afterOwn = await env.sql<{ id: string }>`
+      SELECT id FROM attachment_annotations WHERE id = ${annotationId}
+    `;
+    assert.equal(afterOwn.length, 0);
+
+    const missingDelete = await teacherClient.callTool({
+      name: 'delete_submission_annotation',
+      arguments: { annotation_id: annotationId },
+    });
+    assert.equal(missingDelete.isError, true);
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
     await env.cleanup();

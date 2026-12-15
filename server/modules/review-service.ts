@@ -62,6 +62,31 @@ type FinalizeTxResult =
       shouldNotify: boolean;
     };
 
+type FinalizeTxSuccess = Extract<FinalizeTxResult, { error?: undefined }>;
+
+type PreparedSubmissionReview = {
+  questionId: string;
+  verdict: ReviewVerdict;
+  points: number;
+  maxPoints: number;
+  commentMd: string;
+};
+
+type PrepareReviewResult =
+  | { error: string; prepared?: undefined }
+  | { error?: undefined; prepared: PreparedSubmissionReview };
+
+type ApplyReviewTxResult =
+  | { error: string; code: 400 | 403 | 404 }
+  | {
+      error?: undefined;
+      finResult?: FinalizeTxSuccess;
+      statusAfter: string;
+      manualScore: number | null;
+      maxScore: number | null;
+      reviews: SubmissionReview[];
+    };
+
 function normalizeSubmissionStatus(raw: unknown): SubmissionStatus {
   if (raw === 'in_review' || raw === 'needs_revision' || raw === 'reviewed') return raw;
   return 'submitted';
@@ -281,38 +306,45 @@ export function validateAnnotationGeometry(
   return { geometry: { x, y, w, h } };
 }
 
-export async function upsertSubmissionReview(args: {
-  sql: SqlClient;
-  submissionId: string;
+function prepareSubmissionReview(args: {
   homeworkData: unknown;
   questionId: string;
   verdict: ReviewVerdict;
-  points: number;
+  points?: number;
   maxPoints?: number;
   commentMd?: string;
-  reviewerId: string | null;
-}): Promise<
-  { error: string; review?: undefined } | { error?: undefined; review: SubmissionReview; statusAfter: string }
-> {
-  const { sql, submissionId, homeworkData, verdict, points, reviewerId } = args;
+}): PrepareReviewResult {
   const questionId = args.questionId.trim();
-  const questions = flattenQuestions(homeworkData as HomeworkLike | null | undefined);
+  const questions = flattenQuestions(args.homeworkData as HomeworkLike | null | undefined);
   const question = questions.find((q) => q.id === questionId);
   if (!questionId || (questions.length > 0 && !question)) {
     return { error: 'Задание не найдено в этой работе' };
   }
 
-  if (!VALID_VERDICTS[verdict]) {
+  if (!VALID_VERDICTS[args.verdict]) {
     return { error: 'Некорректный вердикт проверки' };
-  }
-
-  if (!Number.isFinite(points) || points < 0 || points > 1000) {
-    return { error: 'Баллы должны быть неотрицательным числом' };
   }
 
   const defaultMaxPoints =
     typeof question?.maxPoints === 'number' && Number.isInteger(question.maxPoints) ? question.maxPoints : 1;
   const maxPoints = args.maxPoints !== undefined ? Number(args.maxPoints) : defaultMaxPoints;
+
+  let points: number;
+  if (args.points === undefined) {
+    if (args.verdict === 'correct') {
+      points = maxPoints;
+    } else if (args.verdict === 'incorrect') {
+      points = 0;
+    } else {
+      return { error: 'Для вердикта partial или revision укажите баллы' };
+    }
+  } else {
+    points = Number(args.points);
+  }
+
+  if (!Number.isFinite(points) || points < 0 || points > 1000) {
+    return { error: 'Баллы должны быть неотрицательным числом' };
+  }
   if (!Number.isFinite(maxPoints) || maxPoints <= 0 || maxPoints > 1000) {
     return { error: 'Максимум баллов должен быть положительным числом' };
   }
@@ -325,6 +357,16 @@ export async function upsertSubmissionReview(args: {
     return { error: 'Комментарий не должен превышать 4000 символов' };
   }
 
+  return { prepared: { questionId, verdict: args.verdict, points, maxPoints, commentMd } };
+}
+
+async function writeSubmissionReview(args: {
+  sql: SqlClient;
+  submissionId: string;
+  prepared: PreparedSubmissionReview;
+  reviewerId: string | null;
+}): Promise<{ review: SubmissionReview; statusAfter: string }> {
+  const { sql, submissionId, prepared, reviewerId } = args;
   const reviewRows = await sql`
     INSERT INTO submission_reviews (
       id, submission_id, reviewer_id, question_id, verdict, points, max_points, comment_md, updated_at
@@ -333,11 +375,11 @@ export async function upsertSubmissionReview(args: {
       ${randomUUID()},
       ${submissionId},
       ${reviewerId},
-      ${questionId},
-      ${verdict},
-      ${points},
-      ${maxPoints},
-      ${commentMd},
+      ${prepared.questionId},
+      ${prepared.verdict},
+      ${prepared.points},
+      ${prepared.maxPoints},
+      ${prepared.commentMd},
       now()
     )
     ON CONFLICT (submission_id, question_id)
@@ -366,22 +408,46 @@ export async function upsertSubmissionReview(args: {
   return { review: formatReview(reviewRows[0]), statusAfter };
 }
 
-export async function finalizeSubmission(args: {
+export async function upsertSubmissionReview(args: {
   sql: SqlClient;
-  storage: StorageProvider;
-  jobs?: JobQueue | null;
   submissionId: string;
-  status: 'reviewed' | 'needs_revision';
-  summaryComment?: string;
-  actorId: string | null;
-  canAccess: (txSql: SqlClient, subRow: DbRow) => Promise<boolean>;
+  homeworkData: unknown;
+  questionId: string;
+  verdict: ReviewVerdict;
+  points: number;
+  maxPoints?: number;
+  commentMd?: string;
+  reviewerId: string | null;
 }): Promise<
-  | { error: string; code: 403 | 404; submission?: undefined }
-  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number }
+  { error: string; review?: undefined } | { error?: undefined; review: SubmissionReview; statusAfter: string }
 > {
-  const { sql, storage, jobs = null, submissionId, status, summaryComment, actorId, canAccess } = args;
+  const prepared = prepareSubmissionReview({
+    homeworkData: args.homeworkData,
+    questionId: args.questionId,
+    verdict: args.verdict,
+    points: args.points,
+    maxPoints: args.maxPoints,
+    commentMd: args.commentMd,
+  });
+  if (prepared.error !== undefined) return { error: prepared.error };
+  return writeSubmissionReview({
+    sql: args.sql,
+    submissionId: args.submissionId,
+    prepared: prepared.prepared,
+    reviewerId: args.reviewerId,
+  });
+}
 
-  const finResult = await runInTx<FinalizeTxResult>(sql, async (txSql) => {
+async function finalizeSubmissionTx(
+  txSql: SqlClient,
+  args: {
+    submissionId: string;
+    status: 'reviewed' | 'needs_revision';
+    summaryComment?: string;
+    canAccess: (txSql: SqlClient, subRow: DbRow) => Promise<boolean>;
+  },
+): Promise<FinalizeTxResult> {
+    const { submissionId, status, summaryComment, canAccess } = args;
     const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
     if (!lockedRows.length) return { error: 'Работа не найдена', status: 404 };
     const lockedSub = lockedRows[0];
@@ -507,12 +573,21 @@ export async function finalizeSubmission(args: {
     }
 
     return { sub: lockedSub, hwTitle, manualScore, maxScore, shouldNotify };
-  });
+}
 
-  if (finResult.error !== undefined) {
-    return { error: finResult.error, code: finResult.status };
-  }
-
+async function finalizeAfterCommit(args: {
+  sql: SqlClient;
+  storage: StorageProvider;
+  jobs?: JobQueue | null;
+  submissionId: string;
+  status: 'reviewed' | 'needs_revision';
+  actorId: string | null;
+  finResult: FinalizeTxSuccess;
+}): Promise<
+  | { error: string; code: 403 | 404; submission?: undefined }
+  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number }
+> {
+  const { sql, storage, jobs = null, submissionId, status, actorId, finResult } = args;
   const { sub: finSub, hwTitle, manualScore, maxScore, shouldNotify } = finResult;
   if (finSub.student_id && shouldNotify) {
     const notifKind = status === 'reviewed' ? 'submission_reviewed' : 'submission_needs_revision';
@@ -552,6 +627,197 @@ export async function finalizeSubmission(args: {
   const loaded = await loadDetailedSubmission({ sql, storage, submissionId });
   if (!loaded) return { error: 'Работа не найдена', code: 404 };
   return { submission: loaded.submission, manualScore, maxScore };
+}
+
+export async function finalizeSubmission(args: {
+  sql: SqlClient;
+  storage: StorageProvider;
+  jobs?: JobQueue | null;
+  submissionId: string;
+  status: 'reviewed' | 'needs_revision';
+  summaryComment?: string;
+  actorId: string | null;
+  canAccess: (txSql: SqlClient, subRow: DbRow) => Promise<boolean>;
+}): Promise<
+  | { error: string; code: 403 | 404; submission?: undefined }
+  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number }
+> {
+  const { sql, storage, jobs = null, submissionId, status, summaryComment, actorId, canAccess } = args;
+
+  const finResult = await runInTx<FinalizeTxResult>(sql, (txSql) =>
+    finalizeSubmissionTx(txSql, { submissionId, status, summaryComment, canAccess }),
+  );
+  if (finResult.error !== undefined) {
+    return { error: finResult.error, code: finResult.status };
+  }
+
+  return finalizeAfterCommit({
+    sql,
+    storage,
+    jobs,
+    submissionId,
+    status,
+    actorId,
+    finResult,
+  });
+}
+
+export async function applySubmissionReview(args: {
+  sql: SqlClient;
+  storage: StorageProvider;
+  jobs?: JobQueue | null;
+  submissionId: string;
+  homeworkData: unknown;
+  reviews: {
+    questionId: string;
+    verdict: ReviewVerdict;
+    points?: number;
+    maxPoints?: number;
+    commentMd?: string;
+  }[];
+  status?: 'reviewed' | 'needs_revision' | 'in_review';
+  summaryComment?: string;
+  actorId: string | null;
+  canAccess: (txSql: SqlClient, subRow: DbRow) => Promise<boolean>;
+}): Promise<
+  | {
+      error: string;
+      code: 400 | 403 | 404;
+      submission?: undefined;
+      manualScore?: undefined;
+      maxScore?: undefined;
+      statusAfter?: undefined;
+      reviews?: undefined;
+    }
+  | {
+      error?: undefined;
+      submission: DetailedSubmission | null;
+      manualScore: number | null;
+      maxScore: number | null;
+      statusAfter: string;
+      reviews: SubmissionReview[];
+    }
+> {
+  const {
+    sql,
+    storage,
+    jobs = null,
+    submissionId,
+    homeworkData,
+    reviews,
+    status,
+    summaryComment,
+    actorId,
+    canAccess,
+  } = args;
+
+  const txResult = await runInTx<ApplyReviewTxResult>(sql, async (txSql) => {
+    const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
+    if (!lockedRows.length) return { error: 'Работа не найдена', code: 404 };
+    const lockedSub = lockedRows[0];
+
+    const allowed = await canAccess(txSql, lockedSub);
+    if (!allowed) return { error: 'Нет доступа к этой работе', code: 403 };
+
+    const preparedReviews: PreparedSubmissionReview[] = [];
+    for (const input of reviews) {
+      const prepared = prepareSubmissionReview({
+        homeworkData,
+        questionId: input.questionId,
+        verdict: input.verdict,
+        points: input.points,
+        maxPoints: input.maxPoints,
+        commentMd: input.commentMd,
+      });
+      if (prepared.error !== undefined) return { error: prepared.error, code: 400 };
+      preparedReviews.push(prepared.prepared);
+    }
+
+    let statusAfter: string = normalizeSubmissionStatus(lockedSub.status);
+    let manualScore =
+      lockedSub.manual_score !== null && lockedSub.manual_score !== undefined ? Number(lockedSub.manual_score) : null;
+    let maxScore =
+      lockedSub.max_score !== null && lockedSub.max_score !== undefined ? Number(lockedSub.max_score) : null;
+
+    for (const prepared of preparedReviews) {
+      const saved = await writeSubmissionReview({
+        sql: txSql,
+        submissionId,
+        prepared,
+        reviewerId: actorId,
+      });
+      statusAfter = saved.statusAfter;
+    }
+
+    let finResult: FinalizeTxSuccess | undefined;
+    if (status === 'reviewed' || status === 'needs_revision') {
+      const finalized = await finalizeSubmissionTx(txSql, {
+        submissionId,
+        status,
+        summaryComment,
+        canAccess,
+      });
+      if (finalized.error !== undefined) return { error: finalized.error, code: finalized.status };
+      finResult = finalized;
+      statusAfter = status;
+      manualScore = finalized.manualScore;
+      maxScore = finalized.maxScore;
+    } else if (status === 'in_review') {
+      await txSql`
+        UPDATE submissions
+        SET status = 'in_review'
+        WHERE id = ${submissionId} AND status <> 'in_review'
+      `;
+      statusAfter = 'in_review';
+    }
+
+    const reviewRows = await txSql`
+      SELECT * FROM submission_reviews
+      WHERE submission_id = ${submissionId}
+      ORDER BY created_at ASC
+    `;
+    return {
+      finResult,
+      statusAfter,
+      manualScore,
+      maxScore,
+      reviews: reviewRows.map(formatReview),
+    };
+  });
+
+  if (txResult.error !== undefined) {
+    return { error: txResult.error, code: txResult.code };
+  }
+
+  if (txResult.finResult) {
+    const finalized = await finalizeAfterCommit({
+      sql,
+      storage,
+      jobs,
+      submissionId,
+      status: status as 'reviewed' | 'needs_revision',
+      actorId,
+      finResult: txResult.finResult,
+    });
+    if (finalized.error !== undefined) {
+      return { error: finalized.error, code: finalized.code };
+    }
+    return {
+      submission: finalized.submission,
+      manualScore: finalized.manualScore,
+      maxScore: finalized.maxScore,
+      statusAfter: txResult.statusAfter,
+      reviews: finalized.submission.reviews,
+    };
+  }
+
+  return {
+    submission: null,
+    manualScore: txResult.manualScore,
+    maxScore: txResult.maxScore,
+    statusAfter: txResult.statusAfter,
+    reviews: txResult.reviews,
+  };
 }
 
 export async function addAttachmentAnnotation(args: {
@@ -599,6 +865,37 @@ export async function addAttachmentAnnotation(args: {
   `;
 
   return { annotation: formatAnnotation(inserted[0]) };
+}
+
+export async function deleteAttachmentAnnotation(args: {
+  sql: SqlClient;
+  annotationId: string;
+  canAccessOwner?: (ownerStudentId: string | null) => Promise<boolean>;
+}): Promise<{ error: string; ok?: undefined } | { error?: undefined; ok: true }> {
+  const { sql, annotationId, canAccessOwner } = args;
+
+  const annRows = await sql`
+    SELECT id, attachment_id
+    FROM attachment_annotations
+    WHERE id = ${annotationId}
+    LIMIT 1
+  `;
+  if (!annRows.length) return { error: 'Аннотация не найдена' };
+  const attachmentId = String(annRows[0].attachment_id);
+
+  const attCtx = await loadAttachmentContext({ sql, attachmentId });
+  if (attCtx.error !== undefined) return { error: 'Аннотация не найдена' };
+  if (canAccessOwner && !(await canAccessOwner(attCtx.ownerStudentId))) {
+    return { error: 'Нет доступа к этому вложению' };
+  }
+
+  const deleted = await sql`
+    DELETE FROM attachment_annotations
+    WHERE id = ${annotationId} AND attachment_id = ${attachmentId}
+    RETURNING id
+  `;
+  if (!deleted.length) return { error: 'Аннотация не найдена' };
+  return { ok: true };
 }
 
 export async function markSubmissionInReview({

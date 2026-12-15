@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
@@ -11,11 +13,40 @@ import {
   resolveChatPair,
   resolveMessageAccess,
 } from './modules/chat.ts';
+import { detectAllowedMedia } from './modules/media.ts';
 import { deleteStorageKeys, runInTx } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
-import type { AuthUser } from './types.ts';
+import type { AuthUser, DbRow } from './types.ts';
 
 const MAX_BODY_LENGTH = 4000;
+const MAX_PHOTOS_PER_MESSAGE = 4;
+const MAX_PHOTO_BYTES = 8 * 1024 * 1024;
+const MAX_PHOTOS_TOTAL_BYTES = 16 * 1024 * 1024;
+const CHAT_ATTACHMENT_URL_BASE = '/api/chat/attachments';
+const IMAGE_MIME_TYPES: Record<string, true> = {
+  'image/jpeg': true,
+  'image/png': true,
+  'image/webp': true,
+};
+
+function sanitizeAttachmentFilename(rawName: unknown, ext: string): string {
+  const base =
+    typeof rawName === 'string'
+      ? path
+          .basename(rawName)
+          .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '')
+          .trim()
+      : '';
+  if (!base) return `attachment.${ext}`;
+  return base.slice(0, 200);
+}
+
+function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
+  if (bytes < 1024) return `${Math.round(bytes)} Б`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+  return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} МБ`;
+}
 
 async function resolveMcpChatUser(ctx: McpToolContext): Promise<AuthUser | null> {
   const { sql, actorUserId, isAdminActor } = ctx;
@@ -149,15 +180,29 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
     {
       title: 'Отправить сообщение в чат',
       description:
-        'Отправляет сообщение в личный чат с собеседником. Поддерживает формулы KaTeX в $...$ и ответ на существующее сообщение (reply_to_id).',
+        'Отправляет сообщение в личный чат с собеседником. Поддерживает формулы KaTeX в $...$, ответ на существующее сообщение (reply_to_id) и вложения: до четырёх фотографий JPEG, PNG или WebP либо PDF, каждое до 8 МБ в base64, всего до 16 МБ. Формат вложения проверяется по байтам файла.',
       inputSchema: {
         peer_id: z.string().min(1).describe('ID собеседника'),
         body: z.string().min(1).max(MAX_BODY_LENGTH).describe('Текст сообщения'),
         reply_to_id: z.string().optional().describe('ID сообщения для ответа'),
+        photos: z
+          .array(
+            z.object({
+              data_base64: z.string().min(1).describe('Содержимое файла в base64'),
+              name: z.string().optional().describe('Имя файла'),
+              mime_type: z
+                .string()
+                .optional()
+                .describe('Заявленный MIME-тип; фактический формат проверяется по байтам'),
+            }),
+          )
+          .max(MAX_PHOTOS_PER_MESSAGE)
+          .optional()
+          .describe('Вложения сообщения: до 4 файлов JPEG, PNG, WebP или PDF, каждое ≤8 МБ, всего ≤16 МБ, тело запроса ≤24 МБ'),
       },
       annotations: annotations.write,
     },
-    async ({ peer_id, body, reply_to_id }) => {
+    async ({ peer_id, body, reply_to_id, photos }) => {
       const user = await resolveMcpChatUser(ctx);
       if (!user) return errResult('Пользователь чата не найден.');
 
@@ -168,14 +213,16 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
 
       const pair = await resolveChatPair(sql, user, peer_id.trim());
       if (!pair.ok) return errResult(pair.error);
+      const teacherId = pair.teacherId;
+      const studentId = pair.studentId;
 
       const cleanReply = reply_to_id?.trim() || null;
       if (cleanReply) {
         const target = await sql`
           SELECT id FROM chat_messages
           WHERE id = ${cleanReply}
-            AND teacher_id = ${pair.teacherId}
-            AND student_id = ${pair.studentId}
+            AND teacher_id = ${teacherId}
+            AND student_id = ${studentId}
           LIMIT 1
         `;
         if (!target.length) {
@@ -183,19 +230,251 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         }
       }
 
+      const photoInputs = photos ?? [];
+      interface PreparedChatAttachment {
+        id: string;
+        storageKey: string;
+        originalName: string;
+        mimeType: string;
+        sizeBytes: number;
+        sortOrder: number;
+      }
+      const preparedAttachments: PreparedChatAttachment[] = [];
+      const uploadedKeys: string[] = [];
+
+      if (photoInputs.length > 0) {
+        if (!storage) return errResult('Хранилище файлов недоступно');
+        if (photoInputs.length > MAX_PHOTOS_PER_MESSAGE) {
+          return errResult(`К одному сообщению можно прикрепить не более ${MAX_PHOTOS_PER_MESSAGE} файлов.`);
+        }
+
+        const safePairSeg = `${teacherId}_${studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+        let uploadError: string | null = null;
+        let totalBytes = 0;
+        try {
+          for (let i = 0; i < photoInputs.length; i += 1) {
+            const photo = photoInputs[i];
+            const rawBase64 = typeof photo.data_base64 === 'string' ? photo.data_base64.trim() : '';
+            const buffer = Buffer.from(rawBase64, 'base64');
+            if (buffer.length === 0) {
+              uploadError = 'Файл пустой.';
+              break;
+            }
+            if (buffer.length > MAX_PHOTO_BYTES) {
+              uploadError = 'Размер файла не должен превышать 8 МБ.';
+              break;
+            }
+            totalBytes += buffer.length;
+            if (totalBytes > MAX_PHOTOS_TOTAL_BYTES) {
+              uploadError = 'Общий размер фото не должен превышать 16 МБ';
+              break;
+            }
+            const detected = detectAllowedMedia(buffer);
+            if (!detected) {
+              uploadError = 'Допускаются только файлы JPEG, PNG, WebP или PDF.';
+              break;
+            }
+            const attId = randomUUID();
+            const storageKey = `chat/${safePairSeg}/${attId}.${detected.ext}`;
+            uploadedKeys.push(storageKey);
+            await storage.put(storageKey, buffer, { contentType: detected.mimeType });
+            preparedAttachments.push({
+              id: attId,
+              storageKey,
+              originalName: sanitizeAttachmentFilename(photo.name, detected.ext),
+              mimeType: detected.mimeType,
+              sizeBytes: buffer.length,
+              sortOrder: i,
+            });
+          }
+        } catch {
+          uploadError = 'Не удалось сохранить вложение.';
+        }
+
+        if (uploadError) {
+          await deleteStorageKeys(storage, uploadedKeys);
+          return errResult(uploadError);
+        }
+      }
+
       const id = generateMessageId();
-      const inserted = await sql`
-        INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, reply_to_id)
-        VALUES (${id}, ${pair.teacherId}, ${pair.studentId}, ${user.id}, ${trimmedBody}, ${cleanReply})
-        RETURNING
-          id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-      `;
+      let insertedRows: DbRow[];
+      try {
+        insertedRows = await runInTx(sql, async (txSql) => {
+          const rows = await txSql`
+            INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, reply_to_id)
+            VALUES (${id}, ${teacherId}, ${studentId}, ${user.id}, ${trimmedBody}, ${cleanReply})
+            RETURNING
+              id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
+          `;
+          for (const att of preparedAttachments) {
+            await txSql`
+              INSERT INTO chat_attachments (
+                id, message_id, uploader_id, storage_key, original_name, mime_type, size_bytes, sort_order
+              )
+              VALUES (
+                ${att.id},
+                ${id},
+                ${user.id},
+                ${att.storageKey},
+                ${att.originalName},
+                ${att.mimeType},
+                ${att.sizeBytes},
+                ${att.sortOrder}
+              )
+            `;
+          }
+          return rows;
+        });
+      } catch {
+        await deleteStorageKeys(storage, uploadedKeys);
+        return errResult('Не удалось сохранить сообщение.');
+      }
+
+      if (!insertedRows.length) {
+        await deleteStorageKeys(storage, uploadedKeys);
+        return errResult('Не удалось сохранить сообщение.');
+      }
+
       const [message] = await hydrateMessages(
         sql,
-        [{ ...inserted[0], sender_name: user.full_name, sender_role: user.role }],
+        [{ ...insertedRows[0], sender_name: user.full_name, sender_role: user.role }],
         user.id,
       );
       return okResult(`Сообщение отправлено (id: ${message.id}).`, { message });
+    },
+  );
+
+  server.registerTool(
+    'get_chat_attachment',
+    {
+      title: 'Вложение из чата',
+      description:
+        'Возвращает вложение сообщения чата по id: изображения JPEG, PNG или WebP до 8 МБ передаются как image-блок, PDF и слишком большие файлы доступны по ссылке. Доступно участникам диалога.',
+      inputSchema: {
+        attachment_id: z.string().min(1).describe('ID вложения из message.attachments'),
+      },
+      outputSchema: {
+        attachmentId: z.string(),
+        messageId: z.string(),
+        originalName: z.string(),
+        mimeType: z.string(),
+        sizeBytes: z.number(),
+        url: z.string(),
+        imageIncluded: z.boolean(),
+      },
+      annotations: annotations.read,
+    },
+    async ({ attachment_id }) => {
+      const user = await resolveMcpChatUser(ctx);
+      if (!user) return errResult('Пользователь чата не найден.');
+
+      if (!storage) return errResult('Хранилище файлов недоступно');
+
+      const attId = attachment_id.trim();
+      if (!attId) return errResult('Файл не найден.');
+
+      const rows = await sql`
+        SELECT
+          ca.id,
+          ca.message_id,
+          ca.storage_key,
+          ca.original_name,
+          ca.mime_type,
+          ca.size_bytes,
+          cm.teacher_id,
+          cm.student_id,
+          cm.sender_id,
+          cm.deleted_at
+        FROM chat_attachments ca
+        JOIN chat_messages cm ON cm.id = ca.message_id
+        WHERE ca.id = ${attId}
+        LIMIT 1
+      `;
+      if (!rows.length || rows[0].deleted_at) {
+        return errResult('Файл не найден.');
+      }
+
+      const row = rows[0];
+      const teacherId = String(row.teacher_id);
+      const studentId = String(row.student_id);
+      const senderId = String(row.sender_id);
+
+      let allowed = user.id === senderId || user.id === teacherId || user.id === studentId;
+      if (allowed && (user.id === teacherId || user.id === studentId)) {
+        const peerId = user.id === teacherId ? studentId : teacherId;
+        const pair = await resolveChatPair(sql, user, peerId);
+        if (!pair.ok) allowed = false;
+      }
+      if (!allowed) return errResult('Нет доступа к файлу.');
+
+      const id = String(row.id);
+      const messageId = String(row.message_id);
+      const storageKey = String(row.storage_key || '');
+      const originalName = String(row.original_name || '');
+      const mimeType = String(row.mime_type || '');
+      const sizeBytes = Number(row.size_bytes || 0);
+      const url =
+        typeof storage.signDownloadUrl === 'function'
+          ? storage.signDownloadUrl(id, { basePath: CHAT_ATTACHMENT_URL_BASE })
+          : `/api/chat/attachments/${encodeURIComponent(id)}/file`;
+
+      let imageIncluded = false;
+      let content: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; data: string; mimeType: string }
+      >;
+
+      if (IMAGE_MIME_TYPES[mimeType] && sizeBytes <= MAX_PHOTO_BYTES) {
+        let file: { buffer: Buffer } | null = null;
+        try {
+          file = storageKey ? await storage.get(storageKey) : null;
+        } catch {
+          file = null;
+        }
+        if (!file || !file.buffer || file.buffer.length === 0) {
+          return errResult('Файл не найден в хранилище.');
+        }
+        if (file.buffer.length > MAX_PHOTO_BYTES) {
+          content = [
+            {
+              type: 'text',
+              text: `Файл «${originalName || 'без имени'}» (${mimeType}, ${formatSize(sizeBytes)}) доступен по ссылке: ${url}`,
+            },
+          ];
+        } else {
+          const imageData = file.buffer.toString('base64');
+          content = [
+            {
+              type: 'text',
+              text: `Файл «${originalName || 'без имени'}» (${mimeType}, ${formatSize(sizeBytes)}) передан изображением.`,
+            },
+            { type: 'image', data: imageData, mimeType },
+          ];
+          imageIncluded = true;
+        }
+      } else {
+        const reason = mimeType === 'application/pdf' ? 'PDF' : 'Файл';
+        content = [
+          {
+            type: 'text',
+            text: `${reason} «${originalName || 'без имени'}» (${mimeType || 'неизвестный формат'}, ${formatSize(sizeBytes)}) доступен по ссылке: ${url}`,
+          },
+        ];
+      }
+
+      return {
+        content,
+        structuredContent: {
+          attachmentId: id,
+          messageId,
+          originalName,
+          mimeType,
+          sizeBytes,
+          url,
+          imageIncluded,
+        },
+      };
     },
   );
 

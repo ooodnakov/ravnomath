@@ -14,11 +14,10 @@ import type { McpToolContext } from './mcp.ts';
 import type { StorageProvider } from './types.ts';
 import {
   addAttachmentAnnotation,
-  finalizeSubmission,
+  applySubmissionReview,
+  deleteAttachmentAnnotation,
   loadAttachmentContext,
   loadDetailedSubmission,
-  markSubmissionInReview,
-  upsertSubmissionReview,
 } from './modules/review-service.ts';
 
 const NO_TOPIC = 'Без темы';
@@ -387,7 +386,7 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
                 .min(0)
                 .max(1000)
                 .optional()
-                .describe('Баллы за задание, по умолчанию 0'),
+                .describe('Баллы за задание; по умолчанию: correct — максимум задания, incorrect — 0; для partial и revision обязательны'),
               max_points: z
                 .number()
                 .gt(0)
@@ -444,67 +443,44 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
         loaded.raw.homework_data,
         loaded.raw.homework_title,
       );
-      const reviewByQuestion = new Map<string, SubmissionReview>(
-        submission.reviews.map((review) => [review.questionId, review]),
-      );
-      let statusAfter: string = submission.status;
 
-      for (const review of reviews ?? []) {
-        const saved = await upsertSubmissionReview({
-          sql,
-          submissionId: submission_id,
-          homeworkData,
+      const applied = await applySubmissionReview({
+        sql,
+        storage: detailStorage,
+        jobs: ctx.jobs,
+        submissionId: submission_id,
+        homeworkData,
+        reviews: (reviews ?? []).map((review) => ({
           questionId: review.question_id,
           verdict: review.verdict,
-          points: review.points ?? 0,
+          points: review.points,
           maxPoints: review.max_points,
           commentMd: review.comment_md,
-          reviewerId: ctx.actorUserId,
-        });
-        if (saved.error !== undefined) return errResult(saved.error);
-        reviewByQuestion.set(saved.review.questionId, saved.review);
-        statusAfter = saved.statusAfter;
-      }
+        })),
+        status,
+        summaryComment: summary_comment,
+        actorId: ctx.actorUserId,
+        canAccess: async (txSql, subRow) => {
+          if (ctx.isAdminActor) return true;
+          const studentId = subRow.student_id ? String(subRow.student_id) : null;
+          if (!studentId || !ctx.actorUserId) return false;
+          if (ctx.actorRole === 'student') return ctx.actorUserId === studentId;
+          const rows = await txSql`
+            SELECT 1 FROM teacher_students
+            WHERE teacher_id = ${ctx.actorUserId} AND student_id = ${studentId}
+            LIMIT 1
+          `;
+          return rows.length > 0;
+        },
+      });
+      if (applied.error !== undefined) return errResult(applied.error);
 
-      let finalSubmission: DetailedSubmission | null = null;
-      let manualScore = submission.manualScore;
-      let maxScore = submission.maxScore;
-
-      if (status === 'reviewed' || status === 'needs_revision') {
-        const finalized = await finalizeSubmission({
-          sql,
-          storage: detailStorage,
-          jobs: ctx.jobs,
-          submissionId: submission_id,
-          status,
-          summaryComment: summary_comment,
-          actorId: ctx.actorUserId,
-          canAccess: async (txSql, subRow) => {
-            if (ctx.isAdminActor) return true;
-            const studentId = subRow.student_id ? String(subRow.student_id) : null;
-            if (!studentId || !ctx.actorUserId) return false;
-            if (ctx.actorRole === 'student') return ctx.actorUserId === studentId;
-            const rows = await txSql`
-              SELECT 1 FROM teacher_students
-              WHERE teacher_id = ${ctx.actorUserId} AND student_id = ${studentId}
-              LIMIT 1
-            `;
-            return rows.length > 0;
-          },
-        });
-        if (finalized.error !== undefined) return errResult(finalized.error);
-        finalSubmission = finalized.submission;
-        manualScore = finalized.manualScore;
-        maxScore = finalized.maxScore;
-      } else if (status === 'in_review') {
-        statusAfter = await markSubmissionInReview({ sql, submissionId: submission_id });
-      }
-
-      const finalReviews = finalSubmission ? finalSubmission.reviews : [...reviewByQuestion.values()];
-      const outputStatus: string = finalSubmission ? finalSubmission.status : statusAfter;
+      const finalSubmission = applied.submission;
+      const finalReviews = applied.reviews;
+      const outputStatus: string = finalSubmission ? finalSubmission.status : applied.statusAfter;
       const summaryComment = finalSubmission ? finalSubmission.summaryComment : submission.summaryComment;
-      const outputManualScore = finalSubmission ? manualScore : submission.manualScore;
-      const outputMaxScore = finalSubmission ? maxScore : submission.maxScore;
+      const outputManualScore = applied.manualScore ?? submission.manualScore;
+      const outputMaxScore = applied.maxScore ?? submission.maxScore;
       const statusLabel = STATUS_LABELS[outputStatus] || outputStatus;
 
       const lines = [
@@ -589,6 +565,36 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
       ];
 
       return okResult(lines.join('\n'), { annotation });
+    },
+  );
+
+  server.registerTool(
+    'delete_submission_annotation',
+    {
+      title: 'Удаление пометки на снимке решения',
+      description:
+        'Удаляет пометку со снимка решения ученика по её id. Используйте, чтобы убрать ошибочно поставленную точку или рамку.',
+      inputSchema: {
+        annotation_id: z.string().min(1).describe('id пометки из get_submission'),
+      },
+      outputSchema: {
+        annotationId: z.string(),
+        deleted: z.boolean(),
+      },
+      annotations: annotations.del,
+    },
+    async ({ annotation_id }) => {
+      const deleted = await deleteAttachmentAnnotation({
+        sql,
+        annotationId: annotation_id,
+        canAccessOwner: (ownerStudentId) => hasStudentAccess(ctx, ownerStudentId),
+      });
+      if (deleted.error !== undefined) return errResult(deleted.error);
+
+      return okResult(`Пометка ${annotation_id} удалена.`, {
+        annotationId: annotation_id,
+        deleted: true,
+      });
     },
   );
 }

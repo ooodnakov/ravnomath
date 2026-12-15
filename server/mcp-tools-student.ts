@@ -3,13 +3,57 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { flattenQuestions, sanitizeHomework, type HomeworkData, type HomeworkLike } from '../lib.ts';
 import { formatMasteryRow } from './modules/mastery.ts';
+import { MAX_UPLOAD_BYTES, saveUploadedAttachment } from './modules/media.ts';
+import { submitAssignmentCore } from './modules/submissions-service.ts';
 import { checkAccess } from './shared/entitlements.ts';
+import { deleteStorageKeys } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
 
 const MAX_NOTE_LENGTH = 5000;
 const MAX_QUOTE_LENGTH = 500;
 const MAX_CONTEXT_LENGTH = 80;
+const MAX_SUBMIT_PHOTOS = 6;
+const MAX_PHOTO_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_PHOTO_BYTES = 16 * 1024 * 1024;
+const PHOTO_IMAGE_MIME_TYPES: Record<string, true> = {
+  'image/jpeg': true,
+  'image/png': true,
+  'image/webp': true,
+};
+
+function decodeBase64Photo(
+  raw: unknown,
+): { error: string; buffer?: undefined } | { error?: undefined; buffer: Buffer } {
+  if (typeof raw !== 'string') return { error: 'Некорректные данные фото' };
+  let value = raw.trim();
+  if (!value) return { error: 'Пустой файл' };
+  if (value.startsWith('data:')) {
+    const comma = value.indexOf(',');
+    if (comma < 0) return { error: 'Некорректные данные фото' };
+    value = value.slice(comma + 1);
+  }
+  value = value.replace(/\s+/g, '');
+  if (
+    !value ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(value) ||
+    value.length % 4 === 1 ||
+    (value.includes('=') && value.length % 4 !== 0)
+  ) {
+    return { error: 'Некорректные данные фото' };
+  }
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  const decodedLength = Math.floor((value.length * 3) / 4) - padding;
+  if (decodedLength > MAX_UPLOAD_BYTES) {
+    return { error: 'Размер файла не должен превышать 15 МБ' };
+  }
+  const buffer = Buffer.from(value, 'base64');
+  if (buffer.length === 0) return { error: 'Файл пустой' };
+  if (buffer.length > MAX_UPLOAD_BYTES) {
+    return { error: 'Размер файла не должен превышать 15 МБ' };
+  }
+  return { buffer };
+}
 
 interface FormattedMasteryTopic {
   topic: string;
@@ -1098,6 +1142,298 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       `;
       if (!deleted.length) return errResult('Заметка не найдена или нет доступа');
       return okResult(`Заметка ${id} удалена.`, { ok: true, id });
+    },
+  );
+
+  // 12. submit_my_assignment
+  server.registerTool(
+    'submit_my_assignment',
+    {
+      title: 'Отправить мою работу',
+      description:
+        'Отправляет ответы ученика по назначению, при необходимости добавляет снимки решения (до 6 файлов JPEG, PNG, WebP или PDF; каждый ≤15 МБ, всего ≤16 МБ, тело запроса ≤24 МБ с учётом base64 ~4/3) и возвращает созданную попытку со статусом и баллами. Для повторной отправки с тем же idempotency_key возвращается та же работа.',
+      inputSchema: {
+        assignment_id: z.string().min(1).describe('id назначения из list_my_assignments'),
+        answers: z.record(z.string(), z.unknown()).describe('Ответы ученика по id заданий'),
+        skipped: z.array(z.string()).optional().describe('id пропущенных заданий'),
+        hints_opened: z.array(z.string()).optional().describe('id открытых подсказок'),
+        self_checks: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe('Отметки о самостоятельности по id заданий'),
+        photos: z
+          .array(
+            z.object({
+              data_base64: z.string().describe('Содержимое файла в base64'),
+              question_id: z
+                .string()
+                .optional()
+                .describe('id задания, к которому относится файл; не указывайте для всей работы'),
+              name: z.string().optional().describe('Имя файла'),
+              mime_type: z.string().optional().describe('Тип файла, если известен'),
+            }),
+          )
+          .max(MAX_SUBMIT_PHOTOS)
+          .optional()
+          .describe(
+            'Снимки решения, до 6 файлов: каждый ≤15 МБ, всего ≤16 МБ (тело запроса ≤24 МБ, base64 ~4/3)',
+          ),
+        idempotency_key: z.string().optional().describe('Ключ идемпотентности для повторной отправки'),
+      },
+      outputSchema: {
+        submission: z.object({
+          id: z.string(),
+          assignmentId: z.string(),
+          homeworkId: z.string(),
+          attemptNo: z.number().int(),
+          status: z.string(),
+          autoGraded: z.boolean(),
+          autoScore: z.number().nullable(),
+          manualScore: z.number().nullable(),
+          maxScore: z.number(),
+          answersVisible: z.boolean(),
+          results: z.record(z.string(), z.unknown()).optional(),
+          createdAt: z.string(),
+          reviewedAt: z.string().nullable(),
+        }),
+        autoFinalized: z.boolean(),
+        attachmentCount: z.number().int(),
+        idempotent: z.boolean(),
+      },
+      annotations: annotations.write,
+    },
+    async ({ assignment_id, answers, skipped, hints_opened, self_checks, photos, idempotency_key }) => {
+      const cleanAssignmentId = typeof assignment_id === 'string' ? assignment_id.trim() : '';
+      if (!cleanAssignmentId) return errResult('Укажите assignment_id');
+
+      const trimmedKey = typeof idempotency_key === 'string' ? idempotency_key.trim() : '';
+      if (trimmedKey.length > 200) return errResult('Некорректный ключ идемпотентности');
+      const idempotencyKey = trimmedKey || null;
+
+      const photoList = Array.isArray(photos) ? photos : [];
+      if (photoList.length > MAX_SUBMIT_PHOTOS) {
+        return errResult(`Можно прикрепить не более ${MAX_SUBMIT_PHOTOS} фото`);
+      }
+
+      const userRows = await sql`SELECT full_name FROM users WHERE id = ${actorUserId} LIMIT 1`;
+      if (!userRows.length) return errResult('Профиль не найден');
+      const fullName = String(userRows[0].full_name || '');
+
+      if (photoList.length) {
+        if (!storage) return errResult('Хранилище файлов недоступно');
+        const assignmentRows = await sql`
+          SELECT a.student_id, h.allow_attachments
+          FROM assignments a
+          JOIN homework h ON h.id = a.homework_id
+          WHERE a.id = ${cleanAssignmentId}
+          LIMIT 1
+        `;
+        if (!assignmentRows.length) return errResult('Назначение не найдено');
+        if (assignmentRows[0].student_id !== actorUserId) return errResult('Нельзя сдать чужое задание');
+        if (assignmentRows[0].allow_attachments === false) {
+          return errResult('Вложения отключены для этой работы');
+        }
+      }
+
+      const decodedPhotos: Array<{ questionId: string; name: string | undefined; buffer: Buffer }> = [];
+      let totalPhotoBytes = 0;
+      for (const photo of photoList) {
+        const decoded = decodeBase64Photo(photo.data_base64);
+        if (decoded.error !== undefined) return errResult(decoded.error);
+        totalPhotoBytes += decoded.buffer.length;
+        if (totalPhotoBytes > MAX_TOTAL_PHOTO_BYTES) {
+          return errResult('Общий размер фото не должен превышать 16 МБ');
+        }
+        decodedPhotos.push({
+          questionId: typeof photo.question_id === 'string' ? photo.question_id.trim() : '',
+          name: typeof photo.name === 'string' && photo.name.trim() ? photo.name.trim() : undefined,
+          buffer: decoded.buffer,
+        });
+      }
+
+      const savedAttachmentIds: string[] = [];
+      const cleanupSavedAttachments = async () => {
+        if (savedAttachmentIds.length === 0) return;
+        const ids = [...savedAttachmentIds];
+        const removed = await sql<{ storage_key: string }>`
+          DELETE FROM submission_attachments
+          WHERE id = ANY(${ids}::text[])
+            AND uploader_id = ${actorUserId}
+            AND submission_id IS NULL
+          RETURNING storage_key
+        `;
+        savedAttachmentIds.length = 0;
+        await deleteStorageKeys(storage, removed);
+      };
+
+      try {
+        if (decodedPhotos.length) {
+          const activeStorage = storage;
+          if (!activeStorage) return errResult('Хранилище файлов недоступно');
+          for (const photo of decodedPhotos) {
+            const buffer = photo.buffer;
+            const arrayBuffer = buffer.buffer.slice(
+              buffer.byteOffset,
+              buffer.byteOffset + buffer.byteLength,
+            ) as ArrayBuffer;
+            const file = {
+              ...(photo.name ? { name: photo.name } : {}),
+              size: buffer.length,
+              arrayBuffer: async () => arrayBuffer,
+            };
+            const saved = await saveUploadedAttachment({
+              sql,
+              storage: activeStorage,
+              file,
+              assignmentId: cleanAssignmentId,
+              questionId: photo.questionId,
+              uploaderId: actorUserId,
+            });
+            if (saved.error !== undefined) {
+              await cleanupSavedAttachments();
+              return errResult(saved.error);
+            }
+            savedAttachmentIds.push(saved.attachment.id);
+          }
+        }
+
+        const core = await submitAssignmentCore({
+          sql,
+          storage,
+          jobs: ctx.jobs,
+          actor: { id: actorUserId, fullName },
+          assignmentId: cleanAssignmentId,
+          body: {
+            answers,
+            skipped: skipped ?? [],
+            hintsOpened: hints_opened ?? [],
+            selfChecks: self_checks ?? {},
+            attachmentIds: [...savedAttachmentIds],
+          },
+          idempotencyKey,
+        });
+
+        if (core.error !== undefined) {
+          await cleanupSavedAttachments().catch(() => {});
+          return errResult(core.error);
+        }
+        if (core.replayed) {
+          await cleanupSavedAttachments().catch(() => {});
+        }
+
+        const submission = {
+          ...core.submission,
+          createdAt: iso(core.submission.createdAt),
+          reviewedAt: core.submission.reviewedAt ? iso(core.submission.reviewedAt) : null,
+        };
+        const score = submission.autoScore ?? submission.manualScore;
+        const lines = [
+          `Работа отправлена: ${submission.id}`,
+          `Статус: ${submission.status}`,
+          `Баллы: ${score === null ? '—' : score} из ${submission.maxScore}`,
+          `Попытка: ${submission.attemptNo}`,
+        ];
+        return okResult(lines.join('\n'), {
+          submission,
+          autoFinalized: core.autoFinalized,
+          attachmentCount: core.attachedCount,
+          idempotent: Boolean(core.replayed),
+        });
+      } catch (err) {
+        await cleanupSavedAttachments().catch(() => {});
+        return errResult('Не удалось сохранить работу');
+      }
+    },
+  );
+
+  // 13. get_my_submission_photo
+  server.registerTool(
+    'get_my_submission_photo',
+    {
+      title: 'Фото моей работы',
+      description:
+        'Возвращает изображение вложения из вашей отправленной работы (JPEG, PNG или WebP до 8 МБ) или ссылку на файл, если это PDF либо файл больше 8 МБ.',
+      inputSchema: {
+        submission_id: z.string().min(1).describe('id вашей работы из list_my_submissions'),
+        attachment_id: z.string().min(1).describe('id вложения из get_my_submission'),
+      },
+      outputSchema: {
+        attachmentId: z.string(),
+        mimeType: z.string(),
+        sizeBytes: z.number(),
+        url: z.string(),
+        imageIncluded: z.boolean(),
+      },
+      annotations: annotations.read,
+    },
+    async ({ submission_id, attachment_id }) => {
+      const subRows = await sql`
+        SELECT student_id FROM submissions WHERE id = ${submission_id} LIMIT 1
+      `;
+      if (!subRows.length || String(subRows[0].student_id || '') !== actorUserId) {
+        return errResult('Работа не найдена');
+      }
+
+      const attRows = await sql`
+        SELECT id, storage_key, mime_type, size_bytes, original_name
+        FROM submission_attachments
+        WHERE id = ${attachment_id} AND submission_id = ${submission_id}
+        LIMIT 1
+      `;
+      if (!attRows.length) return errResult('Вложение не найдено');
+      if (!storage) return errResult('Хранилище файлов недоступно');
+
+      const row = attRows[0];
+      const id = String(row.id);
+      const mimeType = String(row.mime_type || '');
+      const sizeBytes = Number(row.size_bytes || 0);
+      const url =
+        typeof storage.signDownloadUrl === 'function'
+          ? storage.signDownloadUrl(id)
+          : `/api/media/${encodeURIComponent(id)}/file`;
+
+      const content: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; data: string; mimeType: string }
+      > = [];
+      let imageIncluded = false;
+      let note = '';
+
+      if (PHOTO_IMAGE_MIME_TYPES[mimeType] && sizeBytes <= MAX_PHOTO_IMAGE_BYTES) {
+        const file = await storage.get(String(row.storage_key || ''));
+        if (!file || !file.buffer) return errResult('Файл не найден в хранилище');
+        if (file.buffer.length <= MAX_PHOTO_IMAGE_BYTES) {
+          content.push({ type: 'image', data: file.buffer.toString('base64'), mimeType });
+          imageIncluded = true;
+        } else {
+          note = 'Файл больше 8 МБ: доступен по ссылке.';
+        }
+      } else if (mimeType === 'application/pdf') {
+        note = 'PDF: доступен по ссылке.';
+      } else if (!PHOTO_IMAGE_MIME_TYPES[mimeType]) {
+        note = 'Файл не является изображением: доступен по ссылке.';
+      } else {
+        note = 'Файл больше 8 МБ: доступен по ссылке.';
+      }
+
+      const originalName = String(row.original_name || '');
+      const nameSuffix = originalName ? ` «${originalName}»` : '';
+      const text = imageIncluded
+        ? `Фото ${id}${nameSuffix}: ${mimeType}, ${sizeBytes} Б.`
+        : `Файл ${id}${nameSuffix}: ${mimeType}, ${sizeBytes} Б. ${note} Ссылка: ${url}`;
+      if (imageIncluded) content.unshift({ type: 'text', text });
+      else content.push({ type: 'text', text });
+
+      return {
+        content,
+        structuredContent: {
+          attachmentId: id,
+          mimeType,
+          sizeBytes,
+          url,
+          imageIncluded,
+        },
+      };
     },
   );
 }

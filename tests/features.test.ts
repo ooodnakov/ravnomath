@@ -1591,7 +1591,7 @@ test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & li
     const mcpHwId = mcpHw.json.result.structuredContent.id;
     assert.equal((await env.sql`SELECT grading_mode FROM homework WHERE id = ${mcpHwId}`)[0].grading_mode, 'mixed');
 
-    // MCP oversized body >200 KB rejected with 413
+    // MCP oversized body above the 24 MB cap rejected with 413
     const hugeMcp = await env.app.fetch(
       new Request('http://localhost/api/mcp', {
         method: 'POST',
@@ -1599,7 +1599,7 @@ test('P0/P1 platform hardening: needs_revision hides answers, MCP note RBAC & li
           'Content-Type': 'application/json',
           Authorization: `Bearer ${TUTOR_SECRET}`,
         },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(250_000) } }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping', params: { pad: 'x'.repeat(25 * 1024 * 1024) } }),
       }),
     );
     assert.equal(hugeMcp.status, 413);
@@ -2416,7 +2416,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     });
     assert.equal(crossDelTok.status, 404);
 
-    // 1. tools/list for student exposes ONLY the 18 student + self-scoped chat tools (zero teacher/admin tools)
+    // 1. tools/list for student exposes ONLY the 21 student + self-scoped chat tools (zero teacher/admin tools)
     const toolsList = await env.mcpCall(studentToken, 'tools/list', {});
     assert.equal(toolsList.status, 200);
     const exposedNames = (toolsList.json?.result?.tools || []).map((t: { name: string }) => t.name).sort();
@@ -2424,12 +2424,14 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
       'delete_chat_message',
       'delete_my_lesson_note',
       'edit_chat_message',
+      'get_chat_attachment',
       'get_chat_messages',
       'get_lesson',
       'get_my_assignment',
       'get_my_mastery',
       'get_my_profile_and_plan',
       'get_my_submission',
+      'get_my_submission_photo',
       'list_chat_threads',
       'list_lessons',
       'list_my_assignments',
@@ -2438,6 +2440,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
       'mark_chat_read',
       'save_my_lesson_note',
       'send_chat_message',
+      'submit_my_assignment',
       'toggle_chat_reaction',
     ]);
 
@@ -2620,7 +2623,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 32);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 41);
   } finally {
     await env.cleanup();
   }

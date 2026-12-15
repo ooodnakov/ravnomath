@@ -31,6 +31,7 @@ import {
 import { sha256Hex } from '../shared/crypto.ts';
 import { deleteStorageKeys, readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
+import { writeAuditLog } from './auth.ts';
 import type {
   AppContext,
   AppDeps,
@@ -237,6 +238,133 @@ export async function deleteUserCompletely(
   return { deleted: deleted.length > 0, attachmentsDeleted: attachments.length };
 }
 
+export interface CreateInviteCoreInput {
+  sql: SqlClient;
+  actorId: string | null;
+  isAdmin: boolean;
+  role?: unknown;
+  maxUses?: unknown;
+  teacherId?: unknown;
+  courseId?: unknown;
+  expiresAt?: unknown;
+  expiresInDays?: unknown;
+}
+
+export type CreateInviteCoreResult =
+  | { ok: true; invite: FormattedInvite; code: string }
+  | { ok: false; status: 400 | 403 | 404; error: string };
+
+export async function createInviteCore(input: CreateInviteCoreInput): Promise<CreateInviteCoreResult> {
+  const { sql, actorId, isAdmin } = input;
+  const role: InviteRole = input.role === 'teacher' ? 'teacher' : 'student';
+
+  if (role === 'teacher' && !isAdmin) {
+    return { ok: false, status: 403, error: 'Только администратор может приглашать преподавателей' };
+  }
+
+  const maxUses = input.maxUses === undefined ? 1 : Number(input.maxUses);
+  if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) {
+    return { ok: false, status: 400, error: 'maxUses должен быть целым числом от 1 до 100' };
+  }
+
+  let teacherId: string | null = null;
+  if (role === 'student') {
+    if (!isAdmin) {
+      teacherId = actorId;
+    } else if (typeof input.teacherId === 'string' && input.teacherId.trim()) {
+      const tRows = await sql`
+        SELECT id FROM users WHERE id = ${input.teacherId.trim()} AND role IN ('teacher', 'admin') LIMIT 1
+      `;
+      if (!tRows.length) return { ok: false, status: 404, error: 'Преподаватель не найден' };
+      teacherId = String(tRows[0].id);
+    } else {
+      teacherId = actorId || null;
+    }
+  }
+
+  let courseId: string | null = null;
+  if (typeof input.courseId === 'string' && input.courseId.trim()) {
+    const cRows = await sql`SELECT id FROM courses WHERE id = ${input.courseId.trim()} LIMIT 1`;
+    if (!cRows.length) return { ok: false, status: 404, error: 'Курс не найден' };
+    courseId = String(cRows[0].id);
+  }
+
+  let expiresAt: string | null = null;
+  if (input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt !== '') {
+    if (
+      typeof input.expiresAt !== 'string' &&
+      typeof input.expiresAt !== 'number' &&
+      !(input.expiresAt instanceof Date)
+    ) {
+      return { ok: false, status: 400, error: 'Некорректная дата истечения' };
+    }
+    const parsed = new Date(input.expiresAt);
+    if (Number.isNaN(parsed.getTime())) {
+      return { ok: false, status: 400, error: 'Некорректная дата истечения' };
+    }
+    expiresAt = parsed.toISOString();
+  } else if (input.expiresInDays !== null) {
+    const days = input.expiresInDays === undefined ? 14 : Number(input.expiresInDays);
+    if (!Number.isFinite(days) || days <= 0 || days > 365) {
+      return { ok: false, status: 400, error: 'expiresInDays должен быть от 1 до 365' };
+    }
+    expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+  }
+
+  const rawCode = randomBytes(9).toString('base64url');
+  const codeHash = sha256Hex(rawCode);
+  const codePreview = `${rawCode.slice(0, 4)}…${rawCode.slice(-2)}`;
+  const id = randomUUID();
+  const rows = await sql`
+    INSERT INTO invites (id, code_hash, code_preview, role, created_by, teacher_id, course_id, max_uses, expires_at)
+    VALUES (${id}, ${codeHash}, ${codePreview}, ${role}, ${actorId}, ${teacherId}, ${courseId}, ${maxUses}, ${expiresAt}::timestamptz)
+    RETURNING *
+  `;
+  await writeAuditLog(sql, {
+    actorId,
+    action: 'invite.create',
+    entityType: 'invite',
+    entityId: id,
+    meta: { role, maxUses, courseId, teacherId },
+  });
+  return { ok: true, invite: inviteRow(rows[0]), code: rawCode };
+}
+
+export interface LinkStudentCoreInput {
+  sql: SqlClient;
+  teacherId: string;
+  studentId: string;
+  notes?: string | null;
+}
+
+export type LinkStudentCoreResult =
+  | { ok: true; teacherId: string; studentId: string; notes: string }
+  | { ok: false; status: 400 | 404; error: string };
+
+export async function linkStudentCore(input: LinkStudentCoreInput): Promise<LinkStudentCoreResult> {
+  const teacherId = input.teacherId.trim();
+  const studentId = input.studentId.trim();
+  const notes = typeof input.notes === 'string' ? input.notes.trim().slice(0, 2000) : '';
+  if (!teacherId || !studentId) {
+    return { ok: false, status: 400, error: 'Укажите teacherId и studentId' };
+  }
+
+  const [tRows, sRows] = await Promise.all([
+    input.sql`SELECT id FROM users WHERE id = ${teacherId} AND role IN ('teacher', 'admin') LIMIT 1`,
+    input.sql`SELECT id FROM users WHERE id = ${studentId} AND role = 'student' LIMIT 1`,
+  ]);
+  if (!tRows.length) return { ok: false, status: 404, error: 'Преподаватель не найден' };
+  if (!sRows.length) return { ok: false, status: 404, error: 'Ученик не найден' };
+
+  await input.sql`
+    INSERT INTO teacher_students (teacher_id, student_id, notes)
+    VALUES (${teacherId}, ${studentId}, ${notes})
+    ON CONFLICT (teacher_id, student_id) DO UPDATE SET notes = EXCLUDED.notes
+  `;
+
+  return { ok: true, teacherId, studentId, notes };
+}
+
 export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, storage, auth } = deps;
   const { requireRole, canAccessStudent, publicUser, writeAuditLog } = auth;
@@ -382,69 +510,23 @@ export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
       const body = c.req.valid('json');
       const user = c.get('user');
       const isAdmin = Boolean(c.get('isAdminSecret')) || user?.role === 'admin';
-      const role: InviteRole = body.role === 'teacher' ? 'teacher' : 'student';
-
-      if (role === 'teacher' && !isAdmin) {
-        return c.json({ error: 'Только администратор может приглашать преподавателей' }, 403);
-      }
-
-      const maxUses = body.maxUses === undefined ? 1 : Number(body.maxUses);
-      if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 100) {
-        return c.json({ error: 'maxUses должен быть целым числом от 1 до 100' }, 400);
-      }
-
-      let teacherId: string | null = null;
-      if (role === 'student') {
-        if (!isAdmin) {
-          teacherId = user!.id;
-        } else if (typeof body.teacherId === 'string' && body.teacherId.trim()) {
-          const tRows = await sql`
-            SELECT id FROM users WHERE id = ${body.teacherId.trim()} AND role IN ('teacher', 'admin') LIMIT 1
-          `;
-          if (!tRows.length) return c.json({ error: 'Преподаватель не найден' }, 404);
-          teacherId = String(tRows[0].id);
-        } else {
-          teacherId = user?.id || null;
-        }
-      }
-
-      let courseId: string | null = null;
-      if (typeof body.courseId === 'string' && body.courseId.trim()) {
-        const cRows = await sql`SELECT id FROM courses WHERE id = ${body.courseId.trim()} LIMIT 1`;
-        if (!cRows.length) return c.json({ error: 'Курс не найден' }, 404);
-        courseId = String(cRows[0].id);
-      }
-
-      let expiresAt: string | null = null;
-      if (body.expiresAt !== undefined && body.expiresAt !== null && body.expiresAt !== '') {
-        const parsed = new Date(body.expiresAt);
-        if (Number.isNaN(parsed.getTime())) return c.json({ error: 'Некорректная дата истечения' }, 400);
-        expiresAt = parsed.toISOString();
-      } else if (body.expiresInDays !== null) {
-        const days = body.expiresInDays === undefined ? 14 : Number(body.expiresInDays);
-        if (!Number.isFinite(days) || days <= 0 || days > 365) {
-          return c.json({ error: 'expiresInDays должен быть от 1 до 365' }, 400);
-        }
-        expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
-      }
-
-      const rawCode = randomBytes(9).toString('base64url');
-      const codeHash = sha256Hex(rawCode);
-      const codePreview = `${rawCode.slice(0, 4)}…${rawCode.slice(-2)}`;
-      const id = randomUUID();
-      const rows = await sql`
-        INSERT INTO invites (id, code_hash, code_preview, role, created_by, teacher_id, course_id, max_uses, expires_at)
-        VALUES (${id}, ${codeHash}, ${codePreview}, ${role}, ${user?.id || null}, ${teacherId}, ${courseId}, ${maxUses}, ${expiresAt}::timestamptz)
-        RETURNING *
-      `;
-      await writeAuditLog({
+      const result = await createInviteCore({
+        sql,
         actorId: user?.id || null,
-        action: 'invite.create',
-        entityType: 'invite',
-        entityId: id,
-        meta: { role, maxUses, courseId, teacherId },
+        isAdmin,
+        role: body.role,
+        maxUses: body.maxUses,
+        teacherId: body.teacherId,
+        courseId: body.courseId,
+        expiresAt: body.expiresAt,
+        expiresInDays: body.expiresInDays,
       });
-      return c.json({ invite: inviteRow(rows[0]), code: rawCode }, 201);
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
+      }
+      return c.json({ invite: result.invite, code: result.code }, 201);
     })
     // -------------------------------------------------------------------------
     // DELETE /api/teacher/invites/:id
@@ -675,27 +757,25 @@ export function registerAuthAdminRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
     // -------------------------------------------------------------------------
     .openapi({ ...linkTeacherStudentRoute, middleware: adminOnly }, async (c) => {
       const body = c.req.valid('json');
-      const teacherId = body.teacherId.trim();
-      const studentId = body.studentId.trim();
-      const notes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 2000) : '';
-      if (!teacherId || !studentId) {
-        return c.json({ error: 'Укажите teacherId и studentId' }, 400);
+      const result = await linkStudentCore({
+        sql,
+        teacherId: body.teacherId,
+        studentId: body.studentId,
+        notes: body.notes,
+      });
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        return c.json({ error: result.error }, 404);
       }
-
-      const [tRows, sRows] = await Promise.all([
-        sql`SELECT id FROM users WHERE id = ${teacherId} AND role IN ('teacher', 'admin') LIMIT 1`,
-        sql`SELECT id FROM users WHERE id = ${studentId} AND role = 'student' LIMIT 1`,
-      ]);
-      if (!tRows.length) return c.json({ error: 'Преподаватель не найден' }, 404);
-      if (!sRows.length) return c.json({ error: 'Ученик не найден' }, 404);
-
-      await sql`
-        INSERT INTO teacher_students (teacher_id, student_id, notes)
-        VALUES (${teacherId}, ${studentId}, ${notes})
-        ON CONFLICT (teacher_id, student_id) DO UPDATE SET notes = EXCLUDED.notes
-      `;
-
-      return c.json({ ok: true as const, teacherId, studentId, notes }, 201);
+      return c.json(
+        {
+          ok: true as const,
+          teacherId: result.teacherId,
+          studentId: result.studentId,
+          notes: result.notes,
+        },
+        201,
+      );
     })
     // -------------------------------------------------------------------------
     // DELETE /api/admin/teacher-students

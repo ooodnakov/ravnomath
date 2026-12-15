@@ -26,7 +26,16 @@ import {
 import type { GradingMode } from '../../shared/contracts/homework.ts';
 import { readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
-import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
+import type {
+  AppContext,
+  AppDeps,
+  AppEnv,
+  AppLogger,
+  DbRow,
+  JobQueue,
+  SqlClient,
+  StorageProvider,
+} from '../types.ts';
 import { canAccessStudent, writeAuditLog } from './auth.ts';
 import { deleteStorageKeysWithRetry } from './media.ts';
 import { createNotification } from './notifications.ts';
@@ -61,6 +70,15 @@ type UpdateAssignmentResult =
 type DeleteResult =
   | { ok: false; status: 403 | 404; error: string }
   | { ok: true };
+
+export interface AssignmentCoreDeps {
+  sql: SqlClient;
+  storage?: Pick<StorageProvider, 'delete'> | null;
+  jobs?: Pick<JobQueue, 'enqueueJob'> | null;
+  logger?: Pick<AppLogger, 'warn'> | null;
+  actorId?: string | null;
+  canAccessStudent: (sql: SqlClient, studentId: string) => Promise<boolean>;
+}
 
 function normalizeAssignmentStatus(raw: unknown): AssignmentStatus {
   return typeof raw === 'string' && VALID_ASSIGNMENT_STATUSES.has(raw as AssignmentStatus)
@@ -114,123 +132,151 @@ function formatAssignment(row: DbRow): Assignment {
   };
 }
 
-export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, storage, jobs, auth, logger } = deps;
-  const { requireUser, requireRole } = auth;
-  const staffOnly = requireRole('teacher', 'admin');
+export async function updateAssignmentCore(
+  deps: AssignmentCoreDeps,
+  id: string,
+  body: DbRow,
+): Promise<UpdateAssignmentResult> {
+  const { sql } = deps;
+  if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
 
-  async function updateAssignmentCore(c: AppContext, id: string, body: DbRow): Promise<UpdateAssignmentResult> {
-    if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
+  const existing = await sql`SELECT * FROM assignments WHERE id = ${id} AND archived_at IS NULL LIMIT 1`;
+  if (!existing.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
 
-    const existing = await sql`SELECT * FROM assignments WHERE id = ${id} AND archived_at IS NULL LIMIT 1`;
-    if (!existing.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
+  const allowed = await deps.canAccessStudent(sql, String(existing[0].student_id));
+  if (!allowed) return { ok: false, status: 403, error: 'Нет доступа к этому назначению' };
 
-    const allowed = await canAccessStudent(sql, c.get('user'), existing[0].student_id, {
-      isAdminSecret: Boolean(c.get('isAdminSecret')),
-    });
-    if (!allowed) return { ok: false, status: 403, error: 'Нет доступа к этому назначению' };
-
-    const cur = existing[0];
-    const titleOverride =
-      body.titleOverride !== undefined
-        ? String(body.titleOverride).trim().slice(0, 160)
-        : String(cur.title_override ?? '');
-    const due = body.dueAt !== undefined ? parseOptionalDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
-    if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
-    const maxAttempts = body.maxAttempts !== undefined ? Number(body.maxAttempts) : Number(cur.max_attempts ?? 3);
-    if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
-      return { ok: false, status: 400, error: 'maxAttempts должен быть целым числом от 1 до 50' };
-    }
-    const status =
-      typeof body.status === 'string' && VALID_ASSIGNMENT_STATUSES.has(body.status as AssignmentStatus)
-        ? (body.status as AssignmentStatus)
-        : normalizeAssignmentStatus(cur.status);
-    const showAnswersAfterReview =
-      body.showAnswersAfterReview !== undefined
-        ? Boolean(body.showAnswersAfterReview)
-        : Boolean(cur.show_answers_after_review);
-
-    const rows = await sql`
-      UPDATE assignments
-      SET title_override = ${titleOverride}, due_at = ${due.value}::timestamptz, max_attempts = ${maxAttempts}, status = ${status}, show_answers_after_review = ${showAnswersAfterReview}
-      WHERE id = ${id} AND archived_at IS NULL
-      RETURNING *
-    `;
-    if (!rows.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
-    return { ok: true, assignment: formatAssignment(rows[0]) };
+  const cur = existing[0];
+  const titleOverride =
+    body.titleOverride !== undefined
+      ? String(body.titleOverride).trim().slice(0, 160)
+      : String(cur.title_override ?? '');
+  const due = body.dueAt !== undefined ? parseOptionalDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
+  if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
+  const maxAttempts = body.maxAttempts !== undefined ? Number(body.maxAttempts) : Number(cur.max_attempts ?? 3);
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
+    return { ok: false, status: 400, error: 'maxAttempts должен быть целым числом от 1 до 50' };
   }
+  const status =
+    typeof body.status === 'string' && VALID_ASSIGNMENT_STATUSES.has(body.status as AssignmentStatus)
+      ? (body.status as AssignmentStatus)
+      : normalizeAssignmentStatus(cur.status);
+  const showAnswersAfterReview =
+    body.showAnswersAfterReview !== undefined
+      ? Boolean(body.showAnswersAfterReview)
+      : Boolean(cur.show_answers_after_review);
 
-  async function deleteAssignmentCore(c: AppContext, id: string): Promise<DeleteResult> {
-    if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
+  const rows = await sql`
+    UPDATE assignments
+    SET title_override = ${titleOverride}, due_at = ${due.value}::timestamptz, max_attempts = ${maxAttempts}, status = ${status}, show_answers_after_review = ${showAnswersAfterReview}
+    WHERE id = ${id} AND archived_at IS NULL
+    RETURNING *
+  `;
+  if (!rows.length) return { ok: false, status: 404, error: 'Назначение не найдено' };
 
-    const txResult = await runInTx(sql, async (txSql) => {
-      const existing = await txSql`
-        SELECT * FROM assignments WHERE id = ${id} AND archived_at IS NULL FOR UPDATE
+  await writeAuditLog(sql, {
+    actorId: deps.actorId ?? null,
+    action: 'assignment.update',
+    entityType: 'assignment',
+    entityId: id,
+    meta: { studentId: String(cur.student_id), status, maxAttempts },
+  });
+
+  return { ok: true, assignment: formatAssignment(rows[0]) };
+}
+
+export async function deleteAssignmentCore(
+  deps: AssignmentCoreDeps,
+  id: string,
+): Promise<DeleteResult> {
+  const { sql, storage, jobs, logger } = deps;
+  if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
+
+  const txResult = await runInTx(sql, async (txSql) => {
+    const existing = await txSql`
+      SELECT * FROM assignments WHERE id = ${id} AND archived_at IS NULL FOR UPDATE
+    `;
+    if (!existing.length) {
+      return { ok: false as const, status: 404 as const, error: 'Назначение не найдено' };
+    }
+
+    const allowed = await deps.canAccessStudent(txSql, String(existing[0].student_id));
+    if (!allowed) {
+      return { ok: false as const, status: 403 as const, error: 'Нет доступа к этому назначению' };
+    }
+
+    const subRows = await txSql<{ cnt: number | string }>`
+      SELECT COUNT(*)::int AS cnt FROM submissions WHERE assignment_id = ${id}
+    `;
+    const hasSubmissions = Number(subRows[0]?.cnt || 0) > 0;
+
+    if (hasSubmissions) {
+      await txSql`
+        UPDATE assignments SET archived_at = now() WHERE id = ${id} AND archived_at IS NULL
       `;
-      if (!existing.length) {
-        return { ok: false as const, status: 404 as const, error: 'Назначение не найдено' };
-      }
-
-      const allowed = await canAccessStudent(txSql, c.get('user'), existing[0].student_id, {
-        isAdminSecret: Boolean(c.get('isAdminSecret')),
-      });
-      if (!allowed) {
-        return { ok: false as const, status: 403 as const, error: 'Нет доступа к этому назначению' };
-      }
-
-      const subRows = await txSql<{ cnt: number | string }>`
-        SELECT COUNT(*)::int AS cnt FROM submissions WHERE assignment_id = ${id}
-      `;
-      const hasSubmissions = Number(subRows[0]?.cnt || 0) > 0;
-
-      if (hasSubmissions) {
-        await txSql`
-          UPDATE assignments SET archived_at = now() WHERE id = ${id} AND archived_at IS NULL
-        `;
-        await txSql`DELETE FROM drafts WHERE assignment_id = ${id}`;
-        await txSql`DELETE FROM qr_upload_tokens WHERE assignment_id = ${id}`;
-        const draftAtts = await txSql<{ storage_key: string }>`
-          DELETE FROM submission_attachments
-          WHERE assignment_id = ${id} AND submission_id IS NULL
-          RETURNING storage_key
-        `;
-        return {
-          ok: true as const,
-          action: 'archive' as const,
-          studentId: String(existing[0].student_id),
-          draftStorageKeys: draftAtts,
-        };
-      }
-
+      await txSql`DELETE FROM drafts WHERE assignment_id = ${id}`;
+      await txSql`DELETE FROM qr_upload_tokens WHERE assignment_id = ${id}`;
       const draftAtts = await txSql<{ storage_key: string }>`
         DELETE FROM submission_attachments
         WHERE assignment_id = ${id} AND submission_id IS NULL
         RETURNING storage_key
       `;
-      await txSql`DELETE FROM assignments WHERE id = ${id}`;
       return {
         ok: true as const,
-        action: 'delete' as const,
+        action: 'archive' as const,
         studentId: String(existing[0].student_id),
         draftStorageKeys: draftAtts,
       };
-    });
+    }
 
-    if (!txResult.ok) return txResult;
+    const draftAtts = await txSql<{ storage_key: string }>`
+      DELETE FROM submission_attachments
+      WHERE assignment_id = ${id} AND submission_id IS NULL
+      RETURNING storage_key
+    `;
+    await txSql`DELETE FROM assignments WHERE id = ${id}`;
+    return {
+      ok: true as const,
+      action: 'delete' as const,
+      studentId: String(existing[0].student_id),
+      draftStorageKeys: draftAtts,
+    };
+  });
 
-    await deleteStorageKeysWithRetry({ storage, jobs, logger }, txResult.draftStorageKeys, {
-      assignmentId: id,
-    });
+  if (!txResult.ok) return txResult;
 
-    await writeAuditLog(sql, {
+  await deleteStorageKeysWithRetry({ storage, jobs, logger }, txResult.draftStorageKeys, {
+    assignmentId: id,
+  });
+
+  await writeAuditLog(sql, {
+    actorId: deps.actorId ?? null,
+    action: txResult.action === 'archive' ? 'assignment.archive' : 'assignment.delete',
+    entityType: 'assignment',
+    entityId: id,
+    meta: { studentId: txResult.studentId },
+  });
+
+  return { ok: true };
+}
+
+export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
+  const { sql, storage, jobs, auth, logger } = deps;
+  const { requireUser, requireRole } = auth;
+  const staffOnly = requireRole('teacher', 'admin');
+
+  function assignmentCoreDeps(c: AppContext): AssignmentCoreDeps {
+    return {
+      sql,
+      storage,
+      jobs,
+      logger,
       actorId: c.get('user')?.id || null,
-      action: txResult.action === 'archive' ? 'assignment.archive' : 'assignment.delete',
-      entityType: 'assignment',
-      entityId: id,
-      meta: { studentId: txResult.studentId },
-    });
-
-    return { ok: true };
+      canAccessStudent: (sqlClient, studentId) =>
+        canAccessStudent(sqlClient, c.get('user'), studentId, {
+          isAdminSecret: Boolean(c.get('isAdminSecret')),
+        }),
+    };
   }
 
   const assignmentsRouter = createOpenApiSubApp()
@@ -492,7 +538,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     .openapi({ ...updateTeacherAssignmentRoute, middleware: staffOnly }, async (c) => {
       const { id } = c.req.valid('param');
       const body = c.req.valid('json');
-      const result = await updateAssignmentCore(c, id, body);
+      const result = await updateAssignmentCore(assignmentCoreDeps(c), id, body);
       if (!result.ok) {
         if (result.status === 400) return c.json({ error: result.error }, 400);
         if (result.status === 403) return c.json({ error: result.error }, 403);
@@ -502,7 +548,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     })
     .openapi({ ...deleteTeacherAssignmentRoute, middleware: staffOnly }, async (c) => {
       const { id } = c.req.valid('param');
-      const result = await deleteAssignmentCore(c, id);
+      const result = await deleteAssignmentCore(assignmentCoreDeps(c), id);
       if (!result.ok) {
         if (result.status === 403) return c.json({ error: result.error }, 403);
         return c.json({ error: result.error }, 404);
@@ -598,7 +644,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     const body = await readJsonBody(c);
     if (!body) return c.json({ error: 'Некорректные данные' }, 400);
     const id = String(body.id || '').trim();
-    const result = await updateAssignmentCore(c, id, body);
+    const result = await updateAssignmentCore(assignmentCoreDeps(c), id, body);
     if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ assignment: result.assignment });
   });
@@ -606,7 +652,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
   app.delete('/api/teacher/assignments', staffOnly, async (c) => {
     const body = await readJsonBody(c);
     const id = String(c.req.query('id') || body?.id || '').trim();
-    const result = await deleteAssignmentCore(c, id);
+    const result = await deleteAssignmentCore(assignmentCoreDeps(c), id);
     if (!result.ok) return c.json({ error: result.error }, result.status);
     return c.json({ ok: true });
   });

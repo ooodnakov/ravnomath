@@ -30,7 +30,7 @@ features:
     link: /guide/overview
     linkText: Обзор возможностей
   - title: MCP-сервер и self-hosted деплой
-    details: Streamable HTTP /api/mcp с OAuth 2.1 (PKCE + DCR) и персональными ключами (32 инструмента), Docker Compose на Bun + Hono + PostgreSQL 16, S3, SMTP, Telegram и Web Push.
+    details: Streamable HTTP /api/mcp с OAuth 2.1 (PKCE + DCR) и персональными ключами (41 инструмент), Docker Compose на Bun + Hono + PostgreSQL 16, S3, SMTP, Telegram и Web Push.
     link: /integrations/mcp
     linkText: Интеграция MCP
 ---

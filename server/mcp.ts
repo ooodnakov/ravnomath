@@ -4,14 +4,17 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { registerAdminMcpTools } from './mcp-tools-admin.ts';
 import { registerChatMcpTools } from './mcp-tools-chat.ts';
 import { registerCoreMcpTools } from './mcp-tools-core.ts';
+import { registerOcrMcpTools } from './mcp-tools-ocr.ts';
 import { registerPlatformMcpTools } from './mcp-tools-platform.ts';
+import { registerMcpPrompts, registerMcpResources } from './mcp-prompts.ts';
 import { registerReviewMcpTools } from './mcp-tools-review.ts';
 import { registerStudentMcpTools } from './mcp-tools-student.ts';
 import type { AuthRole, JobQueue, McpActor, SqlClient, StorageProvider } from './types.ts';
 
-const MAX_BODY = 200000;
+const MAX_BODY = 24 * 1024 * 1024;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -200,12 +203,18 @@ export function createMcpServer({
     if (actorUserId) {
       registerStudentMcpTools(server, ctx);
       registerChatMcpTools(server, ctx);
+      registerMcpResources(server);
+      registerMcpPrompts(server, 'student');
     }
   } else {
     registerCoreMcpTools(server, ctx);
     registerPlatformMcpTools(server, ctx);
     registerChatMcpTools(server, ctx);
     registerReviewMcpTools(server, ctx);
+    registerOcrMcpTools(server, ctx);
+    registerAdminMcpTools(server, ctx);
+    registerMcpResources(server);
+    registerMcpPrompts(server, 'staff');
   }
 
   return server;

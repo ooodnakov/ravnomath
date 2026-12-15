@@ -251,7 +251,7 @@ export function createMediaStorageCleanupHandler({
   };
 }
 
-function verifyMediaSignature(storage: MediaStorageLike, id: string, exp: unknown, sig: unknown): boolean {
+export function verifyMediaSignature(storage: MediaStorageLike, id: string, exp: unknown, sig: unknown): boolean {
   if (typeof storage.verifyDownloadSignature === 'function') return storage.verifyDownloadSignature(id, exp, sig);
   if (typeof storage.verifySignedUrl === 'function') return storage.verifySignedUrl(id, exp, sig);
   return false;

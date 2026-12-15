@@ -1,6 +1,6 @@
 import type { Hono } from 'hono';
 import { toIsoOrNull } from '../../shared/contracts/common.ts';
-import type { AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
+import type { AppDeps, AppEnv, AuthUser, DbRow, SqlClient } from '../types.ts';
 import { getUnreadTotal } from './chat.ts';
 
 const SHORT_MONTHS = [
@@ -321,7 +321,34 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
       return c.json({ error: 'Требуется вход в систему' }, 401);
     }
     const days = parseDaysParam(c.req.query('days'));
-    const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
+    const payload = await buildTeacherAnalytics({
+      sql,
+      teacherId: user?.id ?? '',
+      isAdmin,
+      days,
+    });
+    return c.json(payload, 200);
+  });
+}
+
+export interface TeacherAnalyticsInput {
+  sql: SqlClient;
+  teacherId: string;
+  isAdmin: boolean;
+  days: 7 | 30 | 90;
+}
+
+export async function buildTeacherAnalytics({
+  sql,
+  teacherId,
+  isAdmin,
+  days: rawDays,
+}: TeacherAnalyticsInput) {
+  const days = parseDaysParam(String(rawDays));
+  const user = teacherId
+    ? ({ id: teacherId, role: isAdmin ? 'admin' : 'teacher' } as unknown as AuthUser)
+    : null;
+  const sinceIso = new Date(Date.now() - days * 86_400_000).toISOString();
 
     const scopedIds = await resolveScopedStudentIds(sql, user?.id ?? '', isAdmin);
     const hasNoScopedStudents = scopedIds !== null && scopedIds.length === 0;
@@ -713,10 +740,9 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
         ? Math.round(scoreSource.reduce((sum, p) => sum + p, 0) / scoreSource.length)
         : null;
 
-    return c.json(
-      {
-        scope: isAdmin ? 'platform' : 'teacher',
-        days,
+    return {
+      scope: isAdmin ? ('platform' as const) : ('teacher' as const),
+      days,
         kpis: {
           totalStudents: studentUsersRows.length,
           activeStudentsInPeriod: activeStudentIds.size,
@@ -747,8 +773,5 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
         topTopics,
         studentsNeedingAttention,
         contentByGrade,
-      },
-      200,
-    );
-  });
+      };
 }

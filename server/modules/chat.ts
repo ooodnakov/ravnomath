@@ -6,7 +6,7 @@ import { toIso, toIsoOrNull } from '../../shared/contracts/common.ts';
 import { deleteStorageKeys, readJsonBody, runInTx } from '../shared/http.ts';
 import { extractClientIp, rateLimit } from '../shared/rate-limit.ts';
 import type { AppDeps, AppEnv, AuthRole, AuthUser, DbRow, SqlClient } from '../types.ts';
-import { detectAllowedMedia, MAX_UPLOAD_BYTES, type UploadedFileLike } from './media.ts';
+import { detectAllowedMedia, MAX_UPLOAD_BYTES, verifyMediaSignature, type UploadedFileLike } from './media.ts';
 import { createNotification } from './notifications.ts';
 
 const FORBIDDEN_ERROR = 'Нет доступа к этому диалогу';
@@ -1514,12 +1514,15 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   });
 
   // GET /api/chat/attachments/:id/file
-  app.get('/api/chat/attachments/:id/file', requireUser, attachmentDownloadLimiter, async (c) => {
-    const user = c.get('user')!;
+  app.get('/api/chat/attachments/:id/file', attachmentDownloadLimiter, async (c) => {
     const id = (c.req.param('id') || '').trim();
     if (!id) {
       return c.json({ error: 'Файл не найден' }, 404);
     }
+
+    const exp = c.req.query('exp');
+    const sig = c.req.query('sig');
+    const hasValidSig = Boolean(exp && sig && verifyMediaSignature(storage, id, exp, sig));
 
     const rows = await sql`
       SELECT
@@ -1539,19 +1542,27 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ error: 'Файл не найден' }, 404);
     }
 
+    if (!hasValidSig) {
+      const user = c.get('user');
+      if (!user) {
+        return c.json({ error: 'Требуется вход в систему' }, 401);
+      }
+
+      const row = rows[0];
+      const teacherId = String(row.teacher_id);
+      const studentId = String(row.student_id);
+      if (user.id !== teacherId && user.id !== studentId) {
+        return c.json({ error: 'Нет доступа к файлу' }, 403);
+      }
+
+      const peerId = user.id === teacherId ? studentId : teacherId;
+      const pair = await resolveChatPair(sql, user, peerId);
+      if (!pair.ok) {
+        return c.json({ error: 'Нет доступа к файлу' }, 403);
+      }
+    }
+
     const row = rows[0];
-    const teacherId = String(row.teacher_id);
-    const studentId = String(row.student_id);
-    if (user.id !== teacherId && user.id !== studentId) {
-      return c.json({ error: 'Нет доступа к файлу' }, 403);
-    }
-
-    const peerId = user.id === teacherId ? studentId : teacherId;
-    const pair = await resolveChatPair(sql, user, peerId);
-    if (!pair.ok) {
-      return c.json({ error: 'Нет доступа к файлу' }, 403);
-    }
-
     const fileObj = await storage.get(String(row.storage_key));
     if (!fileObj || !fileObj.buffer) {
       return c.json({ error: 'Файл не найден в хранилище' }, 404);

@@ -64,6 +64,8 @@ function submissionRow(row: DbRow, iso: (value: unknown) => string) {
     self_checks: selfChecks,
     hints_opened: Array.isArray(row.hints_opened) ? (row.hints_opened as string[]) : [],
     comments,
+    attachment_count: Number(row.attachment_count || 0),
+    ocr_status: row.ocr_status ? String(row.ocr_status) : null,
     ...topicStats(row.data, { results, skipped: row.skipped }),
   };
 }
@@ -220,6 +222,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       description: 'Показывает последние ответы учеников со статистикой по темам. Используйте, чтобы проверить результаты и найти темы, где ученик ошибался.',
       inputSchema: {
         limit: z.number().int().min(1).max(100).optional().describe('Сколько ответов вернуть, по умолчанию 20, максимум 100'),
+        offset: z.number().int().min(0).optional().describe('Сколько последних ответов пропустить, по умолчанию 0'),
       },
       outputSchema: {
         submissions: z.array(
@@ -234,6 +237,8 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
             self_checks: z.record(z.string(), z.unknown()),
             hints_opened: z.array(z.string()),
             comments: z.record(z.string(), z.unknown()),
+            attachment_count: z.number().int(),
+            ocr_status: z.string().nullable(),
             topics: z.array(z.object({ topic: z.string(), correct: z.number().int(), answered: z.number().int(), skipped: z.number().int() })),
             correct: z.number().int(),
             answered: z.number().int(),
@@ -242,20 +247,36 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       },
       annotations: annotations.read,
     },
-    async ({ limit }) => {
+    async ({ limit, offset }) => {
       const capped = Math.min(Math.max(Math.trunc(limit ?? 20), 1), 100);
+      const skippedCount = Math.max(Math.trunc(offset ?? 0), 0);
       const rows = isAdminActor
-        ? await sql`SELECT s.id,s.homework_id,s.answers,s.results,s.skipped,s.self_checks,s.hints_opened,s.comments,s.created_at,h.title AS homework_title,h.data FROM submissions s JOIN homework h ON h.id=s.homework_id ORDER BY s.created_at DESC LIMIT ${capped}`
+        ? await sql`
+            SELECT s.id,s.homework_id,s.answers,s.results,s.skipped,s.self_checks,s.hints_opened,s.comments,s.created_at,
+                   h.title AS homework_title,h.data,
+                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count,
+                   (SELECT r.status FROM submission_ocr_runs r WHERE r.submission_id = s.id ORDER BY r.created_at DESC LIMIT 1) AS ocr_status
+            FROM submissions s
+            JOIN homework h ON h.id=s.homework_id
+            ORDER BY s.created_at DESC
+            LIMIT ${capped} OFFSET ${skippedCount}
+          `
         : await sql`
-            SELECT s.id,s.homework_id,s.answers,s.results,s.skipped,s.self_checks,s.hints_opened,s.comments,s.created_at,h.title AS homework_title,h.data
+            SELECT s.id,s.homework_id,s.answers,s.results,s.skipped,s.self_checks,s.hints_opened,s.comments,s.created_at,
+                   h.title AS homework_title,h.data,
+                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count,
+                   (SELECT r.status FROM submission_ocr_runs r WHERE r.submission_id = s.id ORDER BY r.created_at DESC LIMIT 1) AS ocr_status
             FROM submissions s
             JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${actorUserId}
             JOIN homework h ON h.id = s.homework_id
             ORDER BY s.created_at DESC
-            LIMIT ${capped}
+            LIMIT ${capped} OFFSET ${skippedCount}
           `;
       const submissions = rows.map((r) => submissionRow(r, iso));
-      const lines = submissions.map((item) => `- ${item.homework_title} (${item.id}): верно ${item.correct}, отвечено ${item.answered}, ${item.created_at}`);
+      const lines = submissions.map(
+        (item) =>
+          `- ${item.homework_title} (${item.id}): верно ${item.correct}, отвечено ${item.answered}, вложений ${item.attachment_count}, OCR ${item.ocr_status || 'нет'}, ${item.created_at}`,
+      );
       return okResult(submissions.length ? `Ответов: ${submissions.length}\n${lines.join('\n')}` : 'Ответов пока нет.', { submissions });
     },
   );
