@@ -953,10 +953,37 @@
 }
 
 .lp-notebook-canvas {
+  --lp-paper-bg: #ffffff;
+  --lp-paper-grid: #dce4ec;
+  --lp-paper-margin: #e8b8b8;
+  --lp-paper-ink: #151b20;
+  --lp-paper-ink-muted: #46535c;
+  --lp-paper-mark: #c03434;
+  --lp-paper-mark-fill: rgba(192, 52, 52, 0.06);
+  --lp-paper-mark-fill-active: rgba(192, 52, 52, 0.14);
+  --lp-paper-accent: #1f4fd8;
+  --lp-paper-accent-fill: rgba(31, 79, 216, 0.05);
+  --lp-paper-accent-fill-active: rgba(31, 79, 216, 0.12);
   position: relative;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--surface);
+  background: var(--lp-paper-bg);
   overflow: hidden;
+}
+
+:root[data-theme='dark'] .lp-notebook-canvas {
+  --lp-paper-bg: #e6ebf0;
+  --lp-paper-grid: #ced7e0;
+  --lp-paper-margin: #d7a6a6;
+  --lp-paper-ink: #151b20;
+  --lp-paper-ink-muted: #3d4952;
+  --lp-paper-mark: #b42c2c;
+  --lp-paper-mark-fill: rgba(180, 44, 44, 0.08);
+  --lp-paper-mark-fill-active: rgba(180, 44, 44, 0.16);
+  --lp-paper-accent: #1d49c8;
+  --lp-paper-accent-fill: rgba(29, 73, 200, 0.07);
+  --lp-paper-accent-fill-active: rgba(29, 73, 200, 0.15);
+  border-color: var(--line-strong);
 }
 
 .lp-notebook-svg {
@@ -995,8 +1022,8 @@
   width: 28px;
   height: 28px;
   border-radius: 999px;
-  border: 2px solid var(--surface);
-  color: var(--surface);
+  border: 2px solid var(--lp-paper-bg, var(--surface));
+  color: #ffffff;
   font-size: 13px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -1019,11 +1046,11 @@
 }
 
 .lp-pin-badge--mark {
-  background: var(--mark);
+  background: var(--lp-paper-mark, var(--mark));
 }
 
 .lp-pin-badge--accent {
-  background: var(--accent);
+  background: var(--lp-paper-accent, var(--accent));
 }
 
 .lp-review-side {

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import { splitMath } from './parse';
 
@@ -8,6 +8,73 @@ const KATEX_OPTIONS = {
   trust: false,
   output: 'htmlAndMathml' as const,
 };
+
+const OVERFLOW_THRESHOLD_PX = 2;
+
+interface DisplayMathBlockProps {
+  html: string;
+}
+
+function DisplayMathBlock({ html }: DisplayMathBlockProps) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+
+  const updateOverflow = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const maxScroll = el.scrollWidth - el.clientWidth;
+    if (maxScroll <= OVERFLOW_THRESHOLD_PX) {
+      setOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const left = el.scrollLeft > OVERFLOW_THRESHOLD_PX;
+    const right = el.scrollLeft < maxScroll - OVERFLOW_THRESHOLD_PX;
+    setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    updateOverflow();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateOverflow);
+      ro.observe(el);
+      if (el.firstElementChild) {
+        ro.observe(el.firstElementChild);
+      }
+    }
+
+    let cancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(() => {
+        if (!cancelled) updateOverflow();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+    };
+  }, [html, updateOverflow]);
+
+  const hasOverflow = overflow.left || overflow.right;
+
+  return (
+    <span
+      ref={ref}
+      className="math-block"
+      data-overflow-left={overflow.left ? 'true' : undefined}
+      data-overflow-right={overflow.right ? 'true' : undefined}
+      tabIndex={hasOverflow ? 0 : undefined}
+      role={hasOverflow ? 'region' : undefined}
+      aria-label={hasOverflow ? 'Формула с горизонтальной прокруткой' : undefined}
+      onScroll={updateOverflow}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
 
 interface MathFormulaProps {
   value: string;
@@ -33,12 +100,11 @@ export function MathFormula({
     [value, display, displayStyle],
   );
 
-  return (
-    <span
-      className={display ? 'math-block' : 'math-inline'}
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
+  if (display) {
+    return <DisplayMathBlock html={html} />;
+  }
+
+  return <span className="math-inline" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 interface MathTextProps {

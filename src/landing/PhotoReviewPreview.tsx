@@ -54,29 +54,66 @@ export function PhotoReviewPreview() {
                 <path
                   d="M 20 0 L 0 0 0 20"
                   fill="none"
-                  stroke="#dce4ec"
+                  stroke="var(--lp-paper-grid, #dce4ec)"
                   strokeWidth="1"
                 />
               </pattern>
             </defs>
-            <rect width="520" height="320" fill="#ffffff" />
+            <rect width="520" height="320" fill="var(--lp-paper-bg, #ffffff)" />
             <rect width="520" height="320" fill="url(#lp-grid)" />
-            <line x1="48" y1="0" x2="48" y2="320" stroke="#e8b8b8" strokeWidth="1.5" />
+            <line
+              x1="48"
+              y1="0"
+              x2="48"
+              y2="320"
+              stroke="var(--lp-paper-margin, #e8b8b8)"
+              strokeWidth="1.5"
+            />
 
             {/* Worked student solution lines */}
-            <text x="68" y="48" fill="#46535c" fontFamily="Literata, Georgia, serif" fontSize="20">
+            <text
+              x="68"
+              y="48"
+              fill="var(--lp-paper-ink-muted, #46535c)"
+              fontFamily="Literata, Georgia, serif"
+              fontSize="20"
+            >
               Задание 2. Решите уравнение:
             </text>
-            <text x="68" y="96" fill="#151b20" fontFamily="Literata, Georgia, serif" fontSize="27">
+            <text
+              x="68"
+              y="96"
+              fill="var(--lp-paper-ink, #151b20)"
+              fontFamily="Literata, Georgia, serif"
+              fontSize="27"
+            >
               2x − 5 = 3x + 4
             </text>
-            <text x="68" y="152" fill="#151b20" fontFamily="Literata, Georgia, serif" fontSize="27">
+            <text
+              x="68"
+              y="152"
+              fill="var(--lp-paper-ink, #151b20)"
+              fontFamily="Literata, Georgia, serif"
+              fontSize="27"
+            >
               2x + 3x = 4 + 5
             </text>
-            <text x="68" y="208" fill="#151b20" fontFamily="Literata, Georgia, serif" fontSize="27">
+            <text
+              x="68"
+              y="208"
+              fill="var(--lp-paper-ink, #151b20)"
+              fontFamily="Literata, Georgia, serif"
+              fontSize="27"
+            >
               5x = 9
             </text>
-            <text x="68" y="264" fill="#151b20" fontFamily="Literata, Georgia, serif" fontSize="27">
+            <text
+              x="68"
+              y="264"
+              fill="var(--lp-paper-ink, #151b20)"
+              fontFamily="Literata, Georgia, serif"
+              fontSize="27"
+            >
               x = 1,8
             </text>
 
@@ -87,15 +124,19 @@ export function PhotoReviewPreview() {
               width="70"
               height="41"
               rx="6"
-              fill={activeAnn === 1 ? 'rgba(192, 52, 52, 0.14)' : 'rgba(192, 52, 52, 0.06)'}
-              stroke="#c03434"
+              fill={
+                activeAnn === 1
+                  ? 'var(--lp-paper-mark-fill-active, rgba(192, 52, 52, 0.14))'
+                  : 'var(--lp-paper-mark-fill, rgba(192, 52, 52, 0.06))'
+              }
+              stroke="var(--lp-paper-mark, #c03434)"
               strokeWidth={activeAnn === 1 ? '2.5' : '1.75'}
               strokeDasharray={activeAnn === 1 ? undefined : '5 3'}
             />
             <path
               d="M 137 121 L 137 108 L 334 108 L 354 132"
               fill="none"
-              stroke="#c03434"
+              stroke="var(--lp-paper-mark, #c03434)"
               strokeWidth={activeAnn === 1 ? '2' : '1.5'}
               strokeDasharray="4 3"
             />
@@ -107,8 +148,12 @@ export function PhotoReviewPreview() {
               width="114"
               height="42"
               rx="6"
-              fill={activeAnn === 2 ? 'rgba(31, 79, 216, 0.12)' : 'rgba(31, 79, 216, 0.05)'}
-              stroke="#1f4fd8"
+              fill={
+                activeAnn === 2
+                  ? 'var(--lp-paper-accent-fill-active, rgba(31, 79, 216, 0.12))'
+                  : 'var(--lp-paper-accent-fill, rgba(31, 79, 216, 0.05))'
+              }
+              stroke="var(--lp-paper-accent, #1f4fd8)"
               strokeWidth={activeAnn === 2 ? '2.25' : '1.5'}
               strokeDasharray={activeAnn === 2 ? undefined : '5 3'}
             />
@@ -117,7 +162,7 @@ export function PhotoReviewPreview() {
               y1="254"
               x2="254"
               y2="254"
-              stroke="#1f4fd8"
+              stroke="var(--lp-paper-accent, #1f4fd8)"
               strokeWidth={activeAnn === 2 ? '2' : '1.5'}
               strokeDasharray="4 3"
             />

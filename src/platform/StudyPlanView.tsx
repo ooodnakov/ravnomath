@@ -512,10 +512,29 @@ export function StudyPlanView({
           </div>
         ) : (
           <div className="sheet student-empty">
-            <p className="student-empty__title">Учебный план пока не составлен</p>
-            <p className="meta">
-              Когда преподаватель добавит шаги, они появятся здесь по порядку.
+            <p className="student-empty__title">
+              {plan ? 'В учебном плане пока нет шагов' : 'Учебный план пока не составлен'}
             </p>
+            <p className="meta">
+              Когда преподаватель добавит шаги, они появятся здесь по порядку. Пока можно изучать
+              уроки или решать задания самостоятельно.
+            </p>
+            <div className="plan-guest__actions">
+              <a
+                href="/notes"
+                className="btn"
+                onClick={handleLinkClick('/notes')}
+              >
+                Открыть уроки
+              </a>
+              <a
+                href="/"
+                className="btn btn--secondary"
+                onClick={handleLinkClick('/')}
+              >
+                Открыть задания
+              </a>
+            </div>
           </div>
         )}
 

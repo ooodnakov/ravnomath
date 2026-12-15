@@ -149,6 +149,13 @@ export function MasteryView({
               <a href="/login" className="btn" onClick={handleNavClick('/login')}>
                 Войти
               </a>
+              <a
+                href="/notes"
+                className="btn btn--secondary"
+                onClick={handleNavClick('/notes')}
+              >
+                Открыть уроки
+              </a>
             </div>
           </div>
         </div>
@@ -223,12 +230,27 @@ export function MasteryView({
               <div className="sheet student-empty">
                 <p className="student-empty__title">Пока нет данных по темам</p>
                 <p className="meta">
-                  Начните быструю тренировку выше или откройте задания из учебного плана.
+                  Пройдите быструю тренировку выше, изучите уроки или решите задания — после
+                  проверки здесь появится карта освоения тем.
                 </p>
                 <div className="plan-guest__actions">
                   <a
-                    href="/plan"
+                    href="/notes"
                     className="btn btn--secondary"
+                    onClick={handleNavClick('/notes')}
+                  >
+                    Открыть уроки
+                  </a>
+                  <a
+                    href="/"
+                    className="btn btn--secondary"
+                    onClick={handleNavClick('/')}
+                  >
+                    Открыть задания
+                  </a>
+                  <a
+                    href="/plan"
+                    className="btn btn--quiet"
                     onClick={handleNavClick('/plan')}
                   >
                     К учебному плану
