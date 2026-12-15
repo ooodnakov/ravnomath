@@ -17,8 +17,14 @@
   --line-strong: rgba(21, 27, 32, 0.24);
   --accent: #1f4fd8;
   --accent-strong: color-mix(in srgb, var(--accent) 82%, #0b1220);
+  --accent-ink: var(--accent-strong);
+  --accent-hover: color-mix(in srgb, var(--accent) 82%, #0b1220);
   --accent-soft: rgba(var(--accent-rgb), 0.12);
   --accent-rgb: 31, 79, 216;
+  --scrim: rgba(15, 20, 26, 0.42);
+  --scrim-soft: rgba(15, 20, 26, 0.34);
+  --overlay-control-bg: rgba(15, 20, 26, 0.78);
+  --overlay-control-fg: #ffffff;
   --chart-secondary: color-mix(in srgb, var(--accent) 55%, #ffffff);
   --focus-ring: rgba(var(--accent-rgb), 0.16);
   --success: #146b45;
@@ -67,8 +73,14 @@
   --ink-3: #8b969f;
   --line: rgba(233, 237, 240, 0.14);
   --line-strong: rgba(233, 237, 240, 0.3);
-  --accent-strong: color-mix(in srgb, var(--accent) 58%, #ffffff);
+  --accent-strong: color-mix(in srgb, var(--accent) 46%, #ffffff);
+  --accent-ink: var(--accent-strong);
+  --accent-hover: color-mix(in srgb, var(--accent) 91%, #ffffff);
   --accent-soft: rgba(var(--accent-rgb), 0.24);
+  --scrim: rgba(4, 7, 10, 0.68);
+  --scrim-soft: rgba(4, 7, 10, 0.58);
+  --overlay-control-bg: rgba(15, 20, 26, 0.84);
+  --overlay-control-fg: #ffffff;
   --chart-secondary: color-mix(in srgb, var(--accent) 45%, #ffffff);
   --focus-ring: rgba(var(--accent-rgb), 0.32);
   --success: #5cc08c;
@@ -94,7 +106,6 @@
 
 html {
   -webkit-text-size-adjust: 100%;
-  color-scheme: light;
   scrollbar-width: thin;
   scrollbar-color: rgba(var(--ink-rgb), 0.22) transparent;
 }
@@ -468,7 +479,7 @@ svg {
 
 @media (hover: hover) and (pointer: fine) {
   .btn:hover:not(:disabled) {
-    background: var(--accent-strong);
+    background: var(--accent-hover);
   }
 }
 
@@ -477,9 +488,9 @@ svg {
 }
 
 .btn:disabled {
-  background: #e2e7ec;
-  border-color: rgba(var(--ink-rgb), 0.14);
-  color: #546069;
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--ink-3);
   opacity: 1;
   cursor: not-allowed;
   transform: none;
@@ -627,6 +638,10 @@ select.input {
   background-position: right 12px center;
   background-size: 16px 16px;
   cursor: pointer;
+}
+
+:root[data-theme='dark'] select.input {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b3bcc4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 
 select.input:disabled {
@@ -783,19 +798,13 @@ select.input:disabled {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html {
+  html,
+  body {
     scroll-behavior: auto;
   }
 
   .page-enter {
     animation: none;
-  }
-
-  *,
-  *::before,
-  *::after {
-    animation-name: none;
-    scroll-behavior: auto;
   }
 
   .btn:active,

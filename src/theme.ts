@@ -82,9 +82,14 @@ export function resolveTheme(mode: ThemeMode): ResolvedTheme {
 
 export function applyThemeMode(mode: ThemeMode): ResolvedTheme {
   const resolved = resolveTheme(mode);
-  const root = document.documentElement;
-  root.dataset.theme = resolved;
-  root.style.colorScheme = resolved;
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.dataset.theme = resolved;
+    root.style.colorScheme = resolved;
+    document
+      .querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', resolved === 'dark' ? '#0f1418' : '#eef1f3');
+  }
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, mode);
   } catch {

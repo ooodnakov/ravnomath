@@ -1533,7 +1533,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .teacher-inline-link:hover {
-    color: var(--accent);
+    color: var(--accent-ink);
   }
 }
 

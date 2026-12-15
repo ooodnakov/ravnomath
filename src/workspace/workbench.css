@@ -75,7 +75,7 @@
   position: fixed;
   inset: 0;
   z-index: 39;
-  background: rgba(var(--ink-rgb), 0.34);
+  background: var(--scrim-soft);
   opacity: 0;
   pointer-events: none;
   transition: opacity 200ms var(--ease-out);
@@ -481,7 +481,7 @@
 }
 
 .wb-profile-menu__item[data-active] svg {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-profile-menu__item:disabled {
@@ -490,7 +490,7 @@
 }
 
 .wb-profile-menu__item .wb-profile-menu__mark {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-profile-menu__item > .wb-profile-menu__badge {
@@ -550,7 +550,7 @@
 }
 
 .wb-quick-nav .wb-nav-link[data-active] .wb-nav-icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* Sidebar assignment rows & note completion marks */
@@ -651,7 +651,7 @@
 }
 
 .wb-sidebar__search:focus-within .wb-sidebar__search-icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-sidebar__search-input {
@@ -1153,7 +1153,7 @@
 }
 
 .wb-nav-item[data-active] .wb-nav-icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-nav-item[data-in-split]:not([data-active]) .wb-nav-link {
@@ -1605,7 +1605,7 @@
 }
 
 .wb-tab[data-active] .wb-tab__icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-tab__title {
@@ -2168,7 +2168,7 @@
 }
 
 .wb-picker-group[data-has-active] .wb-picker-group__chevron {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-picker-group__label {
@@ -2258,7 +2258,7 @@
 }
 
 .wb-picker-item[data-selected] .wb-picker-item__icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-picker-item__title {
@@ -2269,7 +2269,7 @@
 
 .wb-picker-item__check {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .wb-picker-item__done {

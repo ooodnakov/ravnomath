@@ -223,7 +223,7 @@
 .ocr-pill--worker-processing,
 .ocr-pill--run-processing {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .ocr-pill--worker-gpu_busy,
@@ -279,7 +279,7 @@
   border: 1px solid var(--accent);
   border-radius: var(--radius-control);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-family: var(--font-ui);
   font-size: 13.5px;
   font-weight: 500;
@@ -372,7 +372,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .ocr-run-row__link:hover {
-    color: var(--accent);
+    color: var(--accent-ink);
   }
 }
 

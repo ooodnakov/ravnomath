@@ -663,7 +663,7 @@
 
 .chat-reply-quote__icon {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .chat-reply-quote__text {
@@ -1074,7 +1074,7 @@
 
 .chat-composer__banner-icon {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .chat-composer__banner-text {

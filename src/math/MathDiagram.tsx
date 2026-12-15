@@ -28,7 +28,7 @@ const DIAGRAM_COLOR_TOKENS: Record<string, string> = {
   '151b20': 'var(--ink)',
   '46535c': 'var(--ink-2)',
   '5d6a73': 'var(--ink-3)',
-  '1f4fd8': 'var(--accent)',
+  '1f4fd8': 'var(--accent-ink)',
   '2d6a4f': 'var(--success)',
   '8a5300': 'var(--warn)',
 };
@@ -503,7 +503,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                 key={`ra-${idx}`}
                 points={`${fmtSvg(q1x)},${fmtSvg(q1y)} ${fmtSvg(q2x)},${fmtSvg(q2y)} ${fmtSvg(q3x)},${fmtSvg(q3y)}`}
                 fill="none"
-                stroke="var(--accent)"
+                stroke="var(--accent-ink)"
                 strokeWidth={m.rightAngleStrokeWidth}
                 strokeLinejoin="miter"
               />
@@ -667,7 +667,7 @@ function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                     textAnchor="middle"
                     fontSize={m.labelSize * 0.94}
                     fontWeight={500}
-                    fill="var(--accent)"
+                    fill="var(--accent-ink)"
                     className="md-diagram__label"
                     style={labelStyle}
                   >
@@ -884,7 +884,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                     textAnchor="middle"
                     fontSize={12}
                     fontWeight={500}
-                    fill="var(--accent)"
+                    fill="var(--accent-ink)"
                     className="md-diagram__label"
                   >
                     {iv.label}
@@ -917,7 +917,7 @@ function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; uid: stri
                 y1={axisY}
                 x2={rightX}
                 y2={axisY}
-                stroke="var(--accent)"
+                stroke="var(--accent-ink)"
                 strokeWidth={3.4}
                 strokeLinecap="round"
               />
@@ -1210,7 +1210,7 @@ function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string }) {
               <polyline
                 points={linePoints}
                 fill="none"
-                stroke="var(--accent)"
+                stroke="var(--accent-ink)"
                 strokeWidth={2.2}
                 strokeLinecap="round"
                 strokeLinejoin="round"

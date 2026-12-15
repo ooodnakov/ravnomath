@@ -79,7 +79,7 @@
 
 .app-select__trigger[data-popup-open] .app-select__icon {
   transform: rotate(180deg);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .app-select__positioner {
@@ -174,7 +174,7 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .app-select__math-option {

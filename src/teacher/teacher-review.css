@@ -1104,7 +1104,7 @@
 
 .split-ocr-bar__icon {
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .split-ocr-bar__err {
@@ -1138,7 +1138,7 @@
 }
 
 .split-ocr-card__icon {
-  color: var(--accent);
+  color: var(--accent-ink);
   flex-shrink: 0;
 }
 
@@ -1163,7 +1163,7 @@
 
 .split-ocr-badge--conf-high {
   border-color: rgba(var(--accent-rgb), 0.28);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .split-ocr-badge--conf-low {
