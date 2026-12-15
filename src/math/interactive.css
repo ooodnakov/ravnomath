@@ -207,8 +207,8 @@
 
 @media (hover: hover) and (pointer: fine) {
   .ix-btn--primary:not(:disabled):hover {
-    border-color: var(--accent-strong);
-    background: var(--accent-strong);
+    border-color: var(--accent-hover);
+    background: var(--accent-hover);
     color: #ffffff;
   }
 }
@@ -378,8 +378,8 @@
 }
 
 .ix-choice--incorrect .ix-choice__key {
-  border-color: var(--danger);
-  background: var(--danger);
+  border-color: var(--danger-fill);
+  background: var(--danger-fill);
   color: #ffffff;
 }
 
@@ -751,7 +751,7 @@
 }
 
 .ix-order-item--incorrect .ix-order-item__pos {
-  background: var(--danger);
+  background: var(--danger-fill);
   color: #ffffff;
 }
 

@@ -881,14 +881,15 @@ select.teacher-select--compact {
 }
 
 .teacher-dialog-danger {
-  border-color: var(--danger);
-  background: var(--danger);
+  border-color: var(--danger-fill);
+  background: var(--danger-fill);
+  color: #ffffff;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .teacher-dialog-danger:hover:not(:disabled) {
-    border-color: var(--danger-strong, #8f1d17);
-    background: var(--danger-strong, #8f1d17);
+    border-color: var(--danger-fill-hover);
+    background: var(--danger-fill-hover);
   }
 }
 

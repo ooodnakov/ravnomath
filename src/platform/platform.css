@@ -2171,15 +2171,15 @@
 }
 
 .oauth-danger-btn {
-  background: var(--danger);
-  border-color: var(--danger);
+  background: var(--danger-fill);
+  border-color: var(--danger-fill);
   color: #ffffff;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .oauth-danger-btn:hover:not(:disabled) {
-    background: var(--danger-strong, #8f1d17);
-    border-color: var(--danger-strong, #8f1d17);
+    background: var(--danger-fill-hover);
+    border-color: var(--danger-fill-hover);
   }
 }
 
