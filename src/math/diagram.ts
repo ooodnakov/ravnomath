@@ -41,6 +41,7 @@ export interface ParsedPlotDiagram {
   yTicks: number[];
   functions: PlotFunctionSpec[];
   points: PlotPointSpec[];
+  equalAspect?: boolean;
 }
 
 export interface GeometryPoint {
@@ -543,9 +544,120 @@ function parsePlotPointLine(raw: string): PlotPointSpec | null {
   return null;
 }
 
+const CIRCLE_TITLE_RE =
+  /(?:^|[^а-яёa-z])(?:полу)?окружност|(?:^|[^а-яёa-z])круг(?:$|[^а-яёa-z]|[ауеи](?:$|[^а-яёa-z])|ом(?:$|[^а-яёa-z]))/i;
+
+function extractCircleSemicircleKey(expr: string): { sign: 1 | -1; key: string } | null {
+  const compact = expr.replace(/\s+/g, '').replace(/[−–—]/g, '-').toLowerCase();
+  const idx = compact.indexOf('sqrt(');
+  if (idx === -1) return null;
+
+  let sign: 1 | -1 = 1;
+  let beforeEnd = idx;
+  if (idx > 0 && compact[idx - 1] === '-') {
+    sign = -1;
+    beforeEnd = idx - 1;
+  } else if (idx > 0 && compact[idx - 1] === '+') {
+    beforeEnd = idx - 1;
+  } else if (idx > 1 && compact[idx - 1] === '(' && compact[idx - 2] === '-') {
+    sign = -1;
+    beforeEnd = idx - 2;
+  }
+
+  let depth = 0;
+  let end = -1;
+  for (let i = idx + 4; i < compact.length; i += 1) {
+    const ch = compact[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end === -1) return null;
+
+  const inner = compact.slice(idx + 5, end);
+  const hasSubtractedXSquare =
+    /-x\^2(?:\b|[^0-9])/.test(inner) ||
+    /-x\*x(?:\b|[^a-z0-9])/.test(inner) ||
+    /-\([^)]*x[^)]*\)\^2/.test(inner);
+  if (!hasSubtractedXSquare) return null;
+
+  const before = compact.slice(0, beforeEnd);
+  let after = compact.slice(end + 1);
+  if (idx > 1 && compact[idx - 1] === '(' && compact[idx - 2] === '-' && after.startsWith(')')) {
+    after = after.slice(1);
+  }
+  return { sign, key: `${before}|${inner}|${after}` };
+}
+
+function detectCirclePlot(title: string, functions: readonly PlotFunctionSpec[]): boolean {
+  if (title && CIRCLE_TITLE_RE.test(title)) {
+    return true;
+  }
+  const posKeys = new Set<string>();
+  const negKeys = new Set<string>();
+  for (const fn of functions) {
+    const match = extractCircleSemicircleKey(fn.expression);
+    if (!match) continue;
+    if (match.sign === 1) posKeys.add(match.key);
+    else negKeys.add(match.key);
+  }
+  for (const key of posKeys) {
+    if (negKeys.has(key)) return true;
+  }
+  return false;
+}
+
+function parsePlotAspectValue(raw: string): boolean | null {
+  const lower = raw.trim().toLowerCase();
+  if (
+    lower === 'equal' ||
+    lower === '1' ||
+    lower === '1:1' ||
+    lower === 'isotropic' ||
+    lower === 'square' ||
+    lower === 'true'
+  ) {
+    return true;
+  }
+  if (lower === 'auto' || lower === 'stretch' || lower === 'free' || lower === 'false') {
+    return false;
+  }
+  return null;
+}
+
 function parsePlotFromJson(obj: Record<string, unknown>): ParsedPlotDiagram | DiagramParseError {
   let xRange: [number, number] = [-5, 5];
   let yRange: [number, number] = [-5, 5];
+  let explicitEqualAspect: boolean | undefined;
+
+  const rawEqualAspect = obj.equalAspect ?? obj['equal-aspect'];
+  if (typeof rawEqualAspect === 'boolean') {
+    explicitEqualAspect = rawEqualAspect;
+  } else if (typeof rawEqualAspect === 'string') {
+    const parsedFlag = parseBooleanFlag(rawEqualAspect);
+    if (parsedFlag === null) {
+      return { ok: false, kind: 'plot', error: `Некорректное значение equal-aspect: «${rawEqualAspect}»` };
+    }
+    explicitEqualAspect = parsedFlag;
+  }
+  if (explicitEqualAspect === undefined && obj.aspect !== undefined) {
+    if (typeof obj.aspect === 'number' && obj.aspect === 1) {
+      explicitEqualAspect = true;
+    } else if (typeof obj.aspect === 'string') {
+      const parsedAspect = parsePlotAspectValue(obj.aspect);
+      if (parsedAspect === null) {
+        return { ok: false, kind: 'plot', error: `Некорректное значение aspect: «${obj.aspect}»` };
+      }
+      explicitEqualAspect = parsedAspect;
+    } else {
+      return { ok: false, kind: 'plot', error: 'Некорректное значение aspect' };
+    }
+  }
 
   const readJsonRange = (val: unknown): [number, number] | null => {
     if (typeof val === 'string') return parseRange(val);
@@ -628,6 +740,8 @@ function parsePlotFromJson(obj: Record<string, unknown>): ParsedPlotDiagram | Di
     return { ok: false, kind: 'plot', error: 'Добавьте хотя бы одну функцию (fn:) или точку' };
   }
 
+  const equalAspect = explicitEqualAspect ?? detectCirclePlot(title, functions);
+
   return {
     ok: true,
     kind: 'plot',
@@ -638,6 +752,7 @@ function parsePlotFromJson(obj: Record<string, unknown>): ParsedPlotDiagram | Di
     yTicks: computeNiceTicks(yRange[0], yRange[1]),
     functions,
     points,
+    ...(equalAspect ? { equalAspect: true } : {}),
   };
 }
 
@@ -662,6 +777,7 @@ export function parsePlotDiagram(source: string): ParsedPlotDiagram | DiagramPar
   let xRange: [number, number] = [-5, 5];
   let yRange: [number, number] = [-5, 5];
   let title = '';
+  let explicitEqualAspect: boolean | undefined;
   const fnEntries: Array<{ expr: string; label?: string }> = [];
   const points: PlotPointSpec[] = [];
 
@@ -689,6 +805,18 @@ export function parsePlotDiagram(source: string): ParsedPlotDiagram | DiagramPar
     } else if (key === 'title' || key === 'caption') {
       const unquoted = val.replace(/^["']|["']$/g, '').trim();
       title = unquoted;
+    } else if (key === 'aspect') {
+      const parsedAspect = parsePlotAspectValue(val);
+      if (parsedAspect === null) {
+        return { ok: false, kind: 'plot', error: `Некорректное значение aspect: «${val}»` };
+      }
+      explicitEqualAspect = parsedAspect;
+    } else if (key === 'equal-aspect' || key === 'equalaspect') {
+      const parsedBool = parseBooleanFlag(val);
+      if (parsedBool === null) {
+        return { ok: false, kind: 'plot', error: `Некорректное значение equal-aspect: «${val}»` };
+      }
+      explicitEqualAspect = parsedBool;
     } else if (key === 'fn' || key === 'func' || key === 'f') {
       if (fnEntries.length >= MAX_FUNCTIONS) continue;
       const { rest, quote } = stripQuoted(val);
@@ -740,6 +868,8 @@ export function parsePlotDiagram(source: string): ParsedPlotDiagram | DiagramPar
     return { ok: false, kind: 'plot', error: 'Добавьте хотя бы одну функцию (fn:) или точку' };
   }
 
+  const equalAspect = explicitEqualAspect ?? detectCirclePlot(title, functions);
+
   return {
     ok: true,
     kind: 'plot',
@@ -750,6 +880,7 @@ export function parsePlotDiagram(source: string): ParsedPlotDiagram | DiagramPar
     yTicks: computeNiceTicks(yRange[0], yRange[1]),
     functions,
     points,
+    ...(equalAspect ? { equalAspect: true } : {}),
   };
 }
 

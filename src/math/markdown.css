@@ -354,6 +354,13 @@
   max-width: 560px;
 }
 
+.md-diagram__svg text {
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+
 .md-diagram__tick {
   font-variant-numeric: tabular-nums;
 }

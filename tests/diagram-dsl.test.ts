@@ -18,6 +18,7 @@ import {
   parseDiagram,
   parseGeometryDiagram,
   parseNumberLineDiagram,
+  parsePlotDiagram,
   type DiagramKind,
 } from '../src/math/diagram.ts';
 import { parseMarkdown } from '../src/math/markdown.ts';
@@ -629,5 +630,286 @@ describe('Cross-stack wiring (markdown, lib.ts, contracts, QuestionVisualBlock, 
     expect(src).not.toContain('dangerouslySetInnerHTML');
     expect(src).not.toMatch(/\beval\s*\(/);
     expect(src).not.toContain('new Function');
+  });
+});
+
+interface ParsedSvgText {
+  text: string;
+  x: number;
+  y: number;
+  anchor: 'start' | 'middle' | 'end';
+  fontSize: number;
+  className: string;
+}
+
+function extractSvgTexts(html: string): ParsedSvgText[] {
+  const out: ParsedSvgText[] = [];
+  const regex = /<text\b([^>]*)>([^<]*)<\/text>/g;
+  for (const match of html.matchAll(regex)) {
+    const attrs = match[1] ?? '';
+    const text = (match[2] ?? '').trim();
+    const xMatch = attrs.match(/\bx="([^"]+)"/);
+    const yMatch = attrs.match(/\by="([^"]+)"/);
+    const anchorMatch = attrs.match(/\btext-anchor="([^"]+)"/);
+    const sizeMatch = attrs.match(/\bfont-size="([^"]+)"/);
+    const clsMatch = attrs.match(/\bclass="([^"]+)"/);
+    const anchorRaw = anchorMatch?.[1];
+    const anchor: 'start' | 'middle' | 'end' =
+      anchorRaw === 'end' || anchorRaw === 'middle' ? anchorRaw : 'start';
+    out.push({
+      text,
+      x: Number(xMatch?.[1] ?? 0),
+      y: Number(yMatch?.[1] ?? 0),
+      anchor,
+      fontSize: Number(sizeMatch?.[1] ?? 11),
+      className: clsMatch?.[1] ?? '',
+    });
+  }
+  return out;
+}
+
+function approxTextBox(t: ParsedSvgText): { x1: number; y1: number; x2: number; y2: number } {
+  const scale = t.fontSize / 11;
+  const w = Math.max(t.fontSize * 0.9, t.text.length * 6.6 * scale + 6 * scale);
+  const h = t.fontSize * 1.18;
+  const descent = t.fontSize * 0.32;
+  const x1 = t.anchor === 'start' ? t.x : t.anchor === 'end' ? t.x - w : t.x - w / 2;
+  return { x1, y1: t.y + descent - h, x2: x1 + w, y2: t.y + descent };
+}
+
+function boxesOverlap(
+  a: { x1: number; y1: number; x2: number; y2: number },
+  b: { x1: number; y1: number; x2: number; y2: number },
+): boolean {
+  return Math.min(a.x2, b.x2) > Math.max(a.x1, b.x1) && Math.min(a.y2, b.y2) > Math.max(a.y1, b.y1);
+}
+
+describe('Diagram visual polish: equalAspect, PlotSvg/GeometrySvg label placement & CSS halos', () => {
+  test('parses explicit equalAspect and auto-detects circle plots without false positives', () => {
+    const explicitAspect = parsePlotDiagram('aspect: equal\nx: -4..4\ny: -4..4\nfn: x');
+    expect(explicitAspect.ok && explicitAspect.equalAspect).toBe(true);
+
+    const explicitFlag = parsePlotDiagram('equal-aspect: true\nx: -3..3\ny: -3..3\nfn: x^2');
+    expect(explicitFlag.ok && explicitFlag.equalAspect).toBe(true);
+
+    const explicitJson = parsePlotDiagram(JSON.stringify({ equalAspect: true, fn: 'x' }));
+    expect(explicitJson.ok && explicitJson.equalAspect).toBe(true);
+
+    // Explicit `aspect: auto` overrides circle auto-detection
+    const overridden = parsePlotDiagram(
+      'title: Окружность\naspect: auto\nx: -3..3\ny: -3..3\nfn: sqrt(4 - x^2)\nfn: -sqrt(4 - x^2)',
+    );
+    expect(overridden.ok).toBe(true);
+    if (overridden.ok) expect(overridden.equalAspect).toBeUndefined();
+
+    // Auto-detect semicircle pair (centered and shifted)
+    const circleCentered = parsePlotDiagram('x: -3..3\ny: -3..3\nfn: sqrt(4 - x^2)\nfn: -sqrt(4 - x^2)');
+    expect(circleCentered.ok && circleCentered.equalAspect).toBe(true);
+
+    const circleShifted = parsePlotDiagram(
+      'x: -3..5\ny: -2..6\nfn: 2 + sqrt(9 - (x - 1)^2)\nfn: 2 - sqrt(9 - (x - 1)^2)',
+    );
+    expect(circleShifted.ok && circleShifted.equalAspect).toBe(true);
+
+    // Auto-detect Russian circle title
+    const circleTitle = parsePlotDiagram('title: Уравнение окружности\nx: -3..3\ny: -3..3\npoint: (0, 0) "O"');
+    expect(circleTitle.ok && circleTitle.equalAspect).toBe(true);
+
+    const diskTitle = parsePlotDiagram('title: Центр круга\nx: -3..3\ny: -3..3\npoint: (0, 0) "O"');
+    expect(diskTitle.ok && diskTitle.equalAspect).toBe(true);
+
+    // Negative cases: sideways parabola and "Округление" must NOT trigger equalAspect
+    const sidewaysParabola = parsePlotDiagram('x: 0..5\ny: -3..3\nfn: sqrt(x)\nfn: -sqrt(x)');
+    expect(sidewaysParabola.ok).toBe(true);
+    if (sidewaysParabola.ok) expect(sidewaysParabola.equalAspect).toBeUndefined();
+
+    const roundingTitle = parsePlotDiagram('title: Округление значений\nx: -3..3\ny: -3..3\nfn: x');
+    expect(roundingTitle.ok).toBe(true);
+    if (roundingTitle.ok) expect(roundingTitle.equalAspect).toBeUndefined();
+
+    // Invalid aspect values fail cleanly
+    expect(parsePlotDiagram('aspect: diagonal\nfn: x').ok).toBe(false);
+    expect(parsePlotDiagram('equal-aspect: maybe\nfn: x').ok).toBe(false);
+  });
+
+  test('PlotSvg renders circles with true 1:1 isotropic scaling (not 1.5:1 ellipses)', async () => {
+    const MathDiagram = await loadMathDiagramComponent();
+    const spec = [
+      'title: Окружность радиуса 2',
+      'x: -3..3',
+      'y: -3..3',
+      'fn: sqrt(4 - x^2)',
+      'fn: -sqrt(4 - x^2)',
+    ].join('\n');
+    const html = renderToStaticMarkup(React.createElement(MathDiagram, { kind: 'plot', source: spec }));
+
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const m of html.matchAll(/<polyline[^>]*points="([^"]+)"/g)) {
+      for (const pair of (m[1] ?? '').trim().split(/\s+/)) {
+        const [xs, ys] = pair.split(',');
+        const x = Number(xs);
+        const y = Number(ys);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    const width = maxX - minX;
+    const height = maxY - minY;
+    expect(width).toBeGreaterThan(100);
+    expect(height).toBeGreaterThan(100);
+    // True 1:1 circle (previous bug produced ~1.55)
+    expect(Math.abs(width / height - 1)).toBeLessThan(0.03);
+  });
+
+  test('PlotSvg prevents right-edge clipping and resolves clustered point-label and tick overlaps', async () => {
+    const MathDiagram = await loadMathDiagramComponent();
+    const cases = [
+      // Audit 074: long label near right edge
+      [
+        'title: Пересечение окружности и прямой',
+        'x: -3..3',
+        'y: -3..3',
+        'fn: sqrt(5 - x^2)',
+        'fn: -sqrt(5 - x^2)',
+        'fn: x - 1',
+        'point: (2, 1) "Точка пересечения 1"',
+        'point: (-1, -2) "Точка пересечения 2"',
+      ].join('\n'),
+      // Audit 070: circle center & boundary point
+      [
+        'title: Круг радиуса 2',
+        'x: -3..3',
+        'y: -3..3',
+        'fn: sqrt(4 - x^2)',
+        'fn: -sqrt(4 - x^2)',
+        'point: (0, 0) "Центр круга"',
+        'point: (2, 0) "Точка на окружности"',
+      ].join('\n'),
+      // Audit 098: close sin/cos maxima
+      [
+        'x: -4..4',
+        'y: -2..2',
+        'fn: sin(x)',
+        'fn: cos(x)',
+        'point: (0, 1) "Максимум cos x"',
+        'point: (1.57, 1) "Максимум sin x"',
+      ].join('\n'),
+      // Audit 069: close root & parabola vertex
+      [
+        'x: -1..6',
+        'y: -2..5',
+        'fn: (x - 2.5)^2 - 0.25',
+        'point: (3, 0) "x₂ = 3"',
+        'point: (2.5, -0.25) "Вершина (2,5; -0,25)"',
+      ].join('\n'),
+      // Audit 015 & 127: long labels near axis ticks
+      [
+        'x: -5..5',
+        'y: -4..4',
+        'fn: 0.5*x + 1',
+        'point: (4, -1) "D(4; -1) — IV четверть"',
+        'point: (-1.861, 2) "Пересечение при x ≈ −1,861"',
+      ].join('\n'),
+    ];
+
+    for (const spec of cases) {
+      const html = renderToStaticMarkup(React.createElement(MathDiagram, { kind: 'plot', source: spec }));
+      const texts = extractSvgTexts(html);
+      const pointLabels = texts.filter((t) => t.className.includes('md-diagram__label'));
+      const tickLabels = texts.filter((t) => t.className.includes('md-diagram__tick'));
+      expect(pointLabels.length).toBeGreaterThanOrEqual(2);
+
+      // Every point label stays strictly inside [48, 474] x [24, 308]
+      const boxes = pointLabels.map(approxTextBox);
+      for (const box of boxes) {
+        expect(box.x1).toBeGreaterThanOrEqual(47.5);
+        expect(box.x2).toBeLessThanOrEqual(474.5);
+        expect(box.y1).toBeGreaterThanOrEqual(23.5);
+        expect(box.y2).toBeLessThanOrEqual(308.5);
+      }
+
+      // Zero pairwise overlaps between placed point labels
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          expect(boxesOverlap(boxes[i], boxes[j])).toBe(false);
+        }
+      }
+
+      // Zero overlaps between placed point labels and tick labels
+      for (const pBox of boxes) {
+        for (const tick of tickLabels) {
+          expect(boxesOverlap(pBox, approxTextBox(tick))).toBe(false);
+        }
+      }
+    }
+  });
+
+  test('GeometrySvg offsets segment labels perpendicularly and de-overlaps all text within viewBox', async () => {
+    const MathDiagram = await loadMathDiagramComponent();
+    const spec = [
+      'title: Перпендикуляр и наклонная',
+      'point: A 40 200',
+      'point: B 240 200',
+      'point: C 40 40',
+      'segment: A C "перпендикуляр"',
+      'segment: C B "наклонная"',
+      'segment: A B "проекция"',
+      'right-angle: B A C',
+      'angle: C B A "α"',
+    ].join('\n');
+
+    const html = renderToStaticMarkup(
+      React.createElement(MathDiagram, { kind: 'geometry', source: spec }),
+    );
+    const vbMatch = html.match(/viewBox="([^"]+)"/);
+    expect(vbMatch).not.toBeNull();
+    const [vx, vy, vw, vh] = (vbMatch?.[1] ?? '0 0 360 240').split(/\s+/).map(Number);
+
+    const labels = extractSvgTexts(html).filter((t) => t.className.includes('md-diagram__label'));
+    expect(labels.length).toBe(7); // 3 vertices + 3 segments + 1 angle
+
+    const boxes = labels.map(approxTextBox);
+
+    // Every label strictly clamped inside viewBox
+    for (const box of boxes) {
+      expect(box.x1).toBeGreaterThanOrEqual(vx - 0.5);
+      expect(box.x2).toBeLessThanOrEqual(vx + vw + 0.5);
+      expect(box.y1).toBeGreaterThanOrEqual(vy - 0.5);
+      expect(box.y2).toBeLessThanOrEqual(vy + vh + 0.5);
+    }
+
+    // Zero pairwise overlaps across vertices, angles, and segments
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        expect(boxesOverlap(boxes[i], boxes[j])).toBe(false);
+      }
+    }
+
+    // Vertical segment A(40,200)-C(40,40) label "перпендикуляр" must sit completely clear of x=40
+    const perpLabel = labels.find((l) => l.text === 'перпендикуляр');
+    expect(perpLabel).toBeDefined();
+    if (perpLabel) {
+      const pBox = approxTextBox(perpLabel);
+      const crossesVerticalSeg = pBox.x1 < 40 && pBox.x2 > 40 && pBox.y2 > 40 && pBox.y1 < 200;
+      expect(crossesVerticalSeg).toBe(false);
+    }
+  });
+
+  test('CSS enforces protective surface halo on all diagram text and horizontal inset on editorial charts', () => {
+    const mdCss = readFileSync(path.resolve('src/math/markdown.css'), 'utf8');
+    expect(mdCss).toMatch(/\.md-diagram__svg\s+text\s*\{[^}]*paint-order\s*:\s*stroke/s);
+    expect(mdCss).toMatch(/\.md-diagram__svg\s+text\s*\{[^}]*stroke\s*:\s*var\(--surface\)/s);
+    expect(mdCss).toMatch(/\.md-diagram__svg\s+text\s*\{[^}]*stroke-width\s*:\s*3\.5px/s);
+    expect(mdCss).toMatch(/\.md-diagram__svg\s+text\s*\{[^}]*stroke-linejoin\s*:\s*round/s);
+
+    const chartCss = readFileSync(path.resolve('src/components/editorial-charts.css'), 'utf8');
+    expect(chartCss).toMatch(/\.ed-chart__meta-row\s*\{[^}]*padding-inline\s*:\s*2px/s);
   });
 });

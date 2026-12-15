@@ -14,6 +14,7 @@
   justify-content: space-between;
   gap: 6px 12px;
   min-height: 22px;
+  padding-inline: 2px;
 }
 
 .ed-chart__legend {
