@@ -47,7 +47,7 @@ const construction: GeometryConstruction = {
       ...fixedVertex, name: 'A', label: { ...label, offset: [-16, -14] },
     });
     const c = board.create('point', [CX, BASE_Y], {
-      ...fixedVertex, name: 'C', label: { ...label, offset: [-6, -16] },
+      ...fixedVertex, name: 'C', label: { ...label, offset: [-6, -20] },
     });
     const d = board.create('point', [DX, BASE_Y], {
       ...fixedVertex, name: 'D', size: 2.5, label: { ...label, offset: [8, -14] },
@@ -78,7 +78,7 @@ const construction: GeometryConstruction = {
 
     board.create('nonreflexangle', [c, a, b], {
       name: () => `${Math.round(current().angA)}°`,
-      radius: 0.6,
+      radius: 0.74,
       fillColor: colors.accentSoft,
       fillOpacity: 0.4,
       strokeColor: colors.ink,
@@ -87,7 +87,7 @@ const construction: GeometryConstruction = {
 
     board.create('nonreflexangle', [a, b, c], {
       name: () => `${Math.round(current().angB)}°`,
-      radius: 0.6,
+      radius: 0.74,
       fillColor: colors.accentSoft,
       fillOpacity: 0.4,
       strokeColor: colors.ink,
@@ -96,7 +96,7 @@ const construction: GeometryConstruction = {
 
     board.create('nonreflexangle', [d, c, b], {
       name: () => `${Math.round(current().angA) + Math.round(current().angB)}°`,
-      radius: 0.72,
+      radius: 0.82,
       fillColor: colors.accentSoft,
       fillOpacity: 0.65,
       strokeColor: colors.accent,

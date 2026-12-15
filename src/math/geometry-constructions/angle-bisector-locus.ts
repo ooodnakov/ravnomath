@@ -4,7 +4,7 @@ import type { GeometryColors, GeometryConstruction } from './types';
 const OX = -2.8;
 const OY = 0;
 const HALF_ANGLE = 30 * (Math.PI / 180);
-const RAY_LEN = 6.2;
+const RAY_LEN = 5.8;
 const MIN_X = -1.6;
 const MAX_X = 2.6;
 const INITIAL_X = 1.0;
@@ -21,7 +21,7 @@ const construction: GeometryConstruction = {
   max: MAX_X,
   step: 0.1,
   initial: INITIAL_X,
-  boundingBox: [-3.5, 3.3, 3.6, -3.3],
+  boundingBox: [-3.6, 3.8, 3.6, -3.8],
   describe(value: number) {
     const op = value - OX;
     const dist = op * SIN;
@@ -38,10 +38,10 @@ const construction: GeometryConstruction = {
       ...fixedVertex, name: 'O', label: { ...label, offset: [-16, -6] },
     });
     const ray1End = board.create('point', [OX + RAY_LEN * COS, RAY_LEN * SIN], {
-      ...fixedVertex, name: 'A', size: 2.5, label: { ...label, offset: [6, 8] },
+      ...fixedVertex, name: 'A', size: 2.5, label: { ...label, offset: [8, 8] },
     });
     const ray2End = board.create('point', [OX + RAY_LEN * COS, -RAY_LEN * SIN], {
-      ...fixedVertex, name: 'B', size: 2.5, label: { ...label, offset: [6, -14] },
+      ...fixedVertex, name: 'B', size: 2.5, label: { ...label, offset: [8, -14] },
     });
 
     board.create('segment', [o, ray1End], { strokeColor: colors.ink, strokeWidth: 2, highlight: false });

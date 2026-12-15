@@ -1,4 +1,4 @@
-import JXG from 'jsxgraph';
+import type JXG from 'jsxgraph';
 import type { GeometryColors, GeometryConstruction } from './types';
 
 const MIN = 3;
@@ -7,28 +7,41 @@ const STEP = 1;
 const INITIAL = 5;
 const RX = 2.05;
 const RY = 0.72;
-const Y_BOT = -0.95;
-const Y_TOP = 1.45;
-const RAIL_START = -1.75;
-const RAIL_WIDTH = 3.5;
-const RAIL_Y = -2.35;
+const Y_BOT = -1.25;
+const Y_TOP = 1.05;
+
+function vertexAngle(n: number, index: number): number {
+  const azimuthOffset = n % 2 === 0 ? 0.22 : 0;
+  const startAngle = -Math.PI / 2 - Math.PI / n + azimuthOffset;
+  return startAngle + (2 * Math.PI * index) / n;
+}
 
 function baseVertex(n: number, index: number, centerY: number): [number, number] {
-  const startAngle = -Math.PI / 2 - Math.PI / n;
-  const angle = startAngle + (2 * Math.PI * index) / n;
+  const angle = vertexAngle(n, index);
   return [RX * Math.cos(angle), centerY + RY * Math.sin(angle)];
+}
+
+function isFrontFace(n: number, edgeIndex: number): boolean {
+  const x0 = Math.cos(vertexAngle(n, edgeIndex));
+  const x1 = Math.cos(vertexAngle(n, (edgeIndex + 1) % n));
+  return x1 > x0;
+}
+
+function isVisibleLateralEdge(n: number, vertexIndex: number): boolean {
+  const prevEdge = (vertexIndex - 1 + n) % n;
+  return isFrontFace(n, prevEdge) || isFrontFace(n, vertexIndex);
 }
 
 export default {
   title: 'Теорема Эйлера для n-угольной призмы',
-  instruction: 'Перетащите точку на шкале или измените число сторон основания n с клавиатуры.',
+  instruction: 'Меняйте число сторон основания n ползунком и проверяйте соотношение Эйлера.',
   prompt: 'Почему для любой n-угольной призмы выражение V − E + F всегда остаётся равным 2 при росте n?',
   controlLabel: 'Число сторон основания n',
   min: MIN,
   max: MAX,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-2.8, 2.7, 2.8, -2.95],
+  boundingBox: [-2.8, 2.9, 2.8, -2.4],
   describe(value: number) {
     const n = Math.max(MIN, Math.min(MAX, Math.round(value)));
     const v = 2 * n;
@@ -36,27 +49,69 @@ export default {
     const f = n + 2;
     return `n = ${n}: V = ${v}, E = ${e}, F = ${f} · V − E + F = ${v} − ${e} + ${f} = 2`;
   },
-  setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
+  setup(board: JXG.Board, colors: GeometryColors) {
     let n = INITIAL;
     const currentN = () => n;
-    const hidden = { visible: false, fixed: true, name: '' };
 
-    // Bottom base polygon
-    const bottomPoly = board.create('curve', [[], []], {
-      strokeColor: colors.muted, strokeWidth: 1.6, dash: 2, highlight: false,
-    });
-    bottomPoly.updateDataArray = function () {
-      const count = currentN();
-      const xs: number[] = [];
-      const ys: number[] = [];
-      for (let i = 0; i <= count; i += 1) {
-        const [x, y] = baseVertex(count, i % count, Y_BOT);
-        xs.push(x);
-        ys.push(y);
-      }
-      this.dataX = xs;
-      this.dataY = ys;
-    };
+    const botPts: JXG.Point[] = [];
+    const topPts: JXG.Point[] = [];
+
+    for (let i = 0; i < MAX; i += 1) {
+      const idx = i;
+      const isActive = () => idx < currentN();
+      const botPt = board.create('point', [
+        () => baseVertex(currentN(), idx % currentN(), Y_BOT)[0],
+        () => baseVertex(currentN(), idx % currentN(), Y_BOT)[1],
+      ], {
+        name: '', fixed: true, highlight: false, size: 2.5,
+        strokeColor: colors.ink, fillColor: colors.ink, visible: isActive,
+      });
+      const topPt = board.create('point', [
+        () => baseVertex(currentN(), idx % currentN(), Y_TOP)[0],
+        () => baseVertex(currentN(), idx % currentN(), Y_TOP)[1],
+      ], {
+        name: '', fixed: true, highlight: false, size: 3,
+        strokeColor: colors.accent, fillColor: colors.accent, visible: isActive,
+      });
+      botPts.push(botPt);
+      topPts.push(topPt);
+    }
+
+    // Bottom base edges: dashed in the back, solid in the front
+    for (let i = 0; i < MAX; i += 1) {
+      const idx = i;
+      const nextPt = board.create('point', [
+        () => baseVertex(currentN(), (idx + 1) % currentN(), Y_BOT)[0],
+        () => baseVertex(currentN(), (idx + 1) % currentN(), Y_BOT)[1],
+      ], { visible: false, fixed: true, name: '' });
+
+      board.create('segment', [botPts[idx], nextPt], {
+        strokeColor: colors.muted, strokeWidth: 1.5, dash: 2, highlight: false,
+        visible: () => idx < currentN() && !isFrontFace(currentN(), idx),
+      });
+      board.create('segment', [botPts[idx], nextPt], {
+        strokeColor: colors.ink, strokeWidth: 1.8, highlight: false,
+        visible: () => idx < currentN() && isFrontFace(currentN(), idx),
+      });
+    }
+
+    // Hidden back lateral edges (dashed) drawn before visible edges and top face
+    for (let i = 0; i < MAX; i += 1) {
+      const idx = i;
+      board.create('segment', [botPts[idx], topPts[idx]], {
+        strokeColor: colors.muted, strokeWidth: 1.5, dash: 2, highlight: false,
+        visible: () => idx < currentN() && !isVisibleLateralEdge(currentN(), idx),
+      });
+    }
+
+    // Visible front and silhouette lateral edges (solid)
+    for (let i = 0; i < MAX; i += 1) {
+      const idx = i;
+      board.create('segment', [botPts[idx], topPts[idx]], {
+        strokeColor: colors.ink, strokeWidth: 1.8, highlight: false,
+        visible: () => idx < currentN() && isVisibleLateralEdge(currentN(), idx),
+      });
+    }
 
     // Top base polygon
     const topPoly = board.create('curve', [[], []], {
@@ -75,67 +130,16 @@ export default {
       this.dataY = ys;
     };
 
-    // Lateral edges and vertices for i = 0..MAX-1
-    for (let i = 0; i < MAX; i += 1) {
-      const idx = i;
-      const isVisible = () => idx < currentN();
-      const botPt = board.create('point', [
-        () => baseVertex(currentN(), idx % currentN(), Y_BOT)[0],
-        () => baseVertex(currentN(), idx % currentN(), Y_BOT)[1],
-      ], {
-        name: '', fixed: true, highlight: false, size: 2.5,
-        strokeColor: colors.ink, fillColor: colors.ink, visible: isVisible,
-      });
-      const topPt = board.create('point', [
-        () => baseVertex(currentN(), idx % currentN(), Y_TOP)[0],
-        () => baseVertex(currentN(), idx % currentN(), Y_TOP)[1],
-      ], {
-        name: '', fixed: true, highlight: false, size: 3,
-        strokeColor: colors.accent, fillColor: colors.accent, visible: isVisible,
-      });
-      board.create('segment', [botPt, topPt], {
-        strokeColor: colors.ink, strokeWidth: 1.8, highlight: false, visible: isVisible,
-      });
-    }
-
-    board.create('text', [-1.85, 2.38, () => {
+    board.create('text', [0, 2.38, () => {
       const k = currentN();
       return `V = ${2 * k},  E = ${3 * k},  F = ${k + 2},  V − E + F = 2`;
     }], {
-      display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent,
+      display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent, anchorX: 'middle',
     });
 
-    // Horizontal rail slider for integer n
-    const railStart = board.create('point', [RAIL_START, RAIL_Y], hidden);
-    const railEnd = board.create('point', [RAIL_START + RAIL_WIDTH, RAIL_Y], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted, strokeWidth: 2, highlight: false,
-    });
-    const slider = board.create('glider', [RAIL_START + RAIL_WIDTH * ((INITIAL - MIN) / (MAX - MIN)), RAIL_Y, rail], {
-      name: '', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
-      highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-    });
-    board.create('text', [RAIL_START - 0.15, RAIL_Y - 0.3, 'n = 3'], {
-      display: 'internal', fixed: true, highlight: false, fontSize: 13, strokeColor: colors.muted,
-    });
-    board.create('text', [RAIL_START + RAIL_WIDTH - 0.45, RAIL_Y - 0.3, 'n = 8'], {
-      display: 'internal', fixed: true, highlight: false, fontSize: 13, strokeColor: colors.muted,
-    });
-
-    const apply = (next: number) => {
+    return (next: number) => {
       n = Math.max(MIN, Math.min(MAX, Math.round(next)));
-      slider.setPosition(JXG.COORDS_BY_USER, [RAIL_START + RAIL_WIDTH * ((n - MIN) / (MAX - MIN)), RAIL_Y]);
       board.update();
     };
-
-    slider.on('drag', () => {
-      const raw = MIN + ((slider.X() - RAIL_START) / RAIL_WIDTH) * (MAX - MIN);
-      const rounded = Math.max(MIN, Math.min(MAX, Math.round(raw)));
-      n = rounded;
-      onDrag(rounded);
-    });
-
-    return apply;
   },
 } satisfies GeometryConstruction;

@@ -35,9 +35,9 @@ export default {
   step: STEP,
   initial: INITIAL_D,
   boundingBox: [-3.2, 3.1, 3.2, -3.2],
-  describe(value: number) {
+  describe() {
     const angleB = Math.round(vertexAngle(A_ANGLE, B_ANGLE, C_ANGLE));
-    const angleD = Math.round(vertexAngle(C_ANGLE, value, A_ANGLE));
+    const angleD = 180 - angleB;
     return `∠B = ${angleB}°, ∠D = ${angleD}° · ∠B + ∠D = ${angleB + angleD}°`;
   },
   setup(board, colors, onDrag) {

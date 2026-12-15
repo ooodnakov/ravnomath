@@ -34,7 +34,7 @@ const construction = {
 
     const a = board.create('point', [-HALF_BASE, 0], { ...vertex, name: 'A', label: { ...label, offset: [-16, -14] } });
     const b = board.create('point', [HALF_BASE, 0], { ...vertex, name: 'B', label: { ...label, offset: [8, -14] } });
-    const d = board.create('point', [0, 0], { ...vertex, name: 'D', label: { ...label, offset: [-5, -18] } });
+    const d = board.create('point', [0, 0], { ...vertex, name: 'D', label: { ...label, offset: [-6, -20] } });
 
     const railStart = board.create('point', [0, MIN], hidden);
     const railEnd = board.create('point', [0, MAX], hidden);
@@ -46,7 +46,7 @@ const construction = {
       name: 'C', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
       highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [10, 6] },
+      label: { ...label, strokeColor: colors.accent, offset: [-5, 16] },
     });
 
     board.create('segment', [a, b], { strokeColor: colors.ink, strokeWidth: 2, highlight: false });
@@ -61,11 +61,11 @@ const construction = {
     });
 
     board.create('nonreflexangle', [b, a, c], {
-      name: 'α', radius: 0.55, fillColor: colors.accentSoft, fillOpacity: 0.55,
+      name: 'α', radius: 0.64, fillColor: colors.accentSoft, fillOpacity: 0.55,
       strokeColor: colors.accent, highlight: false, label: { ...label, strokeColor: colors.accent },
     });
     board.create('nonreflexangle', [c, b, a], {
-      name: 'α', radius: 0.55, fillColor: colors.accentSoft, fillOpacity: 0.55,
+      name: 'α', radius: 0.64, fillColor: colors.accentSoft, fillOpacity: 0.55,
       strokeColor: colors.accent, highlight: false, label: { ...label, strokeColor: colors.accent },
     });
 

@@ -29,7 +29,7 @@ const circularSegmentArea: GeometryConstruction = {
     const sectorArea = (Math.PI * RADIUS * RADIUS * alpha) / 360;
     const triangleArea = 0.5 * RADIUS * RADIUS * Math.sin(alpha * DEG);
     const segmentArea = sectorArea - triangleArea;
-    return `α = ${alpha}° · S_сект ≈ ${numFormat.format(sectorArea)}, S_△ ≈ ${numFormat.format(triangleArea)}, S_сегм ≈ ${numFormat.format(segmentArea)}`;
+    return `α = ${alpha}° · Sсект ≈ ${numFormat.format(sectorArea)}, S△ ≈ ${numFormat.format(triangleArea)}, Sсегм ≈ ${numFormat.format(segmentArea)}`;
   },
   setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
     const label = { display: 'internal' as const, strokeColor: colors.ink, fontSize: 15 };

@@ -39,7 +39,7 @@ export default {
     const o = board.create('point', [0, 0], {
       ...fixedPt,
       name: 'O',
-      label: { ...label, offset: [-6, -18] },
+      label: { ...label, offset: [-6, -20] },
     });
     const s = board.create('point', [0, HEIGHT], {
       ...fixedPt,
@@ -65,7 +65,7 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [8, -14] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, -16] },
     });
 
     const a = board.create('point', [() => -b.X(), 0], {
@@ -99,7 +99,7 @@ export default {
       highlight: false,
       name: 'h',
       withLabel: true,
-      label: { ...label, strokeColor: colors.muted, offset: [-16, 0] },
+      label: { ...label, strokeColor: colors.muted, offset: [-20, 0] },
     });
     board.create('segment', [o, b], {
       strokeColor: colors.accent,
@@ -107,7 +107,7 @@ export default {
       highlight: false,
       name: 'R',
       withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [0, -16] },
+      label: { ...label, strokeColor: colors.accent, offset: [-4, -22] },
     });
     board.create('segment', [s, b], {
       strokeColor: colors.accent,
@@ -115,7 +115,7 @@ export default {
       highlight: false,
       name: 'l',
       withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [10, 6] },
+      label: { ...label, strokeColor: colors.accent, offset: [14, 10] },
     });
 
     // Right angle marker at O

@@ -1,4 +1,4 @@
-import JXG from 'jsxgraph';
+import type JXG from 'jsxgraph';
 import type { GeometryColors, GeometryConstruction } from './types';
 
 const MIN_ANGLE = 0;
@@ -7,21 +7,9 @@ const INITIAL_ANGLE = 25;
 const TARGET_ANGLE = 55;
 const R_M = 1.55;
 const X_M = 0.4;
-const RAIL_Y = -1.75;
-const RAIL_LEFT = -2.4;
-const RAIL_RIGHT = 2.4;
 
 function project3d(x: number, y: number, z: number): [number, number] {
   return [x + 0.42 * y, z + 0.28 * y];
-}
-
-function angleToRailX(deg: number): number {
-  return RAIL_LEFT + ((deg - MIN_ANGLE) / (MAX_ANGLE - MIN_ANGLE)) * (RAIL_RIGHT - RAIL_LEFT);
-}
-
-function railXToAngle(rx: number): number {
-  const t = Math.max(0, Math.min(1, (rx - RAIL_LEFT) / (RAIL_RIGHT - RAIL_LEFT)));
-  return Math.round(MIN_ANGLE + t * (MAX_ANGLE - MIN_ANGLE));
 }
 
 export default {
@@ -33,7 +21,7 @@ export default {
   max: MAX_ANGLE,
   step: 1,
   initial: INITIAL_ANGLE,
-  boundingBox: [-3.6, 2.75, 3.6, -2.35],
+  boundingBox: [-3.6, 2.75, 3.6, -1.55],
   describe(value: number) {
     const diff = Math.abs(value - TARGET_ANGLE);
     if (diff <= 1.5) {
@@ -41,7 +29,7 @@ export default {
     }
     return `α = ${Math.round(value)}° · Точка M не лежит в плоскости α (нужно ${TARGET_ANGLE}°)`;
   },
-  setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
+  setup(board: JXG.Board, colors: GeometryColors) {
     const hidden = { visible: false, fixed: true, name: '' };
     const label = { display: 'internal' as const, strokeColor: colors.ink, fontSize: 15 };
 
@@ -132,47 +120,8 @@ export default {
       highlight: false,
     });
 
-    // Control rail at bottom
-    const railStart = board.create('point', [RAIL_LEFT, RAIL_Y], hidden);
-    const railEnd = board.create('point', [RAIL_RIGHT, RAIL_Y], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted,
-      strokeWidth: 2,
-      highlight: false,
-    });
-
-    const targetTick = board.create('point', [angleToRailX(TARGET_ANGLE), RAIL_Y], {
-      fixed: true,
-      highlight: false,
-      size: 3,
-      strokeColor: colors.muted,
-      fillColor: colors.paper,
-      strokeWidth: 1.5,
-      name: '',
-    });
-    void targetTick;
-
-    const slider = board.create('glider', [angleToRailX(INITIAL_ANGLE), RAIL_Y, rail], {
-      name: 'α',
-      size: 6.5,
-      strokeWidth: 2,
-      strokeColor: colors.accent,
-      fillColor: colors.accent,
-      highlightStrokeColor: colors.accent,
-      highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [-5, -18] },
-    });
-
-    slider.on('drag', () => {
-      const next = railXToAngle(slider.X());
-      currentDeg = next;
-      onDrag(next);
-    });
-
     return (value: number) => {
       currentDeg = Math.max(MIN_ANGLE, Math.min(MAX_ANGLE, value));
-      slider.setPosition(JXG.COORDS_BY_USER, [angleToRailX(currentDeg), RAIL_Y]);
       board.update();
     };
   },

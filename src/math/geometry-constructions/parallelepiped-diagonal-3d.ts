@@ -51,15 +51,15 @@ export default {
 
     const pA1 = board.create('point', [0, () => height], {
       name: 'A₁', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-18, 10] },
+      label: { ...label, offset: [-24, 10] },
     });
     const pB1 = board.create('point', [A, () => height], {
       name: 'B₁', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [8, -8] },
+      label: { ...label, offset: [10, -14] },
     });
     const pD1 = board.create('point', [DX, () => DY + height], {
       name: 'D₁', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-16, 12] },
+      label: { ...label, offset: [-22, 12] },
     });
 
     const railBottom = board.create('point', [A + DX, DY + MIN], hidden);
@@ -100,14 +100,15 @@ export default {
     board.create('text', [A / 2 - 0.35, -0.4, `a = ${A}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.ink,
     });
-    board.create('text', [A + DX / 2 + 0.2, DY / 2 - 0.15, `b = ${B}`], {
+    board.create('text', [A + DX / 2 + 0.32, DY / 2 - 0.24, `b = ${B}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.ink,
     });
-    board.create('text', [A + DX + 0.2, () => DY + height / 2, () => `c = ${fmt.format(height)}`], {
+    board.create('text', [A + DX + 0.25, () => DY + height / 2, () => `c = ${fmt.format(height)}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.accent,
     });
-    board.create('text', [(A + DX) / 2 - 0.6, () => (DY + height) / 2 + 0.35, () => `d ≈ ${fmt.format(Math.hypot(A, B, height))}`], {
+    board.create('text', [(A + DX) * 0.44, () => (DY + height) * 0.44 + 0.65, () => `d ≈ ${fmt.format(Math.hypot(A, B, height))}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.accent,
+      anchorX: 'right',
     });
 
     const apply = (value: number) => {

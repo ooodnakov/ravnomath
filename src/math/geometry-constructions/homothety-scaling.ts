@@ -1,34 +1,31 @@
-import JXG from 'jsxgraph';
+import type JXG from 'jsxgraph';
 import type { GeometryColors, GeometryConstruction } from './types';
 
 const MIN_K = 0.5;
 const MAX_K = 2.2;
 const STEP = 0.1;
-const INITIAL_K = 1.6;
-const RAIL_START = 0.5;
-const RAIL_WIDTH = 4.0;
-const RAIL_Y = -0.8;
+const INITIAL_K = 1.7;
 
-const BASE_A: [number, number] = [1.5, 0.5];
-const BASE_B: [number, number] = [2.6, 0.7];
-const BASE_C: [number, number] = [1.8, 1.9];
+const BASE_A: [number, number] = [1.6, 0.5];
+const BASE_B: [number, number] = [2.2, 0.5];
+const BASE_C: [number, number] = [1.8, 1.6];
 
 const numFormat = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 });
 
 const homothetyScaling: GeometryConstruction = {
   title: 'Гомотетия треугольника с коэффициентом k',
-  instruction: 'Перетащите точку на шкале или измените коэффициент k ползунком.',
+  instruction: 'Меняйте коэффициент гомотетии k ползунком и наблюдайте, как изменяется образ треугольника.',
   prompt: 'Как изменяются расстояния от центра O и площадь образа при изменении коэффициента k?',
   controlLabel: 'Коэффициент гомотетии k',
   min: MIN_K,
   max: MAX_K,
   step: STEP,
   initial: INITIAL_K,
-  boundingBox: [-0.6, 4.7, 6.4, -1.5],
+  boundingBox: [-0.6, 4.2, 5.5, -0.6],
   describe(value: number) {
     return `k = ${numFormat.format(value)} · OA₁ / OA = ${numFormat.format(value)} · S(A₁B₁C₁) / S(ABC) = ${numFormat.format(value * value)}`;
   },
-  setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
+  setup(board: JXG.Board, colors: GeometryColors) {
     let k = INITIAL_K;
     const current = () => k;
 
@@ -45,19 +42,19 @@ const homothetyScaling: GeometryConstruction = {
     const center = board.create('point', [0, 0], {
       ...vertex,
       name: 'O',
-      label: { ...label, offset: [-16, -14] },
+      label: { ...label, offset: [-18, -14] },
     });
 
-    const a = board.create('point', BASE_A, { ...vertex, name: 'A', label: { ...label, offset: [-16, -12] } });
-    const b = board.create('point', BASE_B, { ...vertex, name: 'B', label: { ...label, offset: [8, -12] } });
-    const c = board.create('point', BASE_C, { ...vertex, name: 'C', label: { ...label, offset: [-6, 12] } });
+    const a = board.create('point', BASE_A, { ...vertex, name: 'A', label: { ...label, offset: [-18, -16] } });
+    const b = board.create('point', BASE_B, { ...vertex, name: 'B', label: { ...label, offset: [6, -18] } });
+    const c = board.create('point', BASE_C, { ...vertex, name: 'C', label: { ...label, offset: [-8, 14] } });
 
     const a1 = board.create('point', [() => BASE_A[0] * current(), () => BASE_A[1] * current()], {
       ...vertex,
       name: 'A₁',
       strokeColor: colors.accent,
       fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [-18, -14] },
+      label: { ...label, strokeColor: colors.accent, offset: [-12, -20] },
     });
 
     const b1 = board.create('point', [() => BASE_B[0] * current(), () => BASE_B[1] * current()], {
@@ -65,7 +62,7 @@ const homothetyScaling: GeometryConstruction = {
       name: 'B₁',
       strokeColor: colors.accent,
       fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [8, -12] },
+      label: { ...label, strokeColor: colors.accent, offset: [8, -18] },
     });
 
     const c1 = board.create('point', [() => BASE_C[0] * current(), () => BASE_C[1] * current()], {
@@ -73,7 +70,7 @@ const homothetyScaling: GeometryConstruction = {
       name: 'C₁',
       strokeColor: colors.accent,
       fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [-6, 12] },
+      label: { ...label, strokeColor: colors.accent, offset: [-8, 16] },
     });
 
     const rayEndA = board.create('point', [() => BASE_A[0] * Math.max(1, current()), () => BASE_A[1] * Math.max(1, current())], hidden);
@@ -101,46 +98,11 @@ const homothetyScaling: GeometryConstruction = {
       highlight: false,
     });
 
-    const railStart = board.create('point', [RAIL_START, RAIL_Y], hidden);
-    const railEnd = board.create('point', [RAIL_START + RAIL_WIDTH, RAIL_Y], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted,
-      strokeWidth: 2,
-      highlight: false,
-    });
-
-    const slider = board.create('glider', [RAIL_START + RAIL_WIDTH * ((INITIAL_K - MIN_K) / (MAX_K - MIN_K)), RAIL_Y, rail], {
-      name: '',
-      size: 6,
-      strokeWidth: 2,
-      strokeColor: colors.accent,
-      fillColor: colors.accent,
-      highlightStrokeColor: colors.accent,
-      highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-    });
-
-    board.create('text', [RAIL_START, RAIL_Y - 0.3, 'k'], {
-      display: 'internal',
-      fixed: true,
-      highlight: false,
-      fontSize: 14,
-      strokeColor: colors.muted,
-    });
-
-    const apply = (next: number) => {
-      k = next;
-      slider.setPosition(JXG.COORDS_BY_USER, [RAIL_START + RAIL_WIDTH * ((k - MIN_K) / (MAX_K - MIN_K)), RAIL_Y]);
+    return (next: number) => {
+      k = Math.max(MIN_K, Math.min(MAX_K, next));
       board.update();
     };
-
-    slider.on('drag', () => {
-      const raw = MIN_K + ((slider.X() - RAIL_START) / RAIL_WIDTH) * (MAX_K - MIN_K);
-      onDrag(raw);
-    });
-
-    return apply;
   },
-} satisfies GeometryConstruction;
+};
 
 export default homothetyScaling;

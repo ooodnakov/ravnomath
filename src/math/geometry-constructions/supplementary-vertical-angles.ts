@@ -33,7 +33,7 @@ const construction = {
 
     const center = board.create('point', [0, 0], {
       name: 'O', fixed: true, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [6, -16] },
+      label: { ...label, offset: [-8, -22] },
     });
     const aPt = board.create('point', [-2.8, 0], {
       name: 'A', fixed: true, size: 2.5, strokeColor: colors.ink, fillColor: colors.ink,
@@ -54,33 +54,33 @@ const construction = {
       name: 'C', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
       highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [8, 8] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, 12] },
     });
     const dPt = board.create('point', [() => -cPt.X(), () => -cPt.Y()], {
       name: 'D', fixed: true, size: 2.5, strokeColor: colors.accent, fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [-16, -14] },
+      label: { ...label, strokeColor: colors.accent, offset: [-18, -16] },
     });
 
     board.create('segment', [aPt, bPt], { strokeColor: colors.ink, strokeWidth: 2, highlight: false });
     board.create('segment', [cPt, dPt], { strokeColor: colors.accent, strokeWidth: 2, highlight: false });
 
     board.create('nonreflexangle', [bPt, center, cPt], {
-      name: '∠1', radius: 0.7, fillColor: colors.accentSoft, fillOpacity: 0.55,
+      name: '∠1', radius: 0.82, fillColor: colors.accentSoft, fillOpacity: 0.55,
       strokeColor: colors.accent, highlight: false,
       label: { ...label, strokeColor: colors.accent },
     });
     board.create('nonreflexangle', [cPt, center, aPt], {
-      name: '∠2', radius: 0.55, fillColor: colors.paper, fillOpacity: 0.55,
+      name: '∠2', radius: 0.66, fillColor: colors.paper, fillOpacity: 0.55,
       strokeColor: colors.muted, highlight: false,
       label: { ...label, strokeColor: colors.muted },
     });
     board.create('nonreflexangle', [aPt, center, dPt], {
-      name: '∠3', radius: 0.7, fillColor: colors.accentSoft, fillOpacity: 0.55,
+      name: '∠3', radius: 0.82, fillColor: colors.accentSoft, fillOpacity: 0.55,
       strokeColor: colors.accent, highlight: false,
       label: { ...label, strokeColor: colors.accent },
     });
     board.create('nonreflexangle', [dPt, center, bPt], {
-      name: '∠4', radius: 0.55, fillColor: colors.paper, fillOpacity: 0.55,
+      name: '∠4', radius: 0.66, fillColor: colors.paper, fillOpacity: 0.55,
       strokeColor: colors.muted, highlight: false,
       label: { ...label, strokeColor: colors.muted },
     });

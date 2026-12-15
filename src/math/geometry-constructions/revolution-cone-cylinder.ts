@@ -26,7 +26,7 @@ export default {
   describe(value: number) {
     const vCyl = Math.PI * value * value * H;
     const vCone = vCyl / 3;
-    return `H = ${format(H)} · R = ${format(value)} · V_цил = ${format(vCyl)} · V_кон = ${format(vCone)}`;
+    return `H = ${format(H)} · R = ${format(value)} · Vцил = ${format(vCyl)} · Vкон = ${format(vCone)}`;
   },
   setup(board, colors, onDrag) {
     let r = INITIAL_R;

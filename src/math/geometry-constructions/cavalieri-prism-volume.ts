@@ -109,14 +109,14 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [8, 10] },
+      label: { ...label, strokeColor: colors.accent, offset: [14, -12] },
     });
 
     const shift = () => rC.X() - (RIGHT_X + BASE_W);
     const rD = board.create('point', [() => RIGHT_X + shift(), HEIGHT], {
       ...fixedPt,
       name: 'D',
-      label: { ...label, offset: [-14, 10] },
+      label: { ...label, offset: [-18, 10] },
     });
     const rB2 = board.create('point', [RIGHT_X + BASE_W + DEPTH_X, DEPTH_Y], hidden);
     const rC2 = board.create('point', [() => rC.X() + DEPTH_X, HEIGHT + DEPTH_Y], hidden);
@@ -160,7 +160,7 @@ export default {
       highlight: false,
       name: 'h',
       withLabel: true,
-      label: { ...label, strokeColor: colors.muted, offset: [-16, 0] },
+      label: { ...label, strokeColor: colors.muted, offset: [-20, 0] },
     });
 
     rC.on('drag', () => onDrag(shift()));

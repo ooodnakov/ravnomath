@@ -1,14 +1,10 @@
-import JXG from 'jsxgraph';
+import type JXG from 'jsxgraph';
 import type { GeometryConstruction } from './types';
 
 const MIN_A = 1.0;
 const MAX_A = 2.8;
 const STEP = 0.1;
 const INITIAL_A = 2.0;
-
-const RAIL_X = -2.2;
-const RAIL_W = 4.4;
-const RAIL_Y = -3.05;
 
 const ALPHA = 0.45;
 const BETA = 0.32;
@@ -24,20 +20,20 @@ function projectCube(x: number, y: number, z: number): [number, number] {
 
 export default {
   title: 'Куб, вписанный в сферу',
-  instruction: 'Передвигайте точку на шкале или меняйте ребро куба a ползунком.',
+  instruction: 'Меняйте ребро куба a ползунком и наблюдайте, как изменяется описанная сфера.',
   prompt: 'Как радиус описанной сферы R связан с ребром вписанного куба a и его пространственной диагональю?',
   controlLabel: 'Ребро куба a',
   min: MIN_A,
   max: MAX_A,
   step: STEP,
   initial: INITIAL_A,
-  boundingBox: [-3.3, 3.1, 3.3, -3.7],
+  boundingBox: [-3.0, 3.0, 3.0, -3.0],
   describe(value: number) {
     const diag = value * Math.sqrt(3);
     const radius = diag / 2;
     return `a = ${format(value)} · d = a√3 = ${format(diag)} · R = a√3/2 = ${format(radius)}`;
   },
-  setup(board, colors, onDrag) {
+  setup(board, colors) {
     let a = INITIAL_A;
     const half = () => a / 2;
     const radius = () => (a * Math.sqrt(3)) / 2;
@@ -77,14 +73,14 @@ export default {
     );
 
     const signs: [number, number, number][] = [
-      [-1, -1, 1], // 0: front-bottom-left (A)
-      [1, -1, 1],  // 1: front-bottom-right
-      [1, 1, 1],   // 2: front-top-right
-      [-1, 1, 1],  // 3: front-top-left
-      [-1, -1, -1], // 4: back-bottom-left
-      [1, -1, -1],  // 5: back-bottom-right
-      [1, 1, -1],   // 6: back-top-right (C1)
-      [-1, 1, -1],  // 7: back-top-left
+      [-1, -1, 1], // 0: left-bottom (A)
+      [1, -1, 1],  // 1: back-bottom-right (hidden)
+      [1, 1, 1],   // 2: back-top-right
+      [-1, 1, 1],  // 3: back-top-left
+      [-1, -1, -1], // 4: front-bottom (lowest visible corner)
+      [1, -1, -1],  // 5: right-bottom
+      [1, 1, -1],   // 6: right-top (C1)
+      [-1, 1, -1],  // 7: front-top
     ];
 
     const v = signs.map(([sx, sy, sz]) =>
@@ -98,21 +94,22 @@ export default {
       ) as JXG.Point,
     );
 
-    // Visible cube edges
+    // Back hidden edges meeting at vertex 1 (+1, -1, +1) — drawn first underneath visible edges
     const edge = { strokeColor: colors.ink, strokeWidth: 1.8, highlight: false };
     const dashEdge = { strokeColor: colors.muted, strokeWidth: 1.3, dash: 2, highlight: false };
 
+    for (const j of [0, 5, 2]) {
+      board.create('segment', [v[1], v[j]], dashEdge);
+    }
+
+    // Visible cube edges (top face 2-3-7-6, front verticals 0-3, 4-7, 5-6, front bottom edges 0-4, 4-5)
     const visiblePairs: [number, number][] = [
-      [0, 1], [1, 2], [2, 3], [3, 0],
-      [1, 5], [5, 6], [6, 2], [6, 7], [7, 3],
+      [2, 3], [3, 7], [7, 6], [6, 2],
+      [0, 3], [4, 7], [5, 6],
+      [0, 4], [4, 5],
     ];
     for (const [i, j] of visiblePairs) {
       board.create('segment', [v[i], v[j]], edge);
-    }
-
-    // Back hidden edges meeting at vertex 4 (-1, -1, -1)
-    for (const j of [0, 5, 7]) {
-      board.create('segment', [v[4], v[j]], dashEdge);
     }
 
     // Space diagonal A - C1 through O
@@ -140,43 +137,8 @@ export default {
       highlight: false,
     });
 
-    // Slider rail at bottom
-    const railStart = board.create('point', [RAIL_X, RAIL_Y], hidden);
-    const railEnd = board.create('point', [RAIL_X + RAIL_W, RAIL_Y], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted,
-      strokeWidth: 2,
-      highlight: false,
-    });
-
-    const slider = board.create('glider', [RAIL_X + RAIL_W * ((INITIAL_A - MIN_A) / (MAX_A - MIN_A)), RAIL_Y, rail], {
-      name: '',
-      size: 6,
-      strokeWidth: 2,
-      strokeColor: colors.accent,
-      fillColor: colors.accent,
-      highlightStrokeColor: colors.accent,
-      highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-    });
-
-    board.create('text', [RAIL_X - 0.35, RAIL_Y - 0.05, 'a'], {
-      display: 'internal',
-      fixed: true,
-      highlight: false,
-      fontSize: 14,
-      strokeColor: colors.muted,
-    });
-
-    slider.on('drag', () => {
-      const raw = MIN_A + ((slider.X() - RAIL_X) / RAIL_W) * (MAX_A - MIN_A);
-      a = raw;
-      onDrag(raw);
-    });
-
     return (value: number) => {
-      a = value;
-      slider.setPosition(JXG.COORDS_BY_USER, [RAIL_X + RAIL_W * ((value - MIN_A) / (MAX_A - MIN_A)), RAIL_Y]);
+      a = Math.max(MIN_A, Math.min(MAX_A, value));
       board.update();
     };
   },

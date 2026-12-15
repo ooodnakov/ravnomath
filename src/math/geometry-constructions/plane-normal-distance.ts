@@ -66,7 +66,7 @@ export default {
     const p0 = board.create('point', [0, 0], {
       ...fixedPt,
       name: 'P₀',
-      label: { ...label, offset: [-22, -16] },
+      label: { ...label, offset: [-24, -18] },
     });
 
     const a = board.create('point', [2.5 * UX, 2.5 * UY], {
@@ -83,7 +83,7 @@ export default {
       highlight: false,
       name: 'n',
       withLabel: true,
-      label: { ...label, offset: [-18, 4] },
+      label: { ...label, offset: [-24, -4] },
     });
 
     const railStart = board.create('point', [MIN_T * NX, MIN_T * NY], hidden);
@@ -104,16 +104,16 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [10, 8] },
+      label: { ...label, strokeColor: colors.accent, offset: [12, 10] },
     });
 
     board.create('segment', [p0, m], {
       strokeColor: colors.accent,
       strokeWidth: 2.6,
       highlight: false,
-      name: 'd',
+      name: () => (Math.hypot(m.X(), m.Y()) > 0.35 ? 'd' : ''),
       withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [10, -4] },
+      label: { ...label, strokeColor: colors.accent, offset: [14, 6] },
     });
 
     board.create('segment', [a, m], {

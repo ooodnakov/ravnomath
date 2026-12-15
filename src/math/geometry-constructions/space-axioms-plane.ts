@@ -21,8 +21,8 @@ function planeCorners(cy: number): [number, number][] {
   return [
     [AX - 0.18 * ux - 0.25 * vx, AY - 0.18 * uy - 0.25 * vy],
     [BX + 0.18 * ux - 0.25 * vx, BY + 0.18 * uy - 0.25 * vy],
-    [BX + 0.18 * ux + 1.15 * vx, BY + 0.18 * uy + 1.15 * vy],
-    [AX - 0.18 * ux + 1.15 * vx, AY - 0.18 * uy + 1.15 * vy],
+    [BX + 0.18 * ux + 1.35 * vx, BY + 0.18 * uy + 1.35 * vy],
+    [AX - 0.18 * ux + 1.35 * vx, AY - 0.18 * uy + 1.35 * vy],
   ];
 }
 
@@ -35,7 +35,7 @@ export default {
   max: MAX_Y,
   step: STEP,
   initial: INITIAL_Y,
-  boundingBox: [-3.3, 3.1, 3.5, -2.9],
+  boundingBox: [-3.3, 3.6, 3.6, -3.5],
   describe(value: number) {
     if (Math.abs(value) < 0.08) {
       return 'Точки A, B, C лежат на одной прямой — через них проходит бесконечно много плоскостей';
@@ -97,11 +97,11 @@ export default {
     });
 
     board.create('text', [
-      () => planeCorners(c.Y())[3][0] + 0.18,
-      () => planeCorners(c.Y())[3][1] - 0.25,
+      () => planeCorners(c.Y())[3][0] + 0.28,
+      () => planeCorners(c.Y())[3][1] + (c.Y() >= 0 ? -0.32 : 0.32),
       'α',
     ], {
-      fontSize: 16, strokeColor: colors.accent, highlight: false, fixed: true,
+      display: 'internal', fontSize: 16, strokeColor: colors.accent, highlight: false, fixed: true,
     });
 
     c.on('drag', () => {

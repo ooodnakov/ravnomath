@@ -8,6 +8,7 @@ const SIDE_A = 2.2;
 const MIN_C = 1.0;
 const MAX_C = 6.0;
 const INITIAL_C = 4.0;
+const fmt = new Intl.NumberFormat('ru-RU', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 function intersectionC(c: number): [number, number] | null {
   if (c >= SIDE_A + SIDE_B - 1e-6 || c <= Math.abs(SIDE_B - SIDE_A) + 1e-6) {
@@ -33,12 +34,12 @@ export default {
     const c = Number(value.toFixed(1));
     const sum = SIDE_A + SIDE_B;
     if (c < sum - 0.05) {
-      return `a + b = ${sum.toFixed(1)} > ${c.toFixed(1)} · треугольник существует`;
+      return `a + b = ${fmt.format(sum)} > ${fmt.format(c)} · треугольник существует`;
     }
     if (Math.abs(c - sum) <= 0.05) {
-      return `a + b = ${sum.toFixed(1)} = ${c.toFixed(1)} · вырожденный случай, точки на одной прямой`;
+      return `a + b = ${fmt.format(sum)} = ${fmt.format(c)} · вырожденный случай, точки на одной прямой`;
     }
-    return `a + b = ${sum.toFixed(1)} < ${c.toFixed(1)} · окружности не пересекаются, треугольник не существует`;
+    return `a + b = ${fmt.format(sum)} < ${fmt.format(c)} · окружности не пересекаются, треугольник не существует`;
   },
   setup(board, colors, onDrag) {
     const hidden = { visible: false, fixed: true, name: '' };
@@ -92,9 +93,19 @@ export default {
       strokeColor: colors.ink,
       strokeWidth: 2.2,
       highlight: false,
-      name: () => `c = ${(b.X() - AX).toFixed(1)}`,
-      withLabel: true,
-      label: { ...label, position: 'bot', offset: [0, -14] },
+    });
+    board.create('text', [
+      () => (AX + b.X()) / 2,
+      BASE_Y - 0.62,
+      () => `c = ${fmt.format(b.X() - AX)}`,
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 15,
+      strokeColor: colors.ink,
+      anchorX: 'middle',
+      anchorY: 'middle',
     });
 
     const c = board.create('point', [
@@ -116,9 +127,20 @@ export default {
       strokeWidth: 2,
       highlight: false,
       visible: () => intersectionC(b.X() - AX) !== null,
-      name: 'b = 2,6',
-      withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [-32, 6] },
+    });
+    board.create('text', [
+      () => (AX + c.X()) / 2 - 0.28,
+      () => (BASE_Y + c.Y()) / 2 + 0.24,
+      'b = 2,6',
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 14,
+      strokeColor: colors.accent,
+      anchorX: 'right',
+      anchorY: 'middle',
+      visible: () => intersectionC(b.X() - AX) !== null,
     });
 
     board.create('segment', [b, c], {
@@ -126,9 +148,20 @@ export default {
       strokeWidth: 2,
       highlight: false,
       visible: () => intersectionC(b.X() - AX) !== null,
-      name: 'a = 2,2',
-      withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [8, 6] },
+    });
+    board.create('text', [
+      () => (b.X() + c.X()) / 2 + 0.28,
+      () => (BASE_Y + c.Y()) / 2 + 0.24,
+      'a = 2,2',
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 14,
+      strokeColor: colors.accent,
+      anchorX: 'left',
+      anchorY: 'middle',
+      visible: () => intersectionC(b.X() - AX) !== null,
     });
 
     b.on('drag', () => {

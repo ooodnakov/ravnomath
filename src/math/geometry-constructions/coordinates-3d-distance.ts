@@ -26,7 +26,7 @@ export default {
   describe(value: number) {
     const z = Math.max(MIN, Math.min(MAX, value));
     const dist = Math.hypot(X_VAL, Y_VAL, z);
-    return `M(${X_VAL}; ${Y_VAL}; ${fmt.format(z)}) · Проекция M_xy(${X_VAL}; ${Y_VAL}; 0) · |OM| = √(${X_VAL * X_VAL + Y_VAL * Y_VAL} + z²) ≈ ${fmt.format(dist)}`;
+    return `M(${X_VAL}; ${Y_VAL}; ${fmt.format(z)}) · Проекция Mxy(${X_VAL}; ${Y_VAL}; 0) · |OM| = √(${X_VAL * X_VAL + Y_VAL * Y_VAL} + z²) ≈ ${fmt.format(dist)}`;
   },
   setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
     let zVal = INITIAL;
@@ -67,8 +67,8 @@ export default {
       label: { ...label, strokeColor: colors.muted, offset: [-4, 12] },
     });
     const pMxy = board.create('point', [mxyX, mxyY], {
-      name: 'M_xy', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [8, -12] },
+      name: 'Mxy', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
+      label: { ...label, offset: [-10, -22] },
     });
 
     board.create('segment', [pX, pMxy], { strokeColor: colors.muted, strokeWidth: 1.3, dash: 2, highlight: false });
@@ -84,16 +84,17 @@ export default {
       name: 'M', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
       highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [10, 8] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, 14] },
     });
 
     board.create('segment', [pMxy, pM], { strokeColor: colors.accent, strokeWidth: 2, dash: 2, highlight: false });
     board.create('segment', [pO, pM], { strokeColor: colors.accent, strokeWidth: 2.6, highlight: false });
 
-    board.create('text', [mxyX + 0.2, () => mxyY + zVal / 2, () => `z = ${fmt.format(zVal)}`], {
+    board.create('text', [mxyX + 0.25, () => mxyY + zVal / 2, () => `z = ${fmt.format(zVal)}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.accent,
+      visible: () => zVal > 0.05,
     });
-    board.create('text', [mxyX / 2 - 0.45, () => (mxyY + zVal) / 2 + 0.35, () => `|OM| ≈ ${fmt.format(Math.hypot(X_VAL, Y_VAL, zVal))}`], {
+    board.create('text', [0.22, () => Math.max(0.65, (mxyY + zVal) * 0.62 + 1.05), () => `|OM| ≈ ${fmt.format(Math.hypot(X_VAL, Y_VAL, zVal))}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.accent,
     });
 

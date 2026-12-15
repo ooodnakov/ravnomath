@@ -71,10 +71,11 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [-18, 8] },
+      label: { ...label, strokeColor: colors.accent, offset: [-18, 12] },
     });
 
     const halfWidth = () => Math.sqrt(Math.max(0, RADIUS * RADIUS - p.Y() * p.Y()));
+    const hasSection = () => halfWidth() > 0.35;
 
     const planeLeft = board.create('point', [-RADIUS - 0.8, () => p.Y()], hidden);
     const planeRight = board.create('point', [RADIUS + 0.8, () => p.Y()], hidden);
@@ -88,30 +89,33 @@ export default {
     const a = board.create('point', [() => -halfWidth(), () => p.Y()], {
       ...fixedPt,
       name: 'A',
+      visible: hasSection,
       label: { ...label, offset: [-16, 10] },
     });
     const b = board.create('point', [() => halfWidth(), () => p.Y()], {
       ...fixedPt,
       name: 'B',
+      visible: hasSection,
       label: { ...label, offset: [8, 10] },
     });
 
-    board.create('segment', [a, p], { strokeColor: colors.ink, strokeWidth: 2, highlight: false });
+    board.create('segment', [a, p], { strokeColor: colors.ink, strokeWidth: 2, highlight: false, visible: hasSection });
     board.create('segment', [o, p], {
       strokeColor: colors.muted,
       strokeWidth: 2,
       highlight: false,
-      name: 'd',
+      name: () => (p.Y() > 0.4 ? 'd' : ''),
       withLabel: true,
-      label: { ...label, strokeColor: colors.muted, offset: [-16, 0] },
+      label: { ...label, strokeColor: colors.muted, offset: [-18, 0] },
     });
     board.create('segment', [p, b], {
       strokeColor: colors.accent,
       strokeWidth: 2.8,
       highlight: false,
-      name: 'r',
+      visible: hasSection,
+      name: () => (hasSection() ? 'r' : ''),
       withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [0, 12] },
+      label: { ...label, strokeColor: colors.accent, offset: [0, 14] },
     });
     board.create('segment', [o, b], {
       strokeColor: colors.accent,
@@ -120,7 +124,7 @@ export default {
       highlight: false,
       name: 'R',
       withLabel: true,
-      label: { ...label, strokeColor: colors.accent, offset: [8, -10] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, -10] },
     });
 
     // Right angle marker at P

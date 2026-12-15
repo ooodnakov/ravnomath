@@ -21,7 +21,7 @@ const unitSemicircleTrig: GeometryConstruction = {
   max: MAX,
   step: 5,
   initial: INITIAL,
-  boundingBox: [-1.45, 1.35, 1.45, -0.45],
+  boundingBox: [-1.58, 1.38, 1.58, -0.48],
   describe(value: number) {
     const rad = value * DEG;
     const cosVal = Math.cos(rad);
@@ -46,11 +46,11 @@ const unitSemicircleTrig: GeometryConstruction = {
 
     const a = board.create('point', [1, 0], {
       name: 'A(1; 0)', fixed: true, highlight: false, size: 2.5, strokeColor: colors.muted, fillColor: colors.muted,
-      label: { ...label, strokeColor: colors.muted, fontSize: 13, offset: [6, -16] },
+      label: { ...label, strokeColor: colors.muted, fontSize: 13, offset: [12, -18] },
     });
     const b = board.create('point', [-1, 0], {
       name: 'B(-1; 0)', fixed: true, highlight: false, size: 2.5, strokeColor: colors.muted, fillColor: colors.muted,
-      label: { ...label, strokeColor: colors.muted, fontSize: 13, offset: [-42, -16] },
+      label: { ...label, strokeColor: colors.muted, fontSize: 13, offset: [-60, -18] },
     });
 
     const arc = board.create('arc', [origin, a, b], {
@@ -66,7 +66,8 @@ const unitSemicircleTrig: GeometryConstruction = {
 
     const h = board.create('point', [() => Math.cos(angle * DEG), 0], {
       name: 'H', fixed: true, highlight: false, size: 2.5, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-5, -16] },
+      visible: () => Math.abs(Math.sin(angle * DEG)) > 0.05,
+      label: { ...label, offset: [-5, -20] },
     });
 
     board.create('segment', [origin, m], { strokeColor: colors.accent, strokeWidth: 2.2, highlight: false });

@@ -1,14 +1,10 @@
-import JXG from 'jsxgraph';
+import type JXG from 'jsxgraph';
 import type { GeometryConstruction } from './types';
 
 const MIN_K = 0.5;
 const MAX_K = 2.2;
 const STEP = 0.1;
 const INITIAL_K = 1.6;
-
-const RAIL_START = 0.4;
-const RAIL_WIDTH = 4.2;
-const RAIL_Y = -0.9;
 
 const format = (value: number) => value.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 
@@ -22,18 +18,18 @@ function project3D(x: number, y: number, z: number): [number, number] {
 
 export default {
   title: 'Гомотетия в пространстве: площадь и объём',
-  instruction: 'Передвигайте точку на шкале k или измените коэффициент подобия ползунком.',
+  instruction: 'Меняйте коэффициент подобия k ползунком и сравнивайте площадь поверхности и объём.',
   prompt: 'Как изменяются площадь поверхности и объём призмы при увеличении линейных размеров в k раз?',
   controlLabel: 'Коэффициент подобия k',
   min: MIN_K,
   max: MAX_K,
   step: STEP,
   initial: INITIAL_K,
-  boundingBox: [-0.8, 4.9, 6.2, -1.6],
+  boundingBox: [-0.8, 4.9, 6.2, -0.7],
   describe(value: number) {
     return `k = ${format(value)} · рёбра ×${format(value)} · площадь S ×${format(value * value)} · объём V ×${format(value * value * value)}`;
   },
-  setup(board, colors, onDrag) {
+  setup(board, colors) {
     let k = INITIAL_K;
     const curK = () => k;
 
@@ -127,43 +123,8 @@ export default {
     drawBox(scaledPts, colors.accent, colors.accentSoft, 0.42, 2);
     drawBox(basePts, colors.ink, colors.paper, 0.35, 1.6);
 
-    // Slider rail
-    const railStart = board.create('point', [RAIL_START, RAIL_Y], hidden);
-    const railEnd = board.create('point', [RAIL_START + RAIL_WIDTH, RAIL_Y], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted,
-      strokeWidth: 2,
-      highlight: false,
-    });
-
-    const slider = board.create('glider', [RAIL_START + RAIL_WIDTH * ((INITIAL_K - MIN_K) / (MAX_K - MIN_K)), RAIL_Y, rail], {
-      name: '',
-      size: 6,
-      strokeWidth: 2,
-      strokeColor: colors.accent,
-      fillColor: colors.accent,
-      highlightStrokeColor: colors.accent,
-      highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-    });
-
-    board.create('text', [RAIL_START, RAIL_Y - 0.32, 'k'], {
-      display: 'internal',
-      fixed: true,
-      highlight: false,
-      fontSize: 14,
-      strokeColor: colors.muted,
-    });
-
-    slider.on('drag', () => {
-      const raw = MIN_K + ((slider.X() - RAIL_START) / RAIL_WIDTH) * (MAX_K - MIN_K);
-      k = raw;
-      onDrag(raw);
-    });
-
     return (value: number) => {
-      k = value;
-      slider.setPosition(JXG.COORDS_BY_USER, [RAIL_START + RAIL_WIDTH * ((value - MIN_K) / (MAX_K - MIN_K)), RAIL_Y]);
+      k = Math.max(MIN_K, Math.min(MAX_K, value));
       board.update();
     };
   },

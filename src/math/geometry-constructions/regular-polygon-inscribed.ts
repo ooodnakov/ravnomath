@@ -1,4 +1,4 @@
-import JXG from 'jsxgraph';
+import type JXG from 'jsxgraph';
 import type { GeometryColors, GeometryConstruction } from './types';
 
 const MIN = 3;
@@ -6,9 +6,6 @@ const MAX = 12;
 const STEP = 1;
 const INITIAL = 6;
 const RADIUS = 2.15;
-const RAIL_START = -1.75;
-const RAIL_WIDTH = 3.5;
-const RAIL_Y = -2.8;
 const numFormat = new Intl.NumberFormat('ru', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function vertexCoords(n: number, index: number): [number, number] {
@@ -20,14 +17,14 @@ function vertexCoords(n: number, index: number): [number, number] {
 
 const regularPolygonInscribed: GeometryConstruction = {
   title: 'Правильный многоугольник в окружности',
-  instruction: 'Перетащите точку на шкале или измените число сторон n с клавиатуры.',
+  instruction: 'Меняйте число сторон n ползунком и наблюдайте за стороной a и апофемой r.',
   prompt: 'Как меняются сторона a и апофема r правильного многоугольника при увеличении числа сторон n?',
   controlLabel: 'Число сторон n',
   min: MIN,
   max: MAX,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-2.9, 2.75, 2.9, -3.35],
+  boundingBox: [-2.8, 2.75, 2.8, -2.85],
   describe(value: number) {
     const n = Math.round(value);
     const halfAngle = Math.PI / n;
@@ -36,15 +33,14 @@ const regularPolygonInscribed: GeometryConstruction = {
     const centralDeg = Math.round(360 / n);
     return `n = ${n}: сторона a ≈ ${numFormat.format(sideRatio)}·R, апофема r ≈ ${numFormat.format(apothemRatio)}·R, центральный угол ${centralDeg}°`;
   },
-  setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
+  setup(board: JXG.Board, colors: GeometryColors) {
     let n = INITIAL;
     const currentN = () => n;
-    const hidden = { visible: false, fixed: true, name: '' };
     const label = { display: 'internal' as const, strokeColor: colors.ink, fontSize: 15 };
 
     const center = board.create('point', [0, 0], {
       name: 'O', fixed: true, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-6, 12] },
+      label: { ...label, offset: [-6, 14] },
     });
 
     board.create('circle', [center, RADIUS], {
@@ -73,11 +69,11 @@ const regularPolygonInscribed: GeometryConstruction = {
 
     const pointA = board.create('point', [() => vertexCoords(currentN(), 0)[0], () => vertexCoords(currentN(), 0)[1]], {
       name: 'A', fixed: true, size: 3, strokeColor: colors.accent, fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [-16, -14] },
+      label: { ...label, strokeColor: colors.accent, offset: [-18, -16] },
     });
     const pointB = board.create('point', [() => vertexCoords(currentN(), 1)[0], () => vertexCoords(currentN(), 1)[1]], {
       name: 'B', fixed: true, size: 3, strokeColor: colors.accent, fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [8, -14] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, -16] },
     });
     const midpoint = board.create('point', [0, () => -RADIUS * Math.cos(Math.PI / currentN())], {
       name: '', fixed: true, size: 2.5, strokeColor: colors.accent, fillColor: colors.accent, highlight: false,
@@ -85,7 +81,7 @@ const regularPolygonInscribed: GeometryConstruction = {
 
     board.create('segment', [center, pointA], {
       strokeColor: colors.muted, strokeWidth: 1.5, highlight: false,
-      label: { ...label, strokeColor: colors.muted, offset: [-14, 4] },
+      label: { ...label, strokeColor: colors.muted, offset: [-22, 4] },
       name: 'R', withLabel: true,
     });
     board.create('segment', [center, pointB], {
@@ -93,41 +89,17 @@ const regularPolygonInscribed: GeometryConstruction = {
     });
     board.create('segment', [center, midpoint], {
       strokeColor: colors.accent, strokeWidth: 2, dash: 2, highlight: false,
-      name: 'r', withLabel: true, label: { ...label, strokeColor: colors.accent, offset: [8, 0] },
+      name: 'r', withLabel: true, label: { ...label, strokeColor: colors.accent, offset: [10, 4] },
     });
     board.create('segment', [pointA, pointB], {
       strokeColor: colors.accent, strokeWidth: 2.5, highlight: false,
-      name: 'a', withLabel: true, label: { ...label, strokeColor: colors.accent, offset: [0, -16] },
+      name: 'a', withLabel: true, label: { ...label, strokeColor: colors.accent, offset: [-4, -20] },
     });
 
-    const railStart = board.create('point', [RAIL_START, RAIL_Y], hidden);
-    const railEnd = board.create('point', [RAIL_START + RAIL_WIDTH, RAIL_Y], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted, strokeWidth: 2, highlight: false,
-    });
-    const slider = board.create('glider', [RAIL_START + RAIL_WIDTH * ((INITIAL - MIN) / (MAX - MIN)), RAIL_Y, rail], {
-      name: '', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
-      highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-    });
-    board.create('text', [RAIL_START, RAIL_Y - 0.28, 'n = 3'], {
-      display: 'internal', fixed: true, highlight: false, fontSize: 13, strokeColor: colors.muted,
-    });
-    board.create('text', [RAIL_START + RAIL_WIDTH - 0.55, RAIL_Y - 0.28, 'n = 12'], {
-      display: 'internal', fixed: true, highlight: false, fontSize: 13, strokeColor: colors.muted,
-    });
-
-    const apply = (next: number) => {
+    return (next: number) => {
       n = Math.max(MIN, Math.min(MAX, Math.round(next)));
-      slider.setPosition(JXG.COORDS_BY_USER, [RAIL_START + RAIL_WIDTH * ((n - MIN) / (MAX - MIN)), RAIL_Y]);
       board.update();
     };
-    slider.on('drag', () => {
-      const raw = MIN + ((slider.X() - RAIL_START) / RAIL_WIDTH) * (MAX - MIN);
-      onDrag(Math.round(raw));
-    });
-
-    return apply;
   },
 };
 

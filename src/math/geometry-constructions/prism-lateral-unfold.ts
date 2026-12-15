@@ -12,17 +12,17 @@ const fmt = new Intl.NumberFormat('ru', { maximumFractionDigits: 2 });
 export default {
   title: 'Развёртка боковой поверхности прямой призмы',
   instruction: 'Перетаскивайте вершину призмы вверх и вниз или используйте ползунок высоты H.',
-  prompt: 'Как меняется площадь развёртки боковой поверхности S_бок при увеличении высоты прямой призмы H?',
+  prompt: 'Как меняется площадь развёртки боковой поверхности Sбок при увеличении высоты прямой призмы H?',
   controlLabel: 'Высота призмы H',
   min: MIN,
   max: MAX,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-5.0, 6.2, 6.2, -1.1],
+  boundingBox: [-5.1, 6.7, 6.3, -1.25],
   describe(value: number) {
     const h = Math.max(MIN, Math.min(MAX, value));
     const area = PERIMETER * h;
-    return `Основание: правильный треугольник (a = ${SIDE}, P = ${PERIMETER}) · H = ${fmt.format(h)} · S_бок = P · H = ${fmt.format(area)}`;
+    return `Основание: правильный треугольник (a = ${SIDE}, P = ${PERIMETER}) · H = ${fmt.format(h)} · Sбок = P · H = ${fmt.format(area)}`;
   },
   setup(board: JXG.Board, colors: GeometryColors, onDrag: (value: number) => void) {
     let height = INITIAL;
@@ -123,8 +123,8 @@ export default {
     board.create('text', [(u0 + u3) / 2 - 0.75, -0.82, `P = ${PERIMETER}`], {
       display: 'internal', fixed: true, highlight: false, fontSize: 14, strokeColor: colors.ink,
     });
-    board.create('text', [(u0 + u3) / 2 - 1.35, () => height / 2, () => `S_бок = ${fmt.format(PERIMETER * height)}`], {
-      display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent,
+    board.create('text', [(u0 + u3) / 2, () => height / 2, () => `Sбок = ${fmt.format(PERIMETER * height)}`], {
+      display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent, anchorX: 'middle',
     });
 
     const apply = (value: number) => {

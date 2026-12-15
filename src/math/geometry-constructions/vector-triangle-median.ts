@@ -25,7 +25,7 @@ const vectorTriangleMedian: GeometryConstruction = {
   max: MAX,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-3.1, 4.3, 7.2, -0.85],
+  boundingBox: [-3.55, 4.3, 7.4, -3.55],
   describe(value: number) {
     const [bx, by] = coordsB(value);
     const mx = (AX + bx) / 2;

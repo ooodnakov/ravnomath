@@ -24,7 +24,7 @@ export default {
   max: MAX_ANGLE,
   step: STEP,
   initial: INITIAL,
-  boundingBox: [-2.6, 3.5, 6.8, -0.8],
+  boundingBox: [-3.15, 3.5, 6.9, -3.15],
   describe(value: number) {
     const [dx, dy] = pointD(value);
     const ac = Math.hypot(BASE + dx, dy);

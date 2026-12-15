@@ -25,7 +25,7 @@ export default {
   max: MAX_ANGLE,
   step: 1,
   initial: INITIAL_ANGLE,
-  boundingBox: [-3.8, 2.5, 3.8, -2.5],
+  boundingBox: [-4.3, 2.8, 4.3, -2.7],
   describe(value: number) {
     const a = Math.round(value);
     return `Соответственные углы = ${a}°, накрест лежащие = ${a}°, односторонние: ${a}° + ${180 - a}° = 180°`;
@@ -66,7 +66,7 @@ export default {
       strokeColor: colors.ink,
       fillColor: colors.ink,
       highlight: false,
-      label: { ...label, offset: [-18, 12] },
+      label: { ...label, offset: [-22, 14] },
     });
 
     const cTop = board.create('point', [
@@ -78,36 +78,87 @@ export default {
       strokeColor: colors.accent,
       strokeWidth: 2,
       highlight: false,
-      name: 'c',
-      withLabel: true,
-      label: { ...label, strokeColor: colors.accent, position: 'rt', offset: [10, -14] },
+    });
+
+    board.create('text', [
+      () => {
+        const ang = angleFromQx(q.X()) * DEG;
+        const xAtTop = p.X() + 1.0 / Math.tan(ang);
+        return xAtTop + (ang < Math.PI / 2 ? -0.35 : 0.35);
+      },
+      HALF_GAP + 1.05,
+      'c',
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 15,
+      strokeColor: colors.accent,
+      anchorX: 'middle',
+      anchorY: 'middle',
     });
 
     board.create('nonreflexangle', [aRight, p, cTop], {
-      name: () => `${angleFromQx(q.X())}°`,
-      radius: 0.45,
+      name: '',
+      radius: 0.52,
       fillColor: colors.accentSoft,
       fillOpacity: 0.55,
       strokeColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent },
+    });
+    board.create('text', [
+      () => p.X() + 0.92 * Math.cos((angleFromQx(q.X()) * DEG) / 2),
+      () => HALF_GAP + 0.92 * Math.sin((angleFromQx(q.X()) * DEG) / 2),
+      () => `${angleFromQx(q.X())}°`,
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 14,
+      strokeColor: colors.accent,
+      anchorX: 'middle',
+      anchorY: 'middle',
     });
 
     board.create('nonreflexangle', [bRight, q, p], {
-      name: () => `${angleFromQx(q.X())}°`,
-      radius: 0.45,
+      name: '',
+      radius: 0.52,
       fillColor: colors.accentSoft,
       fillOpacity: 0.55,
       strokeColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent },
+    });
+    board.create('text', [
+      () => q.X() + 0.92 * Math.cos((angleFromQx(q.X()) * DEG) / 2),
+      () => -HALF_GAP + 0.92 * Math.sin((angleFromQx(q.X()) * DEG) / 2),
+      () => `${angleFromQx(q.X())}°`,
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 14,
+      strokeColor: colors.accent,
+      anchorX: 'middle',
+      anchorY: 'middle',
     });
 
     board.create('nonreflexangle', [aLeft, p, q], {
-      name: () => `${angleFromQx(q.X())}°`,
-      radius: 0.38,
+      name: '',
+      radius: 0.52,
       fillColor: colors.paper,
       fillOpacity: 0.25,
       strokeColor: colors.muted,
-      label: { ...label, strokeColor: colors.muted },
+    });
+    board.create('text', [
+      () => p.X() - 0.96 * Math.cos((angleFromQx(q.X()) * DEG) / 2),
+      () => HALF_GAP - 0.96 * Math.sin((angleFromQx(q.X()) * DEG) / 2),
+      () => `${angleFromQx(q.X())}°`,
+    ], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 14,
+      strokeColor: colors.muted,
+      anchorX: 'middle',
+      anchorY: 'middle',
     });
 
     q.on('drag', () => {

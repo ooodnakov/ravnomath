@@ -64,7 +64,7 @@ const twoCirclesIntersection: GeometryConstruction = {
       size: 3,
       strokeColor: colors.ink,
       fillColor: colors.ink,
-      label: { ...label, offset: [-22, -14] },
+      label: { ...label, offset: [-26, -18] },
     });
 
     board.create('circle', [o1, R1], {
@@ -91,7 +91,7 @@ const twoCirclesIntersection: GeometryConstruction = {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [8, -14] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, -18] },
     });
 
     board.create('circle', [o2, R2], {
@@ -114,7 +114,7 @@ const twoCirclesIntersection: GeometryConstruction = {
       strokeColor: colors.accent,
       fillColor: colors.accent,
       visible: () => intersectionCoords(o2.X()).hasAny,
-      label: { ...label, strokeColor: colors.accent, offset: [8, 10] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, 14] },
     });
 
     const q = board.create('point', [() => intersectionCoords(o2.X()).x, () => -intersectionCoords(o2.X()).h], {
@@ -125,7 +125,7 @@ const twoCirclesIntersection: GeometryConstruction = {
       strokeColor: colors.accent,
       fillColor: colors.accent,
       visible: () => intersectionCoords(o2.X()).hasTwo,
-      label: { ...label, strokeColor: colors.accent, offset: [8, -16] },
+      label: { ...label, strokeColor: colors.accent, offset: [10, -20] },
     });
 
     board.create('segment', [p, q], {

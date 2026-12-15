@@ -51,14 +51,14 @@ export default {
     const pC1 = cubeProj(1, 1, 1);
     const pD1 = cubeProj(0, 1, 1);
 
-    const a = board.create('point', pA, { ...vertex, name: 'A', label: { ...label, offset: [-14, -14] } });
-    const b = board.create('point', pB, { ...vertex, name: 'B', label: { ...label, offset: [8, -14] } });
-    const c = board.create('point', pC, { ...vertex, name: 'C', label: { ...label, offset: [8, -4] } });
-    const d = board.create('point', pD, { ...vertex, name: 'D', label: { ...label, offset: [-16, 4] } });
-    const a1 = board.create('point', pA1, { ...vertex, name: 'A₁', label: { ...label, offset: [-20, 4] } });
-    const b1 = board.create('point', pB1, { ...vertex, name: 'B₁', label: { ...label, offset: [8, 2] } });
-    const c1 = board.create('point', pC1, { ...vertex, name: 'C₁', label: { ...label, offset: [8, 6] } });
-    const d1 = board.create('point', pD1, { ...vertex, name: 'D₁', label: { ...label, offset: [-20, 8] } });
+    const a = board.create('point', pA, { ...vertex, name: 'A', label: { ...label, offset: [-16, -14] } });
+    const b = board.create('point', pB, { ...vertex, name: 'B', label: { ...label, offset: [10, -16] } });
+    const c = board.create('point', pC, { ...vertex, name: 'C', label: { ...label, offset: [10, -4] } });
+    const d = board.create('point', pD, { ...vertex, name: 'D', label: { ...label, offset: [-18, -14] } });
+    const a1 = board.create('point', pA1, { ...vertex, name: 'A₁', label: { ...label, offset: [-22, 4] } });
+    const b1 = board.create('point', pB1, { ...vertex, name: 'B₁', label: { ...label, offset: [-26, 8] } });
+    const c1 = board.create('point', pC1, { ...vertex, name: 'C₁', label: { ...label, offset: [10, 6] } });
+    const d1 = board.create('point', pD1, { ...vertex, name: 'D₁', label: { ...label, offset: [-26, 12] } });
 
     const dashedEdge = { strokeColor: colors.muted, strokeWidth: 1.4, dash: 2, highlight: false };
     board.create('segment', [a, d], dashedEdge);
@@ -118,7 +118,7 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [10, 0] },
+      label: { ...label, strokeColor: colors.accent, offset: [12, -10] },
     });
 
     // Dynamic section vertices P, Q, L
@@ -134,7 +134,7 @@ export default {
       fillColor: colors.paper,
       strokeWidth: 2,
       name: 'P',
-      label: { ...label, strokeColor: colors.accent, offset: [8, 6] },
+      label: { ...label, strokeColor: colors.accent, offset: [14, 10] },
     });
     const qPt = board.create('point', [() => qCoords()[0], () => qCoords()[1]], {
       fixed: true,
@@ -144,7 +144,7 @@ export default {
       fillColor: colors.paper,
       strokeWidth: 2,
       name: () => (currentT <= 1 / 3 ? '' : 'Q'),
-      label: { ...label, strokeColor: colors.accent, offset: [0, 10] },
+      label: { ...label, strokeColor: colors.accent, offset: [8, 12] },
     });
     const lPt = board.create('point', [() => lCoords()[0], () => lCoords()[1]], {
       fixed: true,
@@ -154,7 +154,7 @@ export default {
       fillColor: colors.paper,
       strokeWidth: 2,
       name: 'L',
-      label: { ...label, strokeColor: colors.accent, offset: [-18, 4] },
+      label: { ...label, strokeColor: colors.accent, offset: [-20, -14] },
     });
 
     // Section polygon MKPQLN (when t <= 1/3, P and Q coincide on CC1)

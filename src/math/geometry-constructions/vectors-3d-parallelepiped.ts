@@ -34,7 +34,7 @@ export default {
 
     const pO = board.create('point', [0, 0], {
       name: 'O', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-16, -14] },
+      label: { ...label, offset: [-16, -16] },
     });
     const pA = board.create('point', [AX, AY], {
       name: 'A', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
@@ -42,11 +42,11 @@ export default {
     });
     const pB = board.create('point', [BX, BY], {
       name: 'B', fixed: true, highlight: false, size: 3, strokeColor: colors.ink, fillColor: colors.ink,
-      label: { ...label, offset: [-16, 10] },
+      label: { ...label, offset: [-18, 8] },
     });
     const pE = board.create('point', [AX + BX, AY + BY], {
       name: 'E', fixed: true, highlight: false, size: 2.5, strokeColor: colors.muted, fillColor: colors.muted,
-      label: { ...label, strokeColor: colors.muted, offset: [8, -6] },
+      label: { ...label, strokeColor: colors.muted, offset: [6, -16] },
     });
 
     const railBot = board.create('point', [CX, MIN], hidden);
@@ -57,7 +57,7 @@ export default {
       name: 'C', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
       highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [-18, 8] },
+      label: { ...label, strokeColor: colors.accent, offset: [-18, 14] },
     });
 
     const pA1 = board.create('point', [AX + CX, () => AY + cz], {
@@ -68,7 +68,7 @@ export default {
     });
     const pD = board.create('point', [AX + BX + CX, () => AY + BY + cz], {
       name: 'D', fixed: true, highlight: false, size: 4, strokeColor: colors.accent, fillColor: colors.accent,
-      label: { ...label, strokeColor: colors.accent, offset: [8, 10] },
+      label: { ...label, strokeColor: colors.accent, offset: [8, 12] },
     });
 
     // Base parallelogram
@@ -98,11 +98,13 @@ export default {
     board.create('text', [BX / 2 - 0.25, BY / 2 + 0.18, 'b'], {
       display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.ink,
     });
-    board.create('text', [CX - 0.32, () => cz / 2 + 0.1, 'c'], {
+    board.create('text', [CX - 0.34, () => cz / 2, 'c'], {
       display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent,
+      visible: () => cz >= 0.25,
     });
-    board.create('text', [(AX + BX + CX) / 2 - 0.4, () => (AY + BY + cz) / 2 + 0.35, 'a + b + c'], {
+    board.create('text', [2.55, () => Math.max(1.65, (AY + BY + cz) * 0.58 + 0.65), 'a + b + c'], {
       display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent,
+      anchorX: 'right',
     });
 
     const apply = (value: number) => {

@@ -1,4 +1,3 @@
-import JXG from 'jsxgraph';
 import type { GeometryConstruction } from './types';
 
 const MIN_H = 1.2;
@@ -11,24 +10,23 @@ const format = (value: number) => value.toLocaleString('ru-RU', { maximumFractio
 
 export default {
   title: 'Пирамида внутри призмы с общим основанием и высотой',
-  instruction: 'Передвигайте точку на шкале высоты H или меняйте значение ползунком.',
+  instruction: 'Меняйте общую высоту H ползунком и сравнивайте объёмы призмы и вписанной пирамиды.',
   prompt: 'Как соотносятся объёмы призмы и вписанной в неё пирамиды при изменении высоты H?',
   controlLabel: 'Общая высота H',
   min: MIN_H,
   max: MAX_H,
   step: STEP,
   initial: INITIAL_H,
-  boundingBox: [-3.2, 5.2, 4.3, -1.5],
+  boundingBox: [-3.0, 5.7, 2.5, -1.4],
   describe(value: number) {
     const vPrism = BASE_AREA * value;
     const vPyr = vPrism / 3;
-    return `S = ${BASE_AREA} · H = ${format(value)} · V_призмы = ${format(vPrism)} · V_пирамиды = ${format(vPyr)}`;
+    return `S = ${BASE_AREA} · H = ${format(value)} · Vпризмы = ${format(vPrism)} · Vпирамиды = ${format(vPyr)}`;
   },
-  setup(board, colors, onDrag) {
+  setup(board, colors) {
     let h = INITIAL_H;
     const curH = () => h;
 
-    const hidden = { visible: false, fixed: true, name: '' };
     const label = { display: 'internal' as const, strokeColor: colors.ink, fontSize: 15 };
     const fixedPt = {
       fixed: true,
@@ -101,44 +99,8 @@ export default {
     board.create('segment', [B1, C1], prismStyle);
     board.create('segment', [A1, C1], prismStyle);
 
-    // Height rail on the right
-    const railX = 2.8;
-    const railBaseY = -0.3;
-    const railStart = board.create('point', [railX, railBaseY + MIN_H], hidden);
-    const railEnd = board.create('point', [railX, railBaseY + MAX_H], hidden);
-    const rail = board.create('segment', [railStart, railEnd], {
-      strokeColor: colors.muted,
-      strokeWidth: 2,
-      highlight: false,
-    });
-
-    board.create('segment', [[railX, railBaseY], railStart], {
-      strokeColor: colors.muted,
-      strokeWidth: 1.2,
-      dash: 2,
-      highlight: false,
-    });
-
-    const slider = board.create('glider', [railX, railBaseY + INITIAL_H, rail], {
-      name: 'H',
-      size: 6,
-      strokeWidth: 2,
-      strokeColor: colors.accent,
-      fillColor: colors.accent,
-      highlightStrokeColor: colors.accent,
-      highlightFillColor: colors.paper,
-      precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [12, 0] },
-    });
-
-    slider.on('drag', () => {
-      h = slider.Y() - railBaseY;
-      onDrag(h);
-    });
-
     return (value: number) => {
-      h = value;
-      slider.setPosition(JXG.COORDS_BY_USER, [railX, railBaseY + value]);
+      h = Math.max(MIN_H, Math.min(MAX_H, value));
       board.update();
     };
   },

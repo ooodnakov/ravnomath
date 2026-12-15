@@ -42,7 +42,7 @@ export default {
     const o = board.create('point', [0, 0], {
       ...fixedPt,
       name: 'O',
-      label: { ...label, offset: [-16, -12] },
+      label: { ...label, offset: [-16, -16] },
     });
 
     // Sphere silhouette
@@ -94,7 +94,7 @@ export default {
       ...fixedPt,
       size: 3,
       name: 'T',
-      label: { ...label, offset: [8, 10] },
+      label: { ...label, offset: [10, 10] },
     });
 
     // Movable secant plane at y = d
@@ -146,15 +146,18 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [-24, 6] },
+      label: { ...label, strokeColor: colors.accent, offset: [-26, 8] },
     });
+
+    const hasSection = () => currentR() > 0.15;
 
     const a = board.create('point', [() => currentR(), () => currentD()], {
       ...fixedPt,
       strokeColor: colors.accent,
       fillColor: colors.accent,
       name: 'A',
-      label: { ...label, strokeColor: colors.accent, offset: [8, 8] },
+      visible: hasSection,
+      label: { ...label, strokeColor: colors.accent, offset: [10, -14] },
     });
 
     // Right triangle O - O1 - A
@@ -162,6 +165,7 @@ export default {
       strokeColor: colors.accent,
       strokeWidth: 2,
       highlight: false,
+      visible: hasSection,
     });
     board.create('segment', [o, a], {
       strokeColor: colors.muted,

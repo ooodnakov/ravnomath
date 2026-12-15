@@ -57,18 +57,18 @@ const construction = {
       name: 'C', size: 6, strokeWidth: 2, strokeColor: colors.accent, fillColor: colors.accent,
       highlightStrokeColor: colors.accent, highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [9, -15] },
+      label: { ...label, strokeColor: colors.accent, offset: [12, -18] },
     });
     board.create('segment', [center, a], { strokeColor: colors.ink, strokeWidth: 1.5, highlight: false });
     board.create('segment', [center, b], { strokeColor: colors.ink, strokeWidth: 1.5, highlight: false });
     board.create('segment', [a, c], { strokeColor: colors.accent, strokeWidth: 2, highlight: false });
     board.create('segment', [b, c], { strokeColor: colors.accent, strokeWidth: 2, highlight: false });
     board.create('nonreflexangle', [a, center, b], {
-      name: '100°', radius: 0.55, fillColor: colors.accentSoft, fillOpacity: 0.55,
+      name: '100°', radius: 0.62, fillColor: colors.accentSoft, fillOpacity: 0.55,
       strokeColor: colors.accent, label: { ...label, strokeColor: colors.accent },
     });
     board.create('nonreflexangle', [a, c, b], {
-      name: '50°', radius: 0.36, fillColor: colors.accentSoft, fillOpacity: 0.55,
+      name: '50°', radius: 0.5, fillColor: colors.accentSoft, fillOpacity: 0.55,
       strokeColor: colors.accent, label: { ...label, strokeColor: colors.accent },
     });
     const apply = (value: number) => {

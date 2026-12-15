@@ -4,7 +4,7 @@ import type { GeometryColors, GeometryConstruction } from './types';
 const HALF = 1.2;
 const MIN_T = 0;
 const MAX_T = 1;
-const INITIAL_T = 0;
+const INITIAL_T = 0.36;
 const STEP_T = 0.02;
 
 function project3d(x: number, y: number, z: number): [number, number] {
@@ -49,14 +49,14 @@ export default {
     const pC1 = project3d(HALF, HALF, HALF);
     const pD1 = project3d(-HALF, HALF, HALF);
 
-    const a = board.create('point', pA, { ...vertex, name: 'A', label: { ...label, offset: [-14, -14] } });
-    const b = board.create('point', pB, { ...vertex, name: 'B', label: { ...label, offset: [8, -14] } });
-    const c = board.create('point', pC, { ...vertex, name: 'C', label: { ...label, offset: [8, -4] } });
-    const d = board.create('point', pD, { ...vertex, name: 'D', label: { ...label, offset: [-16, 4] } });
-    const a1 = board.create('point', pA1, { ...vertex, name: 'A₁', label: { ...label, offset: [-20, 4] } });
-    const b1 = board.create('point', pB1, { ...vertex, name: 'B₁', label: { ...label, offset: [8, -2] } });
-    const c1 = board.create('point', pC1, { ...vertex, name: 'C₁', label: { ...label, offset: [8, 6] } });
-    const d1 = board.create('point', pD1, { ...vertex, name: 'D₁', label: { ...label, offset: [-20, 8] } });
+    const a = board.create('point', pA, { ...vertex, name: 'A', label: { ...label, offset: [-18, -14] } });
+    const b = board.create('point', pB, { ...vertex, name: 'B', label: { ...label, offset: [10, -16] } });
+    const c = board.create('point', pC, { ...vertex, name: 'C', label: { ...label, offset: [10, -4] } });
+    const d = board.create('point', pD, { ...vertex, name: 'D', label: { ...label, offset: [-22, -14] } });
+    const a1 = board.create('point', pA1, { ...vertex, name: 'A₁', label: { ...label, offset: [-24, 4] } });
+    const b1 = board.create('point', pB1, { ...vertex, name: 'B₁', label: { ...label, offset: [-22, 12] } });
+    const c1 = board.create('point', pC1, { ...vertex, name: 'C₁', label: { ...label, offset: [10, 6] } });
+    const d1 = board.create('point', pD1, { ...vertex, name: 'D₁', label: { ...label, offset: [-24, 12] } });
 
     // Hidden cube edges (dashed)
     const dashedEdge = { strokeColor: colors.muted, strokeWidth: 1.5, dash: 2, highlight: false };
@@ -87,7 +87,11 @@ export default {
     let currentT = INITIAL_T;
 
     // Rail along vertical edge B1B
-    const p1 = board.create('glider', [pB1[0], pB1[1], board.create('segment', [b1, b], hidden)], {
+    const p1 = board.create('glider', [
+      pB1[0] + INITIAL_T * (pB[0] - pB1[0]),
+      pB1[1] + INITIAL_T * (pB[1] - pB1[1]),
+      board.create('segment', [b1, b], hidden),
+    ], {
       name: 'P₁',
       size: 6.5,
       strokeWidth: 2,
@@ -96,7 +100,7 @@ export default {
       highlightStrokeColor: colors.accent,
       highlightFillColor: colors.paper,
       precision: { mouse: 19, touch: 23, pen: 23, hasPoint: 23 },
-      label: { ...label, strokeColor: colors.accent, offset: [10, 0] },
+      label: { ...label, strokeColor: colors.accent, offset: [12, 8] },
     });
 
     const p2 = board.create('point', [
@@ -110,7 +114,7 @@ export default {
       fillColor: colors.paper,
       strokeWidth: 2,
       name: 'P₂',
-      label: { ...label, strokeColor: colors.accent, offset: [-22, 4] },
+      label: { ...label, strokeColor: colors.accent, offset: [12, 10] },
     });
 
     // Sliding parallel copy P1P2

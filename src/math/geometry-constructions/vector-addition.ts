@@ -74,22 +74,23 @@ const vectorAddition: GeometryConstruction = {
       strokeColor: colors.muted, strokeWidth: 1.5, dash: 2, highlight: false,
     });
 
-    board.create('text', [LEN_A / 2, -0.32, 'a'], {
+    board.create('text', [LEN_A / 2, -0.38, 'a'], {
       display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.ink,
     });
     board.create('text', [
-      () => (LEN_B * Math.cos(angle * DEG)) / 2 - 0.25,
-      () => (LEN_B * Math.sin(angle * DEG)) / 2 + 0.2,
+      () => (LEN_B * Math.cos(angle * DEG)) / 2 - 0.32,
+      () => (LEN_B * Math.sin(angle * DEG)) / 2 + 0.26,
       'b',
     ], {
       display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.ink,
     });
     board.create('text', [
-      () => (LEN_A + LEN_B * Math.cos(angle * DEG)) / 2 + 0.15,
-      () => (LEN_B * Math.sin(angle * DEG)) / 2 + 0.2,
+      () => (LEN_A + LEN_B * Math.cos(angle * DEG)) * 0.52,
+      () => (LEN_B * Math.sin(angle * DEG)) * 0.52 + 0.34,
       'a + b',
     ], {
       display: 'internal', fixed: true, highlight: false, fontSize: 15, strokeColor: colors.accent,
+      anchorX: 'right',
     });
 
     const apply = (value: number) => {

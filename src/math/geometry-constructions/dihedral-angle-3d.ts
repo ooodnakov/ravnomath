@@ -99,13 +99,36 @@ export default {
     board.create('segment', [o, c], { strokeColor: colors.accent, strokeWidth: 2, highlight: false });
 
     board.create('nonreflexangle', [d, o, c], {
-      name: 'φ',
-      radius: 0.65,
+      name: '',
+      radius: 0.78,
       fillColor: colors.accentSoft,
       fillOpacity: 0.55,
       strokeColor: colors.accent,
       highlight: false,
-      label: { ...label, strokeColor: colors.accent },
+    });
+
+    const phiLabelPos = (): [number, number] => {
+      const phi = getPhi();
+      if (phi <= 35) {
+        const ang = rad(phi * 0.5);
+        return [o.X() + 1.0 * Math.cos(ang), o.Y() + 1.0 * Math.sin(ang)];
+      }
+      if (phi < 100) {
+        const ang = rad(17);
+        return [o.X() + 0.52 * Math.cos(ang), o.Y() + 0.52 * Math.sin(ang)];
+      }
+      const ang = rad(phi * 0.62);
+      return [o.X() + 0.48 * Math.cos(ang), o.Y() + 0.48 * Math.sin(ang)];
+    };
+
+    board.create('text', [() => phiLabelPos()[0], () => phiLabelPos()[1], 'φ'], {
+      display: 'internal',
+      fixed: true,
+      highlight: false,
+      fontSize: 15,
+      strokeColor: colors.accent,
+      anchorX: 'middle',
+      anchorY: 'middle',
     });
 
     c.on('drag', () => onDrag(getPhi()));
