@@ -9,7 +9,7 @@ import { registerCoreMcpTools } from './mcp-tools-core.ts';
 import { registerPlatformMcpTools } from './mcp-tools-platform.ts';
 import { registerReviewMcpTools } from './mcp-tools-review.ts';
 import { registerStudentMcpTools } from './mcp-tools-student.ts';
-import type { AuthRole, McpActor, SqlClient, StorageProvider } from './types.ts';
+import type { AuthRole, JobQueue, McpActor, SqlClient, StorageProvider } from './types.ts';
 
 const MAX_BODY = 200000;
 
@@ -24,6 +24,7 @@ export interface McpToolContext {
   sql: SqlClient;
   key?: string;
   storage: StorageProvider | null;
+  jobs?: JobQueue | null;
   actorRole: AuthRole;
   isAdminActor: boolean;
   actorUserId: string | null;
@@ -42,6 +43,7 @@ export interface CreateMcpServerOptions {
   sql: SqlClient;
   key?: string;
   storage?: StorageProvider | null;
+  jobs?: JobQueue | null;
   mcpActor?: McpActor;
 }
 
@@ -51,6 +53,7 @@ export interface HandleMcpRequestOptions {
   sql: SqlClient;
   key?: string;
   storage?: StorageProvider | null;
+  jobs?: JobQueue | null;
 }
 
 export interface HandleMcpWebRequestOptions {
@@ -58,6 +61,7 @@ export interface HandleMcpWebRequestOptions {
   sql: SqlClient;
   key?: string;
   storage?: StorageProvider | null;
+  jobs?: JobQueue | null;
   appUrl?: string;
 }
 
@@ -145,6 +149,7 @@ export function createMcpServer({
   sql,
   key,
   storage = null,
+  jobs = null,
   mcpActor = { isTutorSecret: true, role: 'admin', userId: null },
 }: CreateMcpServerOptions): McpServer {
   const actorRole: AuthRole = mcpActor?.isTutorSecret ? 'admin' : mcpActor?.role || 'student';
@@ -177,6 +182,7 @@ export function createMcpServer({
     sql,
     key,
     storage,
+    jobs,
     actorRole,
     isAdminActor,
     actorUserId,
@@ -275,6 +281,7 @@ export async function handleMcpRequest({
   sql,
   key,
   storage = null,
+  jobs = null,
 }: HandleMcpRequestOptions): Promise<void> {
   const mcpActor = await authorizeMcpToken({ token: tokenFrom(req), sql, key });
   if (!mcpActor) {
@@ -283,7 +290,7 @@ export async function handleMcpRequest({
   }
   try {
     const parsedBody = req.method === 'POST' ? await readBody(req) : undefined;
-    const server = createMcpServer({ sql, key, storage, mcpActor });
+    const server = createMcpServer({ sql, key, storage, jobs, mcpActor });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       transport.close().catch(() => {});
@@ -336,6 +343,7 @@ export async function handleMcpWebRequest({
   sql,
   key,
   storage = null,
+  jobs = null,
   appUrl = undefined,
 }: HandleMcpWebRequestOptions): Promise<Response> {
   if (request.method === 'OPTIONS') {
@@ -383,7 +391,7 @@ export async function handleMcpWebRequest({
   let server: McpServer | null = null;
   let transport: WebStandardStreamableHTTPServerTransport | null = null;
   try {
-    server = createMcpServer({ sql, key, storage, mcpActor });
+    server = createMcpServer({ sql, key, storage, jobs, mcpActor });
     transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

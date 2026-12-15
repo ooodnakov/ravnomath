@@ -601,6 +601,21 @@ export async function addAttachmentAnnotation(args: {
   return { annotation: formatAnnotation(inserted[0]) };
 }
 
+export async function markSubmissionInReview({
+  sql,
+  submissionId,
+}: {
+  sql: SqlClient;
+  submissionId: string;
+}): Promise<string> {
+  await sql`
+    UPDATE submissions
+    SET status = 'in_review'
+    WHERE id = ${submissionId} AND status <> 'in_review'
+  `;
+  return 'in_review';
+}
+
 export async function loadAttachmentContext({
   sql,
   attachmentId,

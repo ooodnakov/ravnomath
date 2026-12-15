@@ -335,6 +335,7 @@ export function createApp({
       sql,
       key: tutorSecret,
       storage: resolvedStorage,
+      jobs: resolvedJobs,
       appUrl,
     });
   });

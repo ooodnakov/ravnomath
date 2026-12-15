@@ -304,6 +304,20 @@ test('MCP review tools load submissions, return photo bytes, apply reviews, anno
     assert.equal(Number(reviewedRow.manual_score), 3);
     assert.equal(reviewedRow.summary_comment, 'Работа зачтена');
 
+    // Update review without status keeps DB status and normalizes a spaced question id.
+    const updated = await teacherClient.callTool({
+      name: 'review_submission',
+      arguments: {
+        submission_id: submissionId,
+        reviews: [{ question_id: ' q2 ', verdict: 'correct', points: 2, max_points: 2, comment_md: 'Уточнение' }],
+      },
+    });
+    assert.equal(updated.isError, undefined);
+    // SDK tool output is untyped at this boundary.
+    const updatedBody = updated.structuredContent as unknown as ReviewPayload;
+    assert.equal(updatedBody.status, 'reviewed');
+    assert.equal(updatedBody.reviews.length, 1);
+
     const revision = await teacherClient.callTool({
       name: 'review_submission',
       arguments: {
@@ -319,6 +333,18 @@ test('MCP review tools load submissions, return photo bytes, apply reviews, anno
       SELECT status FROM submissions WHERE id = ${submissionId}
     `;
     assert.equal(revisionRow.status, 'needs_revision');
+
+    const reopened = await teacherClient.callTool({
+      name: 'review_submission',
+      arguments: { submission_id: submissionId, status: 'in_review' },
+    });
+    assert.equal(reopened.isError, undefined);
+    // SDK tool output is untyped at this boundary.
+    assert.equal((reopened.structuredContent as unknown as ReviewPayload).status, 'in_review');
+    const [reopenedRow] = await env.sql<{ status: string }>`
+      SELECT status FROM submissions WHERE id = ${submissionId}
+    `;
+    assert.equal(reopenedRow.status, 'in_review');
 
     // 5. annotate_submission_photo сохраняет pin и отклоняет некорректную геометрию rect
     const pinned = await teacherClient.callTool({
@@ -354,6 +380,24 @@ test('MCP review tools load submissions, return photo bytes, apply reviews, anno
       assert.equal(teacherTools.includes(name), true);
       assert.equal(studentTools.includes(name), false);
     }
+
+    // get_submission works without configured storage: attachment URLs fall back to the API route.
+    const noStorageServer = createMcpServer({
+      sql: env.sql,
+      mcpActor: { isTutorSecret: false, role: 'teacher', userId: teacher1.user.id },
+    });
+    const [nsServerTransport, nsClientTransport] = InMemoryTransport.createLinkedPair();
+    const noStorageClient = new Client({ name: 'mcp-no-storage-test', version: '1.0.0' });
+    await Promise.all([noStorageServer.connect(nsServerTransport), noStorageClient.connect(nsClientTransport)]);
+    clients.push(noStorageClient);
+    const noStorageDetail = await noStorageClient.callTool({
+      name: 'get_submission',
+      arguments: { submission_id: submissionId },
+    });
+    assert.equal(noStorageDetail.isError, undefined);
+    // SDK tool output is untyped at this boundary.
+    const noStoragePayload = noStorageDetail.structuredContent as unknown as SubmissionPayload;
+    assert.equal(noStoragePayload.submission.attachments[0].url.includes('/api/media/'), true);
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
     await env.cleanup();

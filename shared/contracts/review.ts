@@ -8,7 +8,7 @@ import {
   jsonBody,
   jsonContent,
 } from './common.ts';
-import { AnswerValueSchema } from './homework.ts';
+import { AnswerValueSchema, QuestionVisualSchema } from './homework.ts';
 
 export const SubmissionStatusSchema = z
   .enum(['submitted', 'in_review', 'needs_revision', 'reviewed'])
@@ -202,9 +202,14 @@ export const ReviewQuestionSchema = z
     parentNumber: z.string().optional(),
     parentPrompt: z.string().optional(),
     parentHint: z.string().optional(),
+    parentVisual: QuestionVisualSchema.optional(),
     topic: z.string().optional(),
     hint: z.string().optional(),
+    visual: QuestionVisualSchema.optional(),
+    solution: z.string().optional(),
     options: z.array(z.string()).optional(),
+    left: z.array(z.string()).optional(),
+    right: z.array(z.string()).optional(),
     answer: AnswerValueSchema.optional(),
     correct: z.string().optional(),
     rubric: z.string().optional(),

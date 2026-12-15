@@ -11,11 +11,13 @@ import {
   type SubmissionReview,
 } from '../shared/contracts/review.ts';
 import type { McpToolContext } from './mcp.ts';
+import type { StorageProvider } from './types.ts';
 import {
   addAttachmentAnnotation,
   finalizeSubmission,
   loadAttachmentContext,
   loadDetailedSubmission,
+  markSubmissionInReview,
   upsertSubmissionReview,
 } from './modules/review-service.ts';
 
@@ -53,6 +55,10 @@ interface PhotoEntry {
   imageIncluded: boolean;
   skippedReason: string | null;
 }
+
+const URL_ONLY_STORAGE = {
+  signUrl: (id: string) => `/api/media/${encodeURIComponent(id)}/file`,
+} as unknown as StorageProvider;
 
 async function hasStudentAccess(ctx: McpToolContext, studentId: string | null): Promise<boolean> {
   if (ctx.isAdminActor) return true;
@@ -205,7 +211,7 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
     async ({ submission_id }) => {
       const loaded = await loadDetailedSubmission({
         sql,
-        storage: ctx.storage!,
+        storage: ctx.storage ?? URL_ONLY_STORAGE,
         submissionId: submission_id,
       });
       if (!loaded) return errResult('Работа не найдена');
@@ -420,9 +426,10 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
       annotations: annotations.write,
     },
     async ({ submission_id, reviews, status, summary_comment }) => {
+      const detailStorage = ctx.storage ?? URL_ONLY_STORAGE;
       const loaded = await loadDetailedSubmission({
         sql,
-        storage: ctx.storage!,
+        storage: detailStorage,
         submissionId: submission_id,
       });
       if (!loaded) return errResult('Работа не найдена');
@@ -455,7 +462,7 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
           reviewerId: ctx.actorUserId,
         });
         if (saved.error !== undefined) return errResult(saved.error);
-        reviewByQuestion.set(review.question_id, saved.review);
+        reviewByQuestion.set(saved.review.questionId, saved.review);
         statusAfter = saved.statusAfter;
       }
 
@@ -466,7 +473,8 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
       if (status === 'reviewed' || status === 'needs_revision') {
         const finalized = await finalizeSubmission({
           sql,
-          storage: ctx.storage!,
+          storage: detailStorage,
+          jobs: ctx.jobs,
           submissionId: submission_id,
           status,
           summaryComment: summary_comment,
@@ -488,13 +496,12 @@ export function registerReviewMcpTools(server: McpServer, ctx: McpToolContext): 
         finalSubmission = finalized.submission;
         manualScore = finalized.manualScore;
         maxScore = finalized.maxScore;
+      } else if (status === 'in_review') {
+        statusAfter = await markSubmissionInReview({ sql, submissionId: submission_id });
       }
 
       const finalReviews = finalSubmission ? finalSubmission.reviews : [...reviewByQuestion.values()];
-      let outputStatus: string = finalSubmission ? finalSubmission.status : statusAfter;
-      if (!finalSubmission && status === undefined && (reviews?.length ?? 0) > 0) {
-        outputStatus = 'in_review';
-      }
+      const outputStatus: string = finalSubmission ? finalSubmission.status : statusAfter;
       const summaryComment = finalSubmission ? finalSubmission.summaryComment : submission.summaryComment;
       const outputManualScore = finalSubmission ? manualScore : submission.manualScore;
       const outputMaxScore = finalSubmission ? maxScore : submission.maxScore;
