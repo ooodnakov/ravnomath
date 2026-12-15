@@ -87,6 +87,20 @@ type ApplyReviewTxResult =
       reviews: SubmissionReview[];
     };
 
+/**
+ * Thrown inside the review transaction so failed checks roll back earlier writes.
+ * Caught around runInTx and converted back into the public `{ error, code }` shape.
+ */
+class ReviewTxAbort extends Error {
+  readonly payload: { error: string; code: 400 | 403 | 404 };
+
+  constructor(payload: { error: string; code: 400 | 403 | 404 }) {
+    super(payload.error);
+    this.name = 'ReviewTxAbort';
+    this.payload = payload;
+  }
+}
+
 function normalizeSubmissionStatus(raw: unknown): SubmissionStatus {
   if (raw === 'in_review' || raw === 'needs_revision' || raw === 'reviewed') return raw;
   return 'submitted';
@@ -711,79 +725,89 @@ export async function applySubmissionReview(args: {
     canAccess,
   } = args;
 
-  const txResult = await runInTx<ApplyReviewTxResult>(sql, async (txSql) => {
-    const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
-    if (!lockedRows.length) return { error: 'Работа не найдена', code: 404 };
-    const lockedSub = lockedRows[0];
+  let txResult: ApplyReviewTxResult;
+  try {
+    txResult = await runInTx<ApplyReviewTxResult>(sql, async (txSql) => {
+      const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
+      if (!lockedRows.length) throw new ReviewTxAbort({ error: 'Работа не найдена', code: 404 });
+      const lockedSub = lockedRows[0];
 
-    const allowed = await canAccess(txSql, lockedSub);
-    if (!allowed) return { error: 'Нет доступа к этой работе', code: 403 };
+      const allowed = await canAccess(txSql, lockedSub);
+      if (!allowed) throw new ReviewTxAbort({ error: 'Нет доступа к этой работе', code: 403 });
 
-    const preparedReviews: PreparedSubmissionReview[] = [];
-    for (const input of reviews) {
-      const prepared = prepareSubmissionReview({
-        homeworkData,
-        questionId: input.questionId,
-        verdict: input.verdict,
-        points: input.points,
-        maxPoints: input.maxPoints,
-        commentMd: input.commentMd,
-      });
-      if (prepared.error !== undefined) return { error: prepared.error, code: 400 };
-      preparedReviews.push(prepared.prepared);
-    }
+      const preparedReviews: PreparedSubmissionReview[] = [];
+      for (const input of reviews) {
+        const prepared = prepareSubmissionReview({
+          homeworkData,
+          questionId: input.questionId,
+          verdict: input.verdict,
+          points: input.points,
+          maxPoints: input.maxPoints,
+          commentMd: input.commentMd,
+        });
+        if (prepared.error !== undefined) throw new ReviewTxAbort({ error: prepared.error, code: 400 });
+        preparedReviews.push(prepared.prepared);
+      }
 
-    let statusAfter: string = normalizeSubmissionStatus(lockedSub.status);
-    let manualScore =
-      lockedSub.manual_score !== null && lockedSub.manual_score !== undefined ? Number(lockedSub.manual_score) : null;
-    let maxScore =
-      lockedSub.max_score !== null && lockedSub.max_score !== undefined ? Number(lockedSub.max_score) : null;
+      let statusAfter: string = normalizeSubmissionStatus(lockedSub.status);
+      let manualScore =
+        lockedSub.manual_score !== null && lockedSub.manual_score !== undefined ? Number(lockedSub.manual_score) : null;
+      let maxScore =
+        lockedSub.max_score !== null && lockedSub.max_score !== undefined ? Number(lockedSub.max_score) : null;
 
-    for (const prepared of preparedReviews) {
-      const saved = await writeSubmissionReview({
-        sql: txSql,
-        submissionId,
-        prepared,
-        reviewerId: actorId,
-      });
-      statusAfter = saved.statusAfter;
-    }
+      for (const prepared of preparedReviews) {
+        const saved = await writeSubmissionReview({
+          sql: txSql,
+          submissionId,
+          prepared,
+          reviewerId: actorId,
+        });
+        statusAfter = saved.statusAfter;
+      }
 
-    let finResult: FinalizeTxSuccess | undefined;
-    if (status === 'reviewed' || status === 'needs_revision') {
-      const finalized = await finalizeSubmissionTx(txSql, {
-        submissionId,
-        status,
-        summaryComment,
-        canAccess,
-      });
-      if (finalized.error !== undefined) return { error: finalized.error, code: finalized.status };
-      finResult = finalized;
-      statusAfter = status;
-      manualScore = finalized.manualScore;
-      maxScore = finalized.maxScore;
-    } else if (status === 'in_review') {
-      await txSql`
-        UPDATE submissions
-        SET status = 'in_review'
-        WHERE id = ${submissionId} AND status <> 'in_review'
+      let finResult: FinalizeTxSuccess | undefined;
+      if (status === 'reviewed' || status === 'needs_revision') {
+        const finalized = await finalizeSubmissionTx(txSql, {
+          submissionId,
+          status,
+          summaryComment,
+          canAccess,
+        });
+        if (finalized.error !== undefined) {
+          throw new ReviewTxAbort({ error: finalized.error, code: finalized.status });
+        }
+        finResult = finalized;
+        statusAfter = status;
+        manualScore = finalized.manualScore;
+        maxScore = finalized.maxScore;
+      } else if (status === 'in_review') {
+        await txSql`
+          UPDATE submissions
+          SET status = 'in_review'
+          WHERE id = ${submissionId} AND status <> 'in_review'
+        `;
+        statusAfter = 'in_review';
+      }
+
+      const reviewRows = await txSql`
+        SELECT * FROM submission_reviews
+        WHERE submission_id = ${submissionId}
+        ORDER BY created_at ASC
       `;
-      statusAfter = 'in_review';
+      return {
+        finResult,
+        statusAfter,
+        manualScore,
+        maxScore,
+        reviews: reviewRows.map(formatReview),
+      };
+    });
+  } catch (error) {
+    if (error instanceof ReviewTxAbort) {
+      return { error: error.payload.error, code: error.payload.code };
     }
-
-    const reviewRows = await txSql`
-      SELECT * FROM submission_reviews
-      WHERE submission_id = ${submissionId}
-      ORDER BY created_at ASC
-    `;
-    return {
-      finResult,
-      statusAfter,
-      manualScore,
-      maxScore,
-      reviews: reviewRows.map(formatReview),
-    };
-  });
+    throw error;
+  }
 
   if (txResult.error !== undefined) {
     return { error: txResult.error, code: txResult.code };

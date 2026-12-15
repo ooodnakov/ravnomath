@@ -1215,11 +1215,22 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         return errResult(`Можно прикрепить не более ${MAX_SUBMIT_PHOTOS} фото`);
       }
 
+      let replaySubmissionId: string | null = null;
+      if (idempotencyKey) {
+        const replayRows = await sql<{ id: string }>`
+          SELECT id FROM submissions
+          WHERE idempotency_scope = ${`assignment:${cleanAssignmentId}:${actorUserId}`}
+            AND idempotency_key = ${idempotencyKey}
+          LIMIT 1
+        `;
+        if (replayRows.length) replaySubmissionId = String(replayRows[0].id);
+      }
+
       const userRows = await sql`SELECT full_name FROM users WHERE id = ${actorUserId} LIMIT 1`;
       if (!userRows.length) return errResult('Профиль не найден');
       const fullName = String(userRows[0].full_name || '');
 
-      if (photoList.length) {
+      if (photoList.length && !replaySubmissionId) {
         if (!storage) return errResult('Хранилище файлов недоступно');
         const assignmentRows = await sql`
           SELECT a.student_id, h.allow_attachments
@@ -1236,19 +1247,21 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       }
 
       const decodedPhotos: Array<{ questionId: string; name: string | undefined; buffer: Buffer }> = [];
-      let totalPhotoBytes = 0;
-      for (const photo of photoList) {
-        const decoded = decodeBase64Photo(photo.data_base64);
-        if (decoded.error !== undefined) return errResult(decoded.error);
-        totalPhotoBytes += decoded.buffer.length;
-        if (totalPhotoBytes > MAX_TOTAL_PHOTO_BYTES) {
-          return errResult('Общий размер фото не должен превышать 16 МБ');
+      if (!replaySubmissionId) {
+        let totalPhotoBytes = 0;
+        for (const photo of photoList) {
+          const decoded = decodeBase64Photo(photo.data_base64);
+          if (decoded.error !== undefined) return errResult(decoded.error);
+          totalPhotoBytes += decoded.buffer.length;
+          if (totalPhotoBytes > MAX_TOTAL_PHOTO_BYTES) {
+            return errResult('Общий размер фото не должен превышать 16 МБ');
+          }
+          decodedPhotos.push({
+            questionId: typeof photo.question_id === 'string' ? photo.question_id.trim() : '',
+            name: typeof photo.name === 'string' && photo.name.trim() ? photo.name.trim() : undefined,
+            buffer: decoded.buffer,
+          });
         }
-        decodedPhotos.push({
-          questionId: typeof photo.question_id === 'string' ? photo.question_id.trim() : '',
-          name: typeof photo.name === 'string' && photo.name.trim() ? photo.name.trim() : undefined,
-          buffer: decoded.buffer,
-        });
       }
 
       const savedAttachmentIds: string[] = [];

@@ -331,7 +331,7 @@ test('MCP student submit tool saves photo attachment, enforces idempotency and a
     assert.equal(Number(foreignAttCount.cnt), 0);
 
     // 4. Некорректный base64 отклоняется без осиротевших строк в БД и файлов в хранилище.
-    const filesBefore = listFilesRecursive(env.uploadDir).length;
+    const filesBeforeInvalid = listFilesRecursive(env.uploadDir);
     const [attBeforeRow] = await env.sql<{ cnt: number }>`
       SELECT COUNT(*)::int AS cnt FROM submission_attachments
     `;
@@ -348,7 +348,7 @@ test('MCP student submit tool saves photo attachment, enforces idempotency and a
       SELECT COUNT(*)::int AS cnt FROM submission_attachments
     `;
     assert.equal(Number(attAfterRow.cnt), Number(attBeforeRow.cnt));
-    assert.equal(listFilesRecursive(env.uploadDir).length, filesBefore);
+    assert.deepEqual(listFilesRecursive(env.uploadDir), filesBeforeInvalid);
 
     // 5. Ученик получает точные байты своего снимка.
     const photo = await studentClient.callTool({
@@ -427,6 +427,70 @@ test('MCP student submit tool saves photo attachment, enforces idempotency and a
     assert.equal(pdfBlocks.some((block) => block.type === 'image'), false);
     assert.equal(pdfBlocks[0]?.type, 'text');
     assert.equal(String(pdfBlocks[0]?.text).includes(pdfPhotoBody.url), true);
+
+    // 8. Ошибка ядра (все задания пропущены без вложений) не оставляет файлов и строк вложений.
+    const filesBeforeCoreError = listFilesRecursive(env.uploadDir);
+    const [attBeforeCoreError] = await env.sql<{ cnt: number }>`
+      SELECT COUNT(*)::int AS cnt FROM submission_attachments
+    `;
+    const coreError = await studentClient.callTool({
+      name: 'submit_my_assignment',
+      arguments: {
+        assignment_id: assignmentId,
+        answers: {},
+        skipped: ['q1', 'q2'],
+      },
+    });
+    assert.equal(coreError.isError, true);
+    const [attAfterCoreError] = await env.sql<{ cnt: number }>`
+      SELECT COUNT(*)::int AS cnt FROM submission_attachments
+    `;
+    assert.equal(Number(attAfterCoreError.cnt), Number(attBeforeCoreError.cnt));
+    assert.deepEqual(listFilesRecursive(env.uploadDir), filesBeforeCoreError);
+
+    // 9. Повтор с тем же idempotency_key и фото успешен даже после отключения вложений:
+    // возвращается та же работа, новых файлов и строк вложений не появляется.
+    await env.sql`
+      UPDATE homework SET allow_attachments = false
+      WHERE id = (SELECT homework_id FROM assignments WHERE id = ${assignmentId})
+    `;
+    const filesBeforeReplay = listFilesRecursive(env.uploadDir);
+    const [attBeforeReplay] = await env.sql<{ cnt: number }>`
+      SELECT COUNT(*)::int AS cnt FROM submission_attachments
+    `;
+    const [subBeforeReplay] = await env.sql<{ cnt: number }>`
+      SELECT COUNT(*)::int AS cnt FROM submissions WHERE assignment_id = ${assignmentId}
+    `;
+    const replayAfterDisable = await studentClient.callTool({
+      name: 'submit_my_assignment',
+      arguments: {
+        assignment_id: assignmentId,
+        answers: { q1: 4 },
+        photos: [
+          {
+            data_base64: VALID_PNG.toString('base64'),
+            question_id: 'q2',
+            name: 'solution.png',
+            mime_type: 'image/png',
+          },
+        ],
+        idempotency_key: 'student-submit-key-1',
+      },
+    });
+    assert.equal(replayAfterDisable.isError, undefined);
+    const replayAfterDisableBody = replayAfterDisable.structuredContent as unknown as SubmitPayload;
+    assert.equal(replayAfterDisableBody.submission.id, submissionId);
+    assert.equal(replayAfterDisableBody.idempotent, true);
+    assert.equal(replayAfterDisableBody.attachmentCount, 1);
+    const [attAfterReplay] = await env.sql<{ cnt: number }>`
+      SELECT COUNT(*)::int AS cnt FROM submission_attachments
+    `;
+    assert.equal(Number(attAfterReplay.cnt), Number(attBeforeReplay.cnt));
+    const [subAfterReplay] = await env.sql<{ cnt: number }>`
+      SELECT COUNT(*)::int AS cnt FROM submissions WHERE assignment_id = ${assignmentId}
+    `;
+    assert.equal(Number(subAfterReplay.cnt), Number(subBeforeReplay.cnt));
+    assert.deepEqual(listFilesRecursive(env.uploadDir), filesBeforeReplay);
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
     await env.cleanup();
@@ -441,7 +505,7 @@ test('MCP student submit tool enforces attachment policy and aggregate photo siz
     const studentClient = await env.connectMcp('student', student.user.id);
     clients.push(studentClient);
 
-    const filesBefore = listFilesRecursive(env.uploadDir).length;
+    const filesBefore = listFilesRecursive(env.uploadDir);
 
     // Вложения отключены для работы: фото отклоняется без записи в БД и хранилище.
     const disabled = await studentClient.callTool({
@@ -461,7 +525,7 @@ test('MCP student submit tool enforces attachment policy and aggregate photo siz
       WHERE assignment_id = ${noAttachmentsAssignmentId}
     `;
     assert.equal(Number(disabledAttCount.cnt), 0);
-    assert.equal(listFilesRecursive(env.uploadDir).length, filesBefore);
+    assert.deepEqual(listFilesRecursive(env.uploadDir), filesBefore);
 
     // Суммарный размер фото больше 16 МБ отклоняется, даже если каждый файл < 15 МБ.
     const largePng = Buffer.alloc(8.5 * 1024 * 1024);
@@ -487,7 +551,7 @@ test('MCP student submit tool enforces attachment policy and aggregate photo siz
       WHERE assignment_id = ${assignmentId}
     `;
     assert.equal(Number(oversizeAttCount.cnt), 0);
-    assert.equal(listFilesRecursive(env.uploadDir).length, filesBefore);
+    assert.deepEqual(listFilesRecursive(env.uploadDir), filesBefore);
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
     await env.cleanup();

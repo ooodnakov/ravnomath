@@ -1524,6 +1524,11 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const sig = c.req.query('sig');
     const hasValidSig = Boolean(exp && sig && verifyMediaSignature(storage, id, exp, sig));
 
+    const user = c.get('user');
+    if (!hasValidSig && !user) {
+      return c.json({ error: 'Требуется вход в систему' }, 401);
+    }
+
     const rows = await sql`
       SELECT
         ca.id,
@@ -1543,11 +1548,9 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     if (!hasValidSig) {
-      const user = c.get('user');
       if (!user) {
         return c.json({ error: 'Требуется вход в систему' }, 401);
       }
-
       const row = rows[0];
       const teacherId = String(row.teacher_id);
       const studentId = String(row.student_id);

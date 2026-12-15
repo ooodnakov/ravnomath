@@ -5,8 +5,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { resolveSubmissionHomework } from '../lib.ts';
 import { createApp } from '../server/app-hono.ts';
 import { createMcpServer } from '../server/mcp.ts';
+import {
+  applySubmissionReview,
+  loadDetailedSubmission,
+} from '../server/modules/review-service.ts';
 import type { AuthRole } from '../server/types.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 
@@ -513,6 +518,90 @@ test('MCP review defaults, atomic review batches, and annotation deletion RBAC',
     assert.equal(missingDelete.isError, true);
   } finally {
     await Promise.all(clients.map((client) => client.close().catch(() => undefined)));
+    await env.cleanup();
+  }
+}, 60000);
+
+test('applySubmissionReview rolls back written reviews when finalize access is denied', async () => {
+  const env = await makeEnv();
+  try {
+    const { teacher1, homeworkId, submissionId } = await env.bootstrapActors();
+    const storage = env.app.deps.storage;
+
+    const [homeworkRow] = await env.sql<{ data: unknown; title: string }>`
+      SELECT data, title FROM homework WHERE id = ${homeworkId} LIMIT 1
+    `;
+    assert.ok(homeworkRow);
+    const homeworkData = resolveSubmissionHomework(null, homeworkRow.data, homeworkRow.title);
+
+    // Initial access succeeds, but the access check repeated inside finalizeSubmissionTx fails
+    // after the review has already been written in the same transaction.
+    let accessCalls = 0;
+    const denied = await applySubmissionReview({
+      sql: env.sql,
+      storage,
+      submissionId,
+      homeworkData,
+      reviews: [{ questionId: 'q2', verdict: 'correct', points: 2 }],
+      status: 'reviewed',
+      actorId: teacher1.user.id,
+      canAccess: async () => {
+        accessCalls += 1;
+        return accessCalls === 1;
+      },
+    });
+
+    assert.equal(accessCalls, 2);
+    if (denied.error === undefined) throw new Error('expected finalize access denial');
+    assert.equal(denied.error, 'Нет доступа к этой работе');
+    assert.equal(denied.code, 403);
+
+    const persistedReviews = await env.sql<{ id: string }>`
+      SELECT id FROM submission_reviews WHERE submission_id = ${submissionId}
+    `;
+    assert.equal(persistedReviews.length, 0);
+    const [submissionAfterDenial] = await env.sql<{ status: string }>`
+      SELECT status FROM submissions WHERE id = ${submissionId}
+    `;
+    assert.equal(submissionAfterDenial.status, 'submitted');
+
+    const loadedAfterDenial = await loadDetailedSubmission({ sql: env.sql, storage, submissionId });
+    assert.ok(loadedAfterDenial);
+    assert.equal(loadedAfterDenial.submission.status, 'submitted');
+    assert.equal(loadedAfterDenial.submission.reviews.length, 0);
+
+    // Same call with full access commits the review and moves the submission to reviewed.
+    const succeeded = await applySubmissionReview({
+      sql: env.sql,
+      storage,
+      submissionId,
+      homeworkData,
+      reviews: [{ questionId: 'q2', verdict: 'correct', points: 2 }],
+      status: 'reviewed',
+      actorId: teacher1.user.id,
+      canAccess: async () => true,
+    });
+    if (succeeded.error !== undefined) throw new Error(`unexpected error: ${succeeded.error}`);
+    assert.equal(succeeded.statusAfter, 'reviewed');
+    assert.equal(succeeded.submission?.status, 'reviewed');
+
+    const [submissionAfterSuccess] = await env.sql<{ status: string }>`
+      SELECT status FROM submissions WHERE id = ${submissionId}
+    `;
+    assert.equal(submissionAfterSuccess.status, 'reviewed');
+    const savedReviews = await env.sql<{ question_id: string; verdict: string; points: number }>`
+      SELECT question_id, verdict, points FROM submission_reviews WHERE submission_id = ${submissionId}
+    `;
+    assert.equal(savedReviews.length, 1);
+    assert.equal(savedReviews[0].question_id, 'q2');
+    assert.equal(savedReviews[0].verdict, 'correct');
+    assert.equal(Number(savedReviews[0].points), 2);
+
+    const loadedAfterSuccess = await loadDetailedSubmission({ sql: env.sql, storage, submissionId });
+    assert.ok(loadedAfterSuccess);
+    assert.equal(loadedAfterSuccess.submission.status, 'reviewed');
+    assert.equal(loadedAfterSuccess.submission.reviews.length, 1);
+  } finally {
     await env.cleanup();
   }
 }, 60000);

@@ -204,6 +204,21 @@ test('MCP admin tools cover analytics, invites, student links, assignments, and 
     assert.equal(homeworkRes.status, 201);
     const homeworkId = homeworkRes.json.id;
 
+    const ownStudentInvite = await env.req<{ code: string }>('POST', '/api/teacher/invites', {
+      cookie: teacher1.cookie,
+      body: { role: 'student', maxUses: 1 },
+    });
+    assert.equal(ownStudentInvite.status, 201);
+    const ownStudent = await env.req<{ user: { id: string } }>('POST', '/api/auth/register', {
+      body: {
+        email: 'own-student@mcp-admin.local',
+        password: 'password123',
+        fullName: 'Ученик Первого',
+        inviteCode: ownStudentInvite.json.code,
+      },
+    });
+    assert.equal(ownStudent.status, 201);
+
     const teacher1Client = await env.connectMcp('teacher', teacher1.json.user.id);
     const teacher2Client = await env.connectMcp('teacher', teacher2.json.user.id);
     const tutorSecretClient = await env.connectMcpTutorSecret();
@@ -220,7 +235,7 @@ test('MCP admin tools cover analytics, invites, student links, assignments, and 
     const analytics = analyticsBody.analytics;
     assert.equal(analytics.days, 7);
     assert.equal(analytics.scope, 'teacher');
-    assert.equal(typeof analytics.kpis.totalStudents, 'number');
+    assert.equal(analytics.kpis.totalStudents, 1);
     assert.equal(typeof analytics.kpis.submissionsInPeriod, 'number');
     assert.equal(typeof analytics.kpis.submissionsTotal, 'number');
     assert.ok('avgScorePct' in analytics.kpis);
@@ -235,6 +250,7 @@ test('MCP admin tools cover analytics, invites, student links, assignments, and 
     const platformAnalytics = platformBody.analytics;
     assert.equal(platformAnalytics.scope, 'platform');
     assert.equal(platformAnalytics.days, 30);
+    assert.equal(platformAnalytics.kpis.totalStudents, 2);
 
     // create_student_invite: teacher creates a usable code, student registers and is linked
     const inviteRes = await teacher1Client.callTool({

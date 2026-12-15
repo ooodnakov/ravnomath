@@ -273,7 +273,7 @@ const diagramCode = computed(() =>
             <span class="rm-task-type">/api/mcp</span>
           </div>
           <p class="rm-mcp-line">
-            Streamable HTTP · OAuth 2.1 + PKCE + DCR · 17 инструментов преподавателя и 11 ученика
+            Streamable HTTP · OAuth 2.1 + PKCE + DCR · 41 инструмент преподавателя и 21 ученика
           </p>
         </div>
       </div>

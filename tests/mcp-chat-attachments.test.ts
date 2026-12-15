@@ -1,5 +1,6 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -338,7 +339,23 @@ test('MCP chat attachments: upload photos, read images, RBAC, invalid magic, and
     const forgedSig = (signedSig[0] === '0' ? '1' : '0') + signedSig.slice(1);
     tamperedUrl.searchParams.set('sig', forgedSig);
     const tamperedRes = await app.fetch(new Request(tamperedUrl.toString()));
-    assert.ok(tamperedRes.status === 401 || tamperedRes.status === 403);
+    assert.equal(tamperedRes.status, 401);
+
+    // Несуществующий id без cookie и без/с невалидной подписью — 401, не 404
+    const randomId = randomUUID();
+    const randomPath = `/api/chat/attachments/${randomId}/file`;
+    const randomPlain = await app.fetch(new Request(`http://localhost${randomPath}`));
+    assert.equal(randomPlain.status, 401);
+    const randomTampered = await app.fetch(
+      new Request(`http://localhost${randomPath}?exp=${encodeURIComponent(signedExp)}&sig=${encodeURIComponent(forgedSig)}`),
+    );
+    assert.equal(randomTampered.status, 401);
+    const randomTamperedExp = await app.fetch(
+      new Request(
+        `http://localhost${randomPath}?exp=${encodeURIComponent(String(Number(signedExp) + 1))}&sig=${encodeURIComponent(signedSig)}`,
+      ),
+    );
+    assert.equal(randomTamperedExp.status, 401);
 
     // Участник без подписи получает файл по cookie, не-участник — 403
     const unsignedNoCookie = await app.fetch(new Request(`${pdfUrl.origin}${pdfUrl.pathname}`));
@@ -357,10 +374,26 @@ test('MCP chat attachments: upload photos, read images, RBAC, invalid magic, and
     );
     assert.equal(unsignedOutsider.status, 403);
 
-    // После мягкого удаления сообщения подписанная ссылка возвращает 404
+    // Изменённый exp без cookie — 401, а с cookie участника работает как неподписанный
+    const expiredUrl = new URL(pdfUrl.toString());
+    expiredUrl.searchParams.set('exp', String(Number(signedExp) + 1));
+    const expiredNoCookie = await app.fetch(new Request(expiredUrl.toString()));
+    assert.equal(expiredNoCookie.status, 401);
+    const expiredParticipant = await app.fetch(
+      new Request(expiredUrl.toString(), {
+        headers: { Cookie: student1.cookie },
+      }),
+    );
+    assert.equal(expiredParticipant.status, 200);
+    assert.deepEqual(Buffer.from(await expiredParticipant.arrayBuffer()), PDF_BYTES);
+
+    // После мягкого удаления сообщения подписанная ссылка возвращает 404,
+    // а без cookie и с невалидной подписью — 401
     await sql`UPDATE chat_messages SET deleted_at = now() WHERE id = ${pdfMessage.id}`;
     const deletedSigned = await app.fetch(new Request(pdfUrl.toString()));
     assert.equal(deletedSigned.status, 404);
+    const deletedNoCookieTampered = await app.fetch(new Request(tamperedUrl.toString()));
+    assert.equal(deletedNoCookieTampered.status, 401);
 
     // Общий декодированный размер фото больше 16 МБ отклоняется без создания строк
     const bigPhoto = Buffer.alloc(6 * 1024 * 1024);
