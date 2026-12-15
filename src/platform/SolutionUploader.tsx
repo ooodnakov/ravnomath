@@ -616,6 +616,17 @@ export function SolutionUploader({
                 <img
                   src={zoomAttachment.url}
                   alt={zoomAttachment.originalName}
+                  width={
+                    zoomAttachment.width && zoomAttachment.width > 0
+                      ? zoomAttachment.width
+                      : 1200
+                  }
+                  height={
+                    zoomAttachment.height && zoomAttachment.height > 0
+                      ? zoomAttachment.height
+                      : 900
+                  }
+                  style={{ height: 'auto' }}
                   className="pf-lightbox-img"
                 />
                 <div className="pf-lightbox-foot">

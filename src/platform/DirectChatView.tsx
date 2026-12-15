@@ -1755,7 +1755,15 @@ export function DirectChatView({
                                                   <img
                                                     src={img.url}
                                                     alt={img.originalName}
+                                                    width={imageAtts.length > 1 ? 170 : 340}
+                                                    height={imageAtts.length > 1 ? 150 : 240}
+                                                    style={
+                                                      imageAtts.length === 1
+                                                        ? { height: 'auto' }
+                                                        : undefined
+                                                    }
                                                     loading="lazy"
+                                                    decoding="async"
                                                   />
                                                 </button>
                                               ))}
@@ -2122,6 +2130,8 @@ export function DirectChatView({
                           <img
                             src={item.previewUrl}
                             alt={item.file.name}
+                            width={40}
+                            height={40}
                             className="chat-pending-item__thumb"
                           />
                         ) : (
@@ -2318,6 +2328,9 @@ export function DirectChatView({
               <img
                 src={lightbox.images[lightbox.index]?.url}
                 alt={lightbox.images[lightbox.index]?.originalName ?? ''}
+                width={1120}
+                height={840}
+                style={{ width: 'auto', height: 'auto' }}
                 className="chat-lightbox__img"
               />
 

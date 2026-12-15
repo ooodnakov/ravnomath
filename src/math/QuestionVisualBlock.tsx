@@ -162,8 +162,11 @@ export function QuestionVisualBlock({ visual, className }: QuestionVisualBlockPr
           <img
             src={safeUrl}
             alt={alt}
+            width={640}
+            height={420}
             className="question-visual__img"
             loading="lazy"
+            decoding="async"
           />
         </div>
         {caption ? (

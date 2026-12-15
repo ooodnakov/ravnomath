@@ -23,6 +23,11 @@ export default defineConfig(({ mode }) => {
                 priority: 20,
               },
               {
+                name: 'jsxgraph-vendor',
+                test: /[\\/]node_modules[\\/]jsxgraph[\\/]/,
+                priority: 15,
+              },
+              {
                 name: 'base-ui-vendor',
                 test: /[\\/]node_modules[\\/]@base-ui[\\/]/,
                 priority: 10,

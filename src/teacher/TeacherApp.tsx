@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { RefreshCw, UserRound } from 'lucide-react';
 import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
-import { HomeworksManager } from '../admin/HomeworksManager';
-import { NotesManager } from '../admin/NotesManager';
 import { AppSelect } from '../components/AppSelect';
 import type { AppSelectOption } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
@@ -13,23 +11,15 @@ import {
   isPlainLeftClick,
   navigate as defaultNavigate,
 } from '../navigation';
-import { DirectChatView } from '../platform/DirectChatView';
 import { fetchChatUnread } from '../platform/chatApi';
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, Note } from '../types';
-import { CoursesBankView } from './CoursesBankView';
-import { OcrMonitorView } from './OcrMonitorView';
 import { ReviewQueueView } from './ReviewQueueView';
-import { SplitReviewWorkbench } from './SplitReviewWorkbench';
-import { StudentDetailView } from './StudentDetailView';
-import { StudentsView } from './StudentsView';
 import {
   TeacherAuthHeader,
   TeacherLoginView,
   TeacherStudentOnlyView,
 } from './TeacherAuthGate';
-import { TeacherDashboardView } from './TeacherDashboardView';
-import { UsersAdminView } from './UsersAdminView';
 import {
   fetchAuthMe,
   fetchCourses,
@@ -48,6 +38,43 @@ import type {
   TeacherSubmissionDetail,
 } from './teacherTypes';
 import './teacher.css';
+
+const HomeworksManager = lazy(() =>
+  import('../admin/HomeworksManager').then((m) => ({ default: m.HomeworksManager })),
+);
+const NotesManager = lazy(() =>
+  import('../admin/NotesManager').then((m) => ({ default: m.NotesManager })),
+);
+const DirectChatView = lazy(() =>
+  import('../platform/DirectChatView').then((m) => ({ default: m.DirectChatView })),
+);
+const CoursesBankView = lazy(() =>
+  import('./CoursesBankView').then((m) => ({ default: m.CoursesBankView })),
+);
+const OcrMonitorView = lazy(() =>
+  import('./OcrMonitorView').then((m) => ({ default: m.OcrMonitorView })),
+);
+const SplitReviewWorkbench = lazy(() =>
+  import('./SplitReviewWorkbench').then((m) => ({ default: m.SplitReviewWorkbench })),
+);
+const StudentDetailView = lazy(() =>
+  import('./StudentDetailView').then((m) => ({ default: m.StudentDetailView })),
+);
+const StudentsView = lazy(() =>
+  import('./StudentsView').then((m) => ({ default: m.StudentsView })),
+);
+const TeacherDashboardView = lazy(() =>
+  import('./TeacherDashboardView').then((m) => ({ default: m.TeacherDashboardView })),
+);
+const UsersAdminView = lazy(() =>
+  import('./UsersAdminView').then((m) => ({ default: m.UsersAdminView })),
+);
+
+const SECTION_FALLBACK = (
+  <p className="muted teacher-status-note" role="status" aria-live="polite">
+    Загружаем раздел…
+  </p>
+);
 
 export interface TeacherAppProps {
   onNavigate?: (to: string) => void;
@@ -623,19 +650,20 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           </a>
 
           <nav className="app-header__nav teacher-header-actions" aria-label="Действия">
-            <button
-              type="button"
+            <a
+              href="/profile"
               className="teacher-user-badge"
+              style={{ textDecoration: 'none' }}
               title="Открыть профиль и настройки"
               aria-label="Открыть профиль и настройки"
-              onClick={() => onNavigate('/profile')}
+              onClick={onAnchor('/profile')}
             >
               <UserRound size={17} className="teacher-user-badge__icon" aria-hidden="true" />
               <span className="teacher-user-badge__name">{user.fullName}</span>
               {showRoleInBadge ? (
                 <span className="teacher-user-badge__role meta">{roleLabel}</span>
               ) : null}
-            </button>
+            </a>
             <a className="btn btn--quiet" href="/" onClick={onAnchor('/')}>
               На сайт
             </a>
@@ -774,38 +802,42 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           </div>
 
           <Tabs.Panel className="teacher-panel" value="overview">
-            <TeacherDashboardView
-              isAdmin={isAdmin}
-              refreshToken={dashboardRefreshToken}
-              onOpenQueue={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
-              onOpenMessages={(peerId) =>
-                navigateLocal(
-                  peerId
-                    ? `/teacher/messages?peer=${encodeURIComponent(peerId)}`
-                    : '/teacher/messages',
-                )
-              }
-              onOpenStudent={(studentId) =>
-                navigateLocal(`/teacher/students/${encodeURIComponent(studentId)}`)
-              }
-              onOpenCourses={() => navigateLocal('/teacher/courses')}
-            />
+            <Suspense fallback={SECTION_FALLBACK}>
+              <TeacherDashboardView
+                isAdmin={isAdmin}
+                refreshToken={dashboardRefreshToken}
+                onOpenQueue={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
+                onOpenMessages={(peerId) =>
+                  navigateLocal(
+                    peerId
+                      ? `/teacher/messages?peer=${encodeURIComponent(peerId)}`
+                      : '/teacher/messages',
+                  )
+                }
+                onOpenStudent={(studentId) =>
+                  navigateLocal(`/teacher/students/${encodeURIComponent(studentId)}`)
+                }
+                onOpenCourses={() => navigateLocal('/teacher/courses')}
+              />
+            </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="queue">
             {route.submissionId ? (
-              <SplitReviewWorkbench
-                submissionId={route.submissionId}
-                onBack={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
-                onSelectSubmission={(id) =>
-                  navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-                }
-                onFinalized={handleSubmissionFinalized}
-                onDeleted={(deletedId) => {
-                  handleSubmissionDeleted(deletedId);
-                  navigateLocal(isAdmin ? '/teacher/queue' : '/teacher');
-                }}
-              />
+              <Suspense fallback={SECTION_FALLBACK}>
+                <SplitReviewWorkbench
+                  submissionId={route.submissionId}
+                  onBack={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
+                  onSelectSubmission={(id) =>
+                    navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
+                  }
+                  onFinalized={handleSubmissionFinalized}
+                  onDeleted={(deletedId) => {
+                    handleSubmissionDeleted(deletedId);
+                    navigateLocal(isAdmin ? '/teacher/queue' : '/teacher');
+                  }}
+                />
+              </Suspense>
             ) : (
               <ReviewQueueView
                 items={queueItems}
@@ -822,47 +854,51 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="students">
-            {route.studentId ? (
-              <StudentDetailView
-                studentId={route.studentId}
-                onBack={() => navigateLocal('/teacher/students')}
-                onOpenSubmission={(id) =>
-                  navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-                }
-                onOpenChat={(studentId) =>
-                  navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)
-                }
-                onDataMutated={() => void loadCoreData(true)}
-                onSubmissionDeleted={handleSubmissionDeleted}
-                onDeleted={() => {
-                  if (route.studentId) handleStudentDeleted(route.studentId);
-                  navigateLocal('/teacher/students');
-                }}
-              />
-            ) : (
-              <StudentsView
-                students={students}
-                queueItems={queueItems}
-                loading={loading}
-                error={loadError}
-                onRetry={() => void loadCoreData(true)}
-                onSelectStudent={(id) =>
-                  navigateLocal(`/teacher/students/${encodeURIComponent(id)}`)
-                }
-                onGoToInvites={() => navigateLocal('/teacher/invites')}
-                onStudentDeleted={handleStudentDeleted}
-              />
-            )}
+            <Suspense fallback={SECTION_FALLBACK}>
+              {route.studentId ? (
+                <StudentDetailView
+                  studentId={route.studentId}
+                  onBack={() => navigateLocal('/teacher/students')}
+                  onOpenSubmission={(id) =>
+                    navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
+                  }
+                  onOpenChat={(studentId) =>
+                    navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)
+                  }
+                  onDataMutated={() => void loadCoreData(true)}
+                  onSubmissionDeleted={handleSubmissionDeleted}
+                  onDeleted={() => {
+                    if (route.studentId) handleStudentDeleted(route.studentId);
+                    navigateLocal('/teacher/students');
+                  }}
+                />
+              ) : (
+                <StudentsView
+                  students={students}
+                  queueItems={queueItems}
+                  loading={loading}
+                  error={loadError}
+                  onRetry={() => void loadCoreData(true)}
+                  onSelectStudent={(id) =>
+                    navigateLocal(`/teacher/students/${encodeURIComponent(id)}`)
+                  }
+                  onGoToInvites={() => navigateLocal('/teacher/invites')}
+                  onStudentDeleted={handleStudentDeleted}
+                />
+              )}
+            </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="messages">
-            <DirectChatView
-              currentUser={user}
-              initialPeerId={chatPeerId}
-              mode="teacher"
-              onUnreadChange={setUnreadMessages}
-              onNavigate={navigateLocal}
-            />
+            <Suspense fallback={SECTION_FALLBACK}>
+              <DirectChatView
+                currentUser={user}
+                initialPeerId={chatPeerId}
+                mode="teacher"
+                onUnreadChange={setUnreadMessages}
+                onNavigate={navigateLocal}
+              />
+            </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="homeworks">
@@ -871,28 +907,30 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 Загружаем задания…
               </p>
             ) : (
-              <HomeworksManager
-                secret=""
-                apiMode="teacher"
-                homeworks={homeworks}
-                topics={topics}
-                canManageHomework={(hw) => isAdmin || hw.created_by === user.id}
-                onHomeworkSaved={(saved) => {
-                  if (saved) {
-                    setHomeworks((prev) => {
-                      const exists = prev.some((item) => item.id === saved.id);
-                      return exists
-                        ? prev.map((item) => (item.id === saved.id ? saved : item))
-                        : [saved, ...prev];
-                    });
-                  }
-                  void loadCoreData(true);
-                }}
-                onHomeworkDeleted={(id) => {
-                  setHomeworks((prev) => prev.filter((item) => item.id !== id));
-                  void loadCoreData(true);
-                }}
-              />
+              <Suspense fallback={SECTION_FALLBACK}>
+                <HomeworksManager
+                  secret=""
+                  apiMode="teacher"
+                  homeworks={homeworks}
+                  topics={topics}
+                  canManageHomework={(hw) => isAdmin || hw.created_by === user.id}
+                  onHomeworkSaved={(saved) => {
+                    if (saved) {
+                      setHomeworks((prev) => {
+                        const exists = prev.some((item) => item.id === saved.id);
+                        return exists
+                          ? prev.map((item) => (item.id === saved.id ? saved : item))
+                          : [saved, ...prev];
+                      });
+                    }
+                    void loadCoreData(true);
+                  }}
+                  onHomeworkDeleted={(id) => {
+                    setHomeworks((prev) => prev.filter((item) => item.id !== id));
+                    void loadCoreData(true);
+                  }}
+                />
+              </Suspense>
             )}
           </Tabs.Panel>
 
@@ -902,61 +940,71 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 Загружаем уроки…
               </p>
             ) : (
-              <NotesManager
-                secret=""
-                apiMode="teacher"
-                notes={notes}
-                topics={topics}
-                canManageNote={(note) => isAdmin || note.createdBy === user.id}
-                onNoteSaved={(saved) => {
-                  setNotes((prev) => {
-                    const rest = prev.filter((item) => item.id !== saved.id);
-                    return [saved, ...rest];
-                  });
-                  void loadCoreData(true);
-                }}
-                onNoteDeleted={(id) => {
-                  setNotes((prev) => prev.filter((item) => item.id !== id));
-                  void loadCoreData(true);
-                }}
-              />
+              <Suspense fallback={SECTION_FALLBACK}>
+                <NotesManager
+                  secret=""
+                  apiMode="teacher"
+                  notes={notes}
+                  topics={topics}
+                  canManageNote={(note) => isAdmin || note.createdBy === user.id}
+                  onNoteSaved={(saved) => {
+                    setNotes((prev) => {
+                      const rest = prev.filter((item) => item.id !== saved.id);
+                      return [saved, ...rest];
+                    });
+                    void loadCoreData(true);
+                  }}
+                  onNoteDeleted={(id) => {
+                    setNotes((prev) => prev.filter((item) => item.id !== id));
+                    void loadCoreData(true);
+                  }}
+                />
+              </Suspense>
             )}
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="courses">
-            <CoursesBankView
-              courses={courses}
-              onCoursesChange={setCourses}
-              onReloadCourses={async () => {
-                const fresh = await fetchCourses();
-                setCourses(fresh);
-              }}
-              onHomeworkCreated={() => void loadCoreData(true)}
-            />
+            <Suspense fallback={SECTION_FALLBACK}>
+              <CoursesBankView
+                courses={courses}
+                onCoursesChange={setCourses}
+                onReloadCourses={async () => {
+                  const fresh = await fetchCourses();
+                  setCourses(fresh);
+                }}
+                onHomeworkCreated={() => void loadCoreData(true)}
+              />
+            </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="invites">
-            <UsersAdminView mode="invites" currentUser={user} courses={courses} />
+            <Suspense fallback={SECTION_FALLBACK}>
+              <UsersAdminView mode="invites" currentUser={user} courses={courses} />
+            </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="ocr">
-            <OcrMonitorView
-              initialStatus={ocrStatus}
-              onStatusUpdated={setOcrStatus}
-              onOpenSubmission={(id) =>
-                navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-              }
-            />
+            <Suspense fallback={SECTION_FALLBACK}>
+              <OcrMonitorView
+                initialStatus={ocrStatus}
+                onStatusUpdated={setOcrStatus}
+                onOpenSubmission={(id) =>
+                  navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
+                }
+              />
+            </Suspense>
           </Tabs.Panel>
 
           {isAdmin ? (
             <Tabs.Panel className="teacher-panel" value="users">
-              <UsersAdminView
-                mode="users"
-                currentUser={user}
-                courses={courses}
-                onUsersMutated={() => void loadCoreData(true)}
-              />
+              <Suspense fallback={SECTION_FALLBACK}>
+                <UsersAdminView
+                  mode="users"
+                  currentUser={user}
+                  courses={courses}
+                  onUsersMutated={() => void loadCoreData(true)}
+                />
+              </Suspense>
             </Tabs.Panel>
           ) : null}
         </Tabs.Root>

@@ -106,8 +106,11 @@ function AnnotatedPhotoCanvas({
       <img
         src={attachment.url}
         alt={attachment.originalName}
+        width={attachment.width && attachment.width > 0 ? attachment.width : 1200}
+        height={attachment.height && attachment.height > 0 ? attachment.height : 900}
         className="annot-stage__img"
         loading={large ? 'eager' : 'lazy'}
+        decoding="async"
       />
 
       {annotations.length > 0 ? (

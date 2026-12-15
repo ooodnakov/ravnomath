@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent,
@@ -9,13 +18,8 @@ import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import { flattenQuestions } from '../questions';
-import { NoteReader, NotesCatalog, groupNotesByTopic } from '../notes/NotesApp';
-import { DirectChatView } from '../platform/DirectChatView';
-import { MasteryView } from '../platform/MasteryView';
-import { ProfileView } from '../platform/ProfileView';
-import { StudentCoursesView } from '../platform/StudentCoursesView';
+import { NotesCatalog, groupNotesByTopic } from '../notes/LessonsCatalog';
 import { StudyPlanView } from '../platform/StudyPlanView';
-import { SubmissionReviewView } from '../platform/SubmissionReviewView';
 import { fetchChatUnread } from '../platform/chatApi';
 import {
   GUEST_GENDER_CHANGE_EVENT,
@@ -35,12 +39,8 @@ import type {
   RevisionDraftContext,
   StudentAssignment,
 } from '../platform/studentTypes';
-import {
-  DRAFT_CHANGE_EVENT,
-  ExerciseSheet,
-  HomeworkCatalog,
-  hasHomeworkDraft,
-} from '../student/StudentApp';
+import { HomeworkCatalog } from '../student/HomeworkCatalog';
+import { DRAFT_CHANGE_EVENT, hasHomeworkDraft } from '../student/draftStorage';
 import type { GrammaticalGender, Homework, Note } from '../types';
 import { SplitPanePicker } from './SplitPanePicker';
 import { WorkbenchSidebar } from './WorkbenchSidebar';
@@ -80,8 +80,42 @@ import type {
   ResourceState,
   WorkbenchTab,
 } from './workbenchState';
+import '../notes/notes.css';
+import '../student/student.css';
 import '../platform/platform.css';
 import './workbench.css';
+
+const DirectChatView = lazy(() =>
+  import('../platform/DirectChatView').then((m) => ({ default: m.DirectChatView })),
+);
+const MasteryView = lazy(() =>
+  import('../platform/MasteryView').then((m) => ({ default: m.MasteryView })),
+);
+const ProfileView = lazy(() =>
+  import('../platform/ProfileView').then((m) => ({ default: m.ProfileView })),
+);
+const StudentCoursesView = lazy(() =>
+  import('../platform/StudentCoursesView').then((m) => ({ default: m.StudentCoursesView })),
+);
+const SubmissionReviewView = lazy(() =>
+  import('../platform/SubmissionReviewView').then((m) => ({ default: m.SubmissionReviewView })),
+);
+const NoteReader = lazy(() =>
+  import('../notes/NotesApp').then((m) => ({ default: m.NoteReader })),
+);
+const ExerciseSheet = lazy(() =>
+  import('../student/StudentApp').then((m) => ({ default: m.ExerciseSheet })),
+);
+
+const PANE_FALLBACK = (
+  <div className="page page-enter student-catalog--embedded">
+    <div className="wrap">
+      <p className="notice" role="status" aria-live="polite">
+        Загружаем раздел…
+      </p>
+    </div>
+  </div>
+);
 
 interface AssignmentPaneProps {
   assignmentId: string;
@@ -1623,7 +1657,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         <div className={`wb-panes${isSplitActive ? ' wb-panes--split' : ''}`}>
           <main id="main-content" className="wb-pane wb-pane--primary">
             <div className="wb-pane__scroll" ref={primaryScrollRef}>
-              {renderPrimaryPane()}
+              <Suspense fallback={PANE_FALLBACK}>{renderPrimaryPane()}</Suspense>
             </div>
           </main>
 
@@ -1675,7 +1709,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
               </div>
 
               <div className="wb-pane__scroll" ref={secondaryScrollRef}>
-                {renderSecondaryPane()}
+                <Suspense fallback={PANE_FALLBACK}>{renderSecondaryPane()}</Suspense>
               </div>
             </section>
           ) : null}
