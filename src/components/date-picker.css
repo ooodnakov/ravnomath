@@ -121,6 +121,7 @@
 .app-datepicker__popup .rdp-chevron {
   width: 15px;
   height: 15px;
+  fill: currentColor;
 }
 
 .app-datepicker__popup .rdp-weekday {
