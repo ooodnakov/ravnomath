@@ -2,7 +2,7 @@
 
 Плагин подключает ChatGPT, Claude, Cursor или другой MCP-клиент к вашему экземпляру платформы **AnyMath («Математика»)** через Streamable HTTP MCP-сервер `https://app.example.com/api/mcp` (подставьте домен вашего сервера).
 
-Он позволяет просматривать учебные планы, отслеживать FSRS-освоение тем, работать с заданиями и уроками в Markdown + KaTeX, а преподавателям и администраторам — вести список учеников, очередь проверки, банк задач и публикацию работ.
+Он позволяет просматривать учебные планы, отслеживать FSRS-освоение тем, работать с заданиями и уроками в Markdown + KaTeX, а преподавателям и администраторам — вести список учеников, очередь проверки, банк задач, публикацию работ и проверять фото решений с пометками на снимках.
 
 ## Что внутри
 
@@ -30,18 +30,7 @@
 
 ## Инструменты
 
-### Для преподавателя и администратора (17 инструментов)
-
-- **Ученики и учебный процесс:** `list_students`, `get_student_mastery`, `list_review_queue`, `create_assignment`, `manage_study_plan`, `list_question_bank`.
-- **Домашние работы и сдачи:** `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework` (`choice`, `number`, `fraction`, `expression`, `open`, `group` с `subquestions` и кастомной нумерацией `number`), `delete_submission`, `delete_all_submissions` (только администратор и `confirm: "DELETE"`).
-- **Уроки (Markdown + KaTeX + SVG-диаграммы):** `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`.
-
-### Для ученика (11 личных инструментов)
-
-- **План, задания и сдачи:** `get_my_profile_and_plan`, `list_my_assignments`, `get_my_assignment`, `list_my_submissions`, `get_my_submission`, `get_my_mastery`.
-- **Уроки и личные заметки:** `list_lessons`, `get_lesson`, `list_my_lesson_notes`, `save_my_lesson_note`, `delete_my_lesson_note`.
-
-Подробные правила работы описаны в `skills/anymath-homework/SKILL.md`.
+Сервер отдаёт 32 инструмента преподавателю и администратору и 18 личных инструментов ученику: работы и результаты, проверка работ с фото, ученики и учебный план, уроки и учебники, банк заданий и чат. Полный список с аргументами, возвращаемыми данными и правами доступа — в [`docs/mcp.md`](../../docs/mcp.md). Правила работы модели описаны в `skills/anymath-homework/SKILL.md`.
 
 ## Ротация и безопасность
 

@@ -259,7 +259,50 @@ try {
   }
   show('delete_note', deletedNote);
 
+  const submissionId = env.SUBMISSION_ID?.trim();
+  if (submissionId) {
+    console.log(`\nПроверка ревью: ${submissionId}`);
+
+    const detail = (await client.callTool({
+      name: 'get_submission',
+      arguments: { submission_id: submissionId },
+    })) as ToolCallOutput;
+    show('get_submission', detail);
+    const detailSubmission = asRecord(detail.structuredContent?.submission);
+    if (detail.isError || detailSubmission?.id !== submissionId) {
+      throw new Error('get_submission не вернул работу с ожидаемым id');
+    }
+
+    const photos = (await client.callTool({
+      name: 'get_submission_photos',
+      arguments: { submission_id: submissionId, limit: 2 },
+    })) as ToolCallOutput;
+    console.log('\nget_submission_photos {limit: 2}');
+    console.log(extractText(photos) || '(пусто)');
+    const photoItems = Array.isArray(photos.content) ? (photos.content as TextContentItem[]) : [];
+    const imageCount = photoItems.filter((item) => item.type === 'image').length;
+    console.log(`image-блоков: ${imageCount}`);
+    if (photos.isError) throw new Error('get_submission_photos вернул ошибку');
+
+    if (env.REVIEW !== '0') {
+      const requestedStatus = env.REVIEW_STATUS?.trim();
+      const reviewStatus =
+        requestedStatus === 'reviewed' || requestedStatus === 'needs_revision' ? requestedStatus : 'in_review';
+      const reviewArgs: Record<string, unknown> = { submission_id: submissionId, status: reviewStatus };
+      const summaryComment = env.REVIEW_COMMENT?.trim();
+      if (summaryComment) reviewArgs.summary_comment = summaryComment;
+      const reviewed = (await client.callTool({
+        name: 'review_submission',
+        arguments: reviewArgs,
+      })) as ToolCallOutput;
+      show(`review_submission {status: ${reviewStatus}}`, reviewed);
+      console.log(`Статус работы: ${String(reviewed.structuredContent?.status ?? '(нет)')}`);
+      if (reviewed.isError) throw new Error('review_submission вернул ошибку');
+    }
+  }
+
   console.log('\nПроверка завершена.');
+  console.log('Подсказка: SUBMISSION_ID=<id> bun run mcp:smoke — проверить ревью конкретной работы.');
 } catch (error) {
   console.error('\nОшибка проверки:', error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

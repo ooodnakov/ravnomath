@@ -17,20 +17,27 @@
 
 ## Инструменты MCP
 
-### Преподаватель и администратор (17 инструментов)
+Сервер отдаёт 32 инструмента преподавателю и администратору (включая 7 инструментов чата) и 18 личных инструментов ученику (11 учебных и те же 7 инструментов чата).
+
+### Преподаватель и администратор (32 инструмента)
 
 | Группа | Инструменты |
 | --- | --- |
-| Работы и результаты | `list_homeworks`, `get_homework`, `list_submissions`, `publish_homework`, `delete_submission`, `delete_all_submissions` (только администратор и `confirm: "DELETE"`) |
-| Уроки | `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note` (запись и удаление — только администратор) |
-| Учебный процесс | `list_students`, `get_student_mastery`, `list_review_queue`, `create_assignment`, `manage_study_plan`, `list_question_bank` |
+| Работы и результаты | `list_homeworks`, `get_homework`, `list_submissions`, `get_submission`, `get_submission_photos`, `review_submission`, `annotate_submission_photo`, `publish_homework`, `update_homework`, `delete_homework`, `delete_submission`, `delete_all_submissions` (только администратор и `confirm: "DELETE"`) |
+| Проверка работ | `list_review_queue` — фото по подписанной ссылке или inline image-блоками, вердикты по заданиям, финализация `reviewed` / `needs_revision`, пометки `pin` / `rect` |
+| Ученики и план | `list_students`, `get_student_mastery`, `list_assignments`, `create_assignment`, `manage_study_plan`, `list_question_bank` |
+| Уроки и учебники | `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note` (запись и удаление — только администратор), `list_textbooks` |
+| Чат | `list_chat_threads`, `get_chat_messages`, `send_chat_message`, `edit_chat_message`, `delete_chat_message`, `toggle_chat_reaction`, `mark_chat_read` |
 
-### Ученик (11 личных инструментов)
+### Ученик (18 личных инструментов)
 
 | Группа | Инструменты |
 | --- | --- |
 | Профиль, задания и сдачи | `get_my_profile_and_plan`, `list_my_assignments`, `get_my_assignment`, `list_my_submissions`, `get_my_submission`, `get_my_mastery` |
 | Уроки и заметки | `list_lessons`, `get_lesson`, `list_my_lesson_notes`, `save_my_lesson_note`, `delete_my_lesson_note` |
+| Чат | `list_chat_threads`, `get_chat_messages`, `send_chat_message`, `edit_chat_message`, `delete_chat_message`, `toggle_chat_reaction`, `mark_chat_read` |
+
+Проверка фото решения идёт по цепочке: `get_submission` (задания, ответы, OCR-текст `ocr.matches`, прошлые попытки) → `get_submission_photos` (подписанные ссылки и inline image-блоки) → `review_submission` (баллы по заданиям и финализация `reviewed` / `needs_revision`) → `annotate_submission_photo` (пометки `pin` / `rect` с комментарием и цветом). Полный справочник по аргументам, возвращаемым данным и правам доступа — в `docs/mcp.md` репозитория.
 
 ## Подключение клиентов и пакет плагина
 

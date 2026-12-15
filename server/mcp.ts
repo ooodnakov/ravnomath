@@ -7,6 +7,7 @@ import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/
 import { registerChatMcpTools } from './mcp-tools-chat.ts';
 import { registerCoreMcpTools } from './mcp-tools-core.ts';
 import { registerPlatformMcpTools } from './mcp-tools-platform.ts';
+import { registerReviewMcpTools } from './mcp-tools-review.ts';
 import { registerStudentMcpTools } from './mcp-tools-student.ts';
 import type { AuthRole, McpActor, SqlClient, StorageProvider } from './types.ts';
 
@@ -198,6 +199,7 @@ export function createMcpServer({
     registerCoreMcpTools(server, ctx);
     registerPlatformMcpTools(server, ctx);
     registerChatMcpTools(server, ctx);
+    registerReviewMcpTools(server, ctx);
   }
 
   return server;

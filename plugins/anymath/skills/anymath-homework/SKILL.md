@@ -1,6 +1,6 @@
 ---
 name: anymath-homework
-description: Работает с учебной платформой AnyMath («Математика») через MCP (для преподавателей, администраторов и учеников): показывает учебные планы, FSRS-освоение тем, очередь проверки, сдачи, публикует и назначает задания (choice, number, fraction, expression, open, group/subquestions), ищет задачи в банке и управляет уроками в Markdown + KaTeX + SVG-диаграммах и личными заметками.
+description: Работает с учебной платформой AnyMath («Математика») через MCP (для преподавателей, администраторов и учеников): показывает учебные планы, FSRS-освоение тем, очередь проверки, сдачи, проверяет фото решений с пометками на снимках, публикует и назначает задания (choice, number, fraction, expression, open, group/subquestions), ищет задачи в банке и управляет уроками в Markdown + KaTeX + SVG-диаграммах и личными заметками.
 ---
 
 # AnyMath («Математика»): задания, учебные планы и уроки
@@ -26,6 +26,15 @@ description: Работает с учебной платформой AnyMath («
 2. Для поиска слабых тем и тем к повторению вызови `get_student_mastery` (`student_id`) и выдели темы с `dueForReview: true` и низким `masteryScore`.
 3. Для очереди проверки вызови `list_review_queue` (фильтры: `status`: `submitted`, `in_review`, `needs_revision`, `reviewed`, `pending` и `student_id`).
 4. Для детального разбора ответов, самооценки и статистики по темам вызови `list_submissions`. Сгруппируй ошибки по `topic`.
+
+### Проверка работы по фото
+
+1. `get_submission` (`submission_id`) — задания, ответы, самооценки, прошлые попытки и распознанный рукописный текст `submission.ocr.matches` с привязкой к заданиям.
+2. `get_submission_photos` (`submission_id`, опционально `question_id` и `limit` 1–8) — снимки тетради: JPEG, PNG и WEBP приходят inline image-блоками, PDF и файлы больше 8 МБ — подписанной ссылкой `url` и `skippedReason`.
+3. Сверь решение на снимке с условием; OCR-текст используй как подсказку, где искать шаг, но не как вердикт: формулы и индексы распознаются с ошибками, спорные места подтверждай по изображению.
+4. `review_submission` (`submission_id`, `reviews[]` с `question_id`, `verdict`: `correct`, `partial`, `incorrect`, `revision`, `points`, `max_points`, `comment_md`, опционально `summary_comment` и `status`: `reviewed` или `needs_revision`) — выставь баллы по заданиям. `status: "reviewed"` закрывает работу, `needs_revision` возвращает её ученику на доработку, `in_review` только сохраняет вердикты.
+5. `annotate_submission_photo` (`attachment_id`, `kind`: `pin` или `rect`, `x`, `y`, `w`, `h`, `comment_md`, `color`) — поставь пометку на проблемный шаг, чтобы ученик увидел ошибку на своём снимке. Координаты — доли от ширины и высоты снимка.
+6. Перед финализацией перечисли пользователю вердикты и баллы; финализируй работу только после его подтверждения.
 
 ### Банк заданий и публикация домашней работы
 

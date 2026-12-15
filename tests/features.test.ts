@@ -2620,7 +2620,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 28);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 32);
   } finally {
     await env.cleanup();
   }
