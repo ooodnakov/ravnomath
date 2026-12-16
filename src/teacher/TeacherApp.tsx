@@ -1,11 +1,12 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
-import { RefreshCw, UserRound } from 'lucide-react';
+import { CircleHelp, RefreshCw, UserRound } from 'lucide-react';
 import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import type { AppSelectOption } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
+import { shouldAutoOpenOnboarding } from '../components/onboardingStorage';
 import {
   decodeRouteSegment,
   isPlainLeftClick,
@@ -68,6 +69,9 @@ const TeacherDashboardView = lazy(() =>
 );
 const UsersAdminView = lazy(() =>
   import('./UsersAdminView').then((m) => ({ default: m.UsersAdminView })),
+);
+const LazyOnboardingGuide = lazy(() =>
+  import('../components/OnboardingGuide').then((m) => ({ default: m.OnboardingGuide })),
 );
 
 const SECTION_FALLBACK = (
@@ -327,6 +331,23 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   }, []);
 
   const route = useMemo(() => parseTeacherPath(loc.pathname, isAdmin), [loc.pathname, isAdmin]);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideAutoCheckedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (route.submissionId) return;
+    if (guideAutoCheckedRef.current === user.id) return;
+    if (!shouldAutoOpenOnboarding('teacher', user.id)) {
+      guideAutoCheckedRef.current = user.id;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      guideAutoCheckedRef.current = user.id;
+      setGuideOpen(true);
+    }, 420);
+    return () => window.clearTimeout(timer);
+  }, [user.id, route.submissionId]);
 
   useEffect(() => {
     if (!isAdmin && (loc.pathname === '/teacher/users' || loc.pathname === '/teacher/users/')) {
@@ -664,6 +685,15 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 <span className="teacher-user-badge__role meta">{roleLabel}</span>
               ) : null}
             </a>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Гид по кабинету"
+              title="Гид по кабинету"
+              onClick={() => setGuideOpen(true)}
+            >
+              <CircleHelp size={18} aria-hidden="true" />
+            </button>
             <a className="btn btn--quiet" href="/" onClick={onAnchor('/')}>
               На сайт
             </a>
@@ -1009,6 +1039,18 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           ) : null}
         </Tabs.Root>
       </main>
+
+      {guideOpen ? (
+        <Suspense fallback={null}>
+          <LazyOnboardingGuide
+            open={guideOpen}
+            scope="teacher"
+            accountId={user.id}
+            onOpenChange={setGuideOpen}
+            onNavigate={onNavigate}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }

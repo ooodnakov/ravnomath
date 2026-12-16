@@ -11,6 +11,7 @@ import {
   ChevronUp,
   ClipboardList,
   Columns2,
+  Compass,
   GraduationCap,
   LogIn,
   LogOut,
@@ -96,6 +97,7 @@ export interface WorkbenchSidebarProps {
   onRetryHomeworks: () => void;
   onRetryNotes: () => void;
   onRetryAssignments: () => void;
+  onOpenGuide: () => void;
 }
 
 export function WorkbenchSidebar({
@@ -130,6 +132,7 @@ export function WorkbenchSidebar({
   onRetryHomeworks,
   onRetryNotes,
   onRetryAssignments,
+  onOpenGuide,
 }: WorkbenchSidebarProps) {
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [assignmentsOpen, setAssignmentsOpen] = useState(true);
@@ -1144,6 +1147,17 @@ export function WorkbenchSidebar({
                           </span>
                         ) : null}
                       </a>
+                      <button
+                        type="button"
+                        className="wb-profile-menu__item"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          onOpenGuide();
+                        }}
+                      >
+                        <Compass size={16} aria-hidden="true" />
+                        <span>Гид по интерфейсу</span>
+                      </button>
                     </div>
 
                     <div className="wb-profile-accent">

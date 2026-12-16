@@ -15,6 +15,8 @@ import type {
 } from 'react';
 import { ArrowLeftRight, X } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
+import { shouldAutoOpenOnboarding } from '../components/onboardingStorage';
+import type { OnboardingScope } from '../components/onboardingStorage';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import { flattenQuestions } from '../questions';
@@ -47,6 +49,10 @@ import { QuickSwitcherDialog } from './QuickSwitcherDialog';
 import { SplitPanePicker } from './SplitPanePicker';
 import { WorkbenchSidebar } from './WorkbenchSidebar';
 import { WorkbenchTabBar } from './WorkbenchTabBar';
+
+const LazyOnboardingGuide = lazy(() =>
+  import('../components/OnboardingGuide').then((m) => ({ default: m.OnboardingGuide })),
+);
 import {
   ASSIGNMENTS_ERROR,
   BASE_TITLE,
@@ -254,6 +260,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileDrawerAnimated, setMobileDrawerAnimated] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const guideAutoCheckedRef = useRef<string | null>(null);
   const [recentKeysSnapshot, setRecentKeysSnapshot] = useState<ItemKey[]>([]);
 
   // Platform auth, gender preference & student state
@@ -549,6 +557,30 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     if (err?.error) return { status: 'error', note: null, error: err.error };
     return { status: 'loading', note: null, error: '' };
   };
+
+  const openGuide = useCallback(() => {
+    setQuickSwitcherOpen(false);
+    setMobileDrawerOpen(false);
+    setGuideOpen(true);
+  }, []);
+
+  const onboardingScope: OnboardingScope = user ? 'student' : 'guest';
+
+  useEffect(() => {
+    if (!authChecked) return;
+    const identityKey = `${onboardingScope}:${user?.id ?? 'guest'}`;
+    if (guideAutoCheckedRef.current === identityKey) return;
+    if (!shouldAutoOpenOnboarding(onboardingScope, user?.id ?? null)) {
+      guideAutoCheckedRef.current = identityKey;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      guideAutoCheckedRef.current = identityKey;
+      setGuideOpen(true);
+    }, 420);
+    return () => window.clearTimeout(timer);
+  }, [authChecked, onboardingScope, user?.id]);
 
   const draftUserId = user?.id ?? null;
   const draftUserIdRef = useRef<string | null>(draftUserId);
@@ -1634,6 +1666,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         onRetryHomeworks={() => setHwReloadToken((token) => token + 1)}
         onRetryNotes={handleRetryNotes}
         onRetryAssignments={() => setAssignmentsReloadToken((token) => token + 1)}
+        onOpenGuide={openGuide}
       />
 
       {/* Main workbench column */}
@@ -1679,6 +1712,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           onUnreadChange={setUnreadNotifications}
           onToggleSplit={handleToggleSplit}
           onOpenQuickSwitcher={openQuickSwitcher}
+          onOpenGuide={openGuide}
         />
 
         {/* Workspace panes */}
@@ -1776,6 +1810,18 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         onOpenAssignmentSmart={openAssignmentSmart}
         onOpenInSplit={handleOpenInSplit}
       />
+
+      {guideOpen ? (
+        <Suspense fallback={null}>
+          <LazyOnboardingGuide
+            open={guideOpen}
+            scope={onboardingScope}
+            accountId={user?.id ?? null}
+            onOpenChange={setGuideOpen}
+            onNavigate={navigateWorkbench}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

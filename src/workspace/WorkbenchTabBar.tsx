@@ -7,6 +7,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleHelp,
   ClipboardCheck,
   ClipboardList,
   Columns2,
@@ -154,6 +155,7 @@ export interface WorkbenchTabBarProps {
   onUnreadChange: (count: number) => void;
   onToggleSplit: () => void;
   onOpenQuickSwitcher: () => void;
+  onOpenGuide: () => void;
 }
 
 export function WorkbenchTabBar({
@@ -190,6 +192,7 @@ export function WorkbenchTabBar({
   onUnreadChange,
   onToggleSplit,
   onOpenQuickSwitcher,
+  onOpenGuide,
 }: WorkbenchTabBarProps) {
   const tabTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const tabItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -1031,6 +1034,16 @@ export function WorkbenchTabBar({
           <kbd className="wb-search-trigger__kbd" aria-hidden="true">
             {isApplePlatform ? '⌘K' : 'Ctrl K'}
           </kbd>
+        </button>
+
+        <button
+          type="button"
+          className="wb-icon-btn wb-guide-trigger"
+          aria-label="Гид по интерфейсу"
+          title="Гид по интерфейсу"
+          onClick={onOpenGuide}
+        >
+          <CircleHelp size={18} aria-hidden="true" />
         </button>
 
         {authChecked && showTopbarSidebarToggle ? (
