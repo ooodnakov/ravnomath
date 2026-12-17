@@ -10,6 +10,11 @@ export const DEFAULT_VOYAGE_RERANK_MODEL = 'rerank-2.5';
 export const DEFAULT_VOYAGE_DIMENSION = 1024;
 export const VOYAGE_FREE_TOKEN_QUOTA = 200_000_000;
 
+const DEFAULT_VOYAGE_TIMEOUT_MS = 30_000;
+const DEFAULT_VOYAGE_MAX_RETRIES = 3;
+const DEFAULT_VOYAGE_BASE_DELAY_MS = 500;
+const MAX_VECTOR_SCAN_ROWS = 2_000;
+
 export type RagMode = 'auto' | 'bm25' | 'voyage' | 'hybrid';
 
 export interface RagChunkInput {
@@ -60,6 +65,8 @@ export interface RetrieveQuery {
   embedDimension?: number;
   fetchImpl?: FetchLike;
   allowOverQuota?: boolean;
+  timeoutMs?: number;
+  maxRetries?: number;
 }
 
 export interface VoyageUsageSummary {
@@ -79,6 +86,8 @@ export interface VoyageEmbedOptions {
   inputType: 'document' | 'query';
   fetchImpl?: FetchLike;
   allowOverQuota?: boolean;
+  timeoutMs?: number;
+  maxRetries?: number;
 }
 
 export interface VoyageRerankOptions {
@@ -88,6 +97,8 @@ export interface VoyageRerankOptions {
   topK?: number;
   fetchImpl?: FetchLike;
   allowOverQuota?: boolean;
+  timeoutMs?: number;
+  maxRetries?: number;
 }
 
 const SKIP_DIRS = new Set(['_logs', '_ocr', 'images', '.git', 'node_modules']);
@@ -112,6 +123,89 @@ export function resolveVoyageBaseUrl(apiKey: string, overrideBaseUrl?: string): 
     return 'https://ai.mongodb.com/v1';
   }
   return 'https://api.voyageai.com/v1';
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(seconds * 1000, 30_000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, Math.min(dateMs - Date.now(), 30_000));
+  }
+  return null;
+}
+
+async function fetchVoyageJson<T>(
+  fetchImpl: FetchLike,
+  url: string,
+  init: {
+    apiKey: string;
+    body: unknown;
+    endpointLabel: string;
+    timeoutMs?: number;
+    maxRetries?: number;
+    baseDelayMs?: number;
+  },
+): Promise<T> {
+  const timeoutMs = init.timeoutMs ?? DEFAULT_VOYAGE_TIMEOUT_MS;
+  const maxRetries = init.maxRetries ?? DEFAULT_VOYAGE_MAX_RETRIES;
+  const baseDelayMs = init.baseDelayMs ?? DEFAULT_VOYAGE_BASE_DELAY_MS;
+  const payload = JSON.stringify(init.body);
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res: Response;
+    try {
+      res = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${init.apiKey.trim()}`,
+          'Content-Type': 'application/json',
+        },
+        body: payload,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      const msg = isAbort
+        ? `Voyage ${init.endpointLabel} timeout after ${timeoutMs}ms`
+        : `Voyage ${init.endpointLabel} network error: ${err instanceof Error ? err.message : String(err)}`;
+      lastError = new Error(msg);
+      if (attempt < maxRetries) {
+        const delay = baseDelayMs * Math.pow(2, attempt);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      throw lastError;
+    }
+    clearTimeout(timer);
+
+    if (res.ok) {
+      return (await res.json()) as T;
+    }
+
+    const errText = await res.text().catch(() => '');
+    const status = res.status;
+    lastError = new Error(`Voyage ${init.endpointLabel} HTTP ${status}: ${errText.slice(0, 260)}`);
+    const retryable = status === 429 || status === 408 || (status >= 500 && status < 600);
+    if (retryable && attempt < maxRetries) {
+      const retryAfter = parseRetryAfterMs(res.headers.get('retry-after'));
+      const backoff = retryAfter ?? baseDelayMs * Math.pow(2, attempt);
+      const jitter = Math.round(backoff * 0.15 * Math.random());
+      await new Promise((resolve) => setTimeout(resolve, backoff + jitter));
+      continue;
+    }
+    throw lastError;
+  }
+
+  throw lastError ?? new Error(`Voyage ${init.endpointLabel} failed`);
 }
 
 export function normalizeSourceSlug(relPath: string): {
@@ -866,30 +960,22 @@ export class LessonRagStore {
     const batchSize = 64;
     for (let i = 0; i < missing.length; i += batchSize) {
       const batch = missing.slice(i, i + batchSize);
-      const res = await fetchImpl(`${baseUrl}/embeddings`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${options.apiKey.trim()}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      const json = await fetchVoyageJson<{
+        data?: Array<{ embedding?: number[]; index?: number }>;
+        usage?: { total_tokens?: number };
+      }>(fetchImpl, `${baseUrl}/embeddings`, {
+        apiKey: options.apiKey,
+        endpointLabel: '/embeddings',
+        timeoutMs: options.timeoutMs,
+        maxRetries: options.maxRetries,
+        body: {
           input: batch.map((b) => b.text),
           model,
           input_type: options.inputType,
           truncation: true,
           output_dimension: dimension,
-        }),
+        },
       });
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        throw new Error(`Voyage /embeddings HTTP ${res.status}: ${errText.slice(0, 260)}`);
-      }
-
-      const json = (await res.json()) as {
-        data?: Array<{ embedding?: number[]; index?: number }>;
-        usage?: { total_tokens?: number };
-      };
 
       const totalTokens = json.usage?.total_tokens ?? 0;
       this.addTokenUsage('embed', model, totalTokens);
@@ -984,30 +1070,22 @@ export class LessonRagStore {
       );
     }
 
-    const res = await fetchImpl(`${baseUrl}/rerank`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${options.apiKey.trim()}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
+    const json = await fetchVoyageJson<{
+      data?: Array<{ index: number; relevance_score: number }>;
+      usage?: { total_tokens?: number };
+    }>(fetchImpl, `${baseUrl}/rerank`, {
+      apiKey: options.apiKey,
+      endpointLabel: '/rerank',
+      timeoutMs: options.timeoutMs,
+      maxRetries: options.maxRetries,
+      body: {
         query,
         documents: candidates.map((c) => `[${c.sourceSlug} — ${c.heading}]\n${c.content}`),
         model,
         top_k: topK,
         truncation: true,
-      }),
+      },
     });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      throw new Error(`Voyage /rerank HTTP ${res.status}: ${errText.slice(0, 260)}`);
-    }
-
-    const json = (await res.json()) as {
-      data?: Array<{ index: number; relevance_score: number }>;
-      usage?: { total_tokens?: number };
-    };
 
     this.addTokenUsage('rerank', model, json.usage?.total_tokens ?? 0);
 
@@ -1084,6 +1162,8 @@ export class LessonRagStore {
         inputType: 'query',
         fetchImpl: query.fetchImpl,
         allowOverQuota: query.allowOverQuota,
+        timeoutMs: query.timeoutMs,
+        maxRetries: query.maxRetries,
       },
     );
     const queryVec = queryVecMap.get(queryHash);
@@ -1103,11 +1183,13 @@ export class LessonRagStore {
           inputType: 'document',
           fetchImpl: query.fetchImpl,
           allowOverQuota: query.allowOverQuota,
+          timeoutMs: query.timeoutMs,
+          maxRetries: query.maxRetries,
         },
       );
     }
 
-    // Step 4: score all embedded chunks in SQLite (scoped to preferred textbooks/dirs + BM25 pool if huge)
+    // Step 4: score embedded chunks in SQLite with WHERE scoping (preferred textbooks/dirs + BM25 candidate pool)
     interface EmbeddedChunkRow {
       id: number;
       rel_path: string;
@@ -1121,15 +1203,58 @@ export class LessonRagStore {
       vector: Uint8Array;
     }
 
-    const embeddedRows = this.db
-      .query<EmbeddedChunkRow, [string, number]>(`
-        SELECT c.id, c.rel_path, c.source_kind, c.source_slug, c.source_dir,
-               c.heading, c.page_num, c.content, c.content_hash, e.vector
-        FROM rag_chunks c
-        JOIN rag_embeddings e
-          ON e.content_hash = c.content_hash AND e.model = ? AND e.dimension = ?
-      `)
-      .all(embedModel, dimension);
+    const scopeClauses: string[] = [];
+    const scopeParams: Array<string | number> = [];
+
+    if (preferredTextbooks.size > 0) {
+      const slugs = [...preferredTextbooks];
+      scopeClauses.push(`c.source_slug IN (${slugs.map(() => '?').join(', ')})`);
+      scopeParams.push(...slugs);
+    }
+    if (preferredDirs.size > 0) {
+      const dirs = [...preferredDirs];
+      scopeClauses.push(`c.source_dir IN (${dirs.map(() => '?').join(', ')})`);
+      scopeParams.push(...dirs);
+    }
+
+    const bm25Ids = bm25Candidates.map((c) => c.id).slice(0, 200);
+    if (bm25Ids.length > 0) {
+      const shouldScopeToBm25 =
+        scopeClauses.length > 0 ||
+        effectiveMode === 'hybrid' ||
+        this.getEmbeddingCount(embedModel) > MAX_VECTOR_SCAN_ROWS;
+      if (shouldScopeToBm25) {
+        scopeClauses.push(`c.id IN (${bm25Ids.map(() => '?').join(', ')})`);
+        scopeParams.push(...bm25Ids);
+      }
+    }
+
+    const baseSelect = `
+      SELECT c.id, c.rel_path, c.source_kind, c.source_slug, c.source_dir,
+             c.heading, c.page_num, c.content, c.content_hash, e.vector
+      FROM rag_chunks c
+      JOIN rag_embeddings e
+        ON e.content_hash = c.content_hash AND e.model = ? AND e.dimension = ?
+    `;
+
+    let embeddedRows: EmbeddedChunkRow[];
+    if (scopeClauses.length > 0) {
+      embeddedRows = this.db
+        .query<EmbeddedChunkRow, Array<string | number>>(
+          `${baseSelect} WHERE (${scopeClauses.join(' OR ')}) LIMIT ?`,
+        )
+        .all(embedModel, dimension, ...scopeParams, MAX_VECTOR_SCAN_ROWS);
+    } else {
+      embeddedRows = this.db
+        .query<EmbeddedChunkRow, [string, number, number]>(`${baseSelect} LIMIT ?`)
+        .all(embedModel, dimension, MAX_VECTOR_SCAN_ROWS);
+    }
+
+    if (embeddedRows.length === 0 && scopeClauses.length > 0) {
+      embeddedRows = this.db
+        .query<EmbeddedChunkRow, [string, number, number]>(`${baseSelect} LIMIT ?`)
+        .all(embedModel, dimension, MAX_VECTOR_SCAN_ROWS);
+    }
 
     const vectorRanked: RetrievedChunk[] = [];
     for (const row of embeddedRows) {
@@ -1200,6 +1325,8 @@ export class LessonRagStore {
       topK,
       fetchImpl: query.fetchImpl,
       allowOverQuota: query.allowOverQuota,
+      timeoutMs: query.timeoutMs,
+      maxRetries: query.maxRetries,
     });
 
     return reranked.map((item) => ({ ...item, retrievalSource: effectiveMode }));

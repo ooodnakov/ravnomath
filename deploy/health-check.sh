@@ -11,12 +11,41 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [ -f .env ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "./.env"
-  set +a
-fi
+load_dotenv() {
+  local env_file="${1:-.env}"
+  [ -f "$env_file" ] || return 0
+  local line key val
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in
+      ""|\#*) continue ;;
+    esac
+    if [[ "$line" == export[[:space:]]* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if [ -n "${!key+x}" ]; then
+      continue
+    fi
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [ "${#val}" -ge 2 ]; then
+      case "$val" in
+        \"*\") val="${val#\"}"; val="${val%\"}" ;;
+        \'*\') val="${val#\'}"; val="${val%\'}" ;;
+      esac
+    fi
+    export "$key=$val"
+  done < "$env_file"
+}
+
+load_dotenv ".env"
 
 DEFAULT_APP_HEALTH_URL="http://127.0.0.1:${PORT:-8095}/api/health"
 if [ -n "${APP_URL:-}" ]; then

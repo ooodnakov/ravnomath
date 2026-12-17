@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { flattenQuestions, type HomeworkLike, type LeafQuestion } from '../lib.ts';
+import { loadEnv } from './lessons/env.ts';
 
 const DEFAULT_SITE = 'http://localhost:5173';
 
@@ -27,31 +28,6 @@ interface TutorHomeworkItem {
   title: string;
   created_at: string;
   data?: HomeworkLike;
-}
-
-function loadEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const file of ['.env.local', '.env']) {
-    let raw: string;
-    try {
-      raw = readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    for (const line of raw.split(/\r?\n/)) {
-      const match = /^([A-Za-z0-9_]+)=(.*)$/.exec(line.trim());
-      if (!match) continue;
-      let value = match[2].trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      if (!(match[1] in env)) env[match[1]] = value;
-    }
-  }
-  return env;
 }
 
 const env = loadEnv();

@@ -1,35 +1,11 @@
 #!/usr/bin/env bun
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createPool, createSql } from '../server/db.ts';
 import { runMigrations } from '../server/migrate.ts';
 import { loadStarterBank, seedStarterBankIfEmpty } from '../server/modules/bank-seed.ts';
 import { resolveStarterBankPath } from '../server/shared/content-paths.ts';
-
-function loadEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const file of ['.env.local', '.env']) {
-    let raw: string;
-    try {
-      raw = readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    for (const line of raw.split(/\r?\n/)) {
-      const match = /^([A-Za-z0-9_]+)=(.*)$/.exec(line.trim());
-      if (!match) continue;
-      let value = match[2].trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      if (!(match[1] in env)) env[match[1]] = value;
-    }
-  }
-  return env;
-}
+import { loadEnv } from './lessons/env.ts';
 
 const args = process.argv.slice(2);
 const help = args.includes('--help') || args.includes('-h');

@@ -3,7 +3,10 @@
   "mcpServers": {
     "anymath": {
       "type": "streamable-http",
-      "url": "https://app.example.com/api/mcp?key=YOUR_MCP_KEY"
+      "url": "https://app.example.com/api/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_MCP_KEY"
+      }
     }
   }
 }

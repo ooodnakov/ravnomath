@@ -5,6 +5,7 @@ import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../
 import { computeFallbackOrder, loadMarkdownNotes } from '../server/notes-sync.ts';
 import { resolveNotesDir } from '../server/shared/content-paths.ts';
 import { formatNoteMarkdown, humanizeSlug, parseNoteMarkdown, slugifyFilename } from '../src/math/frontmatter.ts';
+import { loadEnv } from './lessons/env.ts';
 
 const DEFAULT_SITE = 'http://localhost:5173';
 
@@ -32,31 +33,6 @@ interface RemoteSyncNote {
   subject?: string;
   source?: string;
   textbooks?: Array<{ textbookId: string; section?: string; pages?: string }>;
-}
-
-function loadEnv(): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const file of ['.env.local', '.env']) {
-    let raw: string;
-    try {
-      raw = readFileSync(file, 'utf8');
-    } catch {
-      continue;
-    }
-    for (const line of raw.split(/\r?\n/)) {
-      const match = /^([A-Za-z0-9_]+)=(.*)$/.exec(line.trim());
-      if (!match) continue;
-      let value = match[2].trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      if (!(match[1] in env)) env[match[1]] = value;
-    }
-  }
-  return env;
 }
 
 function loadSingleFile(filePath: string, baseDir: string): LocalSyncNote {

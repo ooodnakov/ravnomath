@@ -58,3 +58,5 @@ export function loadLessonEnv(options: LoadEnvOptions = {}): EnvRecord {
 
   return env;
 }
+
+export const loadEnv = loadLessonEnv;

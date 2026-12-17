@@ -40,6 +40,8 @@ DEFAULT_PLE = ""
 MAX_IMAGE_EDGE = 2560
 PDF_RENDER_DPI = 200
 MAX_PDF_PAGES = 25
+MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
+DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
 
 _LOG_LOCK = threading.Lock()
@@ -138,7 +140,13 @@ def query_gpu_free_mb() -> int | None:
 
 
 def resolve_llama_bin(explicit: str) -> str:
+    explicit = explicit.strip()
     if explicit:
+        if Path(explicit).is_file():
+            return explicit
+        found = shutil.which(explicit)
+        if found:
+            return found
         return explicit
     for cand in DEFAULT_LLAMA_BINS:
         found = shutil.which(cand)
@@ -147,6 +155,22 @@ def resolve_llama_bin(explicit: str) -> str:
         if Path(cand).is_file():
             return cand
     return "llama-server"
+
+
+def interruptible_sleep(stop_event: threading.Event | None, seconds: float, step: float = 0.5) -> bool:
+    """Sleeps up to `seconds`, waking early if `stop_event` is set. Returns True if stopped."""
+    if seconds <= 0:
+        return bool(stop_event and stop_event.is_set())
+    if stop_event is None:
+        time.sleep(seconds)
+        return False
+    deadline = time.monotonic() + seconds
+    while not stop_event.is_set():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        stop_event.wait(min(step, remaining))
+    return True
 
 
 def http_json(
@@ -199,17 +223,61 @@ def http_json_with_retry(
     raise RuntimeError(f"Request failed for {url}: {last_err}")
 
 
-def download_bytes(url: str, headers: dict[str, str] | None = None, timeout: float = 60.0) -> bytes:
+def download_bytes(
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 60.0,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
+    stop_event: threading.Event | None = None,
+) -> bytes:
+    retryable_codes = {408, 429, 500, 502, 503, 504}
     last_err: Exception | None = None
     for attempt in range(3):
+        if stop_event is not None and stop_event.is_set():
+            raise RuntimeError("OCR worker stopping")
         try:
             req = urllib.request.Request(url, headers=headers or {}, method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
-        except Exception as exc:
+                content_len_hdr = resp.headers.get("Content-Length") if resp.headers else None
+                if content_len_hdr:
+                    try:
+                        parsed_len = int(content_len_hdr)
+                    except ValueError:
+                        parsed_len = None
+                    if parsed_len is not None and parsed_len > max_bytes:
+                        raise ValueError(
+                            f"Attachment exceeds maximum download size ({parsed_len} > {max_bytes} bytes)"
+                        )
+                buf = bytearray()
+                while True:
+                    if stop_event is not None and stop_event.is_set():
+                        raise RuntimeError("OCR worker stopping")
+                    chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise ValueError(
+                            f"Attachment exceeds maximum download size (>{max_bytes} bytes)"
+                        )
+                return bytes(buf)
+        except ValueError:
+            raise
+        except urllib.error.HTTPError as exc:
+            is_retryable = exc.code in retryable_codes or (500 <= exc.code < 600)
+            if not is_retryable:
+                raise
             last_err = exc
             if attempt + 1 < 3:
-                time.sleep(1.5 * (attempt + 1))
+                if interruptible_sleep(stop_event, 1.5 * (attempt + 1)):
+                    raise RuntimeError("OCR worker stopping") from exc
+        except Exception as exc:
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError("OCR worker stopping") from exc
+            last_err = exc
+            if attempt + 1 < 3:
+                if interruptible_sleep(stop_event, 1.5 * (attempt + 1)):
+                    raise RuntimeError("OCR worker stopping") from exc
     raise RuntimeError(f"Download failed for {url}: {last_err}")
 
 
@@ -303,6 +371,10 @@ def build_ocr_system_prompt(questions: list[dict[str, Any]]) -> str:
         }
         if q.get("options"):
             entry["options"] = q["options"]
+        if q.get("left"):
+            entry["left"] = q["left"]
+        if q.get("right"):
+            entry["right"] = q["right"]
         if q.get("parentPrompt"):
             entry["parentPrompt"] = q["parentPrompt"]
         compact_q.append(entry)
@@ -327,10 +399,14 @@ def build_ocr_system_prompt(questions: list[dict[str, Any]]) -> str:
         "Зачёркивания можно помечать через \\cancel{...}. Неразборчивое помечай как (нечитаемо).\n"
         "   - extractedAnswer: финальный ответ ученика, если он явно получен на странице, иначе null. "
         "Формат extractedAnswer зависит от type задания:\n"
-        "       * number: только число (например '12' или '-2.5')\n"
-        "       * fraction: дробь вида '3/4' или '-5/6'\n"
         "       * choice: точный текст одного из вариантов options\n"
+        "       * multi_choice: выбранные варианты из options через '; ' (например 'Вариант A; Вариант C')\n"
+        "       * number: только число (например '12' или '-2.5')\n"
+        "       * number_set: все найденные числа через '; ' (например '-2; 3; 5')\n"
+        "       * fraction: дробь вида '3/4' или '-5/6'\n"
+        "       * interval: числовой промежуток в стандартной записи (например '(-inf; 2] U (5; +inf)' или '[-1; 4)')\n"
         "       * expression: чистое математическое выражение без слова 'Ответ:'\n"
+        "       * matching: пары соответствий из left и right через '; ' (например 'А -> 2; Б -> 1; В -> 3')\n"
         "       * open: краткий итоговый ответ если он явно выделен, иначе null\n"
         "   - confidence: 'high' | 'medium' | 'low'\n"
         "   - issues: краткое примечание о неразборчивых местах или обрыве решения (или '')\n"
@@ -432,6 +508,11 @@ def build_crop_refine_prompt(
     ]
     if question.get("options"):
         user_parts.append(f"Варианты ответа: {json.dumps(question['options'], ensure_ascii=False)}")
+    if question.get("left") or question.get("right"):
+        user_parts.append(
+            f"Левый столбец: {json.dumps(question.get('left', []), ensure_ascii=False)}; "
+            f"правый столбец: {json.dumps(question.get('right', []), ensure_ascii=False)}"
+        )
     if written_label:
         user_parts.append(f"Пометка номера на листе: {written_label}")
     if draft_issues:
@@ -674,7 +755,11 @@ class LlamaServerManager:
             return
 
         if not Path(self.binary).is_file():
-            raise RuntimeError(f"llama-server binary not found: {self.binary}")
+            resolved_bin = shutil.which(self.binary)
+            if resolved_bin:
+                self.binary = resolved_bin
+            else:
+                raise RuntimeError(f"llama-server binary not found: {self.binary}")
         if not Path(self.model).is_file():
             raise RuntimeError(f"GGUF model not found: {self.model}")
         if not Path(self.mmproj).is_file():
@@ -771,7 +856,23 @@ class LlamaServerManager:
             else:
                 raise
         self.last_used_at = time.time()
-        raw_content = resp["choices"][0]["message"]["content"] or ""
+        if not isinstance(resp, dict):
+            raise RuntimeError(f"Malformed VLM response: expected JSON object, got {type(resp).__name__}")
+        choices = resp.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise RuntimeError(
+                f"Malformed VLM response: missing non-empty 'choices' list (keys={sorted(resp.keys())})"
+            )
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise RuntimeError("Malformed VLM response: missing 'message' object in choices[0]")
+        content = message.get("content")
+        if content is None:
+            raw_content = ""
+        elif isinstance(content, str):
+            raw_content = content
+        else:
+            raise RuntimeError(f"Malformed VLM response: expected string 'content', got {type(content).__name__}")
         timings = resp.get("timings") if isinstance(resp.get("timings"), dict) else {}
         return extract_json_object(raw_content), raw_content, timings
 
@@ -888,6 +989,7 @@ def process_job(
     job: dict[str, Any],
     crop_refine: bool = True,
     max_crops_per_page: int = 3,
+    stop_event: threading.Event | None = None,
 ) -> bool:
     job_id = str(job["id"])
     submission_id = str(job["submissionId"])
@@ -941,6 +1043,8 @@ def process_job(
         failed_pages = 0
 
         for att_idx, att in enumerate(attachments, 1):
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError("OCR worker stopping")
             att_id = str(att["id"])
             att_qid = str(att.get("questionId") or "").strip()
             download_url = str(att.get("downloadUrl") or "")
@@ -959,9 +1063,11 @@ def process_job(
                 )
 
             try:
-                raw_bytes = download_bytes(download_url)
+                raw_bytes = download_bytes(download_url, stop_event=stop_event)
                 pages = attachment_to_pages(raw_bytes, mime_type, orig_name)
             except Exception as exc:
+                if stop_event is not None and stop_event.is_set():
+                    raise RuntimeError("OCR worker stopping") from exc
                 failed_pages += 1
                 log(f"  attachment {orig_name} failed to load/render: {exc}")
                 raw_pages.append(
@@ -975,6 +1081,8 @@ def process_job(
                 continue
 
             for page_index, page_bytes, page_mime in pages:
+                if stop_event is not None and stop_event.is_set():
+                    raise RuntimeError("OCR worker stopping")
                 total_pages += 1
                 page_label = (
                     f"страница {page_index + 1} файла «{orig_name}» (лист {total_pages})"
@@ -994,6 +1102,8 @@ def process_job(
                 timings: dict[str, Any] = {}
                 last_page_err: Exception | None = None
                 for attempt in range(2):
+                    if stop_event is not None and stop_event.is_set():
+                        raise RuntimeError("OCR worker stopping")
                     try:
                         temp = 0.0 if attempt == 0 else 0.1
                         parsed, raw_content, timings = llama.infer_page(
@@ -1008,12 +1118,15 @@ def process_job(
                         break
                     except Exception as exc:
                         last_page_err = exc
+                        if stop_event is not None and stop_event.is_set():
+                            raise RuntimeError("OCR worker stopping") from exc
                         if attempt == 0:
                             log(
                                 f"  page {total_pages} ({orig_name}#{page_index}) attempt 1 failed "
                                 f"({exc}); retrying..."
                             )
-                            time.sleep(2.0)
+                            if interruptible_sleep(stop_event, 2.0):
+                                raise RuntimeError("OCR worker stopping") from exc
 
                 dt_ms = int((time.time() - t0) * 1000)
                 if parsed is None:
@@ -1114,6 +1227,8 @@ def process_job(
                 )
 
         for crop_task in pending_crops:
+            if stop_event is not None and stop_event.is_set():
+                raise RuntimeError("OCR worker stopping")
             match_ref = crop_task["match"]
             qid = str(match_ref["questionId"])
             old_conf = str(match_ref["confidence"])
@@ -1154,6 +1269,8 @@ def process_job(
                     match_ref["confidence"] = ref_conf
                     match_ref["issues"] = ref_issues
             except Exception as crop_exc:
+                if stop_event is not None and stop_event.is_set():
+                    raise RuntimeError("OCR worker stopping") from crop_exc
                 log(f"    crop-refine skipped for q={qid}: {crop_exc}")
 
         if succeeded_pages == 0 and total_pages > 0:
@@ -1332,11 +1449,10 @@ def main() -> None:
         llama_log_file=llama_log_file,
     )
 
-    stopping = False
+    stop_event = threading.Event()
 
     def handle_signal(_sig: int, _frame: Any) -> None:
-        nonlocal stopping
-        stopping = True
+        stop_event.set()
         log("Shutting down OCR worker...")
 
     signal.signal(signal.SIGINT, handle_signal)
@@ -1356,7 +1472,7 @@ def main() -> None:
     )
 
     try:
-        while not stopping:
+        while not stop_event.is_set():
             gpu_free, gpu_total = query_gpu_memory_mb()
             if (
                 not llama.is_running
@@ -1392,7 +1508,10 @@ def main() -> None:
                     gpu_free_mb=gpu_free,
                     model=model_label,
                 )
-                time.sleep(max(args.poll_sec, 10.0))
+                if args.once:
+                    log("GPU busy (--once); exiting cleanly without claiming jobs.")
+                    break
+                interruptible_sleep(stop_event, max(args.poll_sec, 10.0))
                 continue
 
             try:
@@ -1421,7 +1540,7 @@ def main() -> None:
                     model=model_label,
                 )
                 job = None
-                time.sleep(max(args.poll_sec, 10.0))
+                interruptible_sleep(stop_event, max(args.poll_sec, 10.0))
                 continue
             except Exception as exc:
                 log(f"Claim error: {exc}")
@@ -1434,7 +1553,7 @@ def main() -> None:
                     model=model_label,
                 )
                 job = None
-                time.sleep(max(args.poll_sec, 8.0))
+                interruptible_sleep(stop_event, max(args.poll_sec, 8.0))
                 continue
 
             if job:
@@ -1456,6 +1575,7 @@ def main() -> None:
                     job=job,
                     crop_refine=args.crop_refine,
                     max_crops_per_page=max(0, args.max_crops_per_page),
+                    stop_event=stop_event,
                 )
                 if ok:
                     jobs_done += 1
@@ -1491,7 +1611,7 @@ def main() -> None:
                 if args.once:
                     log("No pending OCR jobs (--once).")
                     break
-                time.sleep(args.poll_sec)
+                interruptible_sleep(stop_event, args.poll_sec)
     finally:
         llama.stop()
         write_status_file(
