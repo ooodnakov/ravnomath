@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Field } from '@base-ui/react/field';
 import { Tabs } from '@base-ui/react/tabs';
 import { ArrowLeft, Plus, X } from 'lucide-react';
@@ -1316,33 +1316,11 @@ export function HomeworkEditor({
 
   const [jsonText, setJsonText] = useState(initialState.jsonText);
   const [jsonError, setJsonError] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
 
-  const [savedSnapshot, setSavedSnapshot] = useState(() => ({
-    constructor: JSON.stringify({
-      title: initialState.title,
-      description: initialState.description,
-      drafts: initialState.drafts,
-      homeworkFormat: initialState.homeworkFormat,
-      alwaysManualReview: initialState.alwaysManualReview,
-    }),
-    json: initialState.jsonText,
-  }));
-
-  const currentConstructorSnapshot = useMemo(
-    () =>
-      JSON.stringify({
-        title,
-        description,
-        drafts,
-        homeworkFormat,
-        alwaysManualReview,
-      }),
-    [title, description, drafts, homeworkFormat, alwaysManualReview],
-  );
-
-  const isDirty =
-    currentConstructorSnapshot !== savedSnapshot.constructor ||
-    jsonText !== savedSnapshot.json;
+  const markDirty = () => {
+    setIsDirty((prev) => (prev ? prev : true));
+  };
 
   useEffect(() => {
     if (!isDirty || publishing) return;
@@ -1367,6 +1345,7 @@ export function HomeworkEditor({
     setDrafts((current) =>
       current.map((draft) => (draft.key === key ? { ...draft, ...patch } : draft)),
     );
+    markDirty();
   };
 
   const updateSubDraft = (groupKey: string, subKey: string, patch: Partial<LeafDraft>) => {
@@ -1381,6 +1360,7 @@ export function HomeworkEditor({
         };
       }),
     );
+    markDirty();
   };
 
   const updateOptionText = (questionKey: string, optionKey: string, text: string) => {
@@ -1395,6 +1375,7 @@ export function HomeworkEditor({
         };
       }),
     );
+    markDirty();
   };
 
   const addOption = (questionKey: string) => {
@@ -1404,6 +1385,7 @@ export function HomeworkEditor({
         return { ...draft, options: [...draft.options, createOption()] };
       }),
     );
+    markDirty();
   };
 
   const removeOption = (questionKey: string, optionKey: string) => {
@@ -1418,6 +1400,7 @@ export function HomeworkEditor({
     );
     clearError(`${questionKey}.options`);
     clearError(`${questionKey}.answer`);
+    markDirty();
   };
 
   const updateSubOptionText = (
@@ -1443,6 +1426,7 @@ export function HomeworkEditor({
         };
       }),
     );
+    markDirty();
   };
 
   const addSubOption = (groupKey: string, subKey: string) => {
@@ -1459,6 +1443,7 @@ export function HomeworkEditor({
         };
       }),
     );
+    markDirty();
   };
 
   const removeSubOption = (groupKey: string, subKey: string, optionKey: string) => {
@@ -1479,6 +1464,7 @@ export function HomeworkEditor({
     );
     clearError(`${subKey}.options`);
     clearError(`${subKey}.answer`);
+    markDirty();
   };
 
   const addSubquestion = (groupKey: string) => {
@@ -1493,6 +1479,7 @@ export function HomeworkEditor({
         };
       }),
     );
+    markDirty();
   };
 
   const removeSubquestion = (groupKey: string, subKey: string) => {
@@ -1506,12 +1493,14 @@ export function HomeworkEditor({
       }),
     );
     setErrors({});
+    markDirty();
   };
 
   const addQuestion = () => {
     setDrafts((current) => [...current, createQuestion()]);
     setErrors({});
     setFormError(null);
+    markDirty();
   };
 
   const removeQuestion = (key: string) => {
@@ -1520,6 +1509,7 @@ export function HomeworkEditor({
     );
     setErrors({});
     setFormError(null);
+    markDirty();
   };
 
   const resetConstructor = () => {
@@ -1531,16 +1521,7 @@ export function HomeworkEditor({
     setAlwaysManualReview(false);
     setErrors({});
     setFormError(null);
-    setSavedSnapshot((prev) => ({
-      ...prev,
-      constructor: JSON.stringify({
-        title: '',
-        description: '',
-        drafts: freshDrafts,
-        homeworkFormat: 'test' as HomeworkFormat,
-        alwaysManualReview: false,
-      }),
-    }));
+    setIsDirty(false);
   };
 
   const draftsHaveOpen = drafts.some((draft) =>
@@ -1698,7 +1679,7 @@ export function HomeworkEditor({
     try {
       if (isEditing && initialHomework) {
         const response = await updateHomework(secret, initialHomework.id, payload, apiMode);
-        setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
+        setIsDirty(false);
         showToast({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
         onSaved?.(response.homework);
         onPublished?.();
@@ -1708,7 +1689,7 @@ export function HomeworkEditor({
         if (!onCancel) {
           resetConstructor();
         } else {
-          setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
+          setIsDirty(false);
         }
         onSaved?.(response.homework);
         onPublished?.();
@@ -1729,6 +1710,7 @@ export function HomeworkEditor({
   const handleLoadExample = () => {
     setJsonText(JSON.stringify(EXAMPLE_HOMEWORK, null, 2));
     setJsonError(null);
+    markDirty();
   };
 
   const handleJsonPublish = async () => {
@@ -1753,7 +1735,7 @@ export function HomeworkEditor({
     try {
       if (isEditing && initialHomework) {
         const response = await updateHomework(secret, initialHomework.id, parsed, apiMode);
-        setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
+        setIsDirty(false);
         showToast({ title: 'Работа сохранена', type: 'success', timeout: 4000 });
         setJsonError(null);
         onSaved?.(response.homework);
@@ -1763,9 +1745,9 @@ export function HomeworkEditor({
         showToast({ title: 'Работа опубликована', type: 'success', timeout: 4000 });
         if (!onCancel) {
           setJsonText('');
-          setSavedSnapshot((prev) => ({ ...prev, json: '' }));
+          setIsDirty(false);
         } else {
-          setSavedSnapshot({ constructor: currentConstructorSnapshot, json: jsonText });
+          setIsDirty(false);
         }
         setJsonError(null);
         onSaved?.(response.homework);
@@ -1847,6 +1829,7 @@ export function HomeworkEditor({
               onChange={(event) => {
                 setTitle(event.target.value);
                 clearError('title');
+                markDirty();
               }}
               aria-invalid={errors.title ? true : undefined}
               aria-describedby={errors.title ? `${uid}-title-error` : undefined}
@@ -1864,7 +1847,10 @@ export function HomeworkEditor({
               id={`${uid}-description`}
               className="input editor-textarea"
               value={description}
-              onChange={(event) => setDescription(event.target.value)}
+              onChange={(event) => {
+                setDescription(event.target.value);
+                markDirty();
+              }}
               rows={3}
             />
             <p className="field__hint">Необязательно. Видно перед началом работы.</p>
@@ -1881,6 +1867,7 @@ export function HomeworkEditor({
                 onClick={() => {
                   setHomeworkFormat('test');
                   setAlwaysManualReview(false);
+                  markDirty();
                 }}
               >
                 <span className="hw-format-option__title">Тест</span>
@@ -1892,7 +1879,10 @@ export function HomeworkEditor({
                 type="button"
                 className={`hw-format-option${effectiveFormat === 'solution' ? ' hw-format-option--active' : ''}`}
                 aria-pressed={effectiveFormat === 'solution'}
-                onClick={() => setHomeworkFormat('solution')}
+                onClick={() => {
+                  setHomeworkFormat('solution');
+                  markDirty();
+                }}
               >
                 <span className="hw-format-option__title">С решением</span>
                 <span className="hw-format-option__desc">
@@ -1909,7 +1899,10 @@ export function HomeworkEditor({
                 <input
                   type="checkbox"
                   checked={alwaysManualReview}
-                  onChange={(event) => setAlwaysManualReview(event.target.checked)}
+                  onChange={(event) => {
+                    setAlwaysManualReview(event.target.checked);
+                    markDirty();
+                  }}
                 />
                 <span>
                   Всегда отправлять на ручную проверку, даже если ученик не прикрепил фото
@@ -2368,6 +2361,7 @@ export function HomeworkEditor({
               onChange={(event) => {
                 setJsonText(event.target.value);
                 if (jsonError) setJsonError(null);
+                markDirty();
               }}
               aria-invalid={jsonError ? true : undefined}
               aria-describedby={`${uid}-json-hint${jsonError ? ` ${uid}-json-error` : ''}`}

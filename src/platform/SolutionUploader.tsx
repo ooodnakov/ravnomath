@@ -161,7 +161,10 @@ export function SolutionUploader({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const qrAbortRef = useRef<AbortController | null>(null);
   const pollAbortRef = useRef<AbortController | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const deletedIdsRef = useRef<Set<string>>(new Set());
+  const onAttachmentsChangeRef = useRef(onAttachmentsChange);
+  onAttachmentsChangeRef.current = onAttachmentsChange;
   const onUploadingChangeRef = useRef(onUploadingChange);
   onUploadingChangeRef.current = onUploadingChange;
 
@@ -172,6 +175,10 @@ export function SolutionUploader({
   useEffect(() => {
     return () => {
       onUploadingChangeRef.current?.(false);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -251,7 +258,7 @@ export function SolutionUploader({
             optimizedCount += 1;
             savedBytes += Math.max(0, optimized.originalBytes - optimized.finalBytes);
           }
-          onAttachmentsChange((prev) =>
+          onAttachmentsChangeRef.current((prev) =>
             prev.some((a) => a.id === uploaded.id) ? prev : [...prev, uploaded],
           );
         } catch (err: unknown) {
@@ -273,7 +280,7 @@ export function SolutionUploader({
         );
       }
     },
-    [disabled, target, questionAttachments.length, isWholeWork, questionId, onAttachmentsChange],
+    [disabled, target, questionAttachments.length, isWholeWork, questionId],
   );
 
   // Sheet-level Ctrl+V clipboard screenshot paste (e.g. for the whole-work solution card)
@@ -304,7 +311,7 @@ export function SolutionUploader({
     deletedIdsRef.current.add(attachmentId);
     try {
       await deleteAttachment(attachmentId);
-      onAttachmentsChange((prev) => prev.filter((a) => a.id !== attachmentId));
+      onAttachmentsChangeRef.current((prev) => prev.filter((a) => a.id !== attachmentId));
       if (zoomAttachment?.id === attachmentId) setZoomAttachment(null);
     } catch (err: unknown) {
       deletedIdsRef.current.delete(attachmentId);
@@ -383,7 +390,7 @@ export function SolutionUploader({
     };
   }, [qrOpen, requestQrToken]);
 
-  // Live 3s polling for phone uploads + 1s timer tick while modal is open
+  // Live 3s polling for phone uploads + 1s timer tick while modal is open and visible
   useEffect(() => {
     if (!qrOpen || !target) return;
 
@@ -391,7 +398,8 @@ export function SolutionUploader({
       setNowMs(Date.now());
     }, 1000);
 
-    const poll = window.setInterval(() => {
+    const pollOnce = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       pollAbortRef.current?.abort();
       const controller = new AbortController();
       pollAbortRef.current = controller;
@@ -399,7 +407,7 @@ export function SolutionUploader({
       fetchDraftAttachments(target, controller.signal)
         .then((latest) => {
           if (controller.signal.aborted) return;
-          onAttachmentsChange((prev) => {
+          onAttachmentsChangeRef.current((prev) => {
             const otherQuestions = prev.filter((a) => a.questionId !== questionId);
             const forThis = latest.filter(
               (a) => a.questionId === questionId && !deletedIdsRef.current.has(a.id),
@@ -416,15 +424,25 @@ export function SolutionUploader({
         .catch(() => {
           // Quietly ignore aborted or transient polling failures.
         });
-    }, QR_POLL_INTERVAL_MS);
+    };
+
+    const poll = window.setInterval(pollOnce, QR_POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        setNowMs(Date.now());
+        pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       window.clearInterval(tick);
       window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       pollAbortRef.current?.abort();
       pollAbortRef.current = null;
     };
-  }, [qrOpen, target, questionId, onAttachmentsChange]);
+  }, [qrOpen, target, questionId]);
 
   const qrUrl = useMemo(() => {
     if (!qrData) return '';
@@ -451,7 +469,13 @@ export function SolutionUploader({
     try {
       await navigator.clipboard.writeText(qrUrl);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       // Clipboard API unavailable; input remains selectable.
     }

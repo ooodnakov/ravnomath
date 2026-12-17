@@ -240,8 +240,18 @@ export function App() {
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
     const host = window.location.hostname.toLowerCase();
-    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
-    if (window.location.protocol !== 'https:' && !isLocal) return;
+    const isLocal =
+      host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+    if (isLocal) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) => Promise.all(registrations.map((reg) => reg.unregister())))
+        .catch(() => {
+          // Ignore cleanup errors in restricted contexts.
+        });
+      return;
+    }
+    if (window.location.protocol !== 'https:') return;
 
     const registerSw = () => {
       navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {

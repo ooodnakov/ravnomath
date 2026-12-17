@@ -57,7 +57,10 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
       signal: options.signal,
     });
-  } catch {
+  } catch (err: unknown) {
+    if ((err instanceof Error || err instanceof DOMException) && err.name === 'AbortError') {
+      throw err;
+    }
     throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
   }
 

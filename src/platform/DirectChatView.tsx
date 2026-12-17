@@ -388,6 +388,19 @@ export function DirectChatView({
   const selectedPeerIdRef = useRef(selectedPeerId);
   selectedPeerIdRef.current = selectedPeerId;
 
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  const threadsRef = useRef(threads);
+  threadsRef.current = threads;
+
+  const lightboxStateRef = useRef(lightbox);
+  lightboxStateRef.current = lightbox;
+
+  const copiedTimeoutRef = useRef<number | null>(null);
+  const highlightTimeoutRef = useRef<number | null>(null);
+  const isMountedRef = useRef(true);
+
   const mobilePaneRef = useRef(mobilePane);
   mobilePaneRef.current = mobilePane;
 
@@ -416,7 +429,17 @@ export function DirectChatView({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      if (copiedTimeoutRef.current !== null) {
+        window.clearTimeout(copiedTimeoutRef.current);
+        copiedTimeoutRef.current = null;
+      }
+      if (highlightTimeoutRef.current !== null) {
+        window.clearTimeout(highlightTimeoutRef.current);
+        highlightTimeoutRef.current = null;
+      }
       for (const item of pendingFilesRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
@@ -447,17 +470,19 @@ export function DirectChatView({
 
   // Close lightbox with Escape, navigate with arrow keys, and trap Tab focus.
   useEffect(() => {
-    if (!lightbox) return;
+    if (!isLightboxOpen) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const current = lightboxStateRef.current;
+      if (!current) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         setLightbox(null);
-      } else if (event.key === 'ArrowLeft' && lightbox.images.length > 1) {
+      } else if (event.key === 'ArrowLeft' && current.images.length > 1) {
         event.preventDefault();
         setLightbox((prev) =>
           prev ? { ...prev, index: (prev.index - 1 + prev.images.length) % prev.images.length } : null,
         );
-      } else if (event.key === 'ArrowRight' && lightbox.images.length > 1) {
+      } else if (event.key === 'ArrowRight' && current.images.length > 1) {
         event.preventDefault();
         setLightbox((prev) =>
           prev ? { ...prev, index: (prev.index + 1) % prev.images.length } : null,
@@ -490,7 +515,7 @@ export function DirectChatView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightbox]);
+  }, [isLightboxOpen]);
 
   // Dismiss action bar, reaction picker, and delete confirmation on Escape or outside pointerdown.
   useEffect(() => {
@@ -550,7 +575,7 @@ export function DirectChatView({
     if (!cleanInitialPeerId) return;
     if (selectedPeerIdRef.current !== cleanInitialPeerId) {
       if (selectedPeerIdRef.current) {
-        draftsByPeerRef.current[selectedPeerIdRef.current] = draft;
+        draftsByPeerRef.current[selectedPeerIdRef.current] = draftRef.current;
       }
       setSelectedPeerId(cleanInitialPeerId);
       setDraft(draftsByPeerRef.current[cleanInitialPeerId] ?? '');
@@ -724,21 +749,24 @@ export function DirectChatView({
     if (!currentUser) return;
     let disposed = false;
     let inFlight = false;
+    let pollController: AbortController | null = null;
 
     const pollOnce = async () => {
       if (disposed || inFlight) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       inFlight = true;
+      const controller = new AbortController();
+      pollController = controller;
 
       try {
         const peerId = selectedPeerIdRef.current;
         const shouldPollMessages =
           Boolean(peerId) && (!isMobileRef.current || mobilePaneRef.current === 'thread');
 
-        const threadsPromise = fetchChatThreads();
+        const threadsPromise = fetchChatThreads(controller.signal);
         const messagesPromise =
           shouldPollMessages && peerId
-            ? fetchChatMessages({ peerId, limit: MESSAGES_PAGE_LIMIT })
+            ? fetchChatMessages({ peerId, limit: MESSAGES_PAGE_LIMIT }, controller.signal)
             : Promise.resolve(null);
 
         const [threadsRes, messagesRes] = await Promise.allSettled([
@@ -746,7 +774,7 @@ export function DirectChatView({
           messagesPromise,
         ]);
 
-        if (disposed) return;
+        if (disposed || controller.signal.aborted) return;
 
         let threadUnreadCount = 0;
         if (threadsRes.status === 'fulfilled') {
@@ -794,6 +822,9 @@ export function DirectChatView({
           }
         }
       } finally {
+        if (pollController === controller) {
+          pollController = null;
+        }
         inFlight = false;
       }
     };
@@ -811,6 +842,8 @@ export function DirectChatView({
 
     return () => {
       disposed = true;
+      pollController?.abort();
+      pollController = null;
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -1051,6 +1084,7 @@ export function DirectChatView({
       setMessages((prev) => mergeMessages(prev, res.messages));
       setHasMore(res.hasMore);
     } catch (err: unknown) {
+      if (selectedPeerIdRef.current !== targetPeerId) return;
       setMessagesError(
         err instanceof ApiError
           ? err.message
@@ -1165,7 +1199,11 @@ export function DirectChatView({
     try {
       await navigator.clipboard.writeText(msg.body);
       setCopiedMsgId(msg.id);
-      window.setTimeout(() => {
+      if (copiedTimeoutRef.current !== null) {
+        window.clearTimeout(copiedTimeoutRef.current);
+      }
+      copiedTimeoutRef.current = window.setTimeout(() => {
+        copiedTimeoutRef.current = null;
         setCopiedMsgId((prev) => (prev === msg.id ? null : prev));
       }, 1500);
     } catch {
@@ -1178,7 +1216,11 @@ export function DirectChatView({
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     setHighlightedMsgId(messageId);
-    window.setTimeout(() => {
+    if (highlightTimeoutRef.current !== null) {
+      window.clearTimeout(highlightTimeoutRef.current);
+    }
+    highlightTimeoutRef.current = window.setTimeout(() => {
+      highlightTimeoutRef.current = null;
       setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
     }, 1600);
   };
@@ -1243,32 +1285,34 @@ export function DirectChatView({
         draftsByPeerRef.current[targetPeerId] = '';
       }
 
-      setThreads((prev) => {
-        const exists = prev.some((item) => item.peerId === targetPeerId);
-        if (!exists) {
-          void fetchChatThreads()
-            .then((fresh) => {
-              setThreads(fresh.threads);
-              setUnreadTotal(fresh.unreadTotal);
-              onUnreadChangeRef.current?.(fresh.unreadTotal);
-            })
-            .catch(() => {});
-          return prev;
-        }
-        const updated = prev.map((item) =>
-          item.peerId === targetPeerId
-            ? {
-                ...item,
-                lastMessageId: sent.id,
-                lastMessageBody: sent.body,
-                lastMessageSenderId: sent.senderId,
-                lastMessageAt: sent.createdAt,
-                lastMessageAttachmentCount: sent.attachments.length,
-              }
-            : item,
-        );
-        return sortThreads(updated);
-      });
+      const threadExists = threadsRef.current.some((item) => item.peerId === targetPeerId);
+      if (!threadExists) {
+        void fetchChatThreads()
+          .then((fresh) => {
+            if (!isMountedRef.current) return;
+            setThreads(fresh.threads);
+            setUnreadTotal(fresh.unreadTotal);
+            onUnreadChangeRef.current?.(fresh.unreadTotal);
+          })
+          .catch(() => {});
+      } else {
+        setThreads((prev) => {
+          if (!prev.some((item) => item.peerId === targetPeerId)) return prev;
+          const updated = prev.map((item) =>
+            item.peerId === targetPeerId
+              ? {
+                  ...item,
+                  lastMessageId: sent.id,
+                  lastMessageBody: sent.body,
+                  lastMessageSenderId: sent.senderId,
+                  lastMessageAt: sent.createdAt,
+                  lastMessageAttachmentCount: sent.attachments.length,
+                }
+              : item,
+          );
+          return sortThreads(updated);
+        });
+      }
 
       requestAnimationFrame(() => {
         textareaRef.current?.focus();

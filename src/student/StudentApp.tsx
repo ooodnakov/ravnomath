@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ArrowLeft, Camera, ChevronDown, LogIn } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
@@ -283,6 +283,14 @@ export function ExerciseSheet({
     () => initialAttachments ?? [],
   );
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const handleAttachmentsChange = useCallback(
+    (updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[]) => {
+      setAttachments(updater);
+      setFormMessage(null);
+      setErrors({});
+    },
+    [],
+  );
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState<string | null>(null);
@@ -1342,11 +1350,7 @@ export function ExerciseSheet({
               homeworkId={assignmentId ? undefined : homework.id}
               questionId=""
               attachments={attachments}
-              onAttachmentsChange={(updater) => {
-                setAttachments(updater);
-                setFormMessage(null);
-                setErrors({});
-              }}
+              onAttachmentsChange={handleAttachmentsChange}
               onUploadingChange={setUploadingAttachments}
               disabled={sending || attemptsExhausted}
               listenWindowPaste={!isSecondaryPane}

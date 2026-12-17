@@ -230,6 +230,37 @@ const EXTENDED_SAMPLES_12: readonly number[] = [
   37.7320508076,
 ];
 
+// Wide irrational bands for larger domain shifts like sqrt(x - 40) or ln(x - 100)
+const WIDE_SAMPLES_12: readonly number[] = [
+  -314.159265359,
+  -217.828182846,
+  -141.421356237,
+  -89.618033989,
+  -58.732050808,
+  -42.236067978,
+  42.236067978,
+  58.732050808,
+  89.618033989,
+  141.421356237,
+  217.828182846,
+  314.159265359,
+];
+
+const VERY_WIDE_SAMPLES_12: readonly number[] = [
+  -3141.59265359,
+  -2178.28182846,
+  -1414.21356237,
+  -896.18033989,
+  -587.32050808,
+  -422.36067978,
+  422.36067978,
+  587.32050808,
+  896.18033989,
+  1414.21356237,
+  2178.28182846,
+  3141.59265359,
+];
+
 // Irrational steps per variable index so multi-variable points stay linearly independent
 const VAR_STEPS: readonly number[] = [
   0.6180339887498949,
@@ -342,10 +373,13 @@ function expandLatex(input: string, depth = 0): NormalizeResult {
       const expArg = expandLatex(arg.content, depth + 1);
       if (!expArg.ok) return expArg;
       if (rootDegree !== null) {
-        if (rootDegree.trim() === '3') {
+        const cleanDegree = rootDegree.trim();
+        if (cleanDegree === '3') {
           out += `cbrt(${expArg.value})`;
+        } else if (cleanDegree === '2') {
+          out += `sqrt(${expArg.value})`;
         } else {
-          out += `((${expArg.value})^(1/(${rootDegree})))`;
+          out += `sqrt_(${rootDegree})(${expArg.value})`;
         }
       } else {
         out += `sqrt(${expArg.value})`;
@@ -612,11 +646,14 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
         const rest = word.slice(k);
         const lowerRest = rest.toLowerCase();
 
-        // Check if remaining suffix is a function name followed by '(' (or `log` followed by '_')
-        if (followedByParen || (followedByUnderscore && lowerRest === 'log')) {
+        // Check if remaining suffix is a function name followed by '(' (or `log`/`sqrt` followed by '_')
+        if (
+          followedByParen ||
+          (followedByUnderscore && (lowerRest === 'log' || lowerRest === 'sqrt'))
+        ) {
           let matchedFunc: ExpressionFunctionName | null = null;
           for (const fn of FUNC_NAMES_DESC) {
-            if (lowerRest === fn && (followedByParen || fn === 'log')) {
+            if (lowerRest === fn && (followedByParen || fn === 'log' || fn === 'sqrt')) {
               matchedFunc = fn;
               break;
             }
@@ -874,36 +911,41 @@ export function parseExpression(
 
     if (tok.type === 'func') {
       consume();
-      let logBase: ExpressionAst | undefined;
-      if (tok.name === 'log' && peek()?.type === 'underscore') {
+      let fnBase: ExpressionAst | undefined;
+      if ((tok.name === 'log' || tok.name === 'sqrt') && peek()?.type === 'underscore') {
+        const isRoot = tok.name === 'sqrt';
         consume();
         const baseTok = peek();
         if (!baseTok) {
-          throw new Error('Укажите основание логарифма');
+          throw new Error(isRoot ? 'Укажите степень корня' : 'Укажите основание логарифма');
         }
         if (baseTok.type === 'lparen') {
           consume();
           if (peek()?.type === 'rparen') {
-            throw new Error('Укажите основание логарифма');
+            throw new Error(isRoot ? 'Укажите степень корня' : 'Укажите основание логарифма');
           }
-          logBase = parseExpr(depth + 1);
+          fnBase = parseExpr(depth + 1);
           const closeBase = peek();
           if (!closeBase || closeBase.type !== 'rparen') {
-            throw new Error('Не закрыта скобка основания логарифма');
+            throw new Error(
+              isRoot ? 'Не закрыта скобка степени корня' : 'Не закрыта скобка основания логарифма',
+            );
           }
           consume();
         } else if (baseTok.type === 'number') {
           consume();
-          logBase = makeNode({ type: 'number', value: baseTok.value, raw: baseTok.raw });
+          fnBase = makeNode({ type: 'number', value: baseTok.value, raw: baseTok.raw });
         } else if (baseTok.type === 'const') {
           consume();
-          logBase = makeNode({ type: 'const', name: baseTok.name, value: baseTok.value });
+          fnBase = makeNode({ type: 'const', name: baseTok.name, value: baseTok.value });
         } else if (baseTok.type === 'var') {
           consume();
           variableSet.add(baseTok.name);
-          logBase = makeNode({ type: 'var', name: baseTok.name });
+          fnBase = makeNode({ type: 'var', name: baseTok.name });
         } else {
-          throw new Error('Укажите корректное основание логарифма');
+          throw new Error(
+            isRoot ? 'Укажите корректную степень корня' : 'Укажите корректное основание логарифма',
+          );
         }
       }
 
@@ -920,13 +962,13 @@ export function parseExpression(
         }
         consume();
         return makeNode(
-          logBase
-            ? { type: 'call', name: tok.name, arg, base: logBase }
+          fnBase
+            ? { type: 'call', name: tok.name, arg, base: fnBase }
             : { type: 'call', name: tok.name, arg },
         );
       }
 
-      if (logBase) {
+      if (fnBase && tok.name === 'log') {
         if (
           !open ||
           open.type === 'rparen' ||
@@ -937,7 +979,7 @@ export function parseExpression(
           throw new Error('Укажите аргумент логарифма');
         }
         const arg = parsePower(depth + 1);
-        return makeNode({ type: 'call', name: tok.name, arg, base: logBase });
+        return makeNode({ type: 'call', name: tok.name, arg, base: fnBase });
       }
 
       throw new Error(`После функции ${tok.name} нужны скобки`);
@@ -1073,10 +1115,29 @@ export function evaluateExpression(
 
       let res: number;
       switch (ast.name) {
-        case 'sqrt':
+        case 'sqrt': {
+          if (ast.base) {
+            const degree = evaluateExpression(ast.base, scope);
+            if (!Number.isFinite(degree) || degree === 0) return Number.NaN;
+            if (arg < 0) {
+              const rounded = Math.round(degree);
+              const isOddInteger =
+                Math.abs(degree - rounded) < 1e-12 &&
+                Math.abs(rounded) >= 1 &&
+                Math.abs(rounded) % 2 === 1;
+              if (!isOddInteger) return Number.NaN;
+              res = -Math.pow(-arg, 1 / rounded);
+            } else if (arg === 0) {
+              res = degree > 0 ? 0 : Number.NaN;
+            } else {
+              res = Math.pow(arg, 1 / degree);
+            }
+            break;
+          }
           if (arg < 0) return Number.NaN;
           res = Math.sqrt(arg);
           break;
+        }
         case 'cbrt':
           res = Math.cbrt(arg);
           break;
@@ -1162,6 +1223,35 @@ function numbersClose(a: number, b: number): boolean {
   return Math.abs(a - b) <= EQUIVALENCE_TOLERANCE * scale;
 }
 
+function collectNumericAnchors(ast: ExpressionAst, out: number[]): void {
+  if (out.length >= 8) return;
+  switch (ast.type) {
+    case 'number': {
+      const mag = Math.abs(ast.value);
+      if (Number.isFinite(mag) && mag > 1 && mag < 1e9) {
+        if (!out.some((existing) => Math.abs(existing - mag) < 1e-6)) {
+          out.push(mag);
+        }
+      }
+      return;
+    }
+    case 'unary':
+    case 'deg':
+      collectNumericAnchors(ast.operand, out);
+      return;
+    case 'binary':
+      collectNumericAnchors(ast.left, out);
+      collectNumericAnchors(ast.right, out);
+      return;
+    case 'call':
+      collectNumericAnchors(ast.arg, out);
+      if (ast.base) collectNumericAnchors(ast.base, out);
+      return;
+    default:
+      return;
+  }
+}
+
 function buildSampleScopes(
   variables: readonly string[],
   baseSamples: readonly number[],
@@ -1178,11 +1268,14 @@ function buildSampleScopes(
         const frac = ((((k + 1) * step + (j + 1) * 0.3712913) % 1) + 1) % 1;
         // Spread across both negative and positive ranges independently of j=0
         const sign = (k + j * 3) % 2 === 0 ? 1 : -1;
+        const absBase = Math.abs(baseSamples[k]);
         const mag = isUnitInterval
           ? 0.05 + frac * 0.9
-          : Math.abs(baseSamples[k]) > 5
-            ? 5.5 + frac * 28.0
-            : 0.21 + frac * 4.55;
+          : absBase > 38
+            ? absBase * (0.2 + frac * 1.4)
+            : absBase > 5
+              ? 5.5 + frac * 28.0
+              : 0.21 + frac * 4.55;
         scope[variables[j]] = sign * mag;
       }
     }
@@ -1246,6 +1339,33 @@ export function expressionsEquivalent(
 
   if (validCount < MIN_VALID_SAMPLES) {
     if (!runBatch(EXTENDED_SAMPLES_12)) return false;
+  }
+
+  if (validCount < MIN_VALID_SAMPLES) {
+    if (!runBatch(WIDE_SAMPLES_12)) return false;
+  }
+
+  if (validCount < MIN_VALID_SAMPLES) {
+    if (!runBatch(VERY_WIDE_SAMPLES_12)) return false;
+  }
+
+  if (validCount < MIN_VALID_SAMPLES) {
+    const anchors: number[] = [];
+    collectNumericAnchors(pa.ast, anchors);
+    collectNumericAnchors(pb.ast, anchors);
+
+    for (const anchor of anchors) {
+      for (const center of [anchor, -anchor]) {
+        if (validCount >= MIN_VALID_SAMPLES) break;
+        const unitShifted = UNIT_INTERVAL_SAMPLES_12.map((s) => center + s);
+        if (!runBatch(unitShifted)) return false;
+        if (validCount >= MIN_VALID_SAMPLES) break;
+        const stepScale = anchor > 1e5 ? anchor * 1e-4 : 1;
+        const baseShifted = BASE_SAMPLES_12.map((s) => center + s * stepScale);
+        if (!runBatch(baseShifted)) return false;
+      }
+      if (validCount >= MIN_VALID_SAMPLES) break;
+    }
   }
 
   // If one side was finite where the other was undefined and we have too few valid points
@@ -1342,7 +1462,9 @@ function astToLatex(node: ExpressionAst): string {
 
     case 'call': {
       const arg = astToLatex(node.arg);
-      if (node.name === 'sqrt') return `\\sqrt{${arg}}`;
+      if (node.name === 'sqrt') {
+        return node.base ? `\\sqrt[${astToLatex(node.base)}]{${arg}}` : `\\sqrt{${arg}}`;
+      }
       if (node.name === 'cbrt') return `\\sqrt[3]{${arg}}`;
       if (node.name === 'abs') return `\\left|${arg}\\right|`;
       const wrapped = wrapParens(arg, hasTallLatex(node.arg));

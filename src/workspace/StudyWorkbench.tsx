@@ -162,6 +162,7 @@ function AssignmentPane({
 
     fetchAssignmentDetail(assignmentId, controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setDetail(res);
         setStatus('ready');
       })
@@ -361,6 +362,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     const controller = new AbortController();
     fetchAuthMe(controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setUser(res.user);
         setUnreadNotifications(res.unreadNotifications);
         setAuthChecked(true);
@@ -374,30 +376,48 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return () => controller.abort();
   }, []);
 
-  // Poll unread chat messages every 20s while document is visible
+  const isChatPaneActive = route.view === 'messages';
+
+  // Poll unread chat messages every 20s while document is visible and DirectChatView is not active
   useEffect(() => {
     if (!user) {
       setUnreadMessages(0);
       return;
     }
+    if (isChatPaneActive) {
+      return;
+    }
 
     let disposed = false;
+    let pollController: AbortController | null = null;
     const refreshUnread = () => {
       if (disposed) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      void fetchChatUnread()
+      pollController?.abort();
+      const nextController = new AbortController();
+      pollController = nextController;
+      void fetchChatUnread(nextController.signal)
         .then((res) => {
-          if (!disposed) setUnreadMessages(res.unreadTotal);
+          if (!disposed && !nextController.signal.aborted) {
+            setUnreadMessages(res.unreadTotal);
+          }
         })
         .catch(() => {
           // Ignore transient chat unread polling failures.
+        })
+        .finally(() => {
+          if (pollController === nextController) {
+            pollController = null;
+          }
         });
     };
 
     const controller = new AbortController();
     void fetchChatUnread(controller.signal)
       .then((res) => {
-        if (!disposed) setUnreadMessages(res.unreadTotal);
+        if (!disposed && !controller.signal.aborted) {
+          setUnreadMessages(res.unreadTotal);
+        }
       })
       .catch(() => {
         // Ignore transient initial unread fetch failure.
@@ -412,10 +432,12 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return () => {
       disposed = true;
       controller.abort();
+      pollController?.abort();
+      pollController = null;
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [user?.id]);
+  }, [user?.id, isChatPaneActive]);
 
   // Fetch student assignments & completed lessons when signed in
   useEffect(() => {
@@ -434,6 +456,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     fetchMyAssignments(controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setAssignmentsState({ status: 'ready', items: res.assignments, error: '' });
       })
       .catch((error: unknown) => {
@@ -447,7 +470,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     fetchMyPlan(controller.signal)
       .then((res) => {
-        if (!res.plan) return;
+        if (controller.signal.aborted || !res.plan) return;
         const doneLessons = res.plan.items
           .filter((item) => item.kind === 'lesson' && item.status === 'done' && item.lessonId)
           .map((item) => item.lessonId as string);
@@ -473,6 +496,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     fetchHomeworks(controller.signal)
       .then((response) => {
+        if (controller.signal.aborted) return;
         setHomeworksState({ status: 'ready', items: response.homeworks, error: '' });
       })
       .catch((error: unknown) => {
@@ -494,6 +518,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     fetchNotes({ signal: controller.signal, slim: true })
       .then((response) => {
+        if (controller.signal.aborted) return;
         setNotesState({ status: 'ready', items: response.notes, error: '' });
       })
       .catch((error: unknown) => {
@@ -514,20 +539,66 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       ? parseItemKey(splitKey)!.id
       : null;
 
-  // Fetch full lesson content on demand via GET /api/notes/:id
-  useEffect(() => {
-    const wantedIds = Array.from(
-      new Set([activePrimaryNoteId, activeSplitNoteId].filter((id): id is string => Boolean(id))),
-    ).filter((id) => !fullNotesById[id] && !noteDetailErrors[id]);
-    if (wantedIds.length === 0) return;
+  const fullNotesByIdRef = useRef(fullNotesById);
+  fullNotesByIdRef.current = fullNotesById;
+  const noteDetailErrorsRef = useRef(noteDetailErrors);
+  noteDetailErrorsRef.current = noteDetailErrors;
+  const noteControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const lastNotesReloadTokenRef = useRef(notesReloadToken);
 
-    const controller = new AbortController();
-    for (const id of wantedIds) {
+  // Abort any in-flight per-lesson requests on unmount
+  useEffect(() => {
+    const controllers = noteControllersRef.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, []);
+
+  // Fetch full lesson content on demand via GET /api/notes/:id without cascading aborts in split mode
+  useEffect(() => {
+    const controllers = noteControllersRef.current;
+    if (lastNotesReloadTokenRef.current !== notesReloadToken) {
+      lastNotesReloadTokenRef.current = notesReloadToken;
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    }
+
+    const activeIds = Array.from(
+      new Set([activePrimaryNoteId, activeSplitNoteId].filter((id): id is string => Boolean(id))),
+    );
+    const activeSet = new Set(activeIds);
+
+    for (const [id, controller] of controllers.entries()) {
+      if (!activeSet.has(id)) {
+        controller.abort();
+        controllers.delete(id);
+      }
+    }
+
+    for (const id of activeIds) {
+      if (fullNotesByIdRef.current[id] || noteDetailErrorsRef.current[id]) continue;
+      if (controllers.has(id)) continue;
+
+      const controller = new AbortController();
+      controllers.set(id, controller);
+
       fetchNoteById(id, controller.signal)
         .then((response) => {
+          if (controllers.get(id) === controller) {
+            controllers.delete(id);
+          }
+          if (controller.signal.aborted) return;
           setFullNotesById((prev) => ({ ...prev, [id]: response.note }));
         })
         .catch((error: unknown) => {
+          if (controllers.get(id) === controller) {
+            controllers.delete(id);
+          }
           if (controller.signal.aborted) return;
           if (error instanceof ApiError && error.status === 404) {
             setNoteDetailErrors((prev) => ({ ...prev, [id]: { notFound: true } }));
@@ -539,11 +610,15 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           }));
         });
     }
-
-    return () => controller.abort();
-  }, [activePrimaryNoteId, activeSplitNoteId, fullNotesById, noteDetailErrors, notesReloadToken]);
+  }, [activePrimaryNoteId, activeSplitNoteId, notesReloadToken]);
 
   const handleRetryNotes = useCallback(() => {
+    for (const controller of noteControllersRef.current.values()) {
+      controller.abort();
+    }
+    noteControllersRef.current.clear();
+    fullNotesByIdRef.current = {};
+    noteDetailErrorsRef.current = {};
     setFullNotesById({});
     setNoteDetailErrors({});
     setNotesReloadToken((token) => token + 1);

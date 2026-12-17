@@ -319,29 +319,40 @@ export function ProfileView({
   useEffect(() => {
     if (navItems.length === 0) return;
 
-    const collect = () =>
-      navItems
-        .map((item) => document.getElementById(`profile-section-${item.key}`))
-        .filter((element): element is HTMLElement => element !== null);
-    if (collect().length === 0) return;
+    type SectionEntry = { key: ProfileSectionKey; element: HTMLElement };
+    const collect = (): SectionEntry[] => {
+      const result: SectionEntry[] = [];
+      for (const item of navItems) {
+        const element = document.getElementById(`profile-section-${item.key}`);
+        if (element) result.push({ key: item.key, element });
+      }
+      return result;
+    };
+
+    let entries = collect();
+    if (entries.length === 0) return;
+    let scroller = findScrollContainer(entries[0].element);
+    let rafId: number | null = null;
 
     const update = () => {
       if (Date.now() < navLockRef.current) return;
-      const elements = collect();
-      if (elements.length === 0) return;
+      if (entries.length === 0 || !entries[0].element.isConnected) {
+        entries = collect();
+        if (entries.length === 0) return;
+        scroller = findScrollContainer(entries[0].element);
+      } else if (scroller && !scroller.isConnected) {
+        scroller = findScrollContainer(entries[0].element);
+      }
 
-      const scroller = findScrollContainer(elements[0]);
       const threshold = (scroller ? scroller.getBoundingClientRect().top : 0) + 80;
 
-      let next = navItems[0].key;
+      let next = entries[0].key;
       let bestTop = Number.NEGATIVE_INFINITY;
-      for (const item of navItems) {
-        const element = document.getElementById(`profile-section-${item.key}`);
-        if (!element) continue;
+      for (const { key, element } of entries) {
         const top = element.getBoundingClientRect().top;
         if (top - threshold <= 0 && top > bestTop) {
           bestTop = top;
-          next = item.key;
+          next = key;
         }
       }
 
@@ -350,17 +361,29 @@ export function ProfileView({
           scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4
         : document.documentElement.scrollHeight > window.innerHeight + 8 &&
           window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4;
-      if (atBottom) next = navItems[navItems.length - 1].key;
+      if (atBottom) next = entries[entries.length - 1].key;
 
       setActiveSection((current) => (current === next ? current : next));
     };
 
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        update();
+      });
+    };
+
     update();
-    document.addEventListener('scroll', update, { capture: true, passive: true });
-    window.addEventListener('resize', update);
+    document.addEventListener('scroll', scheduleUpdate, { capture: true, passive: true });
+    window.addEventListener('resize', scheduleUpdate);
     return () => {
-      document.removeEventListener('scroll', update, true);
-      window.removeEventListener('resize', update);
+      document.removeEventListener('scroll', scheduleUpdate, true);
+      window.removeEventListener('resize', scheduleUpdate);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
     };
   }, [navItems]);
 
@@ -422,13 +445,27 @@ export function ProfileView({
     text: string;
   } | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const copyToClipboard = useCallback(
     async (key: string, value: string, onError?: (message: string) => void) => {
       try {
         await navigator.clipboard.writeText(value);
         setCopiedKey(key);
-        window.setTimeout(() => {
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(() => {
+          copiedTimerRef.current = null;
           setCopiedKey((cur) => (cur === key ? null : cur));
         }, 2200);
       } catch {
@@ -606,28 +643,32 @@ export function ProfileView({
     }
   }, []);
 
-  // Load personal lesson notes (API for signed-in users, localStorage for guests)
+  // Load personal lesson notes from localStorage for guests
   useEffect(() => {
-    if (!user) {
-      const refreshLocal = () => {
-        setLessonNotes(listAllGuestLessonNotes(lessonMetaById));
-        setLessonNotesStatus('ready');
-        setLessonNotesError('');
-      };
-      refreshLocal();
-      const onLocalChange = () => refreshLocal();
-      const onStorage = (event: StorageEvent) => {
-        if (!event.key || event.key.startsWith('anymath-lesson-notes:')) {
-          refreshLocal();
-        }
-      };
-      window.addEventListener(GUEST_LESSON_NOTES_EVENT, onLocalChange);
-      window.addEventListener('storage', onStorage);
-      return () => {
-        window.removeEventListener(GUEST_LESSON_NOTES_EVENT, onLocalChange);
-        window.removeEventListener('storage', onStorage);
-      };
-    }
+    if (user) return;
+    const refreshLocal = () => {
+      setLessonNotes(listAllGuestLessonNotes(lessonMetaById));
+      setLessonNotesStatus('ready');
+      setLessonNotesError('');
+    };
+    refreshLocal();
+    const onLocalChange = () => refreshLocal();
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key.startsWith('anymath-lesson-notes:')) {
+        refreshLocal();
+      }
+    };
+    window.addEventListener(GUEST_LESSON_NOTES_EVENT, onLocalChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(GUEST_LESSON_NOTES_EVENT, onLocalChange);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [user?.id, lessonMetaById]);
+
+  // Load personal lesson notes from API for signed-in users (independent of lessonMetaById)
+  useEffect(() => {
+    if (!user) return;
 
     const controller = new AbortController();
     setLessonNotesStatus('loading');
@@ -635,6 +676,7 @@ export function ProfileView({
 
     fetchMyLessonNotes(controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setLessonNotes(res.notes);
         setLessonNotesStatus('ready');
       })
@@ -649,7 +691,7 @@ export function ProfileView({
       });
 
     return () => controller.abort();
-  }, [user?.id, lessonMetaById, notesReloadToken]);
+  }, [user?.id, notesReloadToken]);
 
   const handleGuestGenderSelect = (next: GrammaticalGender) => {
     setGender(next);

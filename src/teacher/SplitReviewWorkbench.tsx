@@ -140,6 +140,9 @@ export function SplitReviewWorkbench({
       appliedReviewRevisionRef.current = {};
       inFlightSaveTokenRef.current = {};
       setSavingQuestionId(null);
+      setFinalizing(null);
+      setRerunningOcr(false);
+      setDeletingSubmission(false);
       setLoading(true);
       setError(null);
       try {
@@ -490,12 +493,16 @@ export function SplitReviewWorkbench({
     return map;
   }, [detail?.reviews]);
 
+  const baseline = useMemo(
+    () => (detail ? buildInitialDrafts(detail) : null),
+    [detail],
+  );
+
   const hasUnsavedChanges = useMemo(() => {
-    if (!detail) return false;
+    if (!detail || !baseline) return false;
     if (questionAnnotatorDirty || wholeAnnotatorDirty) return true;
     const savedSummary = (detail.summaryComment ?? '').trim();
     if (summaryComment.trim() !== savedSummary) return true;
-    const baseline = buildInitialDrafts(detail);
     for (const q of detail.questions) {
       const draft = drafts[q.id];
       if (!draft?.dirty) continue;
@@ -516,7 +523,7 @@ export function SplitReviewWorkbench({
       }
     }
     return false;
-  }, [detail, drafts, summaryComment, questionAnnotatorDirty, wholeAnnotatorDirty]);
+  }, [detail, baseline, drafts, summaryComment, questionAnnotatorDirty, wholeAnnotatorDirty]);
 
   useEffect(() => {
     if (!hasUnsavedChanges || deletingSubmission) return;
@@ -611,10 +618,19 @@ export function SplitReviewWorkbench({
     if (status !== 'queued' && status !== 'processing') return;
     const targetSubmissionId = submissionId;
     const targetEpoch = submissionEpochRef.current;
-    const timer = window.setInterval(() => {
-      void fetchTeacherSubmission(targetSubmissionId)
+    let inFlight = false;
+    let pollController: AbortController | null = null;
+
+    const pollOnce = () => {
+      if (inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      inFlight = true;
+      const controller = new AbortController();
+      pollController = controller;
+      void fetchTeacherSubmission(targetSubmissionId, controller.signal)
         .then((fresh) => {
           if (
+            controller.signal.aborted ||
             activeSubmissionIdRef.current !== targetSubmissionId ||
             submissionEpochRef.current !== targetEpoch
           ) {
@@ -631,10 +647,29 @@ export function SplitReviewWorkbench({
           );
         })
         .catch(() => {
-          // Ignore transient poll errors.
+          // Ignore aborted or transient poll errors.
+        })
+        .finally(() => {
+          if (pollController === controller) {
+            pollController = null;
+          }
+          inFlight = false;
         });
-    }, 4000);
-    return () => window.clearInterval(timer);
+    };
+
+    const timer = window.setInterval(pollOnce, 4000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      pollController?.abort();
+      pollController = null;
+    };
   }, [detail?.ocr?.status, submissionId]);
 
   const handleRerunOcr = useCallback(async () => {

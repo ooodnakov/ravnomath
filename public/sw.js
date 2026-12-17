@@ -1,5 +1,14 @@
 const CACHE_PREFIX = 'anymath-';
-const CACHE_NAME = `${CACHE_PREFIX}shell-v1`;
+const CACHE_NAME = `${CACHE_PREFIX}shell-v2`;
+const MAX_CACHE_ENTRIES = 80;
+const PRIVATE_ROUTE_PREFIXES = [
+  '/teacher',
+  '/admin',
+  '/login',
+  '/reset-password',
+  '/oauth',
+  '/upload',
+];
 
 const OFFLINE_HTML = `<!doctype html>
 <html lang="ru">
@@ -94,14 +103,63 @@ function shouldBypass(url) {
   return false;
 }
 
-function isCacheableAsset(pathname) {
+function isPrivateRoute(pathname) {
+  return PRIVATE_ROUTE_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
+
+function shouldCacheNavigation(url) {
+  if (url.search) return false;
+  if (isPrivateRoute(url.pathname)) return false;
+  return true;
+}
+
+function isImmutableAsset(pathname) {
+  return pathname.startsWith('/assets/');
+}
+
+function isStaticShellAsset(pathname) {
   return (
-    pathname.startsWith('/assets/') ||
     pathname === '/favicon.svg' ||
     pathname === '/manifest.webmanifest' ||
     pathname === '/icon-192.png' ||
     pathname === '/icon-512.png'
   );
+}
+
+async function putInBoundedCache(request, response) {
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(request, response);
+  const keys = await cache.keys();
+  if (keys.length > MAX_CACHE_ENTRIES) {
+    const excess = keys.slice(0, keys.length - MAX_CACHE_ENTRIES);
+    await Promise.all(excess.map((key) => cache.delete(key)));
+  }
+}
+
+function createCacheWriter(event) {
+  let settled = false;
+  let resolveWait = () => {};
+  const waitPromise = new Promise((resolve) => {
+    resolveWait = resolve;
+  });
+  event.waitUntil(waitPromise);
+  return {
+    write(request, response) {
+      if (settled) return;
+      settled = true;
+      const copy = response.clone();
+      putInBoundedCache(request, copy)
+        .catch(() => {})
+        .finally(() => resolveWait());
+    },
+    done() {
+      if (settled) return;
+      settled = true;
+      resolveWait();
+    },
+  };
 }
 
 self.addEventListener('fetch', (event) => {
@@ -112,20 +170,26 @@ self.addEventListener('fetch', (event) => {
   if (shouldBypass(url)) return;
 
   if (request.mode === 'navigate') {
+    const cacheableNav = shouldCacheNavigation(url);
+    const writer = cacheableNav ? createCacheWriter(event) : null;
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+          if (writer && response && response.ok && response.type === 'basic') {
+            writer.write(request, response);
+          } else {
+            writer?.done();
           }
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match(request).catch(() => undefined);
-          if (cached) return cached;
-          const fallback = await caches.match('/').catch(() => undefined);
-          if (fallback) return fallback;
+          writer?.done();
+          if (cacheableNav) {
+            const cached = await caches.match(request).catch(() => undefined);
+            if (cached) return cached;
+            const fallback = await caches.match('/').catch(() => undefined);
+            if (fallback) return fallback;
+          }
           return new Response(OFFLINE_HTML, {
             status: 503,
             headers: { 'Content-Type': 'text/html; charset=utf-8' },
@@ -135,17 +199,54 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (isCacheableAsset(url.pathname)) {
+  if (isImmutableAsset(url.pathname)) {
+    const writer = createCacheWriter(event);
+    event.respondWith(
+      caches
+        .open(CACHE_NAME)
+        .then((cache) => cache.match(request))
+        .catch(() => undefined)
+        .then((cached) => {
+          if (cached) {
+            writer.done();
+            return cached;
+          }
+          return fetch(request)
+            .then((response) => {
+              if (response && response.ok && response.type === 'basic') {
+                writer.write(request, response);
+              } else {
+                writer.done();
+              }
+              return response;
+            })
+            .catch(() => {
+              writer.done();
+              return new Response('Ресурс недоступен без сети', {
+                status: 503,
+                statusText: 'Service Unavailable',
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+              });
+            });
+        }),
+    );
+    return;
+  }
+
+  if (isStaticShellAsset(url.pathname)) {
+    const writer = createCacheWriter(event);
     event.respondWith(
       fetch(request)
         .then((response) => {
           if (response && response.ok && response.type === 'basic') {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+            writer.write(request, response);
+          } else {
+            writer.done();
           }
           return response;
         })
         .catch(async () => {
+          writer.done();
           const cached = await caches.match(request).catch(() => undefined);
           if (cached) return cached;
           return new Response('Ресурс недоступен без сети', {
