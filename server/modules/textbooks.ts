@@ -24,6 +24,7 @@ import {
 } from '../../shared/contracts/textbooks.ts';
 import { slugifyFilename } from '../../src/math/frontmatter.ts';
 import { resolveTextbooksPath } from '../shared/content-paths.ts';
+import { getAccessibleLessonIds, type LessonAccessCandidate } from '../shared/entitlements.ts';
 import { runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
@@ -51,7 +52,8 @@ export interface SyncTextbooksResult {
 }
 
 export interface ListTextbooksOptions {
-  filterLesson?: (lesson: { id: string; moduleId: string | null }) => Promise<boolean> | boolean;
+  filterLesson?: (lesson: { id: string; moduleId: string | null; isPublic: boolean }) => Promise<boolean> | boolean;
+  filterLessons?: (lessons: ReadonlyArray<LessonAccessCandidate>) => Promise<Set<string>> | Set<string>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -332,23 +334,43 @@ export async function listTextbooksWithLessons(
       n.id AS note_id,
       n.title AS note_title,
       n.topic AS note_topic,
-      n.module_id AS note_module_id
+      n.module_id AS note_module_id,
+      n.is_public AS note_is_public
     FROM note_textbooks nt
     JOIN notes n ON n.id = nt.note_id
     ORDER BY n.sort_order ASC, n.title ASC, nt.sort_order ASC, nt.section ASC
   `;
+
+  let allowedSet: Set<string> | null = null;
+  if (options.filterLessons) {
+    const uniqueCandidates = new Map<string, LessonAccessCandidate>();
+    for (const row of linkRows) {
+      const noteId = String(row.note_id);
+      if (!uniqueCandidates.has(noteId)) {
+        uniqueCandidates.set(noteId, {
+          id: noteId,
+          moduleId: row.note_module_id ? String(row.note_module_id) : null,
+          isPublic: row.note_is_public !== false,
+        });
+      }
+    }
+    allowedSet = await options.filterLessons([...uniqueCandidates.values()]);
+  }
 
   const accessCache = new Map<string, boolean>();
   const lessonsByTextbook = new Map<string, TextbookLessonLink[]>();
 
   for (const row of linkRows) {
     const noteId = String(row.note_id);
-    if (options.filterLesson) {
+    if (allowedSet !== null) {
+      if (!allowedSet.has(noteId)) continue;
+    } else if (options.filterLesson) {
       let allowed = accessCache.get(noteId);
       if (allowed === undefined) {
         allowed = await options.filterLesson({
           id: noteId,
           moduleId: row.note_module_id ? String(row.note_module_id) : null,
+          isPublic: row.note_is_public !== false,
         });
         accessCache.set(noteId, allowed);
       }
@@ -429,7 +451,7 @@ type CreateTextbookResult =
   | { ok: true; textbook: TextbookWithLessons };
 
 export function registerTextbooksRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, auth, checkAccess } = deps;
+  const { sql, auth } = deps;
   const staffOnly = auth.requireRole('teacher', 'admin');
   const adminOnly = auth.requireRole('admin');
 
@@ -475,11 +497,7 @@ export function registerTextbooksRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
         isPrivileged
           ? {}
           : {
-              filterLesson: async ({ id, moduleId }) => {
-                if (!moduleId) return true;
-                if (!user) return false;
-                return checkAccess({ sql, user, scopeType: 'lesson', scopeId: id });
-              },
+              filterLessons: (lessons) => getAccessibleLessonIds({ sql, user, lessons }),
             },
       );
       return c.json({ textbooks }, 200);

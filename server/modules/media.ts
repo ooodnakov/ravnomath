@@ -507,12 +507,22 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       }
       homeworkData = assignment.homework_data;
     } else {
-      const hwRows = await sql`
-        SELECT id, data, allow_attachments
-        FROM homework
-        WHERE id = ${homeworkId}
-        LIMIT 1
-      `;
+      const isStaff = Boolean(c.get('isAdminSecret')) || user.role === 'admin' || user.role === 'teacher';
+      const hwRows = isStaff
+        ? await sql`
+            SELECT id, data, allow_attachments
+            FROM homework
+            WHERE id = ${homeworkId}
+            LIMIT 1
+          `
+        : await sql`
+            SELECT id, data, allow_attachments
+            FROM homework
+            WHERE id = ${homeworkId}
+              AND is_public = true
+              AND id NOT LIKE 'prac-%'
+            LIMIT 1
+          `;
       if (!hwRows.length) {
         return c.json({ error: 'Работа не найдена' }, 404);
       }
@@ -602,9 +612,18 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             ORDER BY question_id ASC, page_order ASC, created_at ASC
           `;
     } else {
-      const hwRows = await sql`
-        SELECT id FROM homework WHERE id = ${homeworkId} LIMIT 1
-      `;
+      const isStaff = Boolean(c.get('isAdminSecret')) || user.role === 'admin' || user.role === 'teacher';
+      const hwRows = isStaff
+        ? await sql`
+            SELECT id FROM homework WHERE id = ${homeworkId} LIMIT 1
+          `
+        : await sql`
+            SELECT id FROM homework
+            WHERE id = ${homeworkId}
+              AND is_public = true
+              AND id NOT LIKE 'prac-%'
+            LIMIT 1
+          `;
       if (!hwRows.length) {
         return c.json({ error: 'Работа не найдена' }, 404);
       }
@@ -782,12 +801,22 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       targetStudentId = assignment.student_id;
       homeworkData = assignment.homework_data;
     } else {
-      const hwRows = await sql`
-        SELECT id, data, allow_attachments
-        FROM homework
-        WHERE id = ${homeworkId}
-        LIMIT 1
-      `;
+      const isStaff = Boolean(c.get('isAdminSecret')) || user.role === 'admin' || user.role === 'teacher';
+      const hwRows = isStaff
+        ? await sql`
+            SELECT id, data, allow_attachments
+            FROM homework
+            WHERE id = ${homeworkId}
+            LIMIT 1
+          `
+        : await sql`
+            SELECT id, data, allow_attachments
+            FROM homework
+            WHERE id = ${homeworkId}
+              AND is_public = true
+              AND id NOT LIKE 'prac-%'
+            LIMIT 1
+          `;
       if (!hwRows.length) {
         return c.json({ error: 'Работа не найдена' }, 404);
       }

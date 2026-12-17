@@ -482,7 +482,14 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
           : isAdminActor
             ? await sql`SELECT * FROM study_plans ORDER BY created_at DESC LIMIT 50`
             : await sql`SELECT sp.* FROM study_plans sp JOIN teacher_students ts ON ts.student_id = sp.student_id AND ts.teacher_id = ${actorUserId} ORDER BY sp.created_at DESC LIMIT 50`;
-        const itemRows = planRows.length ? await sql`SELECT * FROM plan_items ORDER BY sort_order ASC, created_at ASC` : [];
+        const planIds = planRows.map((p) => String(p.id));
+        const itemRows = planIds.length
+          ? await sql`
+              SELECT * FROM plan_items
+              WHERE plan_id = ANY(${planIds}::text[])
+              ORDER BY sort_order ASC, created_at ASC
+            `
+          : [];
         const byPlan = new Map<string, FormattedPlanItem[]>();
         for (const it of itemRows) {
           const pid = String(it.plan_id);

@@ -5,7 +5,7 @@ import { flattenQuestions, sanitizeHomework, type HomeworkData, type HomeworkLik
 import { formatMasteryRow } from './modules/mastery.ts';
 import { MAX_UPLOAD_BYTES, saveUploadedAttachment } from './modules/media.ts';
 import { submitAssignmentCore } from './modules/submissions-service.ts';
-import { checkAccess } from './shared/entitlements.ts';
+import { checkAccess, getAccessibleLessonIds } from './shared/entitlements.ts';
 import { deleteStorageKeys } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
@@ -237,9 +237,10 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           FROM plan_items pi
           JOIN study_plans sp ON sp.id = pi.plan_id
           LEFT JOIN notes n ON n.id = pi.lesson_id
-          LEFT JOIN assignments a ON a.id = pi.assignment_id AND a.student_id = ${actorUserId}
+          LEFT JOIN assignments a ON a.id = pi.assignment_id AND a.student_id = ${actorUserId} AND a.archived_at IS NULL
           LEFT JOIN homework h ON h.id = a.homework_id
           WHERE sp.student_id = ${actorUserId}
+            AND (pi.assignment_id IS NULL OR a.id IS NOT NULL)
           ORDER BY pi.sort_order ASC, pi.created_at ASC
         `,
       ]);
@@ -345,6 +346,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         FROM assignments a
         JOIN homework h ON h.id = a.homework_id
         WHERE a.student_id = ${actorUserId}
+          AND a.archived_at IS NULL
         ORDER BY
           CASE WHEN a.due_at IS NULL THEN 1 ELSE 0 END ASC,
           a.due_at ASC,
@@ -428,6 +430,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         JOIN homework h ON h.id = a.homework_id
         WHERE a.id = ${assignment_id}
           AND a.student_id = ${actorUserId}
+          AND a.archived_at IS NULL
         LIMIT 1
       `;
       if (!rows.length) return errResult('Назначение не найдено или нет доступа');
@@ -830,7 +833,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
     },
     async ({ topic, grade, subject, query }) => {
       const rows = await sql`
-        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.grade, n.subject, n.source, n.module_id, n.updated_at,
+        SELECT n.id, n.title, n.topic, n.summary, n.sort_order, n.grade, n.subject, n.source, n.module_id, n.is_public, n.updated_at,
                lp.status AS progress_status, lp.completed_at
         FROM notes n
         LEFT JOIN lesson_progress lp ON lp.lesson_id = n.id AND lp.user_id = ${actorUserId}
@@ -838,64 +841,15 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         LIMIT 1000
       `;
 
-      // Batch lesson entitlements & gated module checks instead of N+1 checkAccess() per row
-      const entRows = await sql<{
-        scope_id: string;
-        status: string;
-        starts_at: string | Date | null;
-        ends_at: string | Date | null;
-      }>`
-        SELECT scope_id, status, starts_at, ends_at
-        FROM entitlements
-        WHERE user_id = ${actorUserId} AND scope_type = 'lesson'
-      `;
-      const now = Date.now();
-      const isEntitlementActive = (e: {
-        status: string;
-        starts_at: string | Date | null;
-        ends_at: string | Date | null;
-      }) => {
-        if (e.status !== 'active') return false;
-        if (e.starts_at && new Date(e.starts_at).getTime() > now) return false;
-        if (e.ends_at && new Date(e.ends_at).getTime() <= now) return false;
-        return true;
-      };
-      const globalLessonEnts = entRows.filter((e) => e.scope_id === '');
-      const entsByLesson = new Map<string, typeof entRows>();
-      for (const e of entRows) {
-        if (!e.scope_id) continue;
-        const list = entsByLesson.get(e.scope_id) ?? [];
-        list.push(e);
-        entsByLesson.set(e.scope_id, list);
-      }
-
-      const gatedModuleIds = [
-        ...new Set(rows.filter((r) => r.module_id).map((r) => String(r.module_id))),
-      ];
-      let moduleCourseMap = new Map<string, string | null>();
-      let enrolledCourseIds = new Set<string>();
-      let plannedLessonIds = new Set<string>();
-      if (gatedModuleIds.length > 0) {
-        const [modRows, enrRows, planRows] = await Promise.all([
-          sql<{ id: string; course_id: string | null }>`
-            SELECT id, course_id FROM modules WHERE id = ANY(${gatedModuleIds}::text[])
-          `,
-          sql<{ course_id: string }>`
-            SELECT course_id FROM enrollments WHERE user_id = ${actorUserId} AND status = 'active'
-          `,
-          sql<{ lesson_id: string }>`
-            SELECT pi.lesson_id
-            FROM plan_items pi
-            JOIN study_plans sp ON sp.id = pi.plan_id
-            WHERE sp.student_id = ${actorUserId} AND pi.lesson_id IS NOT NULL
-          `,
-        ]);
-        moduleCourseMap = new Map(
-          modRows.map((m) => [String(m.id), m.course_id ? String(m.course_id) : null]),
-        );
-        enrolledCourseIds = new Set(enrRows.map((e) => String(e.course_id)));
-        plannedLessonIds = new Set(planRows.map((p) => String(p.lesson_id)));
-      }
+      const allowedIds = await getAccessibleLessonIds({
+        sql,
+        user: studentActor,
+        lessons: rows.map((row) => ({
+          id: String(row.id),
+          moduleId: row.module_id ? String(row.module_id) : null,
+          isPublic: row.is_public !== false,
+        })),
+      });
 
       const topicFilter = typeof topic === 'string' && topic.trim() ? topic.trim().toLowerCase() : null;
       const gradeFilter = typeof grade === 'number' && Number.isInteger(grade) ? grade : null;
@@ -904,19 +858,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
 
       const lessons: ReturnType<typeof formatLessonSummary>[] = [];
       for (const row of rows) {
-        const lessonId = String(row.id);
-        const lessonEnts = entsByLesson.get(lessonId);
-        let allowed: boolean;
-        if (globalLessonEnts.length > 0 || (lessonEnts && lessonEnts.length > 0)) {
-          const combined = lessonEnts ? [...globalLessonEnts, ...lessonEnts] : globalLessonEnts;
-          allowed = combined.some(isEntitlementActive);
-        } else if (!row.module_id) {
-          allowed = true;
-        } else {
-          const courseId = moduleCourseMap.get(String(row.module_id)) ?? null;
-          allowed = !courseId || enrolledCourseIds.has(courseId) || plannedLessonIds.has(lessonId);
-        }
-        if (!allowed) continue;
+        if (!allowedIds.has(String(row.id))) continue;
 
         const item = formatLessonSummary(row, iso);
         if (topicFilter && item.topic.toLowerCase() !== topicFilter) continue;
@@ -1068,6 +1010,21 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
 
       const cleanNoteId = typeof note_id === 'string' ? note_id.trim() : '';
       if (cleanNoteId) {
+        const existingNoteRows = await sql<{ note_id: string }>`
+          SELECT note_id
+          FROM lesson_notes
+          WHERE id = ${cleanNoteId} AND user_id = ${actorUserId}
+          LIMIT 1
+        `;
+        if (!existingNoteRows.length) return errResult('Заметка не найдена или нет доступа');
+        const allowed = await checkAccess({
+          sql,
+          user: studentActor,
+          scopeType: 'lesson',
+          scopeId: String(existingNoteRows[0].note_id),
+        });
+        if (!allowed) return errResult('Нет доступа к уроку');
+
         const updated = await sql`
           UPDATE lesson_notes ln
           SET content = ${cleanContent}, updated_at = now()
@@ -1237,6 +1194,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           FROM assignments a
           JOIN homework h ON h.id = a.homework_id
           WHERE a.id = ${cleanAssignmentId}
+            AND a.archived_at IS NULL
           LIMIT 1
         `;
         if (!assignmentRows.length) return errResult('Назначение не найдено');

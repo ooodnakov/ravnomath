@@ -1,4 +1,8 @@
 import type { AuthUser, CheckAccessFn, DbRow, SqlClient } from '../../types.ts';
+import {
+  checkAccess as defaultCheckAccess,
+  getAccessibleLessonIds,
+} from '../../shared/entitlements.ts';
 import { writeAuditLog } from '../auth.ts';
 import { formatMasteryRow, generatePracticeWorkoutForUser } from '../mastery.ts';
 import { getNoteTextbooksMap } from '../textbooks.ts';
@@ -75,6 +79,7 @@ export async function buildStudentMenuScreen({
       SELECT COUNT(*)::int AS cnt
       FROM assignments
       WHERE student_id = ${userId}
+        AND archived_at IS NULL
         AND status IN ('todo', 'in_progress', 'needs_revision')
     `,
     sql`
@@ -150,6 +155,7 @@ export async function buildStudentPlanScreen({
       FROM assignments a
       JOIN homework h ON h.id = a.homework_id
       WHERE a.student_id = ${userId}
+        AND a.archived_at IS NULL
         AND a.status IN ('todo', 'in_progress', 'needs_revision')
       ORDER BY
         CASE WHEN a.due_at IS NULL THEN 1 ELSE 0 END ASC,
@@ -161,9 +167,11 @@ export async function buildStudentPlanScreen({
       SELECT pi.id, pi.kind, pi.lesson_id, pi.assignment_id, pi.title, pi.due_at, pi.status
       FROM plan_items pi
       JOIN study_plans sp ON sp.id = pi.plan_id
+      LEFT JOIN assignments a ON a.id = pi.assignment_id
       WHERE sp.student_id = ${userId}
         AND sp.active = true
         AND pi.status NOT IN ('done', 'submitted')
+        AND (pi.assignment_id IS NULL OR a.archived_at IS NULL)
       ORDER BY pi.sort_order ASC, pi.created_at ASC
       LIMIT 8
     `,
@@ -479,7 +487,7 @@ async function loadVisibleLessonGroups(
   checkAccess?: CheckAccessFn,
 ): Promise<LessonGroup[]> {
   const rows = await sql`
-    SELECT id, title, topic, summary, module_id
+    SELECT id, title, topic, summary, module_id, is_public
     FROM notes
     ORDER BY sort_order ASC, updated_at DESC, created_at DESC
     LIMIT 1000
@@ -487,17 +495,33 @@ async function loadVisibleLessonGroups(
 
   const accessUser = toCheckAccessUser(user);
   const isStaff = accessUser.role === 'admin' || accessUser.role === 'teacher';
+  const useBatchAccess = !isStaff && (!checkAccess || checkAccess === defaultCheckAccess);
+  const allowedIds = useBatchAccess
+    ? await getAccessibleLessonIds({
+        sql,
+        user: accessUser,
+        lessons: rows.map((row) => ({
+          id: String(row.id),
+          moduleId: row.module_id ? String(row.module_id) : null,
+          isPublic: row.is_public !== false,
+        })),
+      })
+    : null;
   const groupsMap = new Map<string, LessonGroup>();
 
   for (const row of rows) {
-    if (!isStaff && row.module_id && checkAccess) {
-      const allowed = await checkAccess({
-        sql,
-        user: accessUser,
-        scopeType: 'lesson',
-        scopeId: String(row.id),
-      });
-      if (!allowed) continue;
+    if (!isStaff) {
+      if (allowedIds !== null) {
+        if (!allowedIds.has(String(row.id))) continue;
+      } else if (checkAccess) {
+        const allowed = await checkAccess({
+          sql,
+          user: accessUser,
+          scopeType: 'lesson',
+          scopeId: String(row.id),
+        });
+        if (!allowed) continue;
+      }
     }
 
     const topicName =
@@ -664,8 +688,9 @@ export async function buildStudentLessonReaderScreen({
     summary: string;
     content: string;
     module_id: string | null;
+    is_public: boolean | null;
   }>`
-    SELECT id, title, topic, summary, content, module_id
+    SELECT id, title, topic, summary, content, module_id, is_public
     FROM notes
     WHERE id = ${cleanNoteId}
     LIMIT 1
@@ -687,14 +712,13 @@ export async function buildStudentLessonReaderScreen({
   const accessUser = toCheckAccessUser(user);
   const isStaff = accessUser.role === 'admin' || accessUser.role === 'teacher';
   if (!isStaff) {
-    const allowed = checkAccess
-      ? await checkAccess({
-          sql,
-          user: accessUser,
-          scopeType: 'lesson',
-          scopeId: String(row.id),
-        })
-      : !row.module_id;
+    const accessCheck = checkAccess ?? defaultCheckAccess;
+    const allowed = await accessCheck({
+      sql,
+      user: accessUser,
+      scopeType: 'lesson',
+      scopeId: String(row.id),
+    });
     if (!allowed) {
       return {
         text: '<b>Доступ ограничен</b>\nЭтот урок недоступен для вашего аккаунта.',

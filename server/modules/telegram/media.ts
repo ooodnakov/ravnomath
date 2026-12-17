@@ -131,6 +131,7 @@ export async function validateAndSelectUploadTarget(
       JOIN homework h ON h.id = a.homework_id
       WHERE a.id = ${cleanId}
         AND a.student_id = ${userId}
+        AND a.archived_at IS NULL
         AND a.status IN ('todo', 'in_progress', 'needs_revision')
         AND h.allow_attachments IS DISTINCT FROM false
       LIMIT 1
@@ -144,6 +145,7 @@ export async function validateAndSelectUploadTarget(
     SELECT id, title
     FROM homework
     WHERE id = ${cleanId}
+      AND is_public = true
       AND allow_attachments IS DISTINCT FROM false
       AND id NOT LIKE 'prac-%'
     LIMIT 1
@@ -175,6 +177,7 @@ export async function getSavedUploadTarget(
       JOIN homework h ON h.id = a.homework_id
       WHERE a.id = ${targetId}
         AND a.student_id = ${userId}
+        AND a.archived_at IS NULL
         AND a.status IN ('todo', 'in_progress', 'needs_revision')
         AND h.allow_attachments IS DISTINCT FROM false
       LIMIT 1
@@ -186,6 +189,7 @@ export async function getSavedUploadTarget(
     SELECT id, title
     FROM homework
     WHERE id = ${targetId}
+      AND is_public = true
       AND allow_attachments IS DISTINCT FROM false
       AND id NOT LIKE 'prac-%'
     LIMIT 1
@@ -215,6 +219,7 @@ export async function resolveUploadTarget(
     JOIN homework h ON h.id = a.homework_id
     WHERE d.student_id = ${userId}
       AND a.student_id = ${userId}
+      AND a.archived_at IS NULL
       AND a.status IN ('todo', 'in_progress', 'needs_revision')
       AND h.allow_attachments IS DISTINCT FROM false
     ORDER BY d.updated_at DESC
@@ -229,6 +234,7 @@ export async function resolveUploadTarget(
     FROM assignments a
     JOIN homework h ON h.id = a.homework_id
     WHERE a.student_id = ${userId}
+      AND a.archived_at IS NULL
       AND a.status IN ('todo', 'in_progress', 'needs_revision')
       AND h.allow_attachments IS DISTINCT FROM false
     ORDER BY a.created_at DESC
@@ -241,7 +247,8 @@ export async function resolveUploadTarget(
   const hwRows = await sql`
     SELECT id, title
     FROM homework
-    WHERE allow_attachments IS DISTINCT FROM false
+    WHERE is_public = true
+      AND allow_attachments IS DISTINCT FROM false
       AND id NOT LIKE 'prac-%'
     ORDER BY created_at DESC, id DESC
     LIMIT 1
@@ -264,6 +271,7 @@ export async function listUploadTargets(
       FROM assignments a
       JOIN homework h ON h.id = a.homework_id
       WHERE a.student_id = ${userId}
+        AND a.archived_at IS NULL
         AND a.status IN ('todo', 'in_progress', 'needs_revision')
         AND h.allow_attachments IS DISTINCT FROM false
       ORDER BY
@@ -275,7 +283,8 @@ export async function listUploadTargets(
     sql`
       SELECT id, title
       FROM homework
-      WHERE allow_attachments IS DISTINCT FROM false
+      WHERE is_public = true
+        AND allow_attachments IS DISTINCT FROM false
         AND id NOT LIKE 'prac-%'
       ORDER BY created_at DESC, id DESC
       LIMIT 4

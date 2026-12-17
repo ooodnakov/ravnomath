@@ -122,6 +122,7 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
         SELECT id, status, due_at
         FROM assignments
         WHERE student_id = ${user.id}
+          AND archived_at IS NULL
       `,
       sql`
         SELECT
@@ -260,7 +261,7 @@ export function registerAnalyticsRoutes(app: Hono<AppEnv>, deps: AppDeps): void 
 
     for (const m of masteryRows) {
       const score = Number(m.mastery_score || 0);
-      const masteryPct = Math.max(0, Math.min(100, Math.round(score * 100)));
+      const masteryPct = Math.max(0, Math.min(100, Math.round(score)));
       masterySum += masteryPct;
       const nextReviewIso = toIsoOrNull(m.next_review_at);
       const dueForReview = Boolean(nextReviewIso && Date.parse(nextReviewIso) <= nowMs);
@@ -644,7 +645,7 @@ export async function buildTeacherAnalytics({
     for (const m of masteryRows) {
       const topic = String(m.topic || '').trim();
       if (!topic) continue;
-      const pct = Math.max(0, Math.min(100, Math.round(Number(m.mastery_score || 0) * 100)));
+      const pct = Math.max(0, Math.min(100, Math.round(Number(m.mastery_score || 0))));
       const uid = String(m.user_id);
       const sm = studentMeta.get(uid);
       if (sm) {

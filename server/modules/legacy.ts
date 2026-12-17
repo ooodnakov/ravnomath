@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Hono, Next } from 'hono';
@@ -57,6 +57,7 @@ import type { NoteTextbookRef } from '../../shared/contracts/textbooks.ts';
 import { countMarkdownSections } from '../../src/math/frontmatter.ts';
 import { noteContentHash, syncRepoNotes } from '../notes-sync.ts';
 import { resolveInitialHomeworkPath } from '../shared/content-paths.ts';
+import { getAccessibleLessonIds } from '../shared/entitlements.ts';
 import { deleteStorageKeys, readJsonBody, runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
@@ -182,6 +183,35 @@ function parseRowGrade(raw: unknown): number | null {
   return Number.isInteger(n) && n >= 5 && n <= 11 ? n : null;
 }
 
+const MIN_ANON_IDEMPOTENCY_KEY_LEN = 24;
+
+function canonicalizeJson(value: unknown, depth = 0): unknown {
+  if (depth > 12) return null;
+  if (Array.isArray(value)) return value.map((item) => canonicalizeJson(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      out[key] = canonicalizeJson(record[key], depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function computeAnonSubmitPayloadHash(body: Record<string, unknown>): string {
+  const canonical = canonicalizeJson({
+    answers: body.answers,
+    skipped: Array.isArray(body.skipped) ? [...body.skipped].sort() : [],
+    selfChecks:
+      body.selfChecks && typeof body.selfChecks === 'object' && !Array.isArray(body.selfChecks)
+        ? body.selfChecks
+        : {},
+    hintsOpened: Array.isArray(body.hintsOpened) ? [...body.hintsOpened].sort() : [],
+  });
+  return createHash('sha256').update(JSON.stringify(canonical)).digest('hex').slice(0, 32);
+}
+
 function noteRow(
   row: DbRow,
   textbooks: NoteTextbookRef[] = [],
@@ -189,8 +219,10 @@ function noteRow(
 ): Note {
   const rawContent = typeof row.content === 'string' ? row.content : String(row.content ?? '');
   const sectionCount =
-    typeof row.section_count === 'number'
-      ? row.section_count
+    row.section_count !== undefined &&
+    row.section_count !== null &&
+    Number.isFinite(Number(row.section_count))
+      ? Math.max(0, Math.trunc(Number(row.section_count)))
       : countMarkdownSections(rawContent);
   return {
     id: String(row.id),
@@ -836,12 +868,46 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
   app.get('/api/notes', async (c) => {
     const slim = c.req.query('slim') === '1' || c.req.query('slim') === 'true';
-    const rows = await sql`
-      SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
-      FROM notes
-      ORDER BY sort_order ASC, updated_at DESC, created_at DESC
-      LIMIT ${MAX_NOTES_LIST}
-    `;
+    const rows = slim
+      ? await sql`
+          WITH base AS (
+            SELECT
+              id, title, topic, summary, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at,
+              regexp_replace(
+                regexp_replace(
+                  regexp_replace(
+                    replace(COALESCE(content, ''), chr(13), ''),
+                    '^[[:blank:]]*\`{3,}[^' || chr(10) || ']*' || chr(10) || '(?:.*?' || chr(10) || ')?[[:blank:]]*\`{3,}[[:blank:]]*$',
+                    '',
+                    'wg'
+                  ),
+                  '^[[:blank:]]*~{3,}[^' || chr(10) || ']*' || chr(10) || '(?:.*?' || chr(10) || ')?[[:blank:]]*~{3,}[[:blank:]]*$',
+                  '',
+                  'wg'
+                ),
+                '^[[:blank:]]*[$][$][[:blank:]]*' || chr(10) || '(?:.*?' || chr(10) || ')?[[:blank:]]*[$][$][[:blank:]]*$',
+                '',
+                'wg'
+              ) AS stripped_content
+            FROM notes
+            ORDER BY sort_order ASC, updated_at DESC, created_at DESC
+            LIMIT ${MAX_NOTES_LIST}
+          )
+          SELECT
+            id, title, topic, summary, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at,
+            (CASE
+              WHEN regexp_count(stripped_content, '^[[:blank:]]*#{1,2}[[:blank:]]+[^[:space:]]', 1, 'n') > 0
+                THEN regexp_count(stripped_content, '^[[:blank:]]*#{1,2}[[:blank:]]+[^[:space:]]', 1, 'n')
+              ELSE regexp_count(stripped_content, '^[[:blank:]]*#{1,3}[[:blank:]]+[^[:space:]]', 1, 'n')
+            END)::int AS section_count
+          FROM base
+        `
+      : await sql`
+          SELECT id, title, topic, summary, content, sort_order, grade, subject, source, module_id, is_public, created_by, created_at, updated_at
+          FROM notes
+          ORDER BY sort_order ASC, updated_at DESC, created_at DESC
+          LIMIT ${MAX_NOTES_LIST}
+        `;
     const user = c.get('user');
     const isPrivileged = Boolean(
       c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher',
@@ -857,14 +923,16 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       });
     }
 
-    const visibleRows: DbRow[] = [];
-    for (const row of rows) {
-      if (!row.module_id && row.is_public !== false) {
-        visibleRows.push(row);
-      } else if (row.module_id && user && (await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) }))) {
-        visibleRows.push(row);
-      }
-    }
+    const allowedIds = await getAccessibleLessonIds({
+      sql,
+      user,
+      lessons: rows.map((row) => ({
+        id: String(row.id),
+        moduleId: row.module_id ? String(row.module_id) : null,
+        isPublic: row.is_public !== false,
+      })),
+    });
+    const visibleRows = rows.filter((row) => allowedIds.has(String(row.id)));
     const textbooksMap = await getNoteTextbooksMap(
       sql,
       visibleRows.map((row) => String(row.id)),
@@ -891,15 +959,13 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       c.get('isAdminSecret') || c.get('isTutorSecret') || user?.role === 'admin' || user?.role === 'teacher',
     );
     if (!isPrivileged) {
-      if (row.module_id) {
+      if (row.module_id || row.is_public === false) {
         const allowed = user
           ? await checkAccess({ sql, user, scopeType: 'lesson', scopeId: String(row.id) })
           : false;
         if (!allowed) {
           return c.json({ error: 'Нет доступа к уроку' }, 403);
         }
-      } else if (row.is_public === false) {
-        return c.json({ error: 'Нет доступа к уроку' }, 403);
       }
     }
 
@@ -935,7 +1001,13 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const idempotencyKey = trimmedIdempotencyKey || null;
 
     const user = c.get('user') || null;
-    const idempotencyScope = idempotencyKey ? `public:${homeworkId}:${user ? user.id : 'anon'}` : null;
+    const idempotencyScope = idempotencyKey
+      ? user
+        ? `public:${homeworkId}:${user.id}`
+        : idempotencyKey.length >= MIN_ANON_IDEMPOTENCY_KEY_LEN
+          ? `public:${homeworkId}:anon:${computeAnonSubmitPayloadHash(body)}`
+          : null
+      : null;
     const rawAttachmentIds =
       user && Array.isArray(body.attachmentIds)
         ? [
@@ -1151,20 +1223,19 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       }
 
       let attachedCount = 0;
-      if (user) {
-        for (const att of verifiedAttachments) {
-          const updated = await txSql<{ id: string }>`
-            UPDATE submission_attachments
-            SET submission_id = ${id}
-            WHERE id = ${att.id}
-              AND homework_id = ${homeworkId}
-              AND assignment_id IS NULL
-              AND uploader_id = ${user.id}
-              AND submission_id IS NULL
-            RETURNING id
-          `;
-          if (updated.length) attachedCount += 1;
-        }
+      if (user && verifiedAttachments.length > 0) {
+        const verifiedAttachmentIds = verifiedAttachments.map((att) => att.id);
+        const updated = await txSql<{ id: string }>`
+          UPDATE submission_attachments
+          SET submission_id = ${id}
+          WHERE id = ANY(${verifiedAttachmentIds}::text[])
+            AND homework_id = ${homeworkId}
+            AND assignment_id IS NULL
+            AND uploader_id = ${user.id}
+            AND submission_id IS NULL
+          RETURNING id
+        `;
+        attachedCount = updated.length;
       }
 
       if (attachedCount > 0) {
@@ -1431,7 +1502,7 @@ export function registerLegacyRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
   // Legacy pathless admin note aliases (canonical GET/POST/PUT {id}/DELETE {id} live in notesRouter)
   app.post('/api/admin/notes/sync', adminOnly, async (c) => {
-    const result = await syncRepoNotes({ sql });
+    const result = await syncRepoNotes({ sql, includeBundledNotes: true });
     return c.json({ ok: true, ...result });
   });
 

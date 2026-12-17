@@ -300,6 +300,7 @@ export async function enqueueDueReminders({
       AND rl.ref_id = a.id
     WHERE u.active = true
       AND u.role = 'student'
+      AND a.archived_at IS NULL
       AND a.status IN ('todo', 'in_progress', 'needs_revision')
       AND a.due_at IS NOT NULL
       AND a.due_at > ${nowIso}::timestamptz

@@ -25,7 +25,7 @@ import {
   type PlansRpcApp,
   type StudyPlan,
 } from '../../shared/contracts/plans.ts';
-import { readJsonBody } from '../shared/http.ts';
+import { readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 import { canAccessStudent } from './auth.ts';
@@ -138,14 +138,16 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
   async function hydratePlans(planRows: DbRow[]): Promise<StudyPlan[]> {
     if (!planRows.length) return [];
+    const planIds = planRows.map((p) => String(p.id));
     const items = await sql`
       SELECT pi.*,
         n.title AS lesson_title, n.topic AS lesson_topic,
         a.status AS assignment_status, a.due_at AS assignment_due_at, h.title AS homework_title
       FROM plan_items pi
       LEFT JOIN notes n ON n.id = pi.lesson_id
-      LEFT JOIN assignments a ON a.id = pi.assignment_id
+      LEFT JOIN assignments a ON a.id = pi.assignment_id AND a.archived_at IS NULL
       LEFT JOIN homework h ON h.id = a.homework_id
+      WHERE pi.plan_id = ANY(${planIds}::text[])
       ORDER BY pi.sort_order ASC, pi.created_at ASC
     `;
     const byPlan = new Map<string, PlanItem[]>();
@@ -183,7 +185,11 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
     if (assignmentId) {
       const assignRows = await sql`
-        SELECT id FROM assignments WHERE id = ${assignmentId} AND student_id = ${studentId} LIMIT 1
+        SELECT id FROM assignments
+        WHERE id = ${assignmentId}
+          AND student_id = ${studentId}
+          AND archived_at IS NULL
+        LIMIT 1
       `;
       if (!assignRows.length) return 'Указанное назначение не найдено у этого ученика';
     }
@@ -378,23 +384,27 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       }
 
       const id = randomUUID();
-      const rows = await sql`
-        INSERT INTO study_plans (id, student_id, teacher_id, title, active)
-        VALUES (${id}, ${studentId}, ${user?.id || null}, ${title}, ${active})
-        RETURNING *
-      `;
-
-      const createdItems: PlanItem[] = [];
-      for (const it of validatedItems) {
-        const itemRows = await sql`
-          INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
-          VALUES (${randomUUID()}, ${id}, ${it.kind}, ${it.lessonId}, ${it.assignmentId}, ${it.title}, ${it.dueAt}::timestamptz, ${it.sortOrder}, ${it.status})
+      const createdPlan = await runInTx(sql, async (txSql) => {
+        const rows = await txSql`
+          INSERT INTO study_plans (id, student_id, teacher_id, title, active)
+          VALUES (${id}, ${studentId}, ${user?.id || null}, ${title}, ${active})
           RETURNING *
         `;
-        createdItems.push(formatPlanItem(itemRows[0]));
-      }
 
-      return c.json({ plan: formatPlan(rows[0], createdItems) }, 201);
+        const createdItems: PlanItem[] = [];
+        for (const it of validatedItems) {
+          const itemRows = await txSql`
+            INSERT INTO plan_items (id, plan_id, kind, lesson_id, assignment_id, title, due_at, sort_order, status)
+            VALUES (${randomUUID()}, ${id}, ${it.kind}, ${it.lessonId}, ${it.assignmentId}, ${it.title}, ${it.dueAt}::timestamptz, ${it.sortOrder}, ${it.status})
+            RETURNING *
+          `;
+          createdItems.push(formatPlanItem(itemRows[0]));
+        }
+
+        return formatPlan(rows[0], createdItems);
+      });
+
+      return c.json({ plan: createdPlan }, 201);
     })
     .openapi({ ...updateTeacherPlanRoute, middleware: staffOnly }, async (c) => {
       const { id } = c.req.valid('param');

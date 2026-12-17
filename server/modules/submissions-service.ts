@@ -70,7 +70,12 @@ export async function submitAssignmentCore({
   const idempotencyScope = normalizedIdempotencyKey ? `assignment:${assignmentId}:${actor.id}` : null;
 
   const txResult = await runInTx<SubmitTxResult>(sql, async (txSql) => {
-    const lockedRows = await txSql`SELECT * FROM assignments WHERE id = ${assignmentId} FOR UPDATE`;
+    const lockedRows = await txSql`
+      SELECT * FROM assignments
+      WHERE id = ${assignmentId}
+        AND archived_at IS NULL
+      FOR UPDATE
+    `;
     if (!lockedRows.length) return { error: 'Назначение не найдено', status: 404 };
     const lockedAssignment = lockedRows[0];
 
@@ -256,11 +261,15 @@ export async function submitAssignmentCore({
       RETURNING id, created_at, reviewed_at
     `;
 
-    for (const att of verifiedAttachments) {
+    if (verifiedAttachments.length > 0) {
+      const verifiedAttachmentIds = verifiedAttachments.map((att) => att.id);
       await txSql`
         UPDATE submission_attachments
         SET submission_id = ${submissionId}
-        WHERE id = ${att.id} AND assignment_id = ${assignmentId} AND uploader_id = ${actor.id} AND submission_id IS NULL
+        WHERE id = ANY(${verifiedAttachmentIds}::text[])
+          AND assignment_id = ${assignmentId}
+          AND uploader_id = ${actor.id}
+          AND submission_id IS NULL
       `;
     }
 

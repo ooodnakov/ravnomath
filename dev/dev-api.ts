@@ -243,7 +243,7 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
           if (!ready) return;
           const { sql, app } = await ready;
           await app.ensureInitialized();
-          const result = await syncRepoNotes({ sql, notesDir });
+          const result = await syncRepoNotes({ sql, notesDir, includeBundledNotes: true });
           if (result.inserted || result.updated || result.deleted) {
             console.log(
               `[dev-api] content/notes synced (+${result.inserted}, ~${result.updated}, -${result.deleted})`,
