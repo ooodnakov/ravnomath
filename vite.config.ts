@@ -28,6 +28,11 @@ export default defineConfig(({ mode }) => {
                 priority: 15,
               },
               {
+                name: 'excalidraw-vendor',
+                test: /[\\/]node_modules[\\/]@excalidraw[\\/]/,
+                priority: 14,
+              },
+              {
                 name: 'lucide-vendor',
                 test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
                 priority: 12,

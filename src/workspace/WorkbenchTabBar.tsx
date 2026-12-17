@@ -16,6 +16,7 @@ import {
   Menu,
   MessageSquare,
   PanelLeftOpen,
+  PenTool,
   Pin,
   PinOff,
   Search,
@@ -32,6 +33,9 @@ import { makeItemKey, parseItemKey } from './workbenchState';
 import type { ActiveKey, ItemKey, ItemKind, WorkbenchTab } from './workbenchState';
 
 export function renderTabIcon(kind: ItemKind, className: string) {
+  if (kind === 'board') {
+    return <PenTool size={15} className={className} aria-hidden="true" />;
+  }
   if (kind === 'submission') {
     return <ClipboardCheck size={15} className={className} aria-hidden="true" />;
   }
@@ -51,6 +55,9 @@ function renderSectionIcon(view: StudentRoute['view']) {
       return <BarChart3 size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
     case 'messages':
       return <MessageSquare size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
+    case 'boards':
+    case 'board':
+      return <PenTool size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
     case 'notes':
     case 'note':
       return <BookOpen size={15} className="wb-topbar__section-icon" aria-hidden="true" />;
@@ -75,6 +82,9 @@ function sectionTitleForRoute(route: StudentRoute): string {
       return 'Прогресс';
     case 'messages':
       return 'Сообщения';
+    case 'boards':
+    case 'board':
+      return 'Доски';
     case 'notes':
     case 'note':
       return 'Уроки';
@@ -99,6 +109,8 @@ function sectionPathForRoute(route: StudentRoute, hasUser: boolean): string {
       return hasUser ? '/mastery' : '';
     case 'messages':
       return hasUser ? '/messages' : '';
+    case 'boards':
+      return hasUser ? '/boards' : '';
     case 'notes':
       return '/notes';
     case 'homeworks':

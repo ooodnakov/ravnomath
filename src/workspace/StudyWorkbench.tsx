@@ -44,6 +44,8 @@ import type {
 import { HomeworkCatalog } from '../student/HomeworkCatalog';
 import { DRAFT_CHANGE_EVENT, hasHomeworkDraft } from '../student/draftStorage';
 import type { GrammaticalGender, Homework, Note } from '../types';
+import { fetchWhiteboards } from '../whiteboard/whiteboardApi';
+import type { WhiteboardSummary } from '../whiteboard/whiteboardApi';
 import { MobileBottomNav, MOBILE_BOTTOM_NAV_QUERY } from './MobileBottomNav';
 import { QuickSwitcherDialog } from './QuickSwitcherDialog';
 import { SplitPanePicker } from './SplitPanePicker';
@@ -113,6 +115,12 @@ const NoteReader = lazy(() =>
 );
 const ExerciseSheet = lazy(() =>
   import('../student/StudentApp').then((m) => ({ default: m.ExerciseSheet })),
+);
+const WhiteboardsCatalog = lazy(() =>
+  import('../whiteboard/WhiteboardsCatalog').then((m) => ({ default: m.WhiteboardsCatalog })),
+);
+const WhiteboardCanvas = lazy(() =>
+  import('../whiteboard/WhiteboardCanvas').then((m) => ({ default: m.WhiteboardCanvas })),
 );
 
 const PANE_FALLBACK = (
@@ -296,6 +304,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     Record<string, { notFound?: boolean; error?: string }>
   >({});
   const [assignmentsState, setAssignmentsState] = useState<ResourceState<StudentAssignment>>({
+    status: 'ready',
+    items: [],
+    error: '',
+  });
+  const [boardsState, setBoardsState] = useState<ResourceState<WhiteboardSummary>>({
     status: 'ready',
     items: [],
     error: '',
@@ -488,6 +501,30 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
 
     return () => controller.abort();
   }, [user?.id, assignmentsReloadToken]);
+
+  // Fetch user whiteboards (for tabs, split-pane picker, and quick switcher)
+  useEffect(() => {
+    if (!user?.id) {
+      setBoardsState({ status: 'ready', items: [], error: '' });
+      return;
+    }
+    const controller = new AbortController();
+    setBoardsState((prev) => ({ ...prev, status: 'loading', error: '' }));
+    fetchWhiteboards({ signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setBoardsState({ status: 'ready', items: res.boards, error: '' });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setBoardsState({
+          status: 'error',
+          items: [],
+          error: error instanceof ApiError ? error.message : 'Не получилось загрузить доски.',
+        });
+      });
+    return () => controller.abort();
+  }, [user?.id]);
 
   // Fetch public homeworks
   useEffect(() => {
@@ -744,6 +781,12 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return map;
   }, [assignmentsState.items]);
 
+  const boardMap = useMemo(() => {
+    const map = new Map<string, WhiteboardSummary>();
+    for (const b of boardsState.items) map.set(b.id, b);
+    return map;
+  }, [boardsState.items]);
+
   const allNoteGroups = useMemo(
     () => groupNotesByTopic(notesState.items),
     [notesState.items],
@@ -855,6 +898,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       document.title = `Сообщения — ${BASE_TITLE}`;
     } else if (route.view === 'mastery') {
       document.title = `Прогресс по темам — ${BASE_TITLE}`;
+    } else if (route.view === 'boards') {
+      document.title = `Интерактивные доски — ${BASE_TITLE}`;
+    } else if (route.view === 'board') {
+      const b = boardMap.get(route.id);
+      document.title = b ? `${b.title} — ${BASE_TITLE}` : `Доска — ${BASE_TITLE}`;
     } else if (route.view === 'assignment') {
       const a = assignmentMap.get(route.id);
       document.title = a ? `${a.title} — ${BASE_TITLE}` : `Задание — ${BASE_TITLE}`;
@@ -875,7 +923,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     return () => {
       document.title = BASE_TITLE;
     };
-  }, [route, homeworkMap, noteMap, fullNotesById, assignmentMap, assignmentBySubmissionId]);
+  }, [route, homeworkMap, noteMap, fullNotesById, assignmentMap, assignmentBySubmissionId, boardMap]);
 
   const effectiveMobileDrawerOpen = isMobileDrawerMode && mobileDrawerOpen;
 
@@ -1030,11 +1078,14 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       setUnreadNotifications(0);
       setUnreadMessages(0);
       setTabs((prev) =>
-        prev.filter((t) => t.kind !== 'assignment' && t.kind !== 'submission'),
+        prev.filter((t) => t.kind !== 'assignment' && t.kind !== 'submission' && t.kind !== 'board'),
       );
       setSplitKey((prev) => {
         const parsed = parseItemKey(prev);
-        if (parsed && (parsed.kind === 'assignment' || parsed.kind === 'submission')) {
+        if (
+          parsed &&
+          (parsed.kind === 'assignment' || parsed.kind === 'submission' || parsed.kind === 'board')
+        ) {
           return null;
         }
         return prev;
@@ -1220,7 +1271,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   const canSplit =
     homeworksState.items.length > 0 ||
     notesState.items.length > 0 ||
-    assignmentsState.items.length > 0;
+    assignmentsState.items.length > 0 ||
+    boardsState.items.length > 0;
 
   const handleCloseSplit = useCallback(() => {
     setSplitKey(null);
@@ -1260,6 +1312,9 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
   };
 
   const tabTitle = (tab: WorkbenchTab): string => {
+    if (tab.kind === 'board') {
+      return boardMap.get(tab.id)?.title ?? 'Доска';
+    }
     if (tab.kind === 'assignment') {
       return assignmentMap.get(tab.id)?.title ?? 'Задание';
     }
@@ -1386,6 +1441,74 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
             openItem('assignment', id);
           }}
           onNavigate={navigateWorkbench}
+        />
+      );
+    }
+
+    if (route.view === 'boards') {
+      if (!user) {
+        return (
+          <div className="page page-enter student-catalog--embedded">
+            <div className="wrap">
+              <div className="sheet student-empty">
+                <p className="student-empty__title">Войдите, чтобы пользоваться досками</p>
+                <p className="meta">
+                  Интерактивные доски сохраняются в вашем аккаунте и работают в реальном времени с преподавателем.
+                </p>
+                <a
+                  href="/login"
+                  className="btn btn--primary wb-missing-back"
+                  onClick={handleNavLinkClick('/login')}
+                >
+                  Войти
+                </a>
+              </div>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <div className="page page-enter student-catalog--embedded">
+          <div className="wrap">
+            <WhiteboardsCatalog
+              mode="student"
+              canSplit={isDesktopSplitAllowed}
+              onOpenBoard={(board) => openItem('board', board.id, { keep: true })}
+              onOpenBoardInSplit={(board) => handleOpenInSplit('board', board.id)}
+              onBoardsChanged={(nextBoards) =>
+                setBoardsState({ status: 'ready', items: nextBoards, error: '' })
+              }
+            />
+          </div>
+        </div>
+      );
+    }
+
+    if (route.view === 'board') {
+      return (
+        <WhiteboardCanvas
+          key={`primary-board-${route.id}`}
+          boardId={route.id}
+          onBack={() => navigateWorkbench('/boards')}
+          onTitleChange={(id, nextTitle) => {
+            setBoardsState((prev) => ({
+              ...prev,
+              items: prev.items.map((item) =>
+                item.id === id ? { ...item, title: nextTitle } : item,
+              ),
+            }));
+          }}
+          onDeleted={(deletedId) => {
+            setBoardsState((prev) => ({
+              ...prev,
+              items: prev.items.filter((item) => item.id !== deletedId),
+            }));
+            closeTab('board', deletedId);
+            if (splitKey === makeItemKey('board', deletedId)) {
+              setSplitKey(null);
+            }
+            navigateWorkbench('/boards');
+          }}
         />
       );
     }
@@ -1591,6 +1714,32 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       );
     }
 
+    if (splitItem.kind === 'board') {
+      return (
+        <WhiteboardCanvas
+          key={`secondary-board-${splitItem.id}`}
+          boardId={splitItem.id}
+          onTitleChange={(id, nextTitle) => {
+            setBoardsState((prev) => ({
+              ...prev,
+              items: prev.items.map((item) =>
+                item.id === id ? { ...item, title: nextTitle } : item,
+              ),
+            }));
+          }}
+          onDeleted={(deletedId) => {
+            setBoardsState((prev) => ({
+              ...prev,
+              items: prev.items.filter((item) => item.id !== deletedId),
+            }));
+            if (splitKey === makeItemKey('board', deletedId)) {
+              setSplitKey(null);
+            }
+          }}
+        />
+      );
+    }
+
     const homework = homeworkMap.get(splitItem.id) ?? null;
     if (homeworksState.status === 'loading') {
       return (
@@ -1656,7 +1805,8 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     ((splitItem?.kind === 'note' && noteMap.has(splitItem.id)) ||
       (splitItem?.kind === 'homework' && homeworkMap.has(splitItem.id)) ||
       (splitItem?.kind === 'assignment' && assignmentMap.has(splitItem.id)) ||
-      (splitItem?.kind === 'submission' && assignmentBySubmissionId.has(splitItem.id)));
+      (splitItem?.kind === 'submission' && assignmentBySubmissionId.has(splitItem.id)) ||
+      (splitItem?.kind === 'board' && boardMap.has(splitItem.id)));
 
   const splitPickerTitle = splitItem
     ? splitHasValidOption
@@ -1794,7 +1944,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         <div className={`wb-panes${isSplitActive ? ' wb-panes--split' : ''}`}>
           <main id="main-content" className="wb-pane wb-pane--primary">
             <div
-              className="wb-pane__scroll"
+              className={`wb-pane__scroll${route.view === 'board' ? ' wb-pane__scroll--board' : ''}`}
               ref={primaryScrollRef}
               data-chat-active={(route.view === 'messages' && Boolean(user)) || undefined}
             >
@@ -1816,6 +1966,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
                     notes={notesState.items}
                     assignments={assignmentsState.items}
                     homeworks={homeworksState.items}
+                    boards={boardsState.items}
                     showAssignments={Boolean(user)}
                     completedLessonIds={user ? completedLessonIds : undefined}
                     onSelect={handleSplitSelectChange}
@@ -1849,7 +2000,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
                 </div>
               </div>
 
-              <div className="wb-pane__scroll" ref={secondaryScrollRef}>
+              <div
+                className={`wb-pane__scroll${splitItem.kind === 'board' ? ' wb-pane__scroll--board' : ''}`}
+                ref={secondaryScrollRef}
+              >
                 <Suspense fallback={PANE_FALLBACK}>{renderSecondaryPane()}</Suspense>
               </div>
             </section>
@@ -1876,6 +2030,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         assignments={assignmentsState.items}
         homeworks={homeworksState.items}
         notes={notesState.items}
+        boards={boardsState.items}
         unreadMessages={unreadMessages}
         completedLessonIds={completedLessonIds}
         draftIds={draftIds}

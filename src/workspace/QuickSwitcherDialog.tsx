@@ -13,6 +13,7 @@ import {
   GraduationCap,
   LogIn,
   MessageSquare,
+  PenTool,
   Search,
   UserRound,
   X,
@@ -25,6 +26,7 @@ import {
 import type { PlatformUser, StudentAssignment } from '../platform/studentTypes';
 import { flattenQuestions } from '../questions';
 import type { Homework, Note } from '../types';
+import type { WhiteboardSummary } from '../whiteboard/whiteboardApi';
 import { formatShortDue, makeItemKey, parseItemKey } from './workbenchState';
 import type { ActiveKey, ItemKey, ItemKind, WorkbenchTab } from './workbenchState';
 
@@ -38,6 +40,7 @@ export interface QuickSwitcherDialogProps {
   assignments: StudentAssignment[];
   homeworks: Homework[];
   notes: Note[];
+  boards?: WhiteboardSummary[];
   unreadMessages: number;
   completedLessonIds: ReadonlySet<string>;
   draftIds: ReadonlySet<string>;
@@ -55,6 +58,7 @@ type PaletteIconKind =
   | 'courses'
   | 'mastery'
   | 'messages'
+  | 'boards'
   | 'profile'
   | 'homeworks'
   | 'notes'
@@ -95,6 +99,9 @@ function renderPaletteIcon(kind: PaletteIconKind) {
       return <BarChart3 size={16} className="wb-palette-item__icon" aria-hidden="true" />;
     case 'messages':
       return <MessageSquare size={16} className="wb-palette-item__icon" aria-hidden="true" />;
+    case 'boards':
+    case 'board':
+      return <PenTool size={16} className="wb-palette-item__icon" aria-hidden="true" />;
     case 'profile':
       return <UserRound size={16} className="wb-palette-item__icon" aria-hidden="true" />;
     case 'homeworks':
@@ -165,6 +172,7 @@ export function QuickSwitcherDialog({
   assignments,
   homeworks,
   notes,
+  boards = [],
   unreadMessages,
   completedLessonIds,
   draftIds,
@@ -269,6 +277,15 @@ export function QuickSwitcherDialog({
                 : undefined,
             isActive: activeKey === 'overview:messages',
             to: '/messages',
+          },
+          {
+            id: 'sec:/boards',
+            title: 'Интерактивные доски',
+            subtitle: 'Совместная доска для формул и чертежей',
+            keywords: 'доска доски whiteboard рисовать чертеж формулы excalidraw',
+            icon: 'boards',
+            isActive: activeKey === 'overview:boards',
+            to: '/boards',
           },
           {
             id: 'sec:/profile',
@@ -442,6 +459,20 @@ export function QuickSwitcherDialog({
             canSplit: true,
             onSelect: () => onOpenItem('submission', parsed.id, { keep: true }),
             onSplit: () => onOpenInSplit('submission', parsed.id),
+          });
+        } else if (parsed.kind === 'board') {
+          const board = boards.find((b) => b.id === parsed.id);
+          if (!board) continue;
+          recentItems.push({
+            id: `recent:${key}`,
+            group: 'recent',
+            title: board.title,
+            subtitle: isOpenTab ? 'Открытая вкладка · Доска' : 'Интерактивная доска',
+            icon: 'board',
+            isActive: activeKey === key,
+            canSplit: true,
+            onSelect: () => onOpenItem('board', board.id, { keep: true }),
+            onSplit: () => onOpenInSplit('board', board.id),
           });
         }
       }

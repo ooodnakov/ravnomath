@@ -29,6 +29,8 @@ import { registerOAuthRoutes } from './modules/oauth.ts';
 import { registerOcrRoutes } from './modules/ocr.ts';
 import { registerPushRoutes } from './modules/push.ts';
 import { registerTextbooksRoutes } from './modules/textbooks.ts';
+import { MAX_WHITEBOARD_SCENE_BYTES, registerWhiteboardRoutes } from './modules/whiteboards.ts';
+import { createWhiteboardHub } from './modules/whiteboards-ws.ts';
 import { handleMcpWebRequest } from './mcp.ts';
 import type {
   AnyMathApp,
@@ -163,6 +165,7 @@ export function createApp({
   const resolvedJobs =
     jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
+  const whiteboardHub = createWhiteboardHub({ sql, logger });
 
   type InitStatus = 'pending' | 'initializing' | 'ready' | 'failed';
   let initPromise: Promise<void> | null = null;
@@ -218,12 +221,14 @@ export function createApp({
     ...(starterBankPath !== undefined ? { starterBankPath } : {}),
     isDev,
     auth,
+    whiteboardHub,
     checkAccess,
     runMigrations,
     ensureInitialized,
   };
 
   app.deps = deps;
+  app.whiteboardHub = whiteboardHub;
   app.ensureInitialized = ensureInitialized;
   app.registerModule = (registerFn: AppModuleRegisterFn) => registerModule(app, registerFn, deps);
 
@@ -243,6 +248,10 @@ export function createApp({
   const ocrWorkerBodyLimit = bodyLimit({
     maxSize: 2 * 1024 * 1024,
     onError: (c) => c.json({ error: 'Слишком большое тело OCR-ответа' }, 413),
+  });
+  const whiteboardSceneBodyLimit = bodyLimit({
+    maxSize: MAX_WHITEBOARD_SCENE_BYTES,
+    onError: (c) => c.json({ error: 'Сцена доски превышает допустимый размер (6 МБ)' }, 413),
   });
   const mcpLimiter = rateLimit({ windowMs: 60_000, max: 180 });
 
@@ -282,6 +291,9 @@ export function createApp({
     }
     if (p.startsWith('/api/worker/ocr/')) {
       return ocrWorkerBodyLimit(c, next);
+    }
+    if (method === 'PUT' && /^\/api\/whiteboards\/[^/]+\/scene$/.test(p)) {
+      return whiteboardSceneBodyLimit(c, next);
     }
     if (p === '/api/mcp') return next();
     return jsonBodyLimit(c, next);
@@ -362,6 +374,7 @@ export function createApp({
   registerOcrRoutes(app, deps);
   registerPushRoutes(app, deps);
   registerTextbooksRoutes(app, deps);
+  registerWhiteboardRoutes(app, deps);
 
   // Register any additional plugged-in feature modules
   for (const mod of modules) {

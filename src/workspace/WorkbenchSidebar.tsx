@@ -19,6 +19,7 @@ import {
   Monitor,
   Moon,
   PanelLeftClose,
+  PenTool,
   Search,
   Settings,
   Sun,
@@ -543,6 +544,16 @@ export function WorkbenchSidebar({
                       {unreadMessages > 99 ? '99+' : unreadMessages}
                     </span>
                   ) : null}
+                </a>
+                <a
+                  href="/boards"
+                  className="wb-nav-link"
+                  data-active={route.view === 'boards' || route.view === 'board' || undefined}
+                  aria-current={route.view === 'boards' ? 'page' : undefined}
+                  onClick={handleNavLinkClick('/boards')}
+                >
+                  <PenTool size={16} className="wb-nav-icon" aria-hidden="true" />
+                  <span className="wb-nav-label">Доски</span>
                 </a>
               </>
             ) : (

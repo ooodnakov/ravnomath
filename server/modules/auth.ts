@@ -118,6 +118,48 @@ export function publicUser(row: AuthUser | DbRow | null | undefined): PublicUser
   };
 }
 
+export function parseCookieValue(
+  cookieHeader: string | null | undefined,
+  name: string,
+): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key !== name) continue;
+    const raw = part.slice(eq + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
+}
+
+export async function resolveUserFromCookieHeader(
+  sql: SqlClient,
+  cookieHeader: string | null | undefined,
+): Promise<AuthUser | null> {
+  const rawToken = parseCookieValue(cookieHeader, SESSION_COOKIE);
+  if (!rawToken) return null;
+  const tokenHash = sha256Hex(rawToken);
+  const rows = await sql`
+    SELECT u.*, s.id AS session_id
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ${tokenHash}
+      AND s.expires_at > now()
+      AND u.active = true
+    LIMIT 1
+  `;
+  if (!rows.length) return null;
+  const { session_id: _sessionId, ...userRow } = rows[0];
+  return userRow as AuthUser;
+}
+
 export async function writeAuditLog(
   sql: SqlClient,
   { actorId = null, action, entityType, entityId = '', meta = {} }: AuditLogEntry,

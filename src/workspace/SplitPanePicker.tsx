@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ClipboardList,
   FileText,
+  PenTool,
   Search,
   X,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import {
 import type { CurriculumGradeSection, CurriculumSubjectSection } from '../notes/curriculumOrder';
 import type { StudentAssignment } from '../platform/studentTypes';
 import type { Homework, Note } from '../types';
+import type { WhiteboardSummary } from '../whiteboard/whiteboardApi';
 import { renderTabIcon } from './WorkbenchTabBar';
 import { makeItemKey } from './workbenchState';
 import type { ItemKey, WorkbenchTab } from './workbenchState';
@@ -30,6 +32,7 @@ export interface SplitPanePickerProps {
   notes: Note[];
   assignments: StudentAssignment[];
   homeworks: Homework[];
+  boards?: WhiteboardSummary[];
   showAssignments: boolean;
   completedLessonIds?: ReadonlySet<string>;
   onSelect: (key: ItemKey) => void;
@@ -37,6 +40,7 @@ export interface SplitPanePickerProps {
 
 const ASSIGNMENTS_GROUP_KEY = 'section:assignments';
 const HOMEWORKS_GROUP_KEY = 'section:homeworks';
+const BOARDS_GROUP_KEY = 'section:boards';
 
 function gradeGroupKey(grade: number | null): string {
   return `grade:${grade ?? 'none'}`;
@@ -87,6 +91,11 @@ function computeActiveBranchKeys(
     return keys;
   }
 
+  if (selectedItem.kind === 'board') {
+    keys.add(BOARDS_GROUP_KEY);
+    return keys;
+  }
+
   if (selectedItem.kind === 'note') {
     for (const gradeSection of gradeSections) {
       for (const subjectSection of gradeSection.subjects) {
@@ -112,6 +121,7 @@ export function SplitPanePicker({
   notes,
   assignments,
   homeworks,
+  boards = [],
   showAssignments,
   completedLessonIds,
   onSelect,
@@ -232,6 +242,17 @@ export function SplitPanePicker({
     );
   }, [homeworks, isSearching, normalizedQuery]);
 
+  const filteredBoards = useMemo(() => {
+    if (!showAssignments) return [];
+    if (!isSearching) return boards;
+    return boards.filter(
+      (b) =>
+        b.title.toLowerCase().includes(normalizedQuery) ||
+        (b.teacherName ?? '').toLowerCase().includes(normalizedQuery) ||
+        (b.studentName ?? '').toLowerCase().includes(normalizedQuery),
+    );
+  }, [showAssignments, boards, isSearching, normalizedQuery]);
+
   const toggleGroup = (key: string) => {
     setExpandedKeys((prev) => {
       const next = new Set(prev);
@@ -259,7 +280,8 @@ export function SplitPanePicker({
   const hasAnyResults =
     filteredGradeSections.length > 0 ||
     filteredAssignments.length > 0 ||
-    filteredHomeworks.length > 0;
+    filteredHomeworks.length > 0 ||
+    filteredBoards.length > 0;
 
   const renderLessonRow = (note: Note, indexInList: number, depthClass: string) => {
     const key = makeItemKey('note', note.id);
@@ -332,8 +354,8 @@ export function SplitPanePicker({
                 inputMode="search"
                 autoComplete="off"
                 className="wb-picker-search__input"
-                placeholder="Поиск урока, темы или задания"
-                aria-label="Поиск урока, темы или задания"
+                placeholder="Поиск урока, задания или доски"
+                aria-label="Поиск урока, задания или доски"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={handleSearchKeyDown}
@@ -358,6 +380,79 @@ export function SplitPanePicker({
                 <p className="wb-picker-empty meta">Ничего не найдено.</p>
               ) : (
                 <>
+                  {filteredBoards.length > 0 ? (
+                    <div className="wb-picker-section">
+                      <button
+                        type="button"
+                        className="wb-picker-group wb-picker-group--grade"
+                        aria-expanded={isGroupExpanded(BOARDS_GROUP_KEY)}
+                        data-has-active={activeBranchKeys.has(BOARDS_GROUP_KEY) || undefined}
+                        onClick={() => toggleGroup(BOARDS_GROUP_KEY)}
+                      >
+                        {isGroupExpanded(BOARDS_GROUP_KEY) ? (
+                          <ChevronDown
+                            size={15}
+                            className="wb-picker-group__chevron"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <ChevronRight
+                            size={15}
+                            className="wb-picker-group__chevron"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <PenTool
+                          size={14}
+                          className="wb-picker-group__icon"
+                          aria-hidden="true"
+                        />
+                        <span className="wb-picker-group__label">Интерактивные доски</span>
+                        {activeBranchKeys.has(BOARDS_GROUP_KEY) &&
+                        !isGroupExpanded(BOARDS_GROUP_KEY) ? (
+                          <span className="wb-picker-group__dot" aria-hidden="true" />
+                        ) : null}
+                        <span className="wb-picker-group__count num">
+                          {filteredBoards.length}
+                        </span>
+                      </button>
+
+                      {isGroupExpanded(BOARDS_GROUP_KEY) ? (
+                        <ul className="wb-picker-leaves">
+                          {filteredBoards.map((board) => {
+                            const key = makeItemKey('board', board.id);
+                            const isSelected = key === value;
+                            return (
+                              <li key={board.id} className="wb-picker-leaf">
+                                <button
+                                  ref={isSelected ? selectedRowRef : undefined}
+                                  type="button"
+                                  className="wb-picker-item wb-picker-item--depth-1"
+                                  data-selected={isSelected || undefined}
+                                  onClick={() => handleSelectItem(key)}
+                                >
+                                  <PenTool
+                                    size={14}
+                                    className="wb-picker-item__icon"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="wb-picker-item__title">{board.title}</span>
+                                  {isSelected ? (
+                                    <Check
+                                      size={15}
+                                      className="wb-picker-item__check"
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   {filteredGradeSections.length > 0 ? (
                     <div className="wb-picker-section">
                       <p className="wb-picker-section__label">

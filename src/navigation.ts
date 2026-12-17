@@ -10,6 +10,8 @@ export type StudentRoute =
   | { view: 'assignment'; id: string }
   | { view: 'submission'; id: string }
   | { view: 'mastery' }
+  | { view: 'boards' }
+  | { view: 'board'; id: string }
   | { view: 'notes' }
   | { view: 'note'; id: string };
 
@@ -40,6 +42,15 @@ export function parseStudentRoute(pathname: string): StudentRoute {
 
   if (pathname === '/mastery' || pathname === '/mastery/') {
     return { view: 'mastery' };
+  }
+
+  const boardMatch = /^\/boards\/([^/]+)\/?$/.exec(pathname);
+  if (boardMatch) {
+    return { view: 'board', id: decodeRouteSegment(boardMatch[1]) };
+  }
+
+  if (pathname === '/boards' || pathname === '/boards/') {
+    return { view: 'boards' };
   }
 
   const assignmentMatch = /^\/assignments?\/([^/]+)\/?$/.exec(pathname);
@@ -81,6 +92,10 @@ export function studentRoutePath(route: StudentRoute): string {
       return '/messages';
     case 'mastery':
       return '/mastery';
+    case 'boards':
+      return '/boards';
+    case 'board':
+      return `/boards/${encodeURIComponent(route.id)}`;
     case 'homeworks':
       return '/';
     case 'homework':

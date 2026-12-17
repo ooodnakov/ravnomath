@@ -47,7 +47,7 @@ export const ROLE_LABELS: Record<PlatformUser['role'], string> = {
   admin: 'Администратор',
 };
 
-export type ItemKind = 'homework' | 'note' | 'assignment' | 'submission';
+export type ItemKind = 'homework' | 'note' | 'assignment' | 'submission' | 'board';
 export type ItemKey = `${ItemKind}:${string}`;
 export type ActiveKey =
   | 'overview:plan'
@@ -55,6 +55,7 @@ export type ActiveKey =
   | 'overview:profile'
   | 'overview:messages'
   | 'overview:mastery'
+  | 'overview:boards'
   | 'overview:homeworks'
   | 'overview:notes'
   | ItemKey;
@@ -84,7 +85,8 @@ export function isItemKind(value: unknown): value is ItemKind {
     value === 'homework' ||
     value === 'note' ||
     value === 'assignment' ||
-    value === 'submission'
+    value === 'submission' ||
+    value === 'board'
   );
 }
 
@@ -114,6 +116,10 @@ export function routeToActiveKey(route: StudentRoute): ActiveKey {
       return 'overview:messages';
     case 'mastery':
       return 'overview:mastery';
+    case 'boards':
+      return 'overview:boards';
+    case 'board':
+      return makeItemKey('board', route.id);
     case 'homeworks':
       return 'overview:homeworks';
     case 'notes':
@@ -134,6 +140,7 @@ export function routeToItem(route: StudentRoute): WorkbenchTab | null {
   if (route.view === 'note') return { kind: 'note', id: route.id };
   if (route.view === 'assignment') return { kind: 'assignment', id: route.id };
   if (route.view === 'submission') return { kind: 'submission', id: route.id };
+  if (route.view === 'board') return { kind: 'board', id: route.id };
   return null;
 }
 
@@ -147,6 +154,8 @@ export function itemPath(item: WorkbenchTab): string {
       return studentRoutePath({ view: 'assignment', id: item.id });
     case 'submission':
       return studentRoutePath({ view: 'submission', id: item.id });
+    case 'board':
+      return studentRoutePath({ view: 'board', id: item.id });
   }
 }
 

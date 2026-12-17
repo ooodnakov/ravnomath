@@ -73,6 +73,12 @@ const UsersAdminView = lazy(() =>
 const LazyOnboardingGuide = lazy(() =>
   import('../components/OnboardingGuide').then((m) => ({ default: m.OnboardingGuide })),
 );
+const WhiteboardsCatalog = lazy(() =>
+  import('../whiteboard/WhiteboardsCatalog').then((m) => ({ default: m.WhiteboardsCatalog })),
+);
+const WhiteboardCanvas = lazy(() =>
+  import('../whiteboard/WhiteboardCanvas').then((m) => ({ default: m.WhiteboardCanvas })),
+);
 
 const SECTION_FALLBACK = (
   <p className="muted teacher-status-note" role="status" aria-live="polite">
@@ -89,6 +95,7 @@ type TeacherTab =
   | 'queue'
   | 'students'
   | 'messages'
+  | 'boards'
   | 'homeworks'
   | 'lessons'
   | 'courses'
@@ -100,33 +107,42 @@ interface ParsedTeacherRoute {
   tab: TeacherTab;
   submissionId: string | null;
   studentId: string | null;
+  boardId: string | null;
 }
 
 function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRoute {
   const subMatch = /^\/teacher\/submissions\/([^/]+)\/?$/.exec(pathname);
   if (subMatch) {
-    return { tab: 'queue', submissionId: decodeRouteSegment(subMatch[1]), studentId: null };
+    return { tab: 'queue', submissionId: decodeRouteSegment(subMatch[1]), studentId: null, boardId: null };
   }
 
   const studentMatch = /^\/teacher\/students\/([^/]+)\/?$/.exec(pathname);
   if (studentMatch) {
-    return { tab: 'students', submissionId: null, studentId: decodeRouteSegment(studentMatch[1]) };
+    return { tab: 'students', submissionId: null, studentId: decodeRouteSegment(studentMatch[1]), boardId: null };
+  }
+
+  const boardMatch = /^\/teacher\/boards\/([^/]+)\/?$/.exec(pathname);
+  if (boardMatch) {
+    return { tab: 'boards', submissionId: null, studentId: null, boardId: decodeRouteSegment(boardMatch[1]) };
   }
 
   if (pathname === '/teacher/overview' || pathname === '/teacher/overview/') {
-    return { tab: 'overview', submissionId: null, studentId: null };
+    return { tab: 'overview', submissionId: null, studentId: null, boardId: null };
   }
   if (pathname === '/teacher/queue' || pathname === '/teacher/queue/') {
-    return { tab: 'queue', submissionId: null, studentId: null };
+    return { tab: 'queue', submissionId: null, studentId: null, boardId: null };
   }
   if (pathname === '/teacher/students' || pathname === '/teacher/students/') {
-    return { tab: 'students', submissionId: null, studentId: null };
+    return { tab: 'students', submissionId: null, studentId: null, boardId: null };
   }
   if (pathname === '/teacher/messages' || pathname === '/teacher/messages/') {
-    return { tab: 'messages', submissionId: null, studentId: null };
+    return { tab: 'messages', submissionId: null, studentId: null, boardId: null };
+  }
+  if (pathname === '/teacher/boards' || pathname === '/teacher/boards/') {
+    return { tab: 'boards', submissionId: null, studentId: null, boardId: null };
   }
   if (pathname === '/teacher/homeworks' || pathname === '/teacher/homeworks/') {
-    return { tab: 'homeworks', submissionId: null, studentId: null };
+    return { tab: 'homeworks', submissionId: null, studentId: null, boardId: null };
   }
   if (
     pathname === '/teacher/lessons' ||
@@ -134,7 +150,7 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
     pathname === '/teacher/notes' ||
     pathname === '/teacher/notes/'
   ) {
-    return { tab: 'lessons', submissionId: null, studentId: null };
+    return { tab: 'lessons', submissionId: null, studentId: null, boardId: null };
   }
   if (
     pathname === '/teacher/courses' ||
@@ -142,7 +158,7 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
     pathname === '/teacher/bank' ||
     pathname === '/teacher/bank/'
   ) {
-    return { tab: 'courses', submissionId: null, studentId: null };
+    return { tab: 'courses', submissionId: null, studentId: null, boardId: null };
   }
   if (
     pathname === '/teacher/invites' ||
@@ -150,16 +166,16 @@ function parseTeacherPath(pathname: string, isAdmin: boolean): ParsedTeacherRout
     pathname === '/teacher/mcp' ||
     pathname === '/teacher/mcp/'
   ) {
-    return { tab: 'invites', submissionId: null, studentId: null };
+    return { tab: 'invites', submissionId: null, studentId: null, boardId: null };
   }
   if (pathname === '/teacher/ocr' || pathname === '/teacher/ocr/') {
-    return { tab: 'ocr', submissionId: null, studentId: null };
+    return { tab: 'ocr', submissionId: null, studentId: null, boardId: null };
   }
   if ((pathname === '/teacher/users' || pathname === '/teacher/users/') && isAdmin) {
-    return { tab: 'users', submissionId: null, studentId: null };
+    return { tab: 'users', submissionId: null, studentId: null, boardId: null };
   }
 
-  return { tab: isAdmin ? 'overview' : 'queue', submissionId: null, studentId: null };
+  return { tab: isAdmin ? 'overview' : 'queue', submissionId: null, studentId: null, boardId: null };
 }
 
 export function TeacherApp({ onNavigate }: TeacherAppProps) {
@@ -362,6 +378,16 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       return value && value.trim() ? value.trim() : null;
     } catch {
       return null;
+    }
+  }, [loc.search]);
+
+  const boardStudentIdFilter = useMemo(() => {
+    if (!loc.search) return undefined;
+    try {
+      const value = new URLSearchParams(loc.search).get('studentId');
+      return value && value.trim() ? value.trim() : undefined;
+    } catch {
+      return undefined;
     }
   }, [loc.search]);
 
@@ -578,6 +604,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       case 'messages':
         navigateLocal('/teacher/messages');
         break;
+      case 'boards':
+        navigateLocal('/teacher/boards');
+        break;
       case 'homeworks':
         navigateLocal('/teacher/homeworks');
         break;
@@ -643,6 +672,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     queue: route.submissionId ? 'Проверка работы' : 'Очередь проверки',
     students: route.studentId ? 'Профиль ученика' : 'Ученики и группы',
     messages: 'Сообщения',
+    boards: route.boardId ? 'Интерактивная доска' : 'Интерактивные доски',
     homeworks: 'Задания',
     lessons: 'Уроки',
     courses: 'Курсы и банк задач',
@@ -739,6 +769,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                       value: 'messages',
                       label: unreadMessages > 0 ? `Сообщения (${unreadMessages})` : 'Сообщения',
                     },
+                    { value: 'boards', label: 'Доски' },
                     { value: 'homeworks', label: 'Задания' },
                     { value: 'lessons', label: 'Уроки' },
                     { value: 'courses', label: 'Курсы и банк' },
@@ -780,6 +811,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                     {unreadMessages > 99 ? '99+' : unreadMessages}
                   </span>
                 ) : null}
+              </Tabs.Tab>
+              <Tabs.Tab className="teacher-tab" value="boards">
+                <span>Доски</span>
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="homeworks">
                 <span>Задания</span>
@@ -895,6 +929,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   onOpenChat={(studentId) =>
                     navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)
                   }
+                  onOpenBoards={(studentId) =>
+                    navigateLocal(`/teacher/boards?studentId=${encodeURIComponent(studentId)}`)
+                  }
                   onDataMutated={() => void loadCoreData(true)}
                   onSubmissionDeleted={handleSubmissionDeleted}
                   onDeleted={() => {
@@ -928,6 +965,29 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 onUnreadChange={setUnreadMessages}
                 onNavigate={navigateLocal}
               />
+            </Suspense>
+          </Tabs.Panel>
+
+          <Tabs.Panel className="teacher-panel" value="boards">
+            <Suspense fallback={SECTION_FALLBACK}>
+              {route.boardId ? (
+                <WhiteboardCanvas
+                  key={`teacher-board-${route.boardId}`}
+                  boardId={route.boardId}
+                  standalone
+                  onBack={() => navigateLocal('/teacher/boards')}
+                  onDeleted={() => navigateLocal('/teacher/boards')}
+                />
+              ) : (
+                <WhiteboardsCatalog
+                  mode="teacher"
+                  studentIdFilter={boardStudentIdFilter}
+                  students={students.map((s) => ({ id: s.id, fullName: s.fullName }))}
+                  onOpenBoard={(board) =>
+                    navigateLocal(`/teacher/boards/${encodeURIComponent(board.id)}`)
+                  }
+                />
+              )}
             </Suspense>
           </Tabs.Panel>
 

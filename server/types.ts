@@ -1,5 +1,6 @@
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
+import type { WhiteboardHub } from './modules/whiteboards-ws.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type DbRow = Record<string, any>;
@@ -307,6 +308,7 @@ export interface AppDeps {
   telegramLoginClientId?: string;
   telegramLoginClientSecret?: string;
   telegramBot?: TelegramBotController;
+  whiteboardHub?: WhiteboardHub;
   appUrl?: string;
   fetchImpl: FetchLike;
   telegramOidcTokenUrl?: string;
@@ -325,6 +327,7 @@ export type AppModuleRegisterFn = (app: Hono<AppEnv>, deps: AppDeps) => void;
 export type AnyMathApp = OpenAPIHono<AppEnv> & {
   deps: AppDeps;
   telegramBot: TelegramBotController;
+  whiteboardHub: WhiteboardHub;
   ensureInitialized: () => Promise<void>;
   registerModule: (registerFn: AppModuleRegisterFn) => AnyMathApp;
 };

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { ArrowLeft, ChevronRight, MessageSquare, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, MessageSquare, PenTool, Trash2 } from 'lucide-react';
 import { ApiError } from '../api';
 import { showToast } from '../components/AppToaster';
 import { formatDate, formatDateTime, plural } from '../format';
@@ -38,6 +38,7 @@ export interface StudentDetailViewProps {
   onBack: () => void;
   onOpenSubmission: (submissionId: string) => void;
   onOpenChat?: (studentId: string) => void;
+  onOpenBoards?: (studentId: string) => void;
   onDataMutated?: () => void;
   onSubmissionDeleted?: (submissionId: string) => void;
   onDeleted?: () => void;
@@ -48,6 +49,7 @@ export function StudentDetailView({
   onBack,
   onOpenSubmission,
   onOpenChat,
+  onOpenBoards,
   onDataMutated,
   onSubmissionDeleted,
   onDeleted,
@@ -299,6 +301,16 @@ export function StudentDetailView({
             >
               <MessageSquare size={15} aria-hidden="true" />
               <span>Написать</span>
+            </button>
+          ) : null}
+          {onOpenBoards ? (
+            <button
+              type="button"
+              className="btn btn--secondary teacher-btn-sm"
+              onClick={() => onOpenBoards(studentId)}
+            >
+              <PenTool size={15} aria-hidden="true" />
+              <span>Доски</span>
             </button>
           ) : null}
           <button

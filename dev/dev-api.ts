@@ -1,12 +1,15 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import type { Plugin, ViteDevServer } from 'vite';
 import { getRequestListener } from '@hono/node-server';
+import { WebSocketServer } from 'ws';
 import { createApp } from '../server/app-hono.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
 import { syncTextbooks } from '../server/modules/textbooks.ts';
+import { authorizeWhiteboardWsRequest, matchWhiteboardWsPath } from '../server/modules/whiteboards.ts';
 import {
   resolveInitialHomeworkPath,
   resolveNotesDir,
@@ -261,8 +264,74 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
         contentSync,
         isReady: () => Boolean(ready),
       });
+      const wss = new WebSocketServer({ noServer: true, maxPayload: 4 * 1024 * 1024 });
+
+      server.httpServer?.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
+        const pathname = new URL(req.url || '/', 'http://local').pathname;
+        const wsBoardId = matchWhiteboardWsPath(pathname);
+        if (!wsBoardId) return;
+
+        void (async () => {
+          try {
+            const { sql, app } = await ensure();
+            await app.ensureInitialized();
+            const authResult = await authorizeWhiteboardWsRequest(
+              sql,
+              wsBoardId,
+              req.headers.cookie,
+            );
+            if (!authResult.ok) {
+              socket.write(`HTTP/1.1 ${authResult.status} Forbidden\r\nConnection: close\r\n\r\n`);
+              socket.destroy();
+              return;
+            }
+            wss.handleUpgrade(req, socket, head, (ws) => {
+              const meta = app.whiteboardHub.join(
+                wsBoardId,
+                {
+                  send: (data) => {
+                    if (ws.readyState === ws.OPEN) ws.send(data);
+                  },
+                  close: (code, reason) => ws.close(code, reason),
+                },
+                {
+                  id: authResult.user.id,
+                  fullName: authResult.user.full_name,
+                  role: authResult.user.role,
+                },
+                { scene: authResult.scene, version: authResult.version },
+              );
+              ws.on('message', (data) => {
+                const payload =
+                  typeof data === 'string'
+                    ? data
+                    : Buffer.isBuffer(data)
+                      ? new Uint8Array(data)
+                      : Array.isArray(data)
+                        ? new Uint8Array(Buffer.concat(data))
+                        : new Uint8Array(data);
+                app.whiteboardHub.handleMessage(meta, payload);
+              });
+              ws.on('close', () => {
+                app.whiteboardHub.leave(meta);
+              });
+              ws.on('error', () => {
+                app.whiteboardHub.leave(meta);
+              });
+            });
+          } catch (error) {
+            console.error('[dev-api] whiteboard ws error:', error);
+            socket.destroy();
+          }
+        })();
+      });
+
       server.httpServer?.once('close', () => {
         contentSync.dispose();
+        wss.close();
+        if (ready) {
+          void ready.then(({ app }) => app.whiteboardHub.closeAll()).catch(() => {});
+        }
       });
 
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
