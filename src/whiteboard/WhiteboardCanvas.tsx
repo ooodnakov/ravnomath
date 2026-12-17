@@ -713,7 +713,7 @@ export function WhiteboardCanvas({
             {error || 'Доска не найдена.'}
           </p>
           {onBack ? (
-            <button type="button" className="btn btn--ghost" onClick={onBack}>
+            <button type="button" className="btn btn--secondary" onClick={onBack}>
               <ArrowLeft size={16} aria-hidden="true" />
               <span>К списку досок</span>
             </button>
@@ -741,7 +741,7 @@ export function WhiteboardCanvas({
           {onBack ? (
             <button
               type="button"
-              className="btn btn--ghost whiteboard-bar__back"
+              className="btn btn--quiet whiteboard-bar__back"
               onClick={onBack}
               aria-label="К списку досок"
               title="К списку досок"
@@ -769,7 +769,7 @@ export function WhiteboardCanvas({
               />
               <button
                 type="submit"
-                className="btn btn--primary"
+                className="btn"
                 disabled={savingTitle}
                 onMouseDown={(event) => event.preventDefault()}
                 aria-label="Сохранить название"
@@ -841,7 +841,7 @@ export function WhiteboardCanvas({
 
           <button
             type="button"
-            className="btn btn--ghost whiteboard-bar__action"
+            className="btn btn--secondary whiteboard-bar__action"
             onClick={handleInsertAxes}
             title="Добавить координатные оси XY"
           >
@@ -851,7 +851,7 @@ export function WhiteboardCanvas({
 
           <button
             type="button"
-            className="btn btn--primary whiteboard-bar__action"
+            className="btn whiteboard-bar__action"
             onClick={handleOpenFormulaDialog}
             title="Вставить или изменить формулу LaTeX"
           >

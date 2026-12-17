@@ -89,7 +89,7 @@ export function FormulaInsertDialog({
             </div>
             <Dialog.Close
               type="button"
-              className="btn btn--ghost wb-formula-dialog__close"
+              className="btn btn--quiet wb-formula-dialog__close"
               aria-label="Закрыть окно формулы"
             >
               <X size={18} aria-hidden="true" />
@@ -181,10 +181,10 @@ export function FormulaInsertDialog({
             <div className="wb-formula-dialog__foot">
               <span className="wb-formula-dialog__hint muted">Ctrl + Enter — вставить</span>
               <div className="wb-formula-dialog__actions">
-                <Dialog.Close type="button" className="btn btn--ghost">
+                <Dialog.Close type="button" className="btn btn--secondary">
                   Отмена
                 </Dialog.Close>
-                <button type="submit" className="btn btn--primary" disabled={!trimmed}>
+                <button type="submit" className="btn" disabled={!trimmed}>
                   {isEditing ? 'Обновить на доске' : 'Добавить на доску'}
                 </button>
               </div>

@@ -219,7 +219,7 @@ export function WhiteboardsCatalog({
             </label>
           ) : null}
 
-          <button type="submit" className="btn btn--primary" disabled={creating}>
+          <button type="submit" className="btn" disabled={creating}>
             <Plus size={16} aria-hidden="true" />
             <span>{creating ? 'Создаём…' : 'Новая доска'}</span>
           </button>
@@ -284,7 +284,7 @@ export function WhiteboardsCatalog({
               <div className="wb-board-card__actions">
                 <button
                   type="button"
-                  className="btn btn--primary wb-board-card__open"
+                  className="btn wb-board-card__open"
                   onClick={() => onOpenBoard(board)}
                 >
                   <PenTool size={15} aria-hidden="true" />
@@ -294,7 +294,7 @@ export function WhiteboardsCatalog({
                 {canSplit && onOpenBoardInSplit ? (
                   <button
                     type="button"
-                    className="btn btn--ghost wb-board-card__icon-btn"
+                    className="btn btn--secondary wb-board-card__icon-btn"
                     title="Открыть справа рядом с уроком"
                     aria-label={`Открыть доску «${board.title}» в правой панели`}
                     onClick={() => onOpenBoardInSplit(board)}
@@ -305,7 +305,7 @@ export function WhiteboardsCatalog({
 
                 <button
                   type="button"
-                  className="btn btn--ghost wb-board-card__icon-btn"
+                  className="btn btn--quiet wb-board-card__icon-btn wb-board-card__icon-btn--danger"
                   title="Удалить доску"
                   aria-label={`Удалить доску «${board.title}»`}
                   onClick={() => setConfirmDelete(board)}
@@ -335,12 +335,12 @@ export function WhiteboardsCatalog({
               восстановления.
             </AlertDialog.Description>
             <div className="wb-formula-dialog__foot" style={{ justifyContent: 'flex-end' }}>
-              <AlertDialog.Close type="button" className="btn btn--ghost" disabled={deleting}>
+              <AlertDialog.Close type="button" className="btn btn--secondary" disabled={deleting}>
                 Отмена
               </AlertDialog.Close>
               <button
                 type="button"
-                className="btn btn--danger"
+                className="btn wb-btn-danger"
                 disabled={deleting}
                 onClick={handleDelete}
               >

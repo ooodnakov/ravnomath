@@ -207,18 +207,22 @@ export function createFormulaImageElement(params: {
 /**
  * Generates a clean grouped Cartesian coordinate plane (axes + tick marks + labels)
  * centered at the current viewport coordinates.
+ * Uses pure `line` elements (never `arrow`) so Excalidraw's arrow auto-binding can
+ * never pull an axis crooked when nearby text labels change font size.
  */
 export function createCartesianAxesElements(centerX: number, centerY: number): ExcalidrawElement[] {
   const cx = Math.round(centerX / 20) * 20;
   const cy = Math.round(centerY / 20) * 20;
   const half = 200;
   const step = 40;
+  const headLen = 12;
+  const headHalf = 6;
   const groupId = `axes-${crypto.randomUUID()}`;
 
   const skeletons: Array<Record<string, unknown>> = [
-    // X axis
+    // X axis shaft
     {
-      type: 'arrow',
+      type: 'line',
       x: cx - half,
       y: cy,
       width: half * 2,
@@ -230,54 +234,93 @@ export function createCartesianAxesElements(centerX: number, centerY: number): E
       strokeColor: '#151b20',
       strokeWidth: 2,
       roughness: 0,
-      endArrowhead: 'arrow',
+      roundness: null,
       groupIds: [groupId],
     },
-    // Y axis
+    // X axis arrowhead
     {
-      type: 'arrow',
-      x: cx,
-      y: cy + half,
-      width: 0,
-      height: half * 2,
+      type: 'line',
+      x: cx + half - headLen,
+      y: cy - headHalf,
+      width: headLen,
+      height: headHalf * 2,
       points: [
         [0, 0],
-        [0, -half * 2],
+        [headLen, headHalf],
+        [0, headHalf * 2],
       ],
       strokeColor: '#151b20',
       strokeWidth: 2,
       roughness: 0,
-      endArrowhead: 'arrow',
+      roundness: null,
       groupIds: [groupId],
     },
-    // Labels x, y, 0
+    // Y axis shaft (top-to-bottom so all coordinates are non-negative)
+    {
+      type: 'line',
+      x: cx,
+      y: cy - half,
+      width: 0,
+      height: half * 2,
+      points: [
+        [0, 0],
+        [0, half * 2],
+      ],
+      strokeColor: '#151b20',
+      strokeWidth: 2,
+      roughness: 0,
+      roundness: null,
+      groupIds: [groupId],
+    },
+    // Y axis arrowhead
+    {
+      type: 'line',
+      x: cx - headHalf,
+      y: cy - half,
+      width: headHalf * 2,
+      height: headLen,
+      points: [
+        [0, headLen],
+        [headHalf, 0],
+        [headHalf * 2, headLen],
+      ],
+      strokeColor: '#151b20',
+      strokeWidth: 2,
+      roughness: 0,
+      roundness: null,
+      groupIds: [groupId],
+    },
+    // Labels x, y, 0 positioned clear of shafts and arrowheads even at large font sizes
     {
       type: 'text',
-      x: cx + half + 8,
-      y: cy - 10,
+      x: cx + half + 12,
+      y: cy + 8,
       text: 'x',
-      fontSize: 18,
+      fontSize: 20,
       fontFamily: 3,
+      textAlign: 'left',
       strokeColor: '#151b20',
       groupIds: [groupId],
     },
     {
       type: 'text',
-      x: cx + 10,
-      y: cy - half - 14,
+      x: cx + 16,
+      y: cy - half - 8,
       text: 'y',
-      fontSize: 18,
+      fontSize: 20,
       fontFamily: 3,
+      textAlign: 'left',
       strokeColor: '#151b20',
       groupIds: [groupId],
     },
     {
       type: 'text',
-      x: cx - 18,
-      y: cy + 6,
+      x: cx - 24,
+      y: cy + 8,
       text: '0',
-      fontSize: 14,
+      fontSize: 16,
       fontFamily: 3,
+      textAlign: 'right',
       strokeColor: '#4a5562',
       groupIds: [groupId],
     },
@@ -300,6 +343,7 @@ export function createCartesianAxesElements(centerX: number, centerY: number): E
         strokeColor: '#4a5562',
         strokeWidth: 1,
         roughness: 0,
+        roundness: null,
         groupIds: [groupId],
       },
       {
@@ -315,6 +359,7 @@ export function createCartesianAxesElements(centerX: number, centerY: number): E
         strokeColor: '#4a5562',
         strokeWidth: 1,
         roughness: 0,
+        roundness: null,
         groupIds: [groupId],
       },
     );
