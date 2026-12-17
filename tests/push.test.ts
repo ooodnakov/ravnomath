@@ -1011,8 +1011,8 @@ test('Service Worker preserves foreign same-origin caches and always resolves a 
   const listeners = new Map<string, Array<(event: any) => void>>();
 
   const cacheStore = new Map<string, Map<string, Response>>([
-    ['anymath-shell-v0', new Map([['https://app.example/assets/old.js', new Response('old')]])],
-    ['anymath-shell-v1', new Map([['https://app.example/assets/cached.js', new Response('cached-js', { status: 200 })]])],
+    ['anymath-shell-v1', new Map([['https://app.example/assets/old.js', new Response('old')]])],
+    ['anymath-shell-v2', new Map([['https://app.example/assets/cached.js', new Response('cached-js', { status: 200 })]])],
     ['foreign-app-cache-v1', new Map([['https://app.example/foreign', new Response('foreign')]])],
     ['workbox-precache-v2', new Map([['https://app.example/wb', new Response('wb')]])],
   ]);
@@ -1033,6 +1033,17 @@ test('Service Worker preserves foreign same-origin caches and always resolves a 
       return {
         async put(req: Request, res: Response) {
           bucket!.set(req.url, res);
+        },
+        async match(reqOrUrl: Request | string) {
+          const key = typeof reqOrUrl === 'string' ? reqOrUrl : reqOrUrl.url;
+          return bucket!.get(key);
+        },
+        async keys() {
+          return [...bucket!.keys()].map((url) => ({ url }));
+        },
+        async delete(reqOrUrl: Request | { url: string } | string) {
+          const key = typeof reqOrUrl === 'string' ? reqOrUrl : reqOrUrl.url;
+          return bucket!.delete(key);
         },
       };
     },
@@ -1087,8 +1098,8 @@ test('Service Worker preserves foreign same-origin caches and always resolves a 
   });
   await Promise.all(activatePromises);
   assert.equal(claimed, true);
-  assert.equal(cacheStore.has('anymath-shell-v0'), false, 'old anymath cache should be deleted');
-  assert.equal(cacheStore.has('anymath-shell-v1'), true, 'active anymath cache must remain');
+  assert.equal(cacheStore.has('anymath-shell-v1'), false, 'old anymath cache should be deleted');
+  assert.equal(cacheStore.has('anymath-shell-v2'), true, 'active anymath cache must remain');
   assert.equal(cacheStore.has('foreign-app-cache-v1'), true, 'foreign same-origin cache must not be deleted');
   assert.equal(cacheStore.has('workbox-precache-v2'), true, 'foreign workbox cache must not be deleted');
 
@@ -1097,15 +1108,21 @@ test('Service Worker preserves foreign same-origin caches and always resolves a 
 
   async function dispatchFetch(url: string, mode: string = 'cors'): Promise<Response | null> {
     let responded: Promise<Response> | null = null;
+    const waitPromises: Promise<unknown>[] = [];
     const req = { method: 'GET', url, mode } as unknown as Request;
     fetchListeners[0]({
       request: req,
       respondWith(p: Promise<Response>) {
         responded = Promise.resolve(p);
       },
+      waitUntil(p: Promise<unknown>) {
+        waitPromises.push(Promise.resolve(p));
+      },
     });
     if (!responded) return null;
-    return await responded;
+    const res = await responded;
+    await Promise.all(waitPromises);
+    return res;
   }
 
   // 2. Asset fetch with network error + cache miss MUST resolve to a Response (not undefined)

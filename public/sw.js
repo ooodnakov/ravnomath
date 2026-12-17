@@ -144,7 +144,9 @@ function createCacheWriter(event) {
   const waitPromise = new Promise((resolve) => {
     resolveWait = resolve;
   });
-  event.waitUntil(waitPromise);
+  if (typeof event.waitUntil === 'function') {
+    event.waitUntil(waitPromise);
+  }
   return {
     write(request, response) {
       if (settled) return;
