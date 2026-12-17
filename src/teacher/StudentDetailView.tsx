@@ -335,7 +335,7 @@ export function StudentDetailView({
               Данные появятся после первых сданных и проверенных заданий ученика.
             </p>
           ) : (
-            <ul className="mastery-list">
+            <ul className="teacher-mastery-list">
               {sortedMastery.map((item) => {
                 const score = Math.max(0, Math.min(100, Math.round(item.masteryScore)));
                 const accuracyPct = Math.round(
@@ -343,23 +343,23 @@ export function StudentDetailView({
                 );
                 const tone = masteryTone(score);
                 return (
-                  <li key={item.topic} className="mastery-row">
-                    <div className="mastery-row__top">
-                      <span className="mastery-row__topic">{item.topic}</span>
-                      <div className="mastery-row__badges">
+                  <li key={item.topic} className="teacher-mastery-row">
+                    <div className="teacher-mastery-row__top">
+                      <span className="teacher-mastery-row__topic">{item.topic}</span>
+                      <div className="teacher-mastery-row__badges">
                         {item.dueForReview ? (
                           <span className="teacher-pill teacher-pill--warn">Пора повторить</span>
                         ) : null}
-                        <span className="mastery-row__score num">{score}%</span>
+                        <span className="teacher-mastery-row__score num">{score}%</span>
                       </div>
                     </div>
-                    <div className="mastery-bar" aria-hidden="true">
+                    <div className="teacher-mastery-bar" aria-hidden="true">
                       <div
-                        className={`mastery-bar__fill mastery-bar__fill--${tone}`}
+                        className={`teacher-mastery-bar__fill teacher-mastery-bar__fill--${tone}`}
                         style={{ width: `${score}%` }}
                       />
                     </div>
-                    <div className="mastery-row__meta meta">
+                    <div className="teacher-mastery-row__meta meta">
                       <span className="num">
                         Точность {accuracyPct}% ({item.correct}/{item.attempts})
                       </span>

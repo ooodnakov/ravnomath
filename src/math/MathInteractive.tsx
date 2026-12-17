@@ -1,4 +1,5 @@
-import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react';
+import { ArrowDown, ArrowUp, Check, Minus, Plus, RotateCcw } from 'lucide-react';
 import { expressionToLatex } from './expression';
 import {
   checkOrderSequence,
@@ -25,8 +26,8 @@ import type {
   ParsedStepsBlock,
 } from './interactive';
 import { parseInline } from './markdown';
-import type { InlineNode } from './markdown';
-import { diagramColor } from './MathDiagram';
+import { diagramColor } from './diagramColors';
+import { renderInlineNodes } from './renderInlineNodes';
 import { MathFormula, MathText } from './MathText';
 import './interactive.css';
 
@@ -54,128 +55,9 @@ const PLOT_PAD_BOTTOM = 34;
 // Safe rich inline text renderer (KaTeX exclusively via MathFormula / MathText)
 // ---------------------------------------------------------------------------
 
-function renderRichNodes(nodes: InlineNode[]): React.ReactNode {
-  return nodes.map((node, index) => {
-    switch (node.type) {
-      case 'text':
-        return <Fragment key={index}>{node.value}</Fragment>;
-      case 'break':
-        return <br key={index} />;
-      case 'math':
-        return <MathFormula key={index} value={node.value} display={node.display} />;
-      case 'code':
-        return (
-          <code key={index} className="md-code">
-            {node.value}
-          </code>
-        );
-      case 'strong':
-        return <strong key={index}>{renderRichNodes(node.children)}</strong>;
-      case 'em':
-        return <em key={index}>{renderRichNodes(node.children)}</em>;
-      case 'del':
-        return <del key={index}>{renderRichNodes(node.children)}</del>;
-      case 'link': {
-        const external = /^https?:\/\//i.test(node.href);
-        return (
-          <a
-            key={index}
-            href={node.href}
-            target={external ? '_blank' : undefined}
-            rel={external ? 'noopener noreferrer' : undefined}
-          >
-            {renderRichNodes(node.children)}
-          </a>
-        );
-      }
-    }
-  });
-}
-
 function RichMathText({ text, className }: { text: string; className?: string }) {
   const nodes = useMemo(() => parseInline(text), [text]);
-  return <span className={className}>{renderRichNodes(nodes)}</span>;
-}
-
-// ---------------------------------------------------------------------------
-// Monochrome inline SVG icons (zero emoji)
-// ---------------------------------------------------------------------------
-
-function CheckIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M3.2 8.4L6.4 11.6L12.8 4.8"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function ArrowUpIcon() {
-  return (
-    <svg width={18} height={18} viewBox="0 0 18 18" fill="none" aria-hidden="true">
-      <path
-        d="M9 14V4M9 4L4.8 8.2M9 4L13.2 8.2"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function ArrowDownIcon() {
-  return (
-    <svg width={18} height={18} viewBox="0 0 18 18" fill="none" aria-hidden="true">
-      <path
-        d="M9 4V14M9 14L4.8 9.8M9 14L13.2 9.8"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-function MinusIcon() {
-  return (
-    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3.5 8H12.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function PlusIcon() {
-  return (
-    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M8 3.5V12.5M3.5 8H12.5"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function ResetIcon() {
-  return (
-    <svg width={15} height={15} viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path
-        d="M3.2 6.5A5.2 5.2 0 1 1 4.4 11.4M3.2 3.2V6.5H6.5"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
+  return <span className={className}>{renderInlineNodes(nodes)}</span>;
 }
 
 // ---------------------------------------------------------------------------
@@ -467,7 +349,7 @@ function CheckBlockView({
       <div className="ix-card__head">
         <div className="ix-card__title-group">
           <span className={solved ? 'ix-badge ix-badge--solved' : 'ix-badge'}>
-            {solved ? <CheckIcon size={14} /> : null}
+            {solved ? <Check size={14} aria-hidden="true" /> : null}
             <span>{KIND_LABELS.check}</span>
           </span>
           {spec.title ? (
@@ -555,7 +437,7 @@ function StepsBlockView({
       <div className="ix-card__head">
         <div className="ix-card__title-group">
           <span className={isDone ? 'ix-badge ix-badge--solved' : 'ix-badge'}>
-            {isDone ? <CheckIcon size={14} /> : null}
+            {isDone ? <Check size={14} aria-hidden="true" /> : null}
             <span>{KIND_LABELS.steps}</span>
           </span>
           {spec.title ? (
@@ -586,7 +468,7 @@ function StepsBlockView({
             >
               <div className="ix-step__head">
                 <span className={stepPassed ? 'ix-step__num ix-step__num--done' : 'ix-step__num'}>
-                  {stepPassed ? <CheckIcon size={13} /> : idx + 1}
+                  {stepPassed ? <Check size={13} aria-hidden="true" /> : idx + 1}
                 </span>
                 <span className="ix-step__title">
                   {step.title ? <MathText text={step.title} /> : `Шаг ${idx + 1}`}
@@ -631,7 +513,7 @@ function StepsBlockView({
 
           {revealedCount > 1 || isDone ? (
             <button type="button" className="ix-btn ix-btn--ghost" onClick={handleRestart}>
-              <ResetIcon />
+              <RotateCcw size={15} aria-hidden="true" />
               <span>Начать сначала</span>
             </button>
           ) : null}
@@ -756,7 +638,7 @@ function ExploreBlockView({
       <div className="ix-card__head">
         <div className="ix-card__title-group">
           <span className={isComplete ? 'ix-badge ix-badge--solved' : 'ix-badge'}>
-            {isComplete ? <CheckIcon size={14} /> : null}
+            {isComplete ? <Check size={14} aria-hidden="true" /> : null}
             <span>{KIND_LABELS.explore}</span>
           </span>
           {spec.title ? (
@@ -1071,7 +953,7 @@ function ExploreBlockView({
                   disabled={!canDec}
                   onClick={() => updateSlider(slider.name, val - slider.step)}
                 >
-                  <MinusIcon />
+                  <Minus size={16} aria-hidden="true" />
                 </button>
                 <input
                   id={sliderId}
@@ -1090,7 +972,7 @@ function ExploreBlockView({
                   disabled={!canInc}
                   onClick={() => updateSlider(slider.name, val + slider.step)}
                 >
-                  <PlusIcon />
+                  <Plus size={16} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -1131,7 +1013,7 @@ function ExploreBlockView({
           disabled={isAtDefaults}
           onClick={handleReset}
         >
-          <ResetIcon />
+          <RotateCcw size={15} aria-hidden="true" />
           <span>Сбросить</span>
         </button>
       </div>
@@ -1218,7 +1100,7 @@ function OrderBlockView({
       <div className="ix-card__head">
         <div className="ix-card__title-group">
           <span className={isDone ? 'ix-badge ix-badge--solved' : 'ix-badge'}>
-            {isDone ? <CheckIcon size={14} /> : null}
+            {isDone ? <Check size={14} aria-hidden="true" /> : null}
             <span>{KIND_LABELS.order}</span>
           </span>
           {spec.title ? (
@@ -1267,7 +1149,7 @@ function OrderBlockView({
                   disabled={pos === 0 || status === 'correct' || status === 'revealed'}
                   onClick={() => moveItem(pos, -1)}
                 >
-                  <ArrowUpIcon />
+                  <ArrowUp size={18} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -1278,7 +1160,7 @@ function OrderBlockView({
                   }
                   onClick={() => moveItem(pos, 1)}
                 >
-                  <ArrowDownIcon />
+                  <ArrowDown size={18} aria-hidden="true" />
                 </button>
               </div>
             </li>
@@ -1311,7 +1193,7 @@ function OrderBlockView({
         ) : null}
 
         <button type="button" className="ix-btn ix-btn--ghost" onClick={handleReset}>
-          <ResetIcon />
+          <RotateCcw size={15} aria-hidden="true" />
           <span>Сбросить</span>
         </button>
       </div>
@@ -1453,7 +1335,7 @@ function MatchBlockView({
       <div className="ix-card__head">
         <div className="ix-card__title-group">
           <span className={isDone ? 'ix-badge ix-badge--solved' : 'ix-badge'}>
-            {isDone ? <CheckIcon size={14} /> : null}
+            {isDone ? <Check size={14} aria-hidden="true" /> : null}
             <span>{KIND_LABELS.match}</span>
           </span>
           {spec.title ? (
@@ -1548,7 +1430,7 @@ function MatchBlockView({
 
         {matchedCount > 0 || selectedLeft !== null || selectedRight !== null || mismatch !== null ? (
           <button type="button" className="ix-btn ix-btn--ghost" onClick={handleReset}>
-            <ResetIcon />
+            <RotateCcw size={15} aria-hidden="true" />
             <span>Сбросить</span>
           </button>
         ) : null}

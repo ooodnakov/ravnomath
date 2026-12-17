@@ -28,6 +28,11 @@ export default defineConfig(({ mode }) => {
                 priority: 15,
               },
               {
+                name: 'lucide-vendor',
+                test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+                priority: 12,
+              },
+              {
                 name: 'base-ui-vendor',
                 test: /[\\/]node_modules[\\/]@base-ui[\\/]/,
                 priority: 10,

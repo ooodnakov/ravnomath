@@ -1,25 +1,17 @@
-import { useState } from 'react';
-import { DayPicker } from 'react-day-picker';
-import { ru } from 'date-fns/locale';
+import { lazy, Suspense, useState } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { CalendarDays } from 'lucide-react';
-import 'react-day-picker/style.css';
 import './date-picker.css';
+
+const LazyDatePickerCalendar = lazy(() =>
+  import('./DatePickerCalendar').then((m) => ({ default: m.DatePickerCalendar })),
+);
 
 const RU_DATE = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric',
   month: 'short',
   year: 'numeric',
 });
-
-const RU_LOCALE = {
-  ...ru,
-  labels: {
-    labelNext: 'Следующий месяц',
-    labelPrevious: 'Предыдущий месяц',
-    labelGrid: 'Календарь',
-  },
-};
 
 function parseIsoDate(value: string): Date | undefined {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
@@ -77,42 +69,32 @@ export function DatePicker({
           className="app-datepicker__positioner"
         >
           <Popover.Popup className="app-datepicker__popup">
-            <DayPicker
-              mode="single"
-              locale={RU_LOCALE}
-              selected={selected}
-              defaultMonth={selected}
-              autoFocus={supportsFinePointer}
-              onSelect={(date) => {
-                if (!date) return;
-                onChange(toIsoDate(date));
-                setOpen(false);
-              }}
-            />
-            <div className="app-datepicker__actions">
-              <button
-                type="button"
-                className="app-datepicker__action"
-                onClick={() => {
-                  onChange(toIsoDate(new Date()));
-                  setOpen(false);
-                }}
+            {open ? (
+              <Suspense
+                fallback={
+                  <p className="muted" role="status">
+                    Загружаем календарь…
+                  </p>
+                }
               >
-                Сегодня
-              </button>
-              {selected ? (
-                <button
-                  type="button"
-                  className="app-datepicker__action"
-                  onClick={() => {
+                <LazyDatePickerCalendar
+                  selected={selected}
+                  supportsFinePointer={supportsFinePointer}
+                  onSelectDate={(date) => {
+                    onChange(toIsoDate(date));
+                    setOpen(false);
+                  }}
+                  onSelectToday={() => {
+                    onChange(toIsoDate(new Date()));
+                    setOpen(false);
+                  }}
+                  onClear={() => {
                     onChange('');
                     setOpen(false);
                   }}
-                >
-                  Очистить
-                </button>
-              ) : null}
-            </div>
+                />
+              </Suspense>
+            ) : null}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

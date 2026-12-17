@@ -129,45 +129,6 @@
   gap: 12px;
 }
 
-.admin-empty {
-  padding: 28px 0;
-  color: var(--ink-3);
-  font-size: var(--text-sm);
-}
-
-/* Published homeworks */
-
-.admin-homeworks {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.admin-homework {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px 16px;
-  padding: 14px 2px;
-  border-bottom: 1px solid var(--line);
-}
-
-.admin-homework:first-child {
-  padding-top: 4px;
-}
-
-.admin-homework__title {
-  min-width: 0;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.admin-homework__meta {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
 @media (max-width: 640px) {
   .admin-header-teacher__full {
     display: none;
@@ -206,20 +167,5 @@
 
   .admin-refresh__label {
     display: none;
-  }
-}
-
-@media (max-width: 560px) {
-  .admin-result__trigger {
-    gap: 10px;
-    padding: 12px 14px;
-  }
-
-  .admin-result__panel {
-    padding: 2px 14px 10px;
-  }
-
-  .admin-homework__meta {
-    white-space: normal;
   }
 }

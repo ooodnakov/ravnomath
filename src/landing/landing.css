@@ -215,24 +215,6 @@
   animation: lp-enter 180ms var(--ease-out) both;
 }
 
-.lp-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  width: fit-content;
-  color: var(--ink-2);
-  font-size: 14px;
-  font-weight: 500;
-}
-
-.lp-kicker__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-
 .lp-hero__title {
   font-family: var(--font-display);
   font-size: clamp(30px, 2.9vw, 38px);
@@ -897,15 +879,6 @@
   border-bottom: 1px solid var(--line);
 }
 
-.lp-step-row__num {
-  font-family: var(--font-display);
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--accent-strong);
-  font-variant-numeric: tabular-nums;
-  padding-top: 2px;
-}
-
 .lp-step-row__title {
   font-family: var(--font-display);
   font-size: 18px;
@@ -1236,13 +1209,6 @@
   transition:
     border-color 180ms var(--ease-out),
     transform 180ms var(--ease-out);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .lp-card--linked:hover {
-    border-color: var(--line-strong);
-    transform: translateY(-2px);
-  }
 }
 
 .lp-card__head {

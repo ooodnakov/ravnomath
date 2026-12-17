@@ -1,55 +1,21 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
-import { MathDiagram } from './MathDiagram';
-import { MathInteractive } from './MathInteractive';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { MathFormula } from './MathText';
 import { computeInteractiveBlockId, hashStringFnv1a, parseInteractiveBlock } from './interactive';
 import { parseMarkdown } from './markdown';
-import type { BlockNode, InlineNode } from './markdown';
+import type { BlockNode } from './markdown';
+import { renderInlineNodes } from './renderInlineNodes';
 import './markdown.css';
 
+export { renderInlineNodes };
+
+const LazyMathDiagram = lazy(() =>
+  import('./MathDiagram').then((m) => ({ default: m.MathDiagram })),
+);
+const LazyMathInteractive = lazy(() =>
+  import('./MathInteractive').then((m) => ({ default: m.MathInteractive })),
+);
+
 const PROGRESS_STORAGE_PREFIX = 'anymath:interactive:v1:';
-
-function isExternalHref(href: string): boolean {
-  return /^https?:\/\//i.test(href);
-}
-
-export function renderInlineNodes(nodes: InlineNode[]): React.ReactNode {
-  return nodes.map((node, index) => {
-    switch (node.type) {
-      case 'text':
-        return <Fragment key={index}>{node.value}</Fragment>;
-      case 'break':
-        return <br key={index} />;
-      case 'math':
-        return <MathFormula key={index} value={node.value} display={node.display} />;
-      case 'code':
-        return (
-          <code key={index} className="md-code">
-            {node.value}
-          </code>
-        );
-      case 'strong':
-        return <strong key={index}>{renderInlineNodes(node.children)}</strong>;
-      case 'em':
-        return <em key={index}>{renderInlineNodes(node.children)}</em>;
-      case 'del':
-        return <del key={index}>{renderInlineNodes(node.children)}</del>;
-      case 'link': {
-        const external = isExternalHref(node.href);
-        return (
-          <a
-            key={index}
-            href={node.href}
-            target={external ? '_blank' : undefined}
-            rel={external ? 'noopener noreferrer' : undefined}
-          >
-            {renderInlineNodes(node.children)}
-          </a>
-        );
-      }
-    }
-  });
-}
 
 function scopedHeadingId(id: string, prefix?: string): string {
   return prefix ? `${prefix}-${id}` : id;
@@ -239,22 +205,31 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
           </pre>
         );
       case 'diagram':
-        return <MathDiagram key={index} kind={block.kind} source={block.source} />;
+        return (
+          <Suspense key={index} fallback={null}>
+            <LazyMathDiagram kind={block.kind} source={block.source} />
+          </Suspense>
+        );
       case 'interactive': {
         if (block.kind === 'geometry-interactive') {
-          return <MathInteractive key={index} kind={block.kind} source={block.source} />;
+          return (
+            <Suspense key={index} fallback={null}>
+              <LazyMathInteractive kind={block.kind} source={block.source} />
+            </Suspense>
+          );
         }
         const blockSeq = ctx.interactiveCursor.index;
         ctx.interactiveCursor.index += 1;
         const blockId = computeInteractiveBlockId(block.kind, block.source, blockSeq);
         return (
-          <MathInteractive
-            key={`${blockId}-${ctx.resetVersion}`}
-            kind={block.kind}
-            source={block.source}
-            solved={ctx.completedSet.has(blockId)}
-            onSolved={() => ctx.onMarkSolved(blockId)}
-          />
+          <Suspense key={`${blockId}-${ctx.resetVersion}`} fallback={null}>
+            <LazyMathInteractive
+              kind={block.kind}
+              source={block.source}
+              solved={ctx.completedSet.has(blockId)}
+              onSolved={() => ctx.onMarkSolved(blockId)}
+            />
+          </Suspense>
         );
       }
       case 'hr':

@@ -773,7 +773,7 @@ test('invariants: zero eval, no extra dangerouslySetInnerHTML, no uppercase/grad
 
 test('ssr: MathMarkdown renders all 5 interactive widgets, progress bar, KaTeX, and graceful error fallback', async () => {
   const React = await import('react');
-  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { prerender } = await import('react-dom/static');
   const markdownComponentPath = ['..', 'src', 'math', 'MathMarkdown.tsx'].join('/');
   const { MathMarkdown } = (await import(markdownComponentPath)) as {
     MathMarkdown: React.ComponentType<{ content: string; noteKey?: string }>;
@@ -836,9 +836,10 @@ test('ssr: MathMarkdown renders all 5 interactive widgets, progress bar, KaTeX, 
     '```',
   ].join('\n');
 
-  const html = renderToStaticMarkup(
+  const { prelude } = await prerender(
     React.createElement(MathMarkdown, { content: md, noteKey: 'ssr-lesson-test' }),
   );
+  const html = (await new Response(prelude).text()).replace(/<!--\s*-->/g, '');
 
   // Only valid interactive blocks (5) count toward progress; malformed block renders calm fallback
   assert.ok(html.includes('Интерактивные задания: 0 из 5'));

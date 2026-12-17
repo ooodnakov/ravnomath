@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import { splitMath } from './parse';
 
 const KATEX_OPTIONS = {
@@ -116,7 +117,7 @@ interface MathTextProps {
  * Renders authored text with `$…$` and `$$…$$` math. Only KaTeX output is
  * injected as HTML, with `trust: false`, so no author HTML reaches the page.
  */
-export function MathText({ text, className }: MathTextProps) {
+export const MathText = memo(function MathText({ text, className }: MathTextProps) {
   const parts = useMemo(() => splitMath(text), [text]);
   const mathParts = parts.filter((part) => part.type === 'math');
   const onlyMath =
@@ -143,4 +144,4 @@ export function MathText({ text, className }: MathTextProps) {
       )}
     </span>
   );
-}
+});

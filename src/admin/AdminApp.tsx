@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Field } from '@base-ui/react/field';
@@ -17,12 +17,29 @@ import {
 } from '../api';
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, AdminSubmission, Note } from '../types';
-import { ResultsView } from './ResultsView';
-import { ProgressView } from './ProgressView';
-import { HomeworkEditor } from './HomeworkEditor';
-import { HomeworksManager } from './HomeworksManager';
-import { NotesManager } from './NotesManager';
 import './admin.css';
+
+const ResultsView = lazy(() =>
+  import('./ResultsView').then((m) => ({ default: m.ResultsView })),
+);
+const ProgressView = lazy(() =>
+  import('./ProgressView').then((m) => ({ default: m.ProgressView })),
+);
+const HomeworkEditor = lazy(() =>
+  import('./HomeworkEditor').then((m) => ({ default: m.HomeworkEditor })),
+);
+const HomeworksManager = lazy(() =>
+  import('./HomeworksManager').then((m) => ({ default: m.HomeworksManager })),
+);
+const NotesManager = lazy(() =>
+  import('./NotesManager').then((m) => ({ default: m.NotesManager })),
+);
+
+const TAB_FALLBACK = (
+  <p className="muted admin-status" role="status" aria-live="polite">
+    Загружаем раздел…
+  </p>
+);
 
 const STORAGE_KEY = 'admin-key';
 const INVALID_KEY_MESSAGE = 'Ключ не подошёл. Введите его ещё раз.';
@@ -358,18 +375,22 @@ function AdminWorkspace({
     }
   };
 
-  const topics = Array.from(
-    new Set([
-      ...(homeworks ?? []).flatMap((homework) =>
-        flattenQuestions(homework.data.questions)
-          .map((question) => question.topic?.trim())
-          .filter((topic): topic is string => Boolean(topic)),
-      ),
-      ...(notes ?? [])
-        .map((note) => note.topic.trim())
-        .filter((topic): topic is string => Boolean(topic)),
-    ]),
-  ).sort((a, b) => a.localeCompare(b, 'ru'));
+  const topics = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...(homeworks ?? []).flatMap((homework) =>
+            flattenQuestions(homework.data.questions)
+              .map((question) => question.topic?.trim())
+              .filter((topic): topic is string => Boolean(topic)),
+          ),
+          ...(notes ?? [])
+            .map((note) => note.topic.trim())
+            .filter((topic): topic is string => Boolean(topic)),
+        ]),
+      ).sort((a, b) => a.localeCompare(b, 'ru')),
+    [homeworks, notes],
+  );
 
   const handleRefresh = async () => {
     const result = await onRefresh();
@@ -484,13 +505,15 @@ function AdminWorkspace({
             ) : loadError && results === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : results ? (
-              <ResultsView
-                submissions={results}
-                secret={secret}
-                onDeleted={onSubmissionDeleted}
-                onRequestClearAll={() => setConfirmClearOpen(true)}
-                clearingAll={clearing}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <ResultsView
+                  submissions={results}
+                  secret={secret}
+                  onDeleted={onSubmissionDeleted}
+                  onRequestClearAll={() => setConfirmClearOpen(true)}
+                  clearingAll={clearing}
+                />
+              </Suspense>
             ) : null}
           </Tabs.Panel>
 
@@ -502,12 +525,16 @@ function AdminWorkspace({
             ) : loadError && results === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : results ? (
-              <ProgressView submissions={results} />
+              <Suspense fallback={TAB_FALLBACK}>
+                <ProgressView submissions={results} />
+              </Suspense>
             ) : null}
           </Tabs.Panel>
 
           <Tabs.Panel className="admin-panel" value="publish">
-            <HomeworkEditor secret={secret} topics={topics} onPublished={handlePublished} />
+            <Suspense fallback={TAB_FALLBACK}>
+              <HomeworkEditor secret={secret} topics={topics} onPublished={handlePublished} />
+            </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="admin-panel" value="homeworks">
@@ -518,20 +545,22 @@ function AdminWorkspace({
             ) : loadError && homeworks === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : homeworks ? (
-              <HomeworksManager
-                secret={secret}
-                apiMode="admin"
-                homeworks={homeworks}
-                topics={topics}
-                onHomeworkSaved={(saved) => {
-                  onHomeworkSaved(saved);
-                  void handlePublished();
-                }}
-                onHomeworkDeleted={(id) => {
-                  onHomeworkDeleted(id);
-                  void handlePublished();
-                }}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <HomeworksManager
+                  secret={secret}
+                  apiMode="admin"
+                  homeworks={homeworks}
+                  topics={topics}
+                  onHomeworkSaved={(saved) => {
+                    onHomeworkSaved(saved);
+                    void handlePublished();
+                  }}
+                  onHomeworkDeleted={(id) => {
+                    onHomeworkDeleted(id);
+                    void handlePublished();
+                  }}
+                />
+              </Suspense>
             ) : null}
           </Tabs.Panel>
 
@@ -543,13 +572,15 @@ function AdminWorkspace({
             ) : loadError && notes === null ? (
               <LoadError message={loadError} onRetry={onReload} />
             ) : notes ? (
-              <NotesManager
-                secret={secret}
-                notes={notes}
-                topics={topics}
-                onNoteSaved={onNoteSaved}
-                onNoteDeleted={onNoteDeleted}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <NotesManager
+                  secret={secret}
+                  notes={notes}
+                  topics={topics}
+                  onNoteSaved={onNoteSaved}
+                  onNoteDeleted={onNoteDeleted}
+                />
+              </Suspense>
             ) : null}
           </Tabs.Panel>
         </Tabs.Root>

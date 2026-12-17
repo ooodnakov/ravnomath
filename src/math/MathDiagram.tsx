@@ -1,4 +1,4 @@
-import { useId, useMemo } from 'react';
+import { memo, useId, useMemo } from 'react';
 import {
   computeGeometryMetrics,
   formatTickNumber,
@@ -12,6 +12,7 @@ import type {
   ParsedNumberLineDiagram,
   ParsedPlotDiagram,
 } from './diagram';
+import { diagramColor } from './diagramColors';
 import { MathText } from './MathText';
 
 const PLOT_WIDTH = 480;
@@ -20,22 +21,6 @@ const PLOT_PAD_LEFT = 44;
 const PLOT_PAD_RIGHT = 24;
 const PLOT_PAD_TOP = 20;
 const PLOT_PAD_BOTTOM = 34;
-
-// Curve colors reach the SVG as fixed hex literals from the diagram parsers, so
-// map them onto theme tokens at render time. Keys are the palette hex digits
-// without the leading hash sign, so this table never becomes a palette of its own.
-const DIAGRAM_COLOR_TOKENS: Record<string, string> = {
-  '151b20': 'var(--ink)',
-  '46535c': 'var(--ink-2)',
-  '5d6a73': 'var(--ink-3)',
-  '1f4fd8': 'var(--accent-ink)',
-  '2d6a4f': 'var(--success)',
-  '8a5300': 'var(--warn)',
-};
-
-export function diagramColor(color: string): string {
-  return DIAGRAM_COLOR_TOKENS[color.replace('#', '').toLowerCase()] ?? color;
-}
 
 type SvgTextAnchor = 'start' | 'middle' | 'end';
 
@@ -2151,7 +2136,7 @@ export interface MathDiagramProps {
   source: string;
 }
 
-export function MathDiagram({ kind, source }: MathDiagramProps) {
+export const MathDiagram = memo(function MathDiagram({ kind, source }: MathDiagramProps) {
   const rawUid = useId();
   const uid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '');
   const parsed = useMemo(() => parseDiagram(kind, source), [kind, source]);
@@ -2182,4 +2167,4 @@ export function MathDiagram({ kind, source }: MathDiagramProps) {
   }
 
   return <GeometrySvg data={parsed} />;
-}
+});

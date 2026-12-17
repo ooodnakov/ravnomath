@@ -31,8 +31,6 @@ import type {
   PlatformQuestion,
   PlatformUser,
   ProfileUpdateInput,
-  QrSessionInfo,
-  QrTokenResponse,
   QuestionReview,
   ServerDraft,
   StudentAssignment,
@@ -53,7 +51,6 @@ const NETWORK_ERROR = 'Нет соединения с сервером. Пров
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
-  formData?: FormData;
   signal?: AbortSignal;
 }
 
@@ -74,9 +71,7 @@ async function platformRequest<T>(path: string, options: RequestOptions = {}): P
   const headers: Record<string, string> = {};
   let body: BodyInit | undefined;
 
-  if (options.formData) {
-    body = options.formData;
-  } else if (options.body !== undefined) {
+  if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
   }
@@ -1017,90 +1012,6 @@ export async function updateLessonProgress(
     { authContext: 'session' },
   );
   return data.progress;
-}
-
-// ---------------------------------------------------------------------------
-// Media & QR Mobile Upload
-// ---------------------------------------------------------------------------
-
-export async function uploadSolutionFile(
-  file: File,
-  assignmentId: string,
-  questionId: string,
-): Promise<SubmissionAttachment> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('assignmentId', assignmentId);
-  formData.append('questionId', questionId);
-  const data = await platformRequest<{ attachment: unknown }>('/api/media/upload', {
-    method: 'POST',
-    formData,
-  });
-  return normalizeAttachment(data.attachment);
-}
-
-export async function fetchDraftAttachments(
-  assignmentId: string,
-  signal?: AbortSignal,
-): Promise<SubmissionAttachment[]> {
-  const data = await platformRequest<{ attachments?: unknown[] }>(
-    `/api/media/draft?assignmentId=${encodeURIComponent(assignmentId)}`,
-    { signal },
-  );
-  return Array.isArray(data.attachments) ? data.attachments.map(normalizeAttachment) : [];
-}
-
-export function deleteAttachment(attachmentId: string): Promise<{ ok: true }> {
-  return platformRequest<{ ok: true }>(`/api/media/${encodeURIComponent(attachmentId)}`, {
-    method: 'DELETE',
-  });
-}
-
-export function createQrUploadToken(
-  assignmentId: string,
-  questionId: string,
-  signal?: AbortSignal,
-): Promise<QrTokenResponse> {
-  return platformRequest<QrTokenResponse>('/api/media/qr-token', {
-    method: 'POST',
-    body: { assignmentId, questionId },
-    signal,
-  });
-}
-
-export async function fetchQrUploadSession(
-  token: string,
-  signal?: AbortSignal,
-): Promise<QrSessionInfo> {
-  const data = await platformRequest<Record<string, unknown>>(
-    `/api/media/qr/${encodeURIComponent(token)}`,
-    { signal },
-  );
-  const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
-  return {
-    assignmentId: asString(data.assignmentId),
-    assignmentTitle: asString(data.assignmentTitle, 'Задание'),
-    questionId: asString(data.questionId),
-    questionPrompt: asString(data.questionPrompt),
-    expiresAt: asString(data.expiresAt),
-    attachments: rawAttachments.map(normalizeAttachment),
-  };
-}
-
-export async function uploadViaQrToken(
-  token: string,
-  file: File,
-): Promise<SubmissionAttachment> {
-  const formData = new FormData();
-  formData.append('file', file);
-  const data = await platformRequest<{ attachment: unknown }>(
-    `/api/media/qr/${encodeURIComponent(token)}/upload`,
-    {
-      method: 'POST',
-      formData,
-    },
-  );
-  return normalizeAttachment(data.attachment);
 }
 
 // ---------------------------------------------------------------------------
