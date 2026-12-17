@@ -2,7 +2,7 @@ import type { Hono } from 'hono';
 import { deleteCookie } from 'hono/cookie';
 import type { AppDeps, AppEnv, AppLogger, JobQueue, Mailer, SqlClient } from '../types.ts';
 import { randomToken, sha256Hex } from '../shared/crypto.ts';
-import { readJsonBody, runInTx } from '../shared/http.ts';
+import { readJsonBody, resolveRequestOrigin, runInTx } from '../shared/http.ts';
 import { buildPasswordResetEmail } from '../shared/mailer.ts';
 import { hashPassword } from '../shared/password.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
@@ -47,16 +47,7 @@ function resolveAppOrigin(
   c: RequestOriginContext,
   { isDev, appUrl }: { isDev?: boolean; appUrl?: string },
 ): string {
-  if (!isDev && appUrl) {
-    return appUrl.replace(/\/+$/, '');
-  }
-  const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
-  const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
-  if (forwardedHost) {
-    const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
-    return `${proto}://${forwardedHost}`;
-  }
-  return new URL(c.req.url).origin;
+  return resolveRequestOrigin(c, { isDev, appUrl });
 }
 
 export async function issueEmailVerification({

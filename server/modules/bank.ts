@@ -16,7 +16,7 @@ import {
   type ExtractHonoSchema,
 } from '../../shared/contracts/common.ts';
 import { sha256Hex } from '../shared/crypto.ts';
-import { readJsonBody } from '../shared/http.ts';
+import { readJsonBody, resolveRequestOrigin } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
 import { writeAuditLog } from './auth.ts';
@@ -415,20 +415,11 @@ export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { requireUser, requireRole } = auth;
 
   function resolveMcpEndpoint(c: AppContext): string {
-    if (appUrl && typeof appUrl === 'string' && appUrl.trim()) {
-      return `${appUrl.trim().replace(/\/+$/, '')}/api/mcp`;
-    }
-    const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
-    const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
-    if (forwardedHost) {
-      const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
-      return `${proto}://${forwardedHost}/api/mcp`;
-    }
-    try {
-      return `${new URL(c.req.url).origin}/api/mcp`;
-    } catch {
-      return 'http://localhost:8095/api/mcp';
-    }
+    const origin = resolveRequestOrigin(c, {
+      appUrl: typeof appUrl === 'string' ? appUrl : '',
+      fallbackOrigin: 'http://localhost:8095',
+    });
+    return `${origin}/api/mcp`;
   }
 
   // ---------------------------------------------------------------------------

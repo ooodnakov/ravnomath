@@ -25,18 +25,13 @@ import {
   type PlansRpcApp,
   type StudyPlan,
 } from '../../shared/contracts/plans.ts';
-import { readJsonBody, runInTx } from '../shared/http.ts';
+import { parseOptionalIsoDate, readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 import { canAccessStudent } from './auth.ts';
 
 const VALID_PLAN_ITEM_KINDS = new Set<PlanItemKind>(['lesson', 'assignment', 'milestone']);
 const VALID_PLAN_ITEM_STATUSES = new Set<PlanItemStatus>(['todo', 'in_progress', 'submitted', 'needs_revision', 'done']);
-
-interface OptionalDateResult {
-  ok: boolean;
-  value: string | null;
-}
 
 export type FormattedPlanItem = PlanItem;
 export type FormattedPlan = StudyPlan;
@@ -80,16 +75,6 @@ function normalizePlanItemStatus(raw: unknown): PlanItemStatus {
 function normalizeLessonProgressStatus(raw: unknown): LessonProgressStatus {
   if (raw === 'unread' || raw === 'reading' || raw === 'completed') return raw;
   return 'reading';
-}
-
-function parseOptionalDate(value: unknown): OptionalDateResult {
-  if (value === undefined || value === null || value === '') return { ok: true, value: null };
-  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) {
-    return { ok: false, value: null };
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return { ok: false, value: null };
-  return { ok: true, value: date.toISOString() };
 }
 
 function formatPlan(row: DbRow, items: PlanItem[] = []): StudyPlan {
@@ -261,7 +246,7 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     if (!title || title.length > 160) {
       return { ok: false, status: 400, error: 'Укажите название пункта до 160 символов' };
     }
-    const due = body.dueAt !== undefined ? parseOptionalDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
+    const due = body.dueAt !== undefined ? parseOptionalIsoDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
     if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
     const sortOrder =
       body.sortOrder !== undefined && Number.isInteger(body.sortOrder)
@@ -363,7 +348,7 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           if (!it || !VALID_PLAN_ITEM_KINDS.has(it.kind)) continue;
           const itemTitle = it.title.trim().slice(0, 160);
           if (!itemTitle) continue;
-          const due = parseOptionalDate(it.dueAt);
+          const due = parseOptionalIsoDate(it.dueAt);
           const lessonId = typeof it.lessonId === 'string' && it.lessonId.trim() ? it.lessonId.trim() : null;
           const assignmentId =
             typeof it.assignmentId === 'string' && it.assignmentId.trim() ? it.assignmentId.trim() : null;
@@ -444,7 +429,7 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         return c.json({ error: 'Укажите название пункта до 160 символов' }, 400);
       }
 
-      const due = parseOptionalDate(body.dueAt);
+      const due = parseOptionalIsoDate(body.dueAt);
       if (!due.ok) return c.json({ error: 'Некорректная дата dueAt' }, 400);
 
       const lessonId = typeof body.lessonId === 'string' && body.lessonId.trim() ? body.lessonId.trim() : null;

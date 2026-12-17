@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
@@ -10,6 +9,8 @@ import { registerPlatformMcpTools } from './mcp-tools-platform.ts';
 import { registerMcpPrompts, registerMcpResources } from './mcp-prompts.ts';
 import { registerReviewMcpTools } from './mcp-tools-review.ts';
 import { registerStudentMcpTools } from './mcp-tools-student.ts';
+import { safeEqualSecret, sha256Hex } from './shared/crypto.ts';
+import { extractBearerToken, resolveRequestOrigin } from './shared/http.ts';
 import type { AuthRole, JobQueue, McpActor, SqlClient, StorageProvider } from './types.ts';
 
 const MAX_BODY = 24 * 1024 * 1024;
@@ -58,20 +59,11 @@ export interface HandleMcpWebRequestOptions {
 }
 
 function resolveMcpOrigin(request: Request, appUrl: string | undefined): string {
-  const raw = appUrl !== undefined ? appUrl : process.env.APP_URL;
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
-  if (clean) return clean;
-  const forwardedProto = (request.headers.get('x-forwarded-proto') || '').split(',')[0].trim();
-  const forwardedHost = (
-    request.headers.get('x-forwarded-host') ||
-    request.headers.get('host') ||
-    ''
-  ).split(',')[0].trim();
-  if (forwardedHost) {
-    const proto = forwardedProto || (request.url.startsWith('https://') ? 'https' : 'http');
-    return `${proto}://${forwardedHost}`.replace(/\/+$/, '');
-  }
-  return new URL(request.url, 'http://localhost').origin;
+  return resolveRequestOrigin(request, {
+    appUrl,
+    useEnvFallback: true,
+    fallbackOrigin: 'http://localhost',
+  });
 }
 
 function withMcpCors(response: Response): Response {
@@ -93,15 +85,6 @@ const annotationsDelete: ToolAnnotations = { readOnlyHint: false, destructiveHin
 function iso(value: unknown): string {
   const date = value instanceof Date ? value : new Date(value as string | number);
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
-}
-
-function safeEqual(given: unknown, secret: unknown): boolean {
-  if (typeof given !== 'string' || !given) return false;
-  if (typeof secret !== 'string' || secret.length < 32) return false;
-  return timingSafeEqual(
-    createHash('sha256').update(given).digest(),
-    createHash('sha256').update(secret).digest(),
-  );
 }
 
 export function createMcpServer({
@@ -186,11 +169,11 @@ async function authorizeMcpToken({
   key?: string;
 }): Promise<McpActor | null> {
   if (!token) return null;
-  if (safeEqual(token, key)) {
+  if (safeEqualSecret(token, key)) {
     return { isTutorSecret: true, role: 'admin', userId: null };
   }
   if (token.length >= 16) {
-    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const tokenHash = sha256Hex(token);
     try {
       const rows = await sql<{
         id: string;
@@ -324,9 +307,7 @@ export async function handleMcpWebRequest({
 
   const url = new URL(request.url, 'http://local');
   const fromQuery = url.searchParams.get('key');
-  const authHeader = request.headers.get('authorization') || '';
-  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-  const token = fromQuery || (match ? match[1].trim() : '');
+  const token = fromQuery || extractBearerToken(request);
 
   const mcpActor = await authorizeMcpToken({ token, sql, key });
   if (!mcpActor) {

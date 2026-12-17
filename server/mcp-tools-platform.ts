@@ -3,6 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { queryQuestionBank } from './modules/bank.ts';
 import { formatMasteryRow } from './modules/mastery.ts';
+import { parseOptionalIsoDate } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
 
@@ -32,13 +33,6 @@ interface FormattedPlanItem {
   due_at: string | null;
   sort_order: number;
   status: string;
-}
-
-function parseIsoDate(raw: string | undefined): { ok: boolean; value: string | null } {
-  if (!raw) return { ok: true, value: null };
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return { ok: false, value: null };
-  return { ok: true, value: parsed.toISOString() };
 }
 
 function formatPlanItemRow(it: DbRow, iso: (value: unknown) => string): FormattedPlanItem {
@@ -416,7 +410,7 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
       if (!studentRows.length) return errResult('Ученик не найден');
       if (!hwRows.length) return errResult('Работа не найдена');
 
-      const due = parseIsoDate(due_at);
+      const due = parseOptionalIsoDate(due_at);
       if (!due.ok) return errResult('Некорректная дата due_at');
 
       const titleOverride = typeof title_override === 'string' ? title_override.trim().slice(0, 160) : '';
@@ -546,7 +540,7 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
 
       if (action === 'add_item') {
         if (!kind || !title?.trim()) return errResult('Укажите kind и title');
-        const due = parseIsoDate(due_at);
+        const due = parseOptionalIsoDate(due_at);
         if (!due.ok) return errResult('Некорректная дата due_at');
         const cleanAssignmentId = assignment_id?.trim() || null;
         const assignErr = await validateAssignmentForPlan(cleanAssignmentId);
@@ -565,7 +559,7 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
         const existing = await sql`SELECT * FROM plan_items WHERE id = ${item_id} AND plan_id = ${plan_id} LIMIT 1`;
         if (!existing.length) return errResult('Пункт плана не найден');
         const cur = existing[0];
-        const due = due_at !== undefined ? parseIsoDate(due_at) : { ok: true, value: cur.due_at ? iso(cur.due_at) : null };
+        const due = due_at !== undefined ? parseOptionalIsoDate(due_at) : { ok: true, value: cur.due_at ? iso(cur.due_at) : null };
         if (!due.ok) return errResult('Некорректная дата due_at');
         const nextKind = kind !== undefined ? kind : String(cur.kind);
         const nextLessonId = lesson_id !== undefined ? lesson_id.trim() || null : (cur.lesson_id ? String(cur.lesson_id) : null);

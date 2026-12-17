@@ -18,7 +18,7 @@ import {
   type GroupsRpcApp,
   type StudentGroup,
 } from '../../shared/contracts/groups.ts';
-import { runInTx } from '../shared/http.ts';
+import { parseOptionalIsoDate, runInTx } from '../shared/http.ts';
 import { buildNotificationEmail } from '../shared/mailer.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, AuthUser, DbRow, SqlClient } from '../types.ts';
@@ -29,11 +29,6 @@ const DEFAULT_APP_URL = 'http://localhost:8095';
 
 export type FormattedGroupMember = GroupMember;
 export type FormattedGroup = StudentGroup;
-
-interface OptionalDateResult {
-  ok: boolean;
-  value: string | null;
-}
 
 type LoadGroupResult =
   | { error: string; status: 403 | 404; group?: undefined }
@@ -52,16 +47,6 @@ interface CreatedGroupAssignment {
 
 function isAdminActor(c: AppContext): boolean {
   return Boolean(c.get('isAdminSecret')) || c.get('user')?.role === 'admin';
-}
-
-function parseOptionalDate(value: unknown): OptionalDateResult {
-  if (value === undefined || value === null || value === '') return { ok: true, value: null };
-  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) {
-    return { ok: false, value: null };
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return { ok: false, value: null };
-  return { ok: true, value: date.toISOString() };
 }
 
 function normalizeStudentIds(raw: unknown): string[] | null {
@@ -452,7 +437,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
       `;
       if (!hwRows.length) return c.json({ error: 'Домашнее задание не найдено' }, 404);
 
-      const due = parseOptionalDate(body.dueAt);
+      const due = parseOptionalIsoDate(body.dueAt);
       if (!due.ok) return c.json({ error: 'Некорректная дата dueAt' }, 400);
 
       const maxAttempts = body.maxAttempts === undefined ? 3 : body.maxAttempts;

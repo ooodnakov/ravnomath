@@ -1,10 +1,15 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import path from 'node:path';
 import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { flattenQuestions, type HomeworkLike } from '../../lib.ts';
 import { sha256Hex } from '../shared/crypto.ts';
-import { readJsonBody } from '../shared/http.ts';
+import {
+  isUploadedFile,
+  readFileBounded,
+  readJsonBody,
+  sanitizeUploadFilename,
+  type UploadedFileLike,
+} from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import type { AppDeps, AppEnv, AppLogger, DbRow, JobQueue, SignDownloadUrlOptions, SqlClient, StorageProvider } from '../types.ts';
 import { canAccessStudent, writeAuditLog } from './auth.ts';
@@ -46,12 +51,7 @@ export interface FormattedAttachment<TAnnotation = unknown> {
   annotations: TAnnotation[];
 }
 
-export interface UploadedFileLike {
-  name?: string;
-  size?: number;
-  stream?: () => ReadableStream<Uint8Array>;
-  arrayBuffer: () => Promise<ArrayBuffer>;
-}
+export type { UploadedFileLike };
 
 export interface SaveUploadedAttachmentInput {
   sql: SqlClient;
@@ -113,18 +113,6 @@ export function detectAllowedMedia(buffer: unknown): DetectedMedia | null {
   }
 
   return null;
-}
-
-function sanitizeOriginalName(rawName: unknown, ext: string): string {
-  const base =
-    typeof rawName === 'string'
-      ? path
-          .basename(rawName)
-          .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]+/g, '')
-          .trim()
-      : '';
-  if (!base) return `solution.${ext}`;
-  return base.slice(0, 200);
 }
 
 function signMediaUrl(storage: MediaStorageLike, id: string, options?: SignMediaUrlOptions): string {
@@ -279,39 +267,6 @@ export function formatAttachment<TAnnotation = unknown>(
   };
 }
 
-function isUploadedFile(value: unknown): value is UploadedFileLike {
-  return (
-    Boolean(value) &&
-    typeof value === 'object' &&
-    typeof (value as UploadedFileLike).arrayBuffer === 'function'
-  );
-}
-
-async function readFileBounded(
-  file: UploadedFileLike,
-  maxBytes: number,
-): Promise<{ tooLarge: true; buffer?: undefined } | { tooLarge?: undefined; buffer: Buffer }> {
-  if (typeof file.stream === 'function') {
-    const reader = file.stream().getReader();
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { tooLarge: true };
-      }
-      chunks.push(Buffer.from(value));
-    }
-    return { buffer: Buffer.concat(chunks) };
-  }
-  const buffer = Buffer.from(await file.arrayBuffer());
-  if (buffer.length > maxBytes) return { tooLarge: true };
-  return { buffer };
-}
-
 export async function saveUploadedAttachment({
   sql,
   storage,
@@ -413,7 +368,7 @@ export async function saveUploadedAttachment({
   const scopePrefix = assignmentId ? 'assignments' : 'homeworks';
   const safeScopeSeg = String(assignmentId || homeworkId).replace(/[^a-zA-Z0-9_-]/g, '_');
   const storageKey = `${scopePrefix}/${safeScopeSeg}/${id}.${detected.ext}`;
-  const originalName = sanitizeOriginalName(file.name, detected.ext);
+  const originalName = sanitizeUploadFilename(file.name, detected.ext, 'solution');
 
   await storage.put(storageKey, buffer, { contentType: detected.mimeType });
 

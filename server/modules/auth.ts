@@ -18,7 +18,7 @@ import type {
   SqlClient,
 } from '../types.ts';
 import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.ts';
-import { readJsonBody, runInTx } from '../shared/http.ts';
+import { extractBearerToken, isSecureRequest, readJsonBody, runInTx } from '../shared/http.ts';
 import { hashPassword, verifyPassword } from '../shared/password.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.ts';
@@ -152,20 +152,6 @@ export async function canAccessStudent(
   return false;
 }
 
-function isSecureRequest(c: AppContext, isDev: boolean): boolean {
-  if (isDev) return false;
-  const proto = c.req.header('x-forwarded-proto');
-  if (proto) return proto.split(',')[0].trim() === 'https';
-  if (c.req.url.startsWith('https://')) return true;
-  return process.env.NODE_ENV === 'production';
-}
-
-function extractBearer(c: AppContext): string {
-  const auth = c.req.header('authorization') || '';
-  const match = /^Bearer\s+(.+)$/i.exec(auth);
-  return match ? match[1].trim() : '';
-}
-
 export async function createSession(
   sql: SqlClient,
   c: AppContext,
@@ -267,7 +253,7 @@ export function createAuthHelpers({
   tutorSecret,
 }: CreateAuthHelpersOptions): AuthMiddlewareSet {
   const resolveActor: AppMiddleware = async (c, next) => {
-    const bearer = extractBearer(c);
+    const bearer = extractBearerToken(c);
     const isAdminSecret = Boolean(bearer && safeEqualSecret(bearer, adminSecret));
     const isTutorSecret = Boolean(bearer && safeEqualSecret(bearer, tutorSecret));
 

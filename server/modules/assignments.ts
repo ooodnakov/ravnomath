@@ -24,7 +24,7 @@ import {
   type ExtractHonoSchema,
 } from '../../shared/contracts/common.ts';
 import type { GradingMode } from '../../shared/contracts/homework.ts';
-import { readJsonBody, runInTx } from '../shared/http.ts';
+import { parseOptionalIsoDate, readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type {
   AppContext,
@@ -55,11 +55,6 @@ const VALID_SUBMISSION_STATUSES = new Set<AssignmentSubmissionStatus>([
   'reviewed',
   'needs_revision',
 ]);
-
-interface OptionalDateResult {
-  ok: boolean;
-  value: string | null;
-}
 
 export type FormattedAssignment = Assignment;
 
@@ -103,16 +98,6 @@ function normalizeDraftPayload(raw: unknown): AssignmentDraftPayload {
   return {};
 }
 
-function parseOptionalDate(value: unknown): OptionalDateResult {
-  if (value === undefined || value === null || value === '') return { ok: true, value: null };
-  if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) {
-    return { ok: false, value: null };
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return { ok: false, value: null };
-  return { ok: true, value: date.toISOString() };
-}
-
 function formatAssignment(row: DbRow): Assignment {
   return {
     id: String(row.id),
@@ -151,7 +136,7 @@ export async function updateAssignmentCore(
     body.titleOverride !== undefined
       ? String(body.titleOverride).trim().slice(0, 160)
       : String(cur.title_override ?? '');
-  const due = body.dueAt !== undefined ? parseOptionalDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
+  const due = body.dueAt !== undefined ? parseOptionalIsoDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
   if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
   const maxAttempts = body.maxAttempts !== undefined ? Number(body.maxAttempts) : Number(cur.max_attempts ?? 3);
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
@@ -483,7 +468,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
       if (!studentRows.length) return c.json({ error: 'Ученик не найден' }, 404);
       if (!hwRows.length) return c.json({ error: 'Домашнее задание не найдено' }, 404);
 
-      const due = parseOptionalDate(body.dueAt);
+      const due = parseOptionalIsoDate(body.dueAt);
       if (!due.ok) return c.json({ error: 'Некорректная дата dueAt' }, 400);
 
       const maxAttempts = body.maxAttempts === undefined ? 3 : Number(body.maxAttempts);

@@ -3,7 +3,7 @@ import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AppContext, AppDeps, AppEnv, AppMiddleware, AuthRole } from '../types.ts';
 import { randomToken, sha256Hex } from '../shared/crypto.ts';
-import { readJsonBody, runInTx } from '../shared/http.ts';
+import { readJsonBody, resolveRequestOrigin, runInTx } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import { writeAuditLog } from './auth.ts';
 
@@ -95,17 +95,7 @@ function handlePreflight(c: AppContext): Response {
 }
 
 export function resolveOrigin(c: RequestOriginContext, appUrl?: string): string {
-  const raw = appUrl !== undefined ? appUrl : process.env.APP_URL;
-  const clean = String(raw || '').trim().replace(/\/+$/, '');
-  if (clean) return clean;
-
-  const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
-  const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
-  if (forwardedHost) {
-    const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
-    return `${proto}://${forwardedHost}`.replace(/\/+$/, '');
-  }
-  return new URL(c.req.url).origin;
+  return resolveRequestOrigin(c, { appUrl, useEnvFallback: true });
 }
 
 function normalizeResource(value: unknown): string {

@@ -8,7 +8,6 @@ import {
 import type { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type {
-  AppContext,
   AppDeps,
   AppEnv,
   AuthRole,
@@ -17,7 +16,7 @@ import type {
   GrammaticalGender,
 } from '../types.ts';
 import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.ts';
-import { readJsonBody, runInTx } from '../shared/http.ts';
+import { isSecureRequest, readJsonBody, resolveRequestOrigin, runInTx } from '../shared/http.ts';
 import { hashPassword } from '../shared/password.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import { createSession, isTelegramOnlyAccount, publicUser, writeAuditLog } from './auth.ts';
@@ -92,14 +91,6 @@ function sha256Base64Url(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('base64url');
 }
 
-function isSecureRequest(c: AppContext, isDev: boolean): boolean {
-  if (isDev) return false;
-  const proto = c.req.header('x-forwarded-proto');
-  if (proto) return proto.split(',')[0].trim() === 'https';
-  if (c.req.url.startsWith('https://')) return true;
-  return process.env.NODE_ENV === 'production';
-}
-
 function sanitizeNextPath(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -107,32 +98,17 @@ function sanitizeNextPath(raw: unknown): string {
   return trimmed;
 }
 
-function isLocalHostHeader(hostHeader: unknown): boolean {
-  return /^(localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i.test(String(hostHeader || '').trim());
-}
-
 export function resolveRedirectUri(
   c: RequestHeaderContext,
   { isDev, appUrl }: { isDev?: boolean; appUrl?: string },
 ): string {
-  const forwardedProto = (c.req.header('x-forwarded-proto') || '').split(',')[0].trim();
-  const forwardedHost = (c.req.header('x-forwarded-host') || c.req.header('host') || '').split(',')[0].trim();
-  const cleanAppUrl = String(appUrl || '').trim().replace(/\/+$/, '');
-
-  if (!isDev) {
-    if (cleanAppUrl) {
-      return `${cleanAppUrl}/api/auth/telegram/callback`;
-    }
-    if (!forwardedHost || !isLocalHostHeader(forwardedHost)) {
-      return `${DEFAULT_APP_URL}/api/auth/telegram/callback`;
-    }
-  }
-  if (forwardedHost) {
-    const proto = forwardedProto || (c.req.url.startsWith('https://') ? 'https' : 'http');
-    return `${proto}://${forwardedHost}/api/auth/telegram/callback`;
-  }
-  const url = new URL(c.req.url);
-  return `${url.origin}/api/auth/telegram/callback`;
+  const origin = resolveRequestOrigin(c, {
+    isDev,
+    appUrl,
+    fallbackOrigin: DEFAULT_APP_URL,
+    requireLocalHostWhenNoAppUrl: true,
+  });
+  return `${origin}/api/auth/telegram/callback`;
 }
 
 function defaultHomeForRole(role: unknown): string {
