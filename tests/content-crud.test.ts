@@ -455,12 +455,12 @@ test('Deleting homework cascades submissions, assignments, drafts, nulls plan_it
     });
     assert.equal(sub2Res.status, 201);
 
-    // Also upload an unsubmitted direct homework draft attachment (homework_id set, submission_id IS NULL)
+    // Also upload an unsubmitted direct homework draft attachment (homework_id set, submission_id IS NULL) as staff
     const fd2 = new FormData();
     fd2.append('file', new File([VALID_PNG], 'draft-hw.png', { type: 'image/png' }));
     fd2.append('homeworkId', hwId);
     fd2.append('questionId', 'q2');
-    const att2Res = await env.req('POST', '/api/media/upload', { cookie: student1.cookie, formData: fd2 });
+    const att2Res = await env.req('POST', '/api/media/upload', { cookie: teacher1.cookie, formData: fd2 });
     assert.equal(att2Res.status, 201);
     const att2Id = att2Res.json.attachment.id as string;
 
