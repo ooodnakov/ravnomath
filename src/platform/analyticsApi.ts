@@ -1,4 +1,6 @@
-import { ApiError } from '../api';
+import { ApiError, httpJson } from '../http';
+
+export { ApiError };
 
 export interface StudentDashboardSummary {
   completedLessons: number;
@@ -133,40 +135,21 @@ export interface TeacherAnalyticsData {
   contentByGrade: GradeCoveragePoint[];
 }
 
-async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(url, { credentials: 'same-origin', signal });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') throw err;
-    throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
-  }
-  const text = await response.text();
-  let data: unknown = null;
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = null;
-    }
-  }
-  if (!response.ok) {
-    const msg =
-      data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
-        ? String((data as { error: string }).error)
-        : 'Не получилось загрузить аналитику. Попробуйте ещё раз.';
-    throw new ApiError(msg, response.status);
-  }
-  return data as T;
-}
+const ANALYTICS_DEFAULT_ERROR = 'Не получилось загрузить аналитику. Попробуйте ещё раз.';
 
 export function fetchMyDashboard(signal?: AbortSignal): Promise<StudentDashboardData> {
-  return fetchJson<StudentDashboardData>('/api/me/dashboard', signal);
+  return httpJson<StudentDashboardData>('/api/me/dashboard', {
+    signal,
+    defaultError: ANALYTICS_DEFAULT_ERROR,
+  });
 }
 
 export function fetchTeacherAnalytics(
   days: 7 | 30 | 90 = 30,
   signal?: AbortSignal,
 ): Promise<TeacherAnalyticsData> {
-  return fetchJson<TeacherAnalyticsData>(`/api/teacher/analytics?days=${days}`, signal);
+  return httpJson<TeacherAnalyticsData>(`/api/teacher/analytics?days=${days}`, {
+    signal,
+    defaultError: ANALYTICS_DEFAULT_ERROR,
+  });
 }

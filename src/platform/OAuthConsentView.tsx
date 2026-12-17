@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import { ArrowLeft, Check, Eye, EyeOff, LogOut, ShieldCheck } from 'lucide-react';
-import { ApiError } from '../api';
+import { ApiError, fetchAuthMe } from '../http';
 import { isPlainLeftClick, navigate } from '../navigation';
 import {
   clearOAuthReturnUrl,
@@ -82,17 +82,10 @@ export function OAuthConsentView({ search }: OAuthConsentViewProps) {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/auth/me', {
-      credentials: 'same-origin',
-      signal: controller.signal,
-    })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        return (await res.json()) as { user?: PlatformUser | null };
-      })
+    fetchAuthMe(controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
-        setUser(data?.user ?? null);
+        setUser(data.user);
       })
       .catch(() => {
         // Keep user null so inline login form remains available.

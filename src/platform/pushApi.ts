@@ -1,4 +1,6 @@
-import { ApiError } from '../api';
+import { ApiError, asArray, asBoolean, asRecord, asString, httpJson } from '../http';
+
+export { ApiError };
 
 export interface NotificationPrefs {
   review: boolean;
@@ -51,8 +53,9 @@ export interface PushTestResponse {
   total: number;
 }
 
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
+const PUSH_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  403: 'Нет доступа к этому разделу.',
+};
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
@@ -60,86 +63,21 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-function errorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object' && 'error' in data) {
-    const value = (data as { error?: unknown }).error;
-    if (typeof value === 'string' && value.trim()) return value.trim();
-  }
-  if (status === 401) return 'Требуется вход в систему.';
-  if (status === 403) return 'Нет доступа к этому разделу.';
-  if (status === 429) return 'Слишком много запросов. Подождите немного и попробуйте снова.';
-  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-  return GENERIC_ERROR;
-}
-
-async function pushRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  let body: BodyInit | undefined;
-
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(options.body);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body,
-      signal: options.signal,
-    });
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw error;
-    }
-    throw new ApiError(NETWORK_ERROR, 0);
-  }
-
-  const raw = await response.text();
-  let data: unknown = null;
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      data === null && response.status >= 500
-        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
-        : errorMessage(data, response.status),
-      response.status,
-    );
-  }
-
-  if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-
-  return data as T;
+function pushRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return httpJson<T>(path, {
+    ...options,
+    statusMessages: PUSH_STATUS_MESSAGES,
+  });
 }
 
 function normalizePrefs(raw: unknown): NotificationPrefs {
-  const rec = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : {};
+  const rec = asRecord(raw);
   return {
-    review: typeof rec.review === 'boolean' ? rec.review : DEFAULT_NOTIFICATION_PREFS.review,
-    assignments:
-      typeof rec.assignments === 'boolean'
-        ? rec.assignments
-        : DEFAULT_NOTIFICATION_PREFS.assignments,
-    reminders:
-      typeof rec.reminders === 'boolean' ? rec.reminders : DEFAULT_NOTIFICATION_PREFS.reminders,
-    submissions:
-      typeof rec.submissions === 'boolean'
-        ? rec.submissions
-        : DEFAULT_NOTIFICATION_PREFS.submissions,
-    students: typeof rec.students === 'boolean' ? rec.students : DEFAULT_NOTIFICATION_PREFS.students,
+    review: asBoolean(rec.review, DEFAULT_NOTIFICATION_PREFS.review),
+    assignments: asBoolean(rec.assignments, DEFAULT_NOTIFICATION_PREFS.assignments),
+    reminders: asBoolean(rec.reminders, DEFAULT_NOTIFICATION_PREFS.reminders),
+    submissions: asBoolean(rec.submissions, DEFAULT_NOTIFICATION_PREFS.submissions),
+    students: asBoolean(rec.students, DEFAULT_NOTIFICATION_PREFS.students),
   };
 }
 
@@ -170,14 +108,14 @@ export async function fetchMyPushSubscriptions(
   signal?: AbortSignal,
 ): Promise<PushSubscriptionsResponse> {
   const data = await pushRequest<Record<string, unknown>>('/api/me/push-subscriptions', { signal });
-  const rawSubs = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  const rawSubs = asArray(data.subscriptions);
   const subscriptions: PushSubscriptionSummary[] = rawSubs.map((item) => {
-    const r = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+    const r = asRecord(item);
     return {
-      id: typeof r.id === 'string' ? r.id : '',
-      endpointHost: typeof r.endpointHost === 'string' ? r.endpointHost : '',
-      userAgent: typeof r.userAgent === 'string' ? r.userAgent : '',
-      createdAt: typeof r.createdAt === 'string' ? r.createdAt : '',
+      id: asString(r.id),
+      endpointHost: asString(r.endpointHost),
+      userAgent: asString(r.userAgent),
+      createdAt: asString(r.createdAt),
       lastUsedAt: typeof r.lastUsedAt === 'string' ? r.lastUsedAt : null,
     };
   });

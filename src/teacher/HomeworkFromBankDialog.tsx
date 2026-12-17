@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ApiError } from '../api';
+import { ApiError, publishHomework } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
 import { DatePicker } from '../components/DatePicker';
@@ -233,55 +233,6 @@ function buildHomeworkQuestion(
   }
 
   return buildLeafQuestionPayload(q as BankLeafQuestion, topId, cleanNum, topic);
-}
-
-async function createTeacherHomework(payload: {
-  title: string;
-  description?: string;
-  questions: TeacherHomeworkQuestion[];
-  gradingMode: 'auto' | 'mixed' | 'manual';
-  allowAttachments: boolean;
-}): Promise<{ id: string }> {
-  let response: Response;
-  try {
-    response = await fetch('/api/teacher/homework', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
-  }
-
-  const raw = await response.text();
-  let data: Record<string, unknown> | null = null;
-  if (raw) {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        data = parsed as Record<string, unknown>;
-      }
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    const serverMessage =
-      data && typeof data.error === 'string' && data.error.trim()
-        ? data.error
-        : response.status >= 500
-          ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
-          : 'Не получилось создать домашнюю работу.';
-    throw new ApiError(serverMessage, response.status);
-  }
-
-  const id = data && typeof data.id === 'string' ? data.id : '';
-  if (!id) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-  return { id };
 }
 
 export interface HomeworkFromBankResult {
@@ -680,13 +631,20 @@ export function HomeworkFromBankDialog({
               : selectedHasOpen
                 ? 'manual'
                 : 'mixed';
-        const created = await createTeacherHomework({
-          title: trimmedTitle,
-          ...(trimmedDescription ? { description: trimmedDescription } : {}),
-          questions,
-          gradingMode: resolvedGradingMode,
-          allowAttachments: !isTest,
-        });
+        const created = await publishHomework(
+          '',
+          {
+            title: trimmedTitle,
+            ...(trimmedDescription ? { description: trimmedDescription } : {}),
+            questions,
+            gradingMode: resolvedGradingMode,
+            allowAttachments: !isTest,
+          },
+          'teacher',
+        );
+        if (!created.id) {
+          throw new ApiError('Сервер вернул неожиданный ответ.', 500);
+        }
         homeworkId = created.id;
         setCreatedHomeworkId(homeworkId);
       }

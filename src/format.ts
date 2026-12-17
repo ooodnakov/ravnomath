@@ -108,6 +108,13 @@ export function formatAnswer(value: AnswerValue | undefined): string {
   return String(value);
 }
 
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} МБ`;
+}
+
 export function topicOf(question: { topic?: string }): string {
   const topic = question.topic?.trim();
   return topic ? topic : TOPIC_FALLBACK;

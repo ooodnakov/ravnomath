@@ -1,8 +1,17 @@
-import { ApiError } from '../api';
-import type { UserRole } from './studentTypes';
+import {
+  ApiError,
+  asArray,
+  asNullableString,
+  asNumber,
+  asRecord,
+  asString,
+  httpFormData,
+  httpJson,
+  normalizeUserRole,
+} from '../http';
+import type { UserRole } from './sharedTypes';
 
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
+export { ApiError };
 
 export const CHAT_REACTION_KEYS = [
   'like',
@@ -116,101 +125,20 @@ export interface MarkChatReadResponse {
   unreadTotal: number;
 }
 
-interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
-  body?: unknown;
-  formData?: FormData;
-  signal?: AbortSignal;
-}
+const CHAT_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  403: 'Нет доступа к этому диалогу.',
+  404: 'Диалог не найден.',
+  413: 'Размер файла превышает 15 МБ.',
+};
 
-function errorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object' && 'error' in data) {
-    const value = (data as { error?: unknown }).error;
-    if (typeof value === 'string' && value.trim()) return value.trim();
-  }
-  if (status === 401) return 'Требуется вход в систему.';
-  if (status === 403) return 'Нет доступа к этому диалогу.';
-  if (status === 404) return 'Диалог не найден.';
-  if (status === 413) return 'Размер файла превышает 15 МБ.';
-  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-  return GENERIC_ERROR;
-}
-
-async function chatRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  let body: BodyInit | undefined;
-
-  if (options.formData) {
-    body = options.formData;
-  } else if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(options.body);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body,
-      signal: options.signal,
-    });
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw error;
-    }
-    throw new ApiError(NETWORK_ERROR, 0);
-  }
-
-  const raw = await response.text();
-  let data: unknown = null;
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      data === null && response.status >= 500
-        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
-        : errorMessage(data, response.status),
-      response.status,
-    );
-  }
-
-  if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-
-  return data as T;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-function asNullableString(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
-
-function asNumber(value: unknown, fallback = 0): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function asUserRole(value: unknown): UserRole {
-  if (value === 'admin' || value === 'teacher') return value;
-  return 'student';
+function chatJson<T>(
+  path: string,
+  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; signal?: AbortSignal } = {},
+): Promise<T> {
+  return httpJson<T>(path, {
+    ...options,
+    statusMessages: CHAT_STATUS_MESSAGES,
+  });
 }
 
 function normalizeThread(raw: unknown): ChatThread {
@@ -220,7 +148,7 @@ function normalizeThread(raw: unknown): ChatThread {
     teacherId: asString(r.teacherId ?? r.teacher_id),
     studentId: asString(r.studentId ?? r.student_id),
     peerName: asString(r.peerName ?? r.peer_name, 'Пользователь'),
-    peerRole: asUserRole(r.peerRole ?? r.peer_role),
+    peerRole: normalizeUserRole(r.peerRole ?? r.peer_role),
     peerGrade: asString(r.peerGrade ?? r.peer_grade, ''),
     lastMessageId: asNullableString(r.lastMessageId ?? r.last_message_id),
     lastMessageBody: asNullableString(r.lastMessageBody ?? r.last_message_body),
@@ -239,7 +167,7 @@ function normalizePeer(raw: unknown): ChatPeer {
   return {
     id: asString(r.id),
     fullName: asString(r.fullName ?? r.full_name, 'Пользователь'),
-    role: asUserRole(r.role),
+    role: normalizeUserRole(r.role),
     grade: asString(r.grade, ''),
   };
 }
@@ -260,9 +188,9 @@ function normalizeAttachment(raw: unknown): ChatAttachment {
 }
 
 function normalizeReactions(raw: unknown): ChatReactionSummary[] {
-  if (!Array.isArray(raw)) return [];
+  const items = asArray(raw);
   const out: ChatReactionSummary[] = [];
-  for (const item of raw) {
+  for (const item of items) {
     const r = asRecord(item);
     const key = asString(r.reaction);
     if (!CHAT_REACTION_SET.has(key)) continue;
@@ -294,14 +222,14 @@ function normalizeReply(raw: unknown): ChatReplyPreview | null {
 
 function normalizeMessage(raw: unknown): ChatMessage {
   const r = asRecord(raw);
-  const rawAtts = Array.isArray(r.attachments) ? r.attachments : [];
+  const rawAtts = asArray(r.attachments);
   return {
     id: asString(r.id),
     teacherId: asString(r.teacherId ?? r.teacher_id),
     studentId: asString(r.studentId ?? r.student_id),
     senderId: asString(r.senderId ?? r.sender_id),
     senderName: asString(r.senderName ?? r.sender_name, ''),
-    senderRole: asUserRole(r.senderRole ?? r.sender_role),
+    senderRole: normalizeUserRole(r.senderRole ?? r.sender_role),
     body: asString(r.body),
     replyToId: asNullableString(r.replyToId ?? r.reply_to_id),
     replyTo: normalizeReply(r.replyTo ?? r.reply_to),
@@ -315,11 +243,11 @@ function normalizeMessage(raw: unknown): ChatMessage {
 }
 
 export async function fetchChatThreads(signal?: AbortSignal): Promise<ChatThreadsResponse> {
-  const data = await chatRequest<{ threads?: unknown[]; unreadTotal?: unknown }>(
+  const data = await chatJson<{ threads?: unknown[]; unreadTotal?: unknown }>(
     '/api/chat/threads',
     { signal },
   );
-  const rawThreads = Array.isArray(data.threads) ? data.threads : [];
+  const rawThreads = asArray(data.threads);
   return {
     threads: rawThreads.map(normalizeThread),
     unreadTotal: Math.max(0, Math.floor(asNumber(data.unreadTotal, 0))),
@@ -327,7 +255,7 @@ export async function fetchChatThreads(signal?: AbortSignal): Promise<ChatThread
 }
 
 export async function fetchChatUnread(signal?: AbortSignal): Promise<ChatUnreadResponse> {
-  const data = await chatRequest<{ unreadTotal?: unknown }>('/api/chat/unread', { signal });
+  const data = await chatJson<{ unreadTotal?: unknown }>('/api/chat/unread', { signal });
   return {
     unreadTotal: Math.max(0, Math.floor(asNumber(data.unreadTotal, 0))),
   };
@@ -342,7 +270,7 @@ export async function fetchChatMessages(
   if (params.before) search.set('before', params.before);
   if (params.limit !== undefined) search.set('limit', String(params.limit));
 
-  const data = await chatRequest<{
+  const data = await chatJson<{
     peer?: unknown;
     teacherId?: unknown;
     studentId?: unknown;
@@ -350,7 +278,7 @@ export async function fetchChatMessages(
     hasMore?: unknown;
   }>(`/api/chat/messages?${search.toString()}`, { signal });
 
-  const rawMessages = Array.isArray(data.messages) ? data.messages : [];
+  const rawMessages = asArray(data.messages);
   return {
     peer: normalizePeer(data.peer),
     teacherId: asString(data.teacherId),
@@ -377,12 +305,11 @@ export async function sendChatMessage(
     for (const file of files) {
       formData.append('files', file, file.name);
     }
-    data = await chatRequest<{ ok?: unknown; message?: unknown }>('/api/chat/messages', {
-      method: 'POST',
-      formData,
+    data = await httpFormData<{ ok?: unknown; message?: unknown }>('/api/chat/messages', formData, {
+      statusMessages: CHAT_STATUS_MESSAGES,
     });
   } else {
-    data = await chatRequest<{ ok?: unknown; message?: unknown }>('/api/chat/messages', {
+    data = await chatJson<{ ok?: unknown; message?: unknown }>('/api/chat/messages', {
       method: 'POST',
       body: replyToId ? { peerId, body, replyToId } : { peerId, body },
     });
@@ -398,7 +325,7 @@ export async function editChatMessage(
   messageId: string,
   body: string,
 ): Promise<ChatMessageMutationResponse> {
-  const data = await chatRequest<{ ok?: unknown; message?: unknown }>(
+  const data = await chatJson<{ ok?: unknown; message?: unknown }>(
     `/api/chat/messages/${encodeURIComponent(messageId)}`,
     {
       method: 'PATCH',
@@ -412,7 +339,7 @@ export async function editChatMessage(
 }
 
 export async function deleteChatMessage(messageId: string): Promise<ChatMessageMutationResponse> {
-  const data = await chatRequest<{ ok?: unknown; message?: unknown }>(
+  const data = await chatJson<{ ok?: unknown; message?: unknown }>(
     `/api/chat/messages/${encodeURIComponent(messageId)}`,
     {
       method: 'DELETE',
@@ -428,7 +355,7 @@ export async function toggleChatReaction(
   messageId: string,
   reaction: ChatReactionKey,
 ): Promise<ToggleChatReactionResponse> {
-  const data = await chatRequest<{ ok?: unknown; messageId?: unknown; reactions?: unknown }>(
+  const data = await chatJson<{ ok?: unknown; messageId?: unknown; reactions?: unknown }>(
     `/api/chat/messages/${encodeURIComponent(messageId)}/reactions`,
     {
       method: 'POST',
@@ -443,7 +370,7 @@ export async function toggleChatReaction(
 }
 
 export async function markChatRead(peerId: string): Promise<MarkChatReadResponse> {
-  const data = await chatRequest<{
+  const data = await chatJson<{
     ok?: unknown;
     markedCount?: unknown;
     unreadTotal?: unknown;

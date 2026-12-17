@@ -58,29 +58,41 @@ export interface QuestionBankFilters {
   offset?: number;
 }
 
-export type UserRole = 'student' | 'teacher' | 'admin';
-export type GrammaticalGender = 'female' | 'male' | 'neutral';
+import type {
+  AnnotationGeometry,
+  AssignmentStatus,
+  AuthMeResponse,
+  GrammaticalGender,
+  PlanItem,
+  PlanItemKind,
+  PlanItemStatus,
+  PlatformUser,
+  QuestionReview,
+  ReviewVerdict,
+  StudyPlan,
+  StudyPlanItem,
+  SubmissionStatus,
+  UserRole,
+} from '../platform/sharedTypes';
 
-export interface PlatformUser {
-  id: string;
-  email: string;
-  fullName: string;
-  role: UserRole;
-  telegramId: string | null;
-  timezone: string;
-  active: boolean;
-  createdAt: string;
-  grammaticalGender?: GrammaticalGender;
-  grade?: string;
-}
+export type {
+  AnnotationGeometry,
+  AssignmentStatus,
+  AuthMeResponse,
+  GrammaticalGender,
+  PlanItem,
+  PlanItemKind,
+  PlanItemStatus,
+  PlatformUser,
+  QuestionReview,
+  ReviewVerdict,
+  StudyPlan,
+  StudyPlanItem,
+  SubmissionStatus,
+  UserRole,
+};
 
 export type AdminUser = PlatformUser;
-
-export interface AuthMeResponse {
-  user: PlatformUser | null;
-  unreadNotifications: number;
-  hasUsers: boolean;
-}
 
 export type ExtendedQuestionType = BankQuestionType;
 
@@ -101,8 +113,6 @@ export interface TeacherQuestionGroup {
 
 export type TeacherHomeworkQuestion = TeacherLeafQuestion | TeacherQuestionGroup;
 
-export type SubmissionStatus = 'submitted' | 'in_review' | 'needs_revision' | 'reviewed';
-export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';
 export type AnnotationKind = 'pin' | 'rect';
 export type OcrRunStatus = 'queued' | 'processing' | 'done' | 'failed';
 export type OcrConfidence = 'high' | 'medium' | 'low';
@@ -222,13 +232,6 @@ export interface SubmissionOcrRun {
   updatedAt: string;
 }
 
-export interface AnnotationGeometry {
-  x: number;
-  y: number;
-  w?: number;
-  h?: number;
-}
-
 export interface PhotoAnnotation {
   id: string;
   attachmentId: string;
@@ -254,18 +257,6 @@ export interface SubmissionAttachment {
   url: string;
   annotations: PhotoAnnotation[];
   createdAt: string;
-}
-
-export interface QuestionReview {
-  id?: string;
-  questionId: string;
-  reviewerId?: string | null;
-  verdict: ReviewVerdict;
-  points: number;
-  maxPoints: number;
-  commentMd: string;
-  createdAt?: string;
-  updatedAt?: string;
 }
 
 export interface PreviousAttemptSummary {
@@ -357,38 +348,6 @@ export interface TopicMasteryItem {
   lastPracticedAt: string | null;
   nextReviewAt: string | null;
 }
-
-export type PlanItemKind = 'lesson' | 'assignment' | 'milestone';
-export type PlanItemStatus = 'todo' | 'in_progress' | 'submitted' | 'done' | 'needs_revision';
-
-export interface StudyPlanItem {
-  id: string;
-  planId: string;
-  kind: PlanItemKind;
-  lessonId: string | null;
-  assignmentId: string | null;
-  title: string;
-  dueAt: string | null;
-  sortOrder: number;
-  status: PlanItemStatus;
-  createdAt: string;
-  lessonTitle?: string;
-  lessonTopic?: string;
-  assignmentStatus?: string;
-  homeworkTitle?: string;
-}
-
-export interface StudyPlan {
-  id: string;
-  studentId: string;
-  teacherId: string | null;
-  title: string;
-  active: boolean;
-  createdAt: string;
-  items: StudyPlanItem[];
-}
-
-export type AssignmentStatus = 'todo' | 'in_progress' | 'submitted' | 'reviewed' | 'needs_revision' | 'revision';
 
 export interface TeacherAssignment {
   id: string;

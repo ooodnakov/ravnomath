@@ -16,25 +16,39 @@ import type {
   SelfCheck,
 } from '../types';
 
-export type UserRole = 'student' | 'teacher' | 'admin';
+import type {
+  AnnotationGeometry,
+  AuthMeResponse,
+  PlanItem,
+  PlanItemKind,
+  PlanItemStatus,
+  PlatformUser,
+  QuestionReview,
+  ReviewVerdict,
+  StudentAssignmentStatus,
+  StudyPlan,
+  StudyPlanItem,
+  SubmissionStatus,
+  UserRole,
+} from './sharedTypes';
 
-export interface PlatformUser {
-  id: string;
-  email: string;
-  fullName: string;
-  role: UserRole;
-  grammaticalGender: GrammaticalGender;
-  grade: string;
-  telegramId?: string | null;
-  telegramUsername?: string;
-  telegramContact?: string;
-  emailVerified?: boolean;
-  emailVerifiedAt?: string | null;
-  emailNotifications?: boolean;
-  timezone: string;
-  active?: boolean;
-  createdAt?: string;
-}
+export type {
+  AnnotationGeometry,
+  AuthMeResponse,
+  PlanItem,
+  PlanItemKind,
+  PlanItemStatus,
+  PlatformUser,
+  QuestionReview,
+  ReviewVerdict,
+  StudentAssignmentStatus,
+  StudyPlan,
+  StudyPlanItem,
+  SubmissionStatus,
+  UserRole,
+};
+
+export type AssignmentStatus = StudentAssignmentStatus;
 
 export interface TelegramAuthConfig {
   enabled: boolean;
@@ -89,13 +103,6 @@ export interface LessonNote {
   lessonTopic?: string;
 }
 
-export interface AuthMeResponse {
-  user: PlatformUser | null;
-  unreadNotifications: number;
-  hasUsers: boolean;
-  emailVerificationEnabled?: boolean;
-}
-
 export interface AuthUserResponse {
   user: PlatformUser;
   emailVerificationEnabled?: boolean;
@@ -143,51 +150,6 @@ export interface PlatformHomework {
   createdAt?: string;
 }
 
-export type AssignmentStatus =
-  | 'todo'
-  | 'in_progress'
-  | 'submitted'
-  | 'in_review'
-  | 'reviewed'
-  | 'needs_revision'
-  | 'revision';
-
-export type SubmissionStatus =
-  | 'submitted'
-  | 'in_review'
-  | 'reviewed'
-  | 'needs_revision';
-
-export type ReviewVerdict = 'correct' | 'partial' | 'incorrect' | 'revision';
-
-export type PlanItemKind = 'lesson' | 'assignment' | 'milestone';
-
-export interface StudyPlanItem {
-  id: string;
-  planId?: string;
-  kind: PlanItemKind;
-  lessonId: string | null;
-  assignmentId: string | null;
-  title: string;
-  dueAt: string | null;
-  sortOrder: number;
-  status: string;
-  lessonTitle?: string;
-  lessonTopic?: string;
-  assignmentStatus?: string;
-  homeworkTitle?: string;
-}
-
-export interface StudyPlan {
-  id: string;
-  studentId?: string;
-  teacherId?: string | null;
-  title: string;
-  active: boolean;
-  createdAt?: string;
-  items: StudyPlanItem[];
-}
-
 export interface StudentAssignment {
   id: string;
   studentId?: string;
@@ -223,13 +185,6 @@ export interface ServerDraft {
   updatedAt: string | null;
 }
 
-export interface AnnotationGeometry {
-  x: number;
-  y: number;
-  w?: number;
-  h?: number;
-}
-
 export interface AttachmentAnnotation {
   id: string;
   attachmentId?: string;
@@ -255,18 +210,6 @@ export interface SubmissionAttachment {
   url: string;
   createdAt?: string;
   annotations: AttachmentAnnotation[];
-}
-
-export interface QuestionReview {
-  id?: string;
-  questionId: string;
-  reviewerId?: string | null;
-  verdict: ReviewVerdict;
-  points: number;
-  maxPoints: number;
-  commentMd: string;
-  createdAt?: string;
-  updatedAt?: string;
 }
 
 export interface AssignmentSubmissionSummary {

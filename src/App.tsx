@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
+import { fetchAuthMe } from './http';
 import { decodeRouteSegment, navigate, parseStudentRoute } from './navigation';
 import { isLandingRoute } from './platform/hosts';
 import { consumeOAuthReturnUrl, peekOAuthReturnUrl } from './platform/oauthApi';
@@ -216,16 +217,9 @@ export function App() {
     if (!pendingReturn) return;
 
     const controller = new AbortController();
-    fetch('/api/auth/me', {
-      credentials: 'same-origin',
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return (await response.json()) as { user?: unknown };
-      })
+    fetchAuthMe(controller.signal)
       .then((data) => {
-        if (controller.signal.aborted || !data?.user) return;
+        if (controller.signal.aborted || !data.user) return;
         const target = consumeOAuthReturnUrl();
         if (target) {
           navigate(target, { replace: true });

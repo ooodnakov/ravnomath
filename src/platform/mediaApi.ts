@@ -1,12 +1,21 @@
-import { ApiError } from '../api';
+import {
+  ApiError,
+  asArray,
+  asNullableNumber,
+  asNullableString,
+  asNumber,
+  asRecord,
+  asString,
+  httpFormData,
+  httpJson,
+} from '../http';
 import type {
   AttachmentAnnotation,
   QrTokenResponse,
   SubmissionAttachment,
 } from './studentTypes';
 
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
+export { ApiError };
 
 export type MediaTarget =
   | { assignmentId: string; homeworkId?: undefined }
@@ -26,105 +35,13 @@ export interface QrUploadSessionInfo {
   attachments: MediaAttachment[];
 }
 
-interface RequestOptions {
-  method?: 'GET' | 'POST' | 'DELETE';
-  body?: unknown;
-  formData?: FormData;
-  signal?: AbortSignal;
-}
+const MEDIA_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  403: 'Нет доступа к этому разделу.',
+  404: 'Материал не найден.',
+  413: 'Файл слишком большой. Максимальный размер — 15 МБ.',
+};
 
-function errorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object' && 'error' in data) {
-    const value = (data as { error?: unknown }).error;
-    if (typeof value === 'string' && value.trim()) return value.trim();
-  }
-  if (status === 401) return 'Требуется вход в систему.';
-  if (status === 403) return 'Нет доступа к этому разделу.';
-  if (status === 404) return 'Материал не найден.';
-  if (status === 413) return 'Файл слишком большой. Максимальный размер — 15 МБ.';
-  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-  return GENERIC_ERROR;
-}
-
-async function mediaRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  let body: BodyInit | undefined;
-
-  if (options.formData) {
-    body = options.formData;
-  } else if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(options.body);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body,
-      signal: options.signal,
-    });
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw error;
-    }
-    throw new ApiError(NETWORK_ERROR, 0);
-  }
-
-  const raw = await response.text();
-  let data: unknown = null;
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      data === null && response.status >= 500
-        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
-        : errorMessage(data, response.status),
-      response.status,
-    );
-  }
-
-  if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-
-  return data as T;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function asString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-function asNullableString(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() ? value : null;
-}
-
-function asNumber(value: unknown, fallback = 0): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-function asNullableNumber(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') return null;
-  const n = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function normalizeAnnotation(raw: unknown): AttachmentAnnotation {
+export function normalizeAnnotation(raw: unknown): AttachmentAnnotation {
   const r = asRecord(raw);
   const g = asRecord(r.geometry);
   const kind = r.kind === 'rect' ? 'rect' : 'pin';
@@ -145,9 +62,9 @@ function normalizeAnnotation(raw: unknown): AttachmentAnnotation {
   };
 }
 
-function normalizeAttachment(raw: unknown): MediaAttachment {
+export function normalizeAttachment(raw: unknown): MediaAttachment {
   const r = asRecord(raw);
-  const rawAnns = Array.isArray(r.annotations) ? r.annotations : [];
+  const rawAnns = asArray(r.annotations);
   return {
     id: asString(r.id),
     assignmentId: asNullableString(r.assignmentId),
@@ -180,9 +97,8 @@ export async function uploadSolutionFile(
   }
   formData.append('questionId', questionId);
 
-  const data = await mediaRequest<{ attachment: unknown }>('/api/media/upload', {
-    method: 'POST',
-    formData,
+  const data = await httpFormData<{ attachment: unknown }>('/api/media/upload', formData, {
+    statusMessages: MEDIA_STATUS_MESSAGES,
   });
   return normalizeAttachment(data.attachment);
 }
@@ -196,15 +112,17 @@ export async function fetchDraftAttachments(
       ? `assignmentId=${encodeURIComponent(target.assignmentId)}`
       : `homeworkId=${encodeURIComponent(target.homeworkId ?? '')}`;
 
-  const data = await mediaRequest<{ attachments?: unknown[] }>(`/api/media/draft?${query}`, {
+  const data = await httpJson<{ attachments?: unknown[] }>(`/api/media/draft?${query}`, {
     signal,
+    statusMessages: MEDIA_STATUS_MESSAGES,
   });
-  return Array.isArray(data.attachments) ? data.attachments.map(normalizeAttachment) : [];
+  return asArray(data.attachments).map(normalizeAttachment);
 }
 
 export function deleteAttachment(attachmentId: string): Promise<{ ok: true }> {
-  return mediaRequest<{ ok: true }>(`/api/media/${encodeURIComponent(attachmentId)}`, {
+  return httpJson<{ ok: true }>(`/api/media/${encodeURIComponent(attachmentId)}`, {
     method: 'DELETE',
+    statusMessages: MEDIA_STATUS_MESSAGES,
   });
 }
 
@@ -218,10 +136,11 @@ export function createQrUploadToken(
       ? { assignmentId: target.assignmentId, questionId }
       : { homeworkId: target.homeworkId, questionId };
 
-  return mediaRequest<QrTokenResponse>('/api/media/qr-token', {
+  return httpJson<QrTokenResponse>('/api/media/qr-token', {
     method: 'POST',
     body,
     signal,
+    statusMessages: MEDIA_STATUS_MESSAGES,
   });
 }
 
@@ -229,11 +148,11 @@ export async function fetchQrUploadSession(
   token: string,
   signal?: AbortSignal,
 ): Promise<QrUploadSessionInfo> {
-  const data = await mediaRequest<Record<string, unknown>>(
+  const data = await httpJson<Record<string, unknown>>(
     `/api/media/qr/${encodeURIComponent(token)}`,
-    { signal },
+    { signal, statusMessages: MEDIA_STATUS_MESSAGES },
   );
-  const rawAttachments = Array.isArray(data.attachments) ? data.attachments : [];
+  const rawAttachments = asArray(data.attachments);
   return {
     assignmentId: asNullableString(data.assignmentId),
     homeworkId: asNullableString(data.homeworkId),
@@ -251,12 +170,10 @@ export async function uploadViaQrToken(
 ): Promise<MediaAttachment> {
   const formData = new FormData();
   formData.append('file', file);
-  const data = await mediaRequest<{ attachment: unknown }>(
+  const data = await httpFormData<{ attachment: unknown }>(
     `/api/media/qr/${encodeURIComponent(token)}/upload`,
-    {
-      method: 'POST',
-      formData,
-    },
+    formData,
+    { statusMessages: MEDIA_STATUS_MESSAGES },
   );
   return normalizeAttachment(data.attachment);
 }

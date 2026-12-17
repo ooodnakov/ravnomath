@@ -1,10 +1,8 @@
-import { ApiError } from '../api';
-import type { UserRole } from './studentTypes';
+import { ApiError, httpJson } from '../http';
+import type { UserRole } from './sharedTypes';
 
+export { ApiError };
 export const OAUTH_RETURN_STORAGE_KEY = 'anymath-oauth-return';
-
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
 
 export interface OAuthAuthorizeInfo {
   client: {
@@ -93,69 +91,19 @@ export function clearOAuthReturnUrl(): void {
   }
 }
 
-function extractErrorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object') {
-    const obj = data as { error?: unknown; error_description?: unknown };
-    if (typeof obj.error === 'string' && obj.error.trim()) {
-      return obj.error.trim();
-    }
-    if (typeof obj.error_description === 'string' && obj.error_description.trim()) {
-      return obj.error_description.trim();
-    }
-  }
-  if (status === 401) return 'Требуется вход в систему.';
-  if (status === 403) return 'Недостаточно прав для выполнения действия.';
-  if (status === 404) return 'Подключение не найдено.';
-  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-  return GENERIC_ERROR;
-}
+const OAUTH_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  403: 'Недостаточно прав для выполнения действия.',
+  404: 'Подключение не найдено.',
+};
 
-async function oauthRequest<T>(
+function oauthRequest<T>(
   path: string,
   options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; signal?: AbortSignal } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {};
-  let body: BodyInit | undefined;
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(options.body);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body,
-      signal: options.signal,
-    });
-  } catch (error: unknown) {
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw error;
-    }
-    throw new ApiError(NETWORK_ERROR, 0);
-  }
-
-  const raw = await response.text();
-  let data: unknown = null;
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(extractErrorMessage(data, response.status), response.status);
-  }
-
-  if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-
-  return data as T;
+  return httpJson<T>(path, {
+    ...options,
+    statusMessages: OAUTH_STATUS_MESSAGES,
+  });
 }
 
 export function fetchOAuthAuthorizeInfo(

@@ -1,4 +1,5 @@
-import { ApiError, homeworkRpc, notesRpc, rpcOptions, textbooksRpc, unwrapRpc } from './rpc';
+import { ApiError, httpJson } from './http';
+import { homeworkRpc, notesRpc, rpcOptions, textbooksRpc, unwrapRpc } from './rpc';
 import type {
   AdminHomeworkListResponse,
   AdminResultsResponse,
@@ -23,8 +24,6 @@ import type {
 export { ApiError };
 export type ContentApiMode = 'admin' | 'teacher';
 
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
@@ -32,60 +31,16 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-function errorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object' && 'error' in data) {
-    const value = data.error;
-    if (typeof value === 'string' && value.trim()) return value;
-  }
-  if (status === 401) return 'Нет доступа. Проверьте ключ.';
-  if (status === 404) return 'Страница не найдена.';
-  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-  return GENERIC_ERROR;
-}
+const API_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  401: 'Нет доступа. Проверьте ключ.',
+  404: 'Страница не найдена.',
+};
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (options.secret) headers.Authorization = `Bearer ${options.secret}`;
-
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: options.signal,
-    });
-  } catch (err: unknown) {
-    if ((err instanceof Error || err instanceof DOMException) && err.name === 'AbortError') {
-      throw err;
-    }
-    throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
-  }
-
-  const raw = await response.text();
-  let data: unknown = null;
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      data === null && response.status >= 500
-        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
-        : errorMessage(data, response.status),
-      response.status,
-    );
-  }
-  if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-  return data as T;
+function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return httpJson<T>(path, {
+    ...options,
+    statusMessages: API_STATUS_MESSAGES,
+  });
 }
 
 export function fetchHomeworks(signal?: AbortSignal): Promise<HomeworkListResponse> {

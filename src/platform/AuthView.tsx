@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import { ArrowLeft, Eye, EyeOff, LogOut } from 'lucide-react';
-import { ApiError } from '../api';
+import { ApiError, fetchAuthMe } from '../http';
 import { selfCheckLabels } from '../format';
 import { isPlainLeftClick, navigate } from '../navigation';
 import type { GrammaticalGender } from '../types';
@@ -136,21 +136,10 @@ export function AuthView({
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch('/api/auth/me', {
-      credentials: 'same-origin',
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) return null;
-        return (await response.json()) as {
-          user?: PlatformUser | null;
-          hasUsers?: boolean;
-          publicSignupEnabled?: boolean;
-        };
-      })
+    fetchAuthMe(controller.signal)
       .then((res) => {
-        if (!res || controller.signal.aborted) return;
-        setCurrentUser(res.user ?? null);
+        if (controller.signal.aborted) return;
+        setCurrentUser(res.user);
         const nextHasUsers = Boolean(res.hasUsers);
         setHasUsers(nextHasUsers);
         setPublicSignupEnabled(res.publicSignupEnabled !== false);

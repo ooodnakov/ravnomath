@@ -1,5 +1,12 @@
 import type { DetailedSubmission } from '../../shared/contracts/review.ts';
-import { ApiError } from '../api';
+import {
+  ApiError,
+  asNullableNumber,
+  asString,
+  fetchAuthMe,
+  httpJson,
+  normalizePlatformUser,
+} from '../http';
 import { flattenQuestions } from '../questions';
 import {
   assignmentsRpc,
@@ -17,7 +24,6 @@ import type {
   AnnotationGeometry,
   AnnotationKind,
   AssignmentStatus,
-  AuthMeResponse,
   BankItemsListResponse,
   BankListQuery,
   Course,
@@ -65,7 +71,7 @@ import type {
   UserRole,
 } from './teacherTypes';
 
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
+export { ApiError, fetchAuthMe };
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -73,101 +79,13 @@ interface RequestOptions {
   signal?: AbortSignal;
 }
 
-function extractError(data: unknown, status: number): string {
-  if (data && typeof data === 'object' && 'error' in data) {
-    const val = (data as { error?: unknown }).error;
-    if (typeof val === 'string' && val.trim()) return val;
-  }
-  if (status === 401) return 'Требуется вход в систему.';
-  if (status === 403) return 'Недостаточно прав для этого действия.';
-  if (status === 404) return 'Запись не найдена.';
-  if (status >= 500) return 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-  return GENERIC_ERROR;
-}
-
-async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      method: options.method ?? 'GET',
-      credentials: 'same-origin',
-      headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: options.signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw err;
-    }
-    throw new ApiError('Нет соединения с сервером. Проверьте интернет.', 0);
-  }
-
-  const raw = await response.text();
-  let data: unknown = null;
-  if (raw) {
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      data = null;
-    }
-  }
-
-  if (!response.ok) {
-    throw new ApiError(
-      data === null && response.status >= 500
-        ? 'Сервер не ответил. Попробуйте ещё раз через минуту.'
-        : extractError(data, response.status),
-      response.status,
-    );
-  }
-
-  if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
-  }
-
-  return data as T;
-}
-
-function asNumberOrNull(v: unknown): number | null {
-  if (v === null || v === undefined || v === '') return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
-}
-
-function asString(v: unknown, fallback = ''): string {
-  return typeof v === 'string' ? v : fallback;
+function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return httpJson<T>(path, options);
 }
 
 function normalizeGender(v: unknown): GrammaticalGender | undefined {
   if (v === 'female' || v === 'male' || v === 'neutral') return v;
   return undefined;
-}
-
-function normalizeUserRole(v: unknown): UserRole {
-  if (v === 'admin' || v === 'teacher' || v === 'student') return v;
-  return 'student';
-}
-
-function normalizeUser(raw: Record<string, unknown>): PlatformUser {
-  const grammaticalGender = normalizeGender(raw.grammaticalGender ?? raw.grammatical_gender);
-  const grade = typeof raw.grade === 'string' ? raw.grade : undefined;
-  return {
-    id: asString(raw.id),
-    email: asString(raw.email),
-    fullName: asString(raw.fullName ?? raw.full_name),
-    role: normalizeUserRole(raw.role),
-    telegramId: (raw.telegramId ?? raw.telegram_id ?? null) as string | null,
-    timezone: asString(raw.timezone, 'Europe/Moscow'),
-    active: raw.active !== false,
-    createdAt: asString(raw.createdAt ?? raw.created_at),
-    ...(grammaticalGender ? { grammaticalGender } : {}),
-    ...(grade !== undefined ? { grade } : {}),
-  };
 }
 
 function normalizeStatus(v: unknown): SubmissionStatus {
@@ -251,7 +169,7 @@ function normalizeOcrRun(raw: unknown): SubmissionOcrRun | null {
     matches,
     rawPages,
     error: typeof r.error === 'string' && r.error.trim() ? r.error : null,
-    durationMs: asNumberOrNull(r.durationMs ?? r.duration_ms),
+    durationMs: asNullableNumber(r.durationMs ?? r.duration_ms),
     createdAt: asString(r.createdAt ?? r.created_at),
     startedAt: (r.startedAt ?? r.started_at ?? null) as string | null,
     completedAt: (r.completedAt ?? r.completed_at ?? null) as string | null,
@@ -311,18 +229,6 @@ function normalizeSubmissionDetail(sub: DetailedSubmission): TeacherSubmissionDe
 // Auth
 // ---------------------------------------------------------------------------
 
-export async function fetchAuthMe(signal?: AbortSignal): Promise<AuthMeResponse> {
-  const data = await apiRequest<{
-    user: Record<string, unknown> | null;
-    unreadNotifications: number;
-    hasUsers: boolean;
-  }>('/api/auth/me', { signal });
-  return {
-    ...data,
-    user: data.user ? normalizeUser(data.user) : null,
-  };
-}
-
 export async function loginWithPassword(
   email: string,
   password: string,
@@ -331,7 +237,7 @@ export async function loginWithPassword(
     method: 'POST',
     body: { email, password },
   });
-  return { user: normalizeUser(data.user) };
+  return { user: normalizePlatformUser(data.user) };
 }
 
 export function logoutSession(): Promise<{ ok: true }> {
@@ -463,7 +369,7 @@ export async function fetchOcrStatus(signal?: AbortSignal): Promise<OcrDashboard
     lastSeenAt: typeof data.lastSeenAt === 'string' ? data.lastSeenAt : null,
     workerId: asString(data.workerId),
     model: asString(data.model),
-    gpuFreeMb: asNumberOrNull(data.gpuFreeMb),
+    gpuFreeMb: asNullableNumber(data.gpuFreeMb),
     queuedCount: Number(data.queuedCount ?? 0),
     processingCount: Number(data.processingCount ?? 0),
     workers: Array.isArray(data.workers) ? data.workers : [],

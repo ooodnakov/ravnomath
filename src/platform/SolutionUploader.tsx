@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Dialog } from '@base-ui/react/dialog';
 import { ApiError } from '../api';
+import { formatFileSize } from '../format';
 import { optimizeUploadFile } from './imageOptimize';
 import {
   createQrUploadToken,
@@ -36,12 +37,7 @@ const ALLOWED_MIME = new Set([
 const ACCEPT_ATTR = 'image/jpeg,image/png,image/webp,application/pdf';
 const QR_POLL_INTERVAL_MS = 3000;
 
-export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б';
-  if (bytes < 1024) return `${bytes} Б`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} МБ`;
-}
+export { formatFileSize };
 
 export function isImageMime(mime: string): boolean {
   return mime.startsWith('image/');

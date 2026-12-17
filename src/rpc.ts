@@ -1,5 +1,13 @@
 import { hc } from 'hono/client';
 import type { ClientRequestOptions, ClientResponse } from 'hono/client';
+import {
+  ApiError,
+  NETWORK_ERROR,
+  UNEXPECTED_RESPONSE_ERROR,
+  isAbortError,
+  parseRetryAfter,
+  resolveErrorMessage,
+} from './http';
 import type { AssignmentsRpcApp } from '../shared/contracts/assignments.ts';
 import type { AuthAdminRpcApp } from '../shared/contracts/auth-admin.ts';
 import type { BankRpcApp } from '../shared/contracts/bank.ts';
@@ -12,19 +20,7 @@ import type { PlansRpcApp } from '../shared/contracts/plans.ts';
 import type { ReviewRpcApp } from '../shared/contracts/review.ts';
 import type { TextbooksRpcApp } from '../shared/contracts/textbooks.ts';
 
-const GENERIC_ERROR = 'Не получилось выполнить запрос. Попробуйте ещё раз.';
-const NETWORK_ERROR = 'Нет соединения с сервером. Проверьте интернет.';
-const SERVER_ERROR = 'Сервер не ответил. Попробуйте ещё раз через минуту.';
-
-export class ApiError extends Error {
-  readonly status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-  }
-}
+export { ApiError };
 
 export interface RpcCallOptions {
   secret?: string;
@@ -67,6 +63,7 @@ type RpcSuccessStatus = 200 | 201 | 202 | 203 | 204 | 205 | 206 | 207 | 208 | 22
 interface RpcResponseLike {
   ok: boolean;
   status: number;
+  headers?: { get(name: string): string | null };
   text(): Promise<string>;
 }
 
@@ -76,27 +73,15 @@ export type ExtractRpcSuccess<R> = R extends ClientResponse<infer T, infer S, 'j
     : never
   : never;
 
-function extractRpcError(
-  data: unknown,
-  status: number,
-  authContext: 'admin' | 'session',
-): string {
-  if (data && typeof data === 'object' && 'error' in data) {
-    const value = (data as { error?: unknown }).error;
-    if (typeof value === 'string' && value.trim()) return value;
-  }
-  if (status === 401) {
-    return authContext === 'session'
-      ? 'Требуется вход в систему.'
-      : 'Нет доступа. Проверьте ключ.';
-  }
-  if (status === 403) return 'Недостаточно прав для этого действия.';
-  if (status === 404) {
-    return authContext === 'session' ? 'Запись не найдена.' : 'Страница не найдена.';
-  }
-  if (status >= 500) return SERVER_ERROR;
-  return GENERIC_ERROR;
-}
+const ADMIN_RPC_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  401: 'Нет доступа. Проверьте ключ.',
+  404: 'Страница не найдена.',
+};
+
+const SESSION_RPC_STATUS_MESSAGES: Readonly<Record<number, string>> = {
+  401: 'Требуется вход в систему.',
+  404: 'Запись не найдена.',
+};
 
 export async function unwrapRpc<R extends RpcResponseLike>(
   responsePromise: Promise<R>,
@@ -108,7 +93,7 @@ export async function unwrapRpc<R extends RpcResponseLike>(
     response = await responsePromise;
     raw = await response.text();
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
+    if (isAbortError(err)) {
       throw err;
     }
     throw new ApiError(NETWORK_ERROR, 0);
@@ -124,16 +109,27 @@ export async function unwrapRpc<R extends RpcResponseLike>(
   }
 
   if (!response.ok) {
+    const authContext = options?.authContext ?? 'admin';
+    const statusMessages =
+      authContext === 'session' ? SESSION_RPC_STATUS_MESSAGES : ADMIN_RPC_STATUS_MESSAGES;
+    const retryAfter =
+      response.status === 429
+        ? parseRetryAfter(response.headers?.get?.('retry-after'))
+        : undefined;
     throw new ApiError(
-      data === null && response.status >= 500
-        ? SERVER_ERROR
-        : extractRpcError(data, response.status, options?.authContext ?? 'admin'),
+      resolveErrorMessage(data, response.status, statusMessages),
       response.status,
+      retryAfter !== undefined || data !== null
+        ? {
+            ...(retryAfter !== undefined ? { retryAfter } : {}),
+            ...(data !== null ? { payload: data } : {}),
+          }
+        : undefined,
     );
   }
 
   if (data === null) {
-    throw new ApiError('Сервер вернул неожиданный ответ.', response.status);
+    throw new ApiError(UNEXPECTED_RESPONSE_ERROR, response.status);
   }
 
   return data as ExtractRpcSuccess<R>;
