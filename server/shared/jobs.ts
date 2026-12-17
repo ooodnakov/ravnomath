@@ -53,7 +53,7 @@ export function createJobQueue({
   }
 
   async function recoverStaleLocks(): Promise<void> {
-    await sql`
+    const recovered = await sql<{ id: string; queue: string; status: string; payload: DbRow }>`
       UPDATE jobs
       SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
           locked_at = NULL,
@@ -62,7 +62,56 @@ export function createJobQueue({
       WHERE status = 'running'
         AND locked_at IS NOT NULL
         AND locked_at < now() - interval '5 minutes'
+      RETURNING id, queue, status, payload
     `;
+    const failedOcrJobs = recovered.filter(
+      (job) => job.queue === 'ocr_homework' && job.status === 'failed',
+    );
+    if (!failedOcrJobs.length) return;
+
+    const jobIds = failedOcrJobs.map((job) => String(job.id));
+    const submissionIds = [
+      ...new Set(
+        failedOcrJobs
+          .map((job) =>
+            job.payload && typeof job.payload === 'object' && typeof job.payload.submissionId === 'string'
+              ? job.payload.submissionId.trim()
+              : '',
+          )
+          .filter(Boolean),
+      ),
+    ];
+
+    try {
+      if (submissionIds.length) {
+        await sql`
+          UPDATE submission_ocr_runs
+          SET status = 'failed',
+              claim_token = NULL,
+              error = COALESCE(NULLIF(error, ''), 'Превышено время ожидания OCR-воркера'),
+              completed_at = COALESCE(completed_at, now()),
+              updated_at = now()
+          WHERE status = 'processing'
+            AND (
+              job_id = ANY(${jobIds}::text[])
+              OR (job_id IS NULL AND submission_id = ANY(${submissionIds}::text[]))
+            )
+        `;
+      } else {
+        await sql`
+          UPDATE submission_ocr_runs
+          SET status = 'failed',
+              claim_token = NULL,
+              error = COALESCE(NULLIF(error, ''), 'Превышено время ожидания OCR-воркера'),
+              completed_at = COALESCE(completed_at, now()),
+              updated_at = now()
+          WHERE status = 'processing'
+            AND job_id = ANY(${jobIds}::text[])
+        `;
+      }
+    } catch {
+      // submission_ocr_runs table may not exist on legacy schemas
+    }
   }
 
   async function claimNextJob(queue: string | string[] | null = null): Promise<JobRecord | null> {

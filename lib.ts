@@ -363,10 +363,13 @@ function sanitizeVisual(visual: unknown): QuestionVisual | undefined {
   if (!isRecord(visual)) return undefined;
   if (typeof visual.kind !== 'string' || !VISUAL_KINDS.has(visual.kind)) return undefined;
   const kind = visual.kind as QuestionVisualKind;
+  const safeUrl =
+    typeof visual.url === 'string' && isSafeImageUrl(visual.url) ? visual.url.trim() : undefined;
+  if (kind === 'image' && !safeUrl) return undefined;
   return {
     kind,
     ...(typeof visual.spec === 'string' && visual.spec.trim() ? { spec: visual.spec } : {}),
-    ...(typeof visual.url === 'string' && visual.url.trim() ? { url: visual.url.trim() } : {}),
+    ...(safeUrl ? { url: safeUrl } : {}),
     ...(typeof visual.alt === 'string' && visual.alt.trim() ? { alt: visual.alt.trim() } : {}),
     ...(typeof visual.caption === 'string' && visual.caption.trim() ? { caption: visual.caption.trim() } : {}),
   };
@@ -631,6 +634,7 @@ function sanitizeLeaf(q: LeafQuestion, includeAnswers: boolean): LeafQuestion {
     variables,
     number,
     answer,
+    correct,
   } = q;
   const cleanNum = cleanNumber(number);
   const cleanVisual = sanitizeVisual(visual);
@@ -654,6 +658,9 @@ function sanitizeLeaf(q: LeafQuestion, includeAnswers: boolean): LeafQuestion {
     ...(typeof placeholder === 'string' && placeholder.trim() ? { placeholder: placeholder.trim() } : {}),
     ...(cleanVariables.length > 0 ? { variables: cleanVariables } : {}),
     ...(includeAnswers && answer !== undefined ? { answer } : {}),
+    ...(includeAnswers && type === 'expression' && typeof correct === 'string' && correct.trim()
+      ? { correct }
+      : {}),
     ...(includeAnswers && typeof solution === 'string' && solution.trim() ? { solution } : {}),
   };
 }
@@ -717,7 +724,8 @@ export function grade(
       results[q.id] = null;
       continue;
     }
-    const value = answers?.[q.id];
+    const value =
+      answers && Object.prototype.hasOwnProperty.call(answers, q.id) ? answers[q.id] : undefined;
     if (q.type === 'open') {
       if (value === undefined || value === null) {
         if (allowBlank) {
@@ -825,6 +833,10 @@ export function grade(
       }
       const trimmed = value.trim();
       if (!trimmed) {
+        if (allowBlank) {
+          results[q.id] = null;
+          continue;
+        }
         return { error: 'Ответьте на все задания перед отправкой' };
       }
       const expected = typeof q.answer === 'string' ? q.answer : q.correct;
@@ -872,7 +884,7 @@ export function grade(
       results[q.id] = Boolean(
         expected && q.left.every((leftKey) => cleanMap[leftKey] === expected[leftKey]),
       );
-    } else {
+    } else if (q.type === 'fraction') {
       const fracObj = isRecord(value) ? value : null;
       const numerator = fracObj ? fracObj.numerator : undefined;
       const denominator = fracObj ? fracObj.denominator : undefined;
@@ -891,6 +903,8 @@ export function grade(
       clean[q.id] = { numerator, denominator };
       results[q.id] =
         BigInt(numerator) * BigInt(correct.denominator) === BigInt(correct.numerator) * BigInt(denominator);
+    } else {
+      return { error: 'Неизвестный тип задания' };
     }
   }
   return { answers: clean, results, skipped: skip };

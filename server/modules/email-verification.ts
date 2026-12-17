@@ -386,6 +386,13 @@ export function registerEmailVerificationRoutes(app: Hono<AppEnv>, deps: AppDeps
       `;
       await txSql`DELETE FROM sessions WHERE user_id = ${userId}`;
       await txSql`
+        UPDATE oauth_tokens
+        SET revoked_at = now()
+        WHERE user_id = ${userId} AND revoked_at IS NULL
+      `;
+      await txSql`DELETE FROM mcp_tokens WHERE user_id = ${userId}`;
+      await txSql`DELETE FROM push_subscriptions WHERE user_id = ${userId}`;
+      await txSql`
         DELETE FROM password_reset_tokens
         WHERE user_id = ${userId} AND consumed_at IS NULL
       `;

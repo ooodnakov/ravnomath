@@ -187,8 +187,12 @@ export async function createNotification({
             });
         }
 
+        const hasTelegramId =
+          typeof recipient.telegram_id === 'string' && recipient.telegram_id.trim().length > 0;
         const allowTelegram =
-          enqueueTelegram && !(category === 'reminders' && recipient.telegram_reminders === false);
+          enqueueTelegram &&
+          hasTelegramId &&
+          !(category === 'reminders' && recipient.telegram_reminders === false);
         if (allowTelegram) {
           await jobs
             .enqueueJob({

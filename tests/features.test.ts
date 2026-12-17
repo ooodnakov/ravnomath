@@ -590,6 +590,9 @@ test('Full teacher review queue, SVG annotations, revision loop, notifications, 
     const subStatusCheck = await sql`SELECT status FROM submissions WHERE id = ${sub1Id}`;
     assert.equal(subStatusCheck[0].status, 'in_review');
 
+    // Link Telegram on studentA so review finalization enqueues a telegram_notify job
+    await sql`UPDATE users SET telegram_id = '99001122' WHERE id = ${studentA.user.id}`;
+
     // Teacher 1 finalizes as needs_revision
     const fin1 = await env.req('POST', `/api/teacher/submissions/${sub1Id}/finalize`, {
       cookie: teacher1.cookie,

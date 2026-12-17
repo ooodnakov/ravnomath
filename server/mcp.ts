@@ -1,7 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { registerAdminMcpTools } from './mcp-tools-admin.ts';
@@ -48,15 +46,6 @@ export interface CreateMcpServerOptions {
   storage?: StorageProvider | null;
   jobs?: JobQueue | null;
   mcpActor?: McpActor;
-}
-
-export interface HandleMcpRequestOptions {
-  req: IncomingMessage & { body?: unknown };
-  res: ServerResponse;
-  sql: SqlClient;
-  key?: string;
-  storage?: StorageProvider | null;
-  jobs?: JobQueue | null;
 }
 
 export interface HandleMcpWebRequestOptions {
@@ -106,27 +95,6 @@ function iso(value: unknown): string {
   return Number.isNaN(date.getTime()) ? String(value) : date.toISOString();
 }
 
-function sendJson(res: ServerResponse, status: number, data: unknown): void {
-  if (res.headersSent) {
-    res.end();
-    return;
-  }
-  res.statusCode = status;
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.end(JSON.stringify(data));
-}
-
-function tokenFrom(req: IncomingMessage): string {
-  const url = new URL(req.url || '/', 'http://local');
-  const fromQuery = url.searchParams.get('key');
-  if (fromQuery) return fromQuery;
-  const rawHeader = req.headers?.authorization;
-  const header = Array.isArray(rawHeader) ? rawHeader[0] || '' : rawHeader || '';
-  const match = /^Bearer\s+(.+)$/i.exec(header);
-  return match ? match[1].trim() : '';
-}
-
 function safeEqual(given: unknown, secret: unknown): boolean {
   if (typeof given !== 'string' || !given) return false;
   if (typeof secret !== 'string' || secret.length < 32) return false;
@@ -134,18 +102,6 @@ function safeEqual(given: unknown, secret: unknown): boolean {
     createHash('sha256').update(given).digest(),
     createHash('sha256').update(secret).digest(),
   );
-}
-
-async function readBody(req: IncomingMessage & { body?: unknown }): Promise<unknown> {
-  if (Buffer.isBuffer(req.body)) return JSON.parse(req.body.toString('utf8') || '{}');
-  if (typeof req.body === 'string') return JSON.parse(req.body);
-  if (req.body && typeof req.body === 'object') return req.body;
-  let raw = '';
-  for await (const chunk of req) {
-    raw += typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8');
-    if (raw.length > MAX_BODY) throw new Error('Слишком большое тело запроса');
-  }
-  return JSON.parse(raw || '{}');
 }
 
 export function createMcpServer({
@@ -236,17 +192,32 @@ async function authorizeMcpToken({
   if (token.length >= 16) {
     const tokenHash = createHash('sha256').update(token).digest('hex');
     try {
-      const rows = await sql<{ id: string; user_id: string; role: AuthRole }>`
-        UPDATE mcp_tokens mt
-        SET last_used_at = now()
-        FROM users u
+      const rows = await sql<{
+        id: string;
+        user_id: string;
+        role: AuthRole;
+        needs_touch: boolean;
+      }>`
+        SELECT mt.id,
+               u.id AS user_id,
+               u.role,
+               (mt.last_used_at IS NULL OR mt.last_used_at < now() - interval '5 minutes') AS needs_touch
+        FROM mcp_tokens mt
+        JOIN users u ON u.id = mt.user_id
         WHERE mt.token_hash = ${tokenHash}
-          AND u.id = mt.user_id
           AND u.active = true
           AND u.role IN ('student', 'teacher', 'admin')
-        RETURNING mt.id, u.id AS user_id, u.role
+        LIMIT 1
       `;
       if (rows.length) {
+        if (rows[0].needs_touch) {
+          await sql`
+            UPDATE mcp_tokens
+            SET last_used_at = now()
+            WHERE id = ${rows[0].id}
+              AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
+          `;
+        }
         return {
           isTutorSecret: false,
           userId: rows[0].user_id,
@@ -258,19 +229,34 @@ async function authorizeMcpToken({
     }
 
     try {
-      const oauthRows = await sql<{ id: string; user_id: string; role: AuthRole }>`
-        UPDATE oauth_tokens ot
-        SET last_used_at = now()
-        FROM users u
+      const oauthRows = await sql<{
+        id: string;
+        user_id: string;
+        role: AuthRole;
+        needs_touch: boolean;
+      }>`
+        SELECT ot.id,
+               u.id AS user_id,
+               u.role,
+               (ot.last_used_at IS NULL OR ot.last_used_at < now() - interval '5 minutes') AS needs_touch
+        FROM oauth_tokens ot
+        JOIN users u ON u.id = ot.user_id
         WHERE ot.access_token_hash = ${tokenHash}
           AND ot.revoked_at IS NULL
           AND ot.expires_at > now()
-          AND u.id = ot.user_id
           AND u.active = true
           AND u.role IN ('student', 'teacher', 'admin')
-        RETURNING ot.id, u.id AS user_id, u.role
+        LIMIT 1
       `;
       if (oauthRows.length) {
+        if (oauthRows[0].needs_touch) {
+          await sql`
+            UPDATE oauth_tokens
+            SET last_used_at = now()
+            WHERE id = ${oauthRows[0].id}
+              AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
+          `;
+        }
         return {
           isTutorSecret: false,
           userId: oauthRows[0].user_id,
@@ -282,35 +268,6 @@ async function authorizeMcpToken({
     }
   }
   return null;
-}
-
-export async function handleMcpRequest({
-  req,
-  res,
-  sql,
-  key,
-  storage = null,
-  jobs = null,
-}: HandleMcpRequestOptions): Promise<void> {
-  const mcpActor = await authorizeMcpToken({ token: tokenFrom(req), sql, key });
-  if (!mcpActor) {
-    sendJson(res, 401, { error: 'Нет доступа' });
-    return;
-  }
-  try {
-    const parsedBody = req.method === 'POST' ? await readBody(req) : undefined;
-    const server = createMcpServer({ sql, key, storage, jobs, mcpActor });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    res.on('close', () => {
-      transport.close().catch(() => {});
-      server.close().catch(() => {});
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, parsedBody);
-  } catch (error) {
-    console.error('[mcp]', error);
-    sendJson(res, 500, { error: 'Ошибка сервера' });
-  }
 }
 
 type BoundedWebRequestResult =

@@ -1,4 +1,4 @@
--- AnyMath full reference schema (mirrors server/migrations/0001..0028)
+-- AnyMath full reference schema (mirrors server/migrations/0001..0029)
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version text PRIMARY KEY,
@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
   last_used_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_teacher_students_student_id ON teacher_students(student_id);
+CREATE INDEX IF NOT EXISTS idx_mcp_tokens_user_id ON mcp_tokens(user_id);
 
 -- 0003_courses_plans_assignments
 CREATE TABLE IF NOT EXISTS courses (
@@ -202,6 +207,15 @@ ALTER TABLE submissions ADD COLUMN IF NOT EXISTS max_score numeric;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS summary_comment text NOT NULL DEFAULT '';
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS reviewed_at timestamptz;
 
+CREATE INDEX IF NOT EXISTS idx_modules_course_id ON modules(course_id);
+CREATE INDEX IF NOT EXISTS idx_enrollments_user_id ON enrollments(user_id);
+CREATE INDEX IF NOT EXISTS idx_study_plans_student_id ON study_plans(student_id);
+CREATE INDEX IF NOT EXISTS idx_plan_items_plan_id ON plan_items(plan_id);
+CREATE INDEX IF NOT EXISTS idx_assignments_student_id ON assignments(student_id);
+CREATE INDEX IF NOT EXISTS idx_assignments_teacher_id ON assignments(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_student_id ON submissions(student_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment_id ON submissions(assignment_id);
+
 -- 0004_media_reviews_annotations
 CREATE TABLE IF NOT EXISTS submission_attachments (
   id text PRIMARY KEY,
@@ -252,6 +266,11 @@ CREATE TABLE IF NOT EXISTS qr_upload_tokens (
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS idx_submission_attachments_submission_id ON submission_attachments(submission_id);
+CREATE INDEX IF NOT EXISTS idx_submission_attachments_assignment_id ON submission_attachments(assignment_id);
+CREATE INDEX IF NOT EXISTS idx_submission_reviews_submission_id ON submission_reviews(submission_id);
+CREATE INDEX IF NOT EXISTS idx_attachment_annotations_attachment_id ON attachment_annotations(attachment_id);
 
 -- 0005_mastery_notifications_jobs_bank
 CREATE TABLE IF NOT EXISTS topic_mastery (
@@ -322,6 +341,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
   meta jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_status_run_at ON jobs(status, run_at);
+CREATE INDEX IF NOT EXISTS idx_question_bank_topic ON question_bank(topic);
+CREATE INDEX IF NOT EXISTS idx_entitlements_user_scope ON entitlements(user_id, scope_type, scope_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_actor_id ON audit_log(actor_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_entity ON audit_log(entity_type, entity_id);
 
 -- 0006_profile_and_lesson_notes
 ALTER TABLE users
@@ -859,3 +885,57 @@ ALTER TABLE submission_attachments
 ALTER TABLE submission_attachments
   ADD CONSTRAINT submission_attachments_target_check
   CHECK (assignment_id IS NOT NULL OR homework_id IS NOT NULL OR submission_id IS NOT NULL);
+
+-- 0029_audit_indexes
+CREATE INDEX IF NOT EXISTS idx_users_lower_email
+  ON users (LOWER(email));
+
+CREATE INDEX IF NOT EXISTS idx_question_bank_lower_topic
+  ON question_bank (LOWER(topic));
+
+CREATE INDEX IF NOT EXISTS idx_submissions_homework_id
+  ON submissions (homework_id);
+
+CREATE INDEX IF NOT EXISTS idx_submissions_status_created
+  ON submissions (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_assignments_homework_id
+  ON assignments (homework_id);
+
+CREATE INDEX IF NOT EXISTS idx_assignments_active_due_at
+  ON assignments (due_at)
+  WHERE archived_at IS NULL AND due_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_notes_module_id
+  ON notes (module_id);
+
+CREATE INDEX IF NOT EXISTS idx_notes_source
+  ON notes (source);
+
+CREATE INDEX IF NOT EXISTS idx_plan_items_assignment_id
+  ON plan_items (assignment_id);
+
+CREATE INDEX IF NOT EXISTS idx_plan_items_lesson_id
+  ON plan_items (lesson_id);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_queue_status_run_at
+  ON jobs (queue, status, run_at);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_running_locked_at
+  ON jobs (status, locked_at)
+  WHERE status = 'running';
+
+CREATE INDEX IF NOT EXISTS idx_topic_mastery_next_review_at
+  ON topic_mastery (next_review_at);
+
+CREATE INDEX IF NOT EXISTS idx_submission_attachments_storage_key
+  ON submission_attachments (storage_key);
+
+CREATE INDEX IF NOT EXISTS idx_submission_attachments_uploader_id
+  ON submission_attachments (uploader_id);
+
+CREATE INDEX IF NOT EXISTS idx_submission_ocr_runs_status_created
+  ON submission_ocr_runs (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_chat_messages_pair_created_id
+  ON chat_messages (teacher_id, student_id, created_at DESC, id DESC);

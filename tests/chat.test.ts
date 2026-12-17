@@ -307,6 +307,9 @@ test('threads include zero-message peers, sort by lastMessageAt DESC NULLS LAST 
     assert.equal(initialStudentThreads.json.threads[0].peerRole, 'teacher');
     assert.equal(initialStudentThreads.json.threads[0].lastMessageId, null);
 
+    // Link Telegram on Student 1 so chat notification enqueues telegram_notify job
+    await sql`UPDATE users SET telegram_id = '88001122' WHERE id = ${student1.id}`;
+
     // 2. Teacher A sends a message to Student 1 (Борис Иванов)
     const send1 = await req('POST', '/api/chat/messages', {
       cookie: teacherA.cookie,

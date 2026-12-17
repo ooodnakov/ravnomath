@@ -339,8 +339,8 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   // GET /api/auth/me
   app.get('/api/auth/me', async (c) => {
     const user = c.get('user');
-    const countRows = await sql`SELECT COUNT(*)::int AS cnt FROM users`;
-    const hasUsers = Number(countRows[0]?.cnt || 0) > 0;
+    const existsRows = await sql<{ has_users: boolean }>`SELECT EXISTS(SELECT 1 FROM users) AS has_users`;
+    const hasUsers = Boolean(existsRows[0]?.has_users);
     let unreadNotifications = 0;
     if (user) {
       const notifRows = await sql`SELECT COUNT(*)::int AS cnt FROM notifications WHERE user_id = ${user.id} AND read_at IS NULL`;
@@ -803,6 +803,13 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       } else {
         await txSql`DELETE FROM sessions WHERE user_id = ${user.id}`;
       }
+      await txSql`
+        UPDATE oauth_tokens
+        SET revoked_at = now()
+        WHERE user_id = ${user.id} AND revoked_at IS NULL
+      `;
+      await txSql`DELETE FROM mcp_tokens WHERE user_id = ${user.id}`;
+      await txSql`DELETE FROM push_subscriptions WHERE user_id = ${user.id}`;
     });
 
     await writeAuditLog(sql, { actorId: user.id, action: 'auth.change_password', entityType: 'user', entityId: user.id });

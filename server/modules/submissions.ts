@@ -66,7 +66,7 @@ export function registerSubmissionRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     const rows = await sql`
       SELECT s.id, s.homework_id, s.assignment_id, s.attempt_no, s.status,
              s.auto_score, s.manual_score, s.max_score, s.summary_comment,
-             s.homework_snapshot, s.created_at, s.reviewed_at,
+             s.created_at, s.reviewed_at,
              COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
              a.title_override, a.show_answers_after_review
       FROM submissions s

@@ -702,74 +702,87 @@ export async function enqueueSubmissionOcr({
   submissionId: string;
   force?: boolean;
 }): Promise<FormattedOcrRun | null> {
-  const attCountRows = await sql<{ cnt: number | string }>`
-    SELECT COUNT(*)::int AS cnt
-    FROM submission_attachments
-    WHERE submission_id = ${submissionId}
-  `;
-  if (Number(attCountRows[0]?.cnt || 0) === 0) {
-    return null;
-  }
-
-  if (force) {
-    const supersededRuns = await sql<{ id: string; job_id: string | null }>`
-      SELECT id, job_id
-      FROM submission_ocr_runs
-      WHERE submission_id = ${submissionId}
-        AND status IN ('queued', 'processing')
+  return runInTx(sql, async (txSql) => {
+    // Lock the submission row to serialize concurrent OCR enqueue/rerun calls
+    const subRows = await txSql<{ id: string }>`
+      SELECT id
+      FROM submissions
+      WHERE id = ${submissionId}
+      FOR UPDATE
     `;
-    if (supersededRuns.length) {
-      const runIds = supersededRuns.map((r) => r.id);
-      const jobIds = supersededRuns
-        .map((r) => r.job_id)
-        .filter((jid): jid is string => typeof jid === 'string' && jid.length > 0);
-      await sql`
-        UPDATE submission_ocr_runs
-        SET status = 'failed',
-            claim_token = NULL,
-            error = COALESCE(error, 'Отменено повторным запуском OCR'),
-            updated_at = now()
-        WHERE id = ANY(${runIds}::text[])
+    if (!subRows.length) {
+      return null;
+    }
+
+    const attCountRows = await txSql<{ cnt: number | string }>`
+      SELECT COUNT(*)::int AS cnt
+      FROM submission_attachments
+      WHERE submission_id = ${submissionId}
+    `;
+    if (Number(attCountRows[0]?.cnt || 0) === 0) {
+      return null;
+    }
+
+    if (force) {
+      const supersededRuns = await txSql<{ id: string; job_id: string | null }>`
+        SELECT id, job_id
+        FROM submission_ocr_runs
+        WHERE submission_id = ${submissionId}
+          AND status IN ('queued', 'processing')
       `;
-      if (jobIds.length) {
-        await sql`
-          UPDATE jobs
+      if (supersededRuns.length) {
+        const runIds = supersededRuns.map((r) => r.id);
+        const jobIds = supersededRuns
+          .map((r) => r.job_id)
+          .filter((jid): jid is string => typeof jid === 'string' && jid.length > 0);
+        await txSql`
+          UPDATE submission_ocr_runs
           SET status = 'failed',
-              locked_at = NULL,
               claim_token = NULL,
-              last_error = COALESCE(last_error, 'Superseded by OCR rerun')
-          WHERE id = ANY(${jobIds}::text[])
-            AND status IN ('pending', 'running')
+              error = COALESCE(error, 'Отменено повторным запуском OCR'),
+              updated_at = now()
+          WHERE id = ANY(${runIds}::text[])
         `;
+        if (jobIds.length) {
+          await txSql`
+            UPDATE jobs
+            SET status = 'failed',
+                locked_at = NULL,
+                claim_token = NULL,
+                last_error = COALESCE(last_error, 'Superseded by OCR rerun')
+            WHERE id = ANY(${jobIds}::text[])
+              AND status IN ('pending', 'running')
+          `;
+        }
+      }
+    } else {
+      const activeRows = await txSql`
+        SELECT * FROM submission_ocr_runs
+        WHERE submission_id = ${submissionId}
+          AND status IN ('queued', 'processing')
+        ORDER BY created_at DESC
+        LIMIT 1
+      `;
+      if (activeRows.length) {
+        return formatOcrRun(activeRows[0]);
       }
     }
-  } else {
-    const activeRows = await sql`
-      SELECT * FROM submission_ocr_runs
-      WHERE submission_id = ${submissionId}
-        AND status IN ('queued', 'processing')
-      ORDER BY created_at DESC
-      LIMIT 1
+
+    const ocrRunId = randomUUID();
+    const job = await jobs.enqueueJob({
+      queue: OCR_QUEUE,
+      payload: { submissionId, ocrRunId },
+      maxAttempts: 3,
+      sql: txSql,
+    });
+
+    const inserted = await txSql`
+      INSERT INTO submission_ocr_runs (id, submission_id, job_id, status, attempt)
+      VALUES (${ocrRunId}, ${submissionId}, ${job.id}, 'queued', 1)
+      RETURNING *
     `;
-    if (activeRows.length) {
-      return formatOcrRun(activeRows[0]);
-    }
-  }
-
-  const ocrRunId = randomUUID();
-  const job = await jobs.enqueueJob({
-    queue: OCR_QUEUE,
-    payload: { submissionId, ocrRunId },
-    maxAttempts: 3,
-    sql,
+    return formatOcrRun(inserted[0]);
   });
-
-  const inserted = await sql`
-    INSERT INTO submission_ocr_runs (id, submission_id, job_id, status, attempt)
-    VALUES (${ocrRunId}, ${submissionId}, ${job.id}, 'queued', 1)
-    RETURNING *
-  `;
-  return formatOcrRun(inserted[0]);
 }
 
 function extractBearerToken(c: AppContext): string {
@@ -1413,15 +1426,21 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             model: string;
             duration_ms: number | null;
             error: string | null;
-            raw_pages: unknown;
-            matches: unknown;
+            pages_count: number | string;
+            matches_count: number | string;
+            page_duration_sum_ms: number | string | null;
+            page_duration_count: number | string | null;
             created_at: string | Date;
             completed_at: string | Date | null;
             homework_title: string | null;
             student_name: string | null;
           }>`
             SELECT r.id, r.submission_id, r.status, r.worker_id, r.model,
-                   r.duration_ms, r.error, r.raw_pages, r.matches,
+                   r.duration_ms, r.error,
+                   CASE WHEN jsonb_typeof(r.raw_pages) = 'array' THEN jsonb_array_length(r.raw_pages) ELSE 0 END AS pages_count,
+                   CASE WHEN jsonb_typeof(r.matches) = 'array' THEN jsonb_array_length(r.matches) ELSE 0 END AS matches_count,
+                   COALESCE(page_stats.page_duration_sum_ms, 0) AS page_duration_sum_ms,
+                   COALESCE(page_stats.page_duration_count, 0) AS page_duration_count,
                    r.created_at, r.completed_at,
                    COALESCE(a.title_override, NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
                    COALESCE(u.full_name, '') AS student_name
@@ -1430,6 +1449,17 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             JOIN homework h ON h.id = s.homework_id
             LEFT JOIN assignments a ON a.id = s.assignment_id
             LEFT JOIN users u ON u.id = s.student_id
+            LEFT JOIN LATERAL (
+              SELECT
+                COALESCE(SUM((elem->>'durationMs')::double precision), 0) AS page_duration_sum_ms,
+                COUNT(*)::int AS page_duration_count
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(r.raw_pages) = 'array' THEN r.raw_pages ELSE '[]'::jsonb END
+              ) AS elem
+              WHERE jsonb_typeof(elem) = 'object'
+                AND jsonb_typeof(elem->'durationMs') = 'number'
+                AND (elem->>'durationMs')::double precision >= 0
+            ) AS page_stats ON r.status = 'done'
             ORDER BY r.created_at DESC
             LIMIT 500
           `
@@ -1441,15 +1471,21 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             model: string;
             duration_ms: number | null;
             error: string | null;
-            raw_pages: unknown;
-            matches: unknown;
+            pages_count: number | string;
+            matches_count: number | string;
+            page_duration_sum_ms: number | string | null;
+            page_duration_count: number | string | null;
             created_at: string | Date;
             completed_at: string | Date | null;
             homework_title: string | null;
             student_name: string | null;
           }>`
             SELECT r.id, r.submission_id, r.status, r.worker_id, r.model,
-                   r.duration_ms, r.error, r.raw_pages, r.matches,
+                   r.duration_ms, r.error,
+                   CASE WHEN jsonb_typeof(r.raw_pages) = 'array' THEN jsonb_array_length(r.raw_pages) ELSE 0 END AS pages_count,
+                   CASE WHEN jsonb_typeof(r.matches) = 'array' THEN jsonb_array_length(r.matches) ELSE 0 END AS matches_count,
+                   COALESCE(page_stats.page_duration_sum_ms, 0) AS page_duration_sum_ms,
+                   COALESCE(page_stats.page_duration_count, 0) AS page_duration_count,
                    r.created_at, r.completed_at,
                    COALESCE(a.title_override, NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
                    COALESCE(u.full_name, '') AS student_name
@@ -1459,6 +1495,17 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             JOIN homework h ON h.id = s.homework_id
             LEFT JOIN assignments a ON a.id = s.assignment_id
             LEFT JOIN users u ON u.id = s.student_id
+            LEFT JOIN LATERAL (
+              SELECT
+                COALESCE(SUM((elem->>'durationMs')::double precision), 0) AS page_duration_sum_ms,
+                COUNT(*)::int AS page_duration_count
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(r.raw_pages) = 'array' THEN r.raw_pages ELSE '[]'::jsonb END
+              ) AS elem
+              WHERE jsonb_typeof(elem) = 'object'
+                AND jsonb_typeof(elem->'durationMs') = 'number'
+                AND (elem->>'durationMs')::double precision >= 0
+            ) AS page_stats ON r.status = 'done'
             ORDER BY r.created_at DESC
             LIMIT 500
           `,
@@ -1544,10 +1591,10 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         if (createdMs >= weekAgoMs) runsLast7d += 1;
       }
 
-      const rawPagesArr = Array.isArray(row.raw_pages) ? row.raw_pages : [];
-      const matchesArr = Array.isArray(row.matches) ? row.matches : [];
-      const pagesCount = rawPagesArr.length;
-      const matchesCount = matchesArr.length;
+      const pagesCount = Math.max(0, Number(row.pages_count || 0));
+      const matchesCount = Math.max(0, Number(row.matches_count || 0));
+      const rowPageDurSum = Number(row.page_duration_sum_ms || 0);
+      const rowPageDurCount = Math.max(0, Number(row.page_duration_count || 0));
       const durMs =
         row.duration_ms !== null && row.duration_ms !== undefined && Number.isFinite(Number(row.duration_ms))
           ? Math.max(0, Math.round(Number(row.duration_ms)))
@@ -1560,15 +1607,9 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
           durationSumMs += durMs;
           durationCount += 1;
         }
-        for (const p of rawPagesArr) {
-          const pDur =
-            p && typeof p === 'object' && typeof (p as Record<string, unknown>).durationMs === 'number'
-              ? Number((p as Record<string, unknown>).durationMs)
-              : Number.NaN;
-          if (Number.isFinite(pDur) && pDur >= 0) {
-            pageDurationSumMs += pDur;
-            pageDurationCount += 1;
-          }
+        if (rowPageDurCount > 0 && Number.isFinite(rowPageDurSum) && rowPageDurSum >= 0) {
+          pageDurationSumMs += rowPageDurSum;
+          pageDurationCount += rowPageDurCount;
         }
       }
 
@@ -1587,15 +1628,9 @@ export function registerOcrRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             agg.durationSumMs += durMs;
             agg.durationCount += 1;
           }
-          for (const p of rawPagesArr) {
-            const pDur =
-              p && typeof p === 'object' && typeof (p as Record<string, unknown>).durationMs === 'number'
-                ? Number((p as Record<string, unknown>).durationMs)
-                : Number.NaN;
-            if (Number.isFinite(pDur) && pDur >= 0) {
-              agg.pageDurationSumMs += pDur;
-              agg.pageDurationCount += 1;
-            }
+          if (rowPageDurCount > 0 && Number.isFinite(rowPageDurSum) && rowPageDurSum >= 0) {
+            agg.pageDurationSumMs += rowPageDurSum;
+            agg.pageDurationCount += rowPageDurCount;
           }
           if (completedIso && (!agg.lastCompletedAt || completedIso > agg.lastCompletedAt)) {
             agg.lastCompletedAt = completedIso;
