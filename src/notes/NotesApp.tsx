@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import {
   ArrowLeft,
   BookMarked,
@@ -30,6 +30,18 @@ import {
 } from './curriculumOrder';
 import type { NextNoteSuggestion } from './curriculumOrder';
 import { LessonSelectionNotes } from './LessonSelectionNotes';
+import {
+  DEFAULT_LESSON_WIDTH,
+  clearSavedLessonWidth,
+  computeDraggedLessonWidth,
+  computeKeyboardLessonWidth,
+  getLessonWidthBounds,
+  readSavedLessonWidth,
+  resolveEffectiveLessonWidth,
+  resolveTocPlacement,
+  writeSavedLessonWidth,
+} from './lessonWidth';
+import type { ResizeSide } from './lessonWidth';
 import {
   NotesCatalog,
   formatNoteDate,
@@ -71,6 +83,7 @@ export type { LessonSelectionNotesProps } from './LessonSelectionNotes';
 const BASE_TITLE = 'Математика';
 const LIST_ERROR = 'Не получилось загрузить уроки. Попробуйте ещё раз.';
 const COMPACT_TOC_QUERY = '(max-width: 768px)';
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function useCompactToc(): boolean {
   const [compact, setCompact] = useState<boolean>(() =>
@@ -163,9 +176,21 @@ export function NoteReader({
   const [quizError, setQuizError] = useState<string | null>(null);
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
   const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
-  const isCompactToc = useCompactToc();
+  const isNarrowViewport = useCompactToc();
   const [tocExpanded, setTocExpanded] = useState(false);
   const [activeHeadingId, setActiveHeadingId] = useState('');
+  const [preferredWidth, setPreferredWidth] = useState<number>(() => readSavedLessonWidth());
+  const [containerWidth, setContainerWidth] = useState<number | null>(null);
+  const [draggingSide, setDraggingSide] = useState<ResizeSide | null>(null);
+  const dragStateRef = useRef<{
+    side: ResizeSide;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+  const latestWidthRef = useRef<number>(preferredWidth);
+  const containerWidthRef = useRef<number | null>(containerWidth);
+  containerWidthRef.current = containerWidth;
+  latestWidthRef.current = preferredWidth;
 
   const headingIdPrefix = useMemo(() => {
     const cleanUid = uid.replace(/[^a-zA-Z0-9_-]/g, '');
@@ -188,6 +213,76 @@ export function NoteReader({
     setNotesDrawerOpen(false);
     setTocExpanded(false);
   }, [note?.id]);
+
+  useIsomorphicLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof window === 'undefined') return;
+
+    const measure = () => {
+      const next = Math.round(el.clientWidth);
+      if (next > 0) {
+        setContainerWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+
+    measure();
+
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure, { passive: true });
+      return () => window.removeEventListener('resize', measure);
+    }
+
+    const observer = new ResizeObserver((entries) => {
+      const entryWidth = entries[0]?.contentRect.width;
+      const next = entryWidth && entryWidth > 0 ? Math.round(entryWidth) : Math.round(el.clientWidth);
+      if (next > 0) {
+        setContainerWidth((prev) => (prev === next ? prev : next));
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!draggingSide || typeof window === 'undefined') return;
+
+    document.body.classList.add('note-resizing');
+
+    const handlePointerMove = (event: globalThis.PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+      const nextWidth = computeDraggedLessonWidth(
+        drag.startWidth,
+        drag.startX,
+        event.clientX,
+        drag.side,
+        containerWidthRef.current,
+      );
+      latestWidthRef.current = nextWidth;
+      setPreferredWidth(nextWidth);
+    };
+
+    const finishDrag = () => {
+      if (dragStateRef.current) {
+        writeSavedLessonWidth(latestWidthRef.current);
+      }
+      dragStateRef.current = null;
+      setDraggingSide(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    window.addEventListener('blur', finishDrag);
+
+    return () => {
+      document.body.classList.remove('note-resizing');
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+      window.removeEventListener('blur', finishDrag);
+    };
+  }, [draggingSide]);
 
   useEffect(() => {
     if (status !== 'ready' || !note || headings.length < 2) {
@@ -360,7 +455,7 @@ export function NoteReader({
     const scrollToTarget = () => {
       target.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
     };
-    if (isCompactToc && tocExpanded) {
+    if (!useSideRailToc && tocExpanded) {
       setTocExpanded(false);
       requestAnimationFrame(scrollToTarget);
     } else {
@@ -397,90 +492,245 @@ export function NoteReader({
   ].filter(Boolean);
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
   const hasToc = status === 'ready' && Boolean(note) && headings.length >= 2;
+  const resizeBounds = useMemo(() => getLessonWidthBounds(containerWidth), [containerWidth]);
+  const effectiveWidth = useMemo(
+    () => resolveEffectiveLessonWidth(preferredWidth, containerWidth),
+    [preferredWidth, containerWidth],
+  );
+  const canResize = !isNarrowViewport && resizeBounds.canResize;
+  const tocPlacement = useMemo(
+    () => resolveTocPlacement(containerWidth, effectiveWidth, isNarrowViewport),
+    [containerWidth, effectiveWidth, isNarrowViewport],
+  );
+  const useSideRailToc = hasToc && tocPlacement === 'rail';
+  const readerStyle = useMemo(
+    () => ({ '--note-article-width': `${effectiveWidth}px` }) as CSSProperties,
+    [effectiveWidth],
+  );
 
-  let majorIndex = 0;
+  const handleResizePointerDown =
+    (side: ResizeSide) => (event: PointerEvent<HTMLDivElement>) => {
+      if (!canResize || event.button !== 0 || !event.isPrimary) return;
+      event.preventDefault();
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore environments where pointer capture is unavailable.
+      }
+      dragStateRef.current = {
+        side,
+        startX: event.clientX,
+        startWidth: effectiveWidth,
+      };
+      latestWidthRef.current = effectiveWidth;
+      setDraggingSide(side);
+    };
+
+  const handleResetWidth = useCallback(() => {
+    dragStateRef.current = null;
+    setDraggingSide(null);
+    latestWidthRef.current = DEFAULT_LESSON_WIDTH;
+    setPreferredWidth(DEFAULT_LESSON_WIDTH);
+    clearSavedLessonWidth();
+  }, []);
+
+  const handleResizeKeyDown =
+    (side: ResizeSide) => (event: KeyboardEvent<HTMLDivElement>) => {
+      if (!canResize) return;
+      const result = computeKeyboardLessonWidth(
+        effectiveWidth,
+        event.key,
+        side,
+        containerWidthRef.current,
+      );
+      if (!result) return;
+      event.preventDefault();
+      if (result.reset) {
+        latestWidthRef.current = DEFAULT_LESSON_WIDTH;
+        setPreferredWidth(DEFAULT_LESSON_WIDTH);
+        clearSavedLessonWidth();
+      } else {
+        latestWidthRef.current = result.width;
+        setPreferredWidth(result.width);
+        writeSavedLessonWidth(result.width);
+      }
+    };
+
+  const renderTocList = () => {
+    let majorIndex = 0;
+    return (
+      <ol id={`${headingIdPrefix}-toc-list`} className="note-toc__list">
+        {headings.map((heading) => {
+          const isSub = heading.level >= 3;
+          if (!isSub) majorIndex += 1;
+          const firstNode = heading.children[0];
+          const hasLeadingNumber =
+            !isSub &&
+            firstNode?.type === 'text' &&
+            /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
+          const scopedId = `${headingIdPrefix}-${heading.id}`;
+          const isActive = activeHeadingId === scopedId;
+          return (
+            <li
+              key={scopedId}
+              className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
+            >
+              <a
+                className={`note-toc__link${isActive ? ' note-toc__link--active' : ''}`}
+                href={`#${scopedId}`}
+                aria-current={isActive ? 'location' : undefined}
+                onClick={handleJumpHeading(scopedId)}
+              >
+                {!hasLeadingNumber ? (
+                  <span className="note-toc__marker num" aria-hidden="true">
+                    {isSub ? '—' : majorIndex}
+                  </span>
+                ) : null}
+                <span className="note-toc__text">{renderInlineNodes(heading.children)}</span>
+              </a>
+            </li>
+          );
+        })}
+      </ol>
+    );
+  };
 
   const content = (
     <div
-      className={hasToc ? 'wrap note-reader-wrap note-reader-wrap--with-toc' : 'wrap note-reader-wrap'}
+      className={`note-reader-wrap${useSideRailToc ? ' note-reader-wrap--with-toc' : ''}${draggingSide ? ' note-reader-wrap--resizing' : ''}`}
       ref={containerRef}
+      style={readerStyle}
     >
-      {!isSecondaryPane ? (
-        <nav className="note-breadcrumbs" aria-label="Навигация по уроку">
-          <a href="/notes" className="btn btn--quiet note-back" onClick={handleBack}>
-            <ArrowLeft size={17} aria-hidden="true" />
-            <span>Все уроки</span>
-          </a>
-          {breadcrumbParts.length > 0 ? (
-            <>
-              <span
-                className="note-breadcrumbs__sep note-breadcrumbs__sep--lead"
-                aria-hidden="true"
-              >
-                /
-              </span>
-              <span className="note-breadcrumbs__trail">
-                {breadcrumbParts.map((part, idx) => (
-                  <span key={`${part}-${idx}`} className="note-breadcrumbs__item">
-                    <span className="note-breadcrumbs__topic meta">{part}</span>
-                  </span>
-                ))}
-              </span>
-            </>
-          ) : noteTopicText ? (
-            <>
-              <span
-                className="note-breadcrumbs__sep note-breadcrumbs__sep--lead"
-                aria-hidden="true"
-              >
-                /
-              </span>
-              <span className="note-breadcrumbs__trail">
-                <span className="note-breadcrumbs__topic meta">{noteTopicText}</span>
-              </span>
-            </>
-          ) : null}
-        </nav>
-      ) : null}
-
-      {status === 'loading' ? (
-        <p className="notice" role="status" aria-live="polite">
-          Загружаем урок…
-        </p>
-      ) : null}
-
-      {status === 'error' ? (
-        <div className="notice notice--error notes-error" role="alert">
-          <span>{error}</span>
-          <button
-            type="button"
-            className="btn btn--quiet notes-error__action"
-            onClick={onRetry}
-          >
-            Повторить
-          </button>
-        </div>
-      ) : null}
-
-      {status === 'ready' && !note ? (
-        <div className="sheet notes-empty">
-          <p className="notes-empty__title">Урок не найден</p>
-          <p className="meta">Возможно, его удалили или ссылка устарела.</p>
-          {!isSecondaryPane ? (
-            <a
-              href="/notes"
-              className="btn btn--secondary notes-empty__reset"
-              onClick={handleBack}
-            >
-              Вернуться к списку
+      <div
+        className={`note-reader-grid${useSideRailToc ? ' note-reader-grid--with-rail' : ''}`}
+      >
+        {!isSecondaryPane ? (
+          <nav className="note-breadcrumbs" aria-label="Навигация по уроку">
+            <a href="/notes" className="btn btn--quiet note-back" onClick={handleBack}>
+              <ArrowLeft size={17} aria-hidden="true" />
+              <span>Все уроки</span>
             </a>
-          ) : null}
-        </div>
-      ) : null}
+            {breadcrumbParts.length > 0 ? (
+              <>
+                <span
+                  className="note-breadcrumbs__sep note-breadcrumbs__sep--lead"
+                  aria-hidden="true"
+                >
+                  /
+                </span>
+                <span className="note-breadcrumbs__trail">
+                  {breadcrumbParts.map((part, idx) => (
+                    <span key={`${part}-${idx}`} className="note-breadcrumbs__item">
+                      <span className="note-breadcrumbs__topic meta">{part}</span>
+                    </span>
+                  ))}
+                </span>
+              </>
+            ) : noteTopicText ? (
+              <>
+                <span
+                  className="note-breadcrumbs__sep note-breadcrumbs__sep--lead"
+                  aria-hidden="true"
+                >
+                  /
+                </span>
+                <span className="note-breadcrumbs__trail">
+                  <span className="note-breadcrumbs__topic meta">{noteTopicText}</span>
+                </span>
+              </>
+            ) : null}
+          </nav>
+        ) : null}
 
-      {status === 'ready' && note ? (
-        <article className="note-article">
-          <div className={hasToc ? 'sheet note-sheet note-sheet--with-toc' : 'sheet note-sheet'}>
+        {useSideRailToc ? (
+          <aside className="note-toc-rail">
+            <nav className="note-toc note-toc--rail" aria-label="Оглавление урока">
+              <p className="note-toc__title">
+                <BookOpen size={15} aria-hidden="true" />
+                <span>Оглавление</span>
+              </p>
+              {renderTocList()}
+            </nav>
+          </aside>
+        ) : null}
+
+        <div className="note-reader-main">
+          {status === 'loading' ? (
+            <p className="notice" role="status" aria-live="polite">
+              Загружаем урок…
+            </p>
+          ) : null}
+
+          {status === 'error' ? (
+            <div className="notice notice--error notes-error" role="alert">
+              <span>{error}</span>
+              <button
+                type="button"
+                className="btn btn--quiet notes-error__action"
+                onClick={onRetry}
+              >
+                Повторить
+              </button>
+            </div>
+          ) : null}
+
+          {status === 'ready' && !note ? (
+            <div className="sheet notes-empty">
+              <p className="notes-empty__title">Урок не найден</p>
+              <p className="meta">Возможно, его удалили или ссылка устарела.</p>
+              {!isSecondaryPane ? (
+                <a
+                  href="/notes"
+                  className="btn btn--secondary notes-empty__reset"
+                  onClick={handleBack}
+                >
+                  Вернуться к списку
+                </a>
+              ) : null}
+            </div>
+          ) : null}
+
+          {status === 'ready' && note ? (
+            <article className="note-article">
+              <div className="note-sheet-frame">
+                {canResize ? (
+                  <>
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Изменить ширину текста урока"
+                      aria-valuemin={resizeBounds.min}
+                      aria-valuemax={resizeBounds.max}
+                      aria-valuenow={effectiveWidth}
+                      aria-valuetext={`${effectiveWidth} пикселей`}
+                      tabIndex={0}
+                      title="Потяните, чтобы изменить ширину. Двойной клик — сбросить"
+                      className={`note-resize-handle note-resize-handle--left${draggingSide === 'left' ? ' note-resize-handle--active' : ''}`}
+                      data-resize-side="left"
+                      onPointerDown={handleResizePointerDown('left')}
+                      onDoubleClick={handleResetWidth}
+                      onKeyDown={handleResizeKeyDown('left')}
+                    />
+                    <div
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label="Изменить ширину текста урока"
+                      aria-valuemin={resizeBounds.min}
+                      aria-valuemax={resizeBounds.max}
+                      aria-valuenow={effectiveWidth}
+                      aria-valuetext={`${effectiveWidth} пикселей`}
+                      tabIndex={0}
+                      title="Потяните, чтобы изменить ширину. Двойной клик — сбросить"
+                      className={`note-resize-handle note-resize-handle--right${draggingSide === 'right' ? ' note-resize-handle--active' : ''}`}
+                      data-resize-side="right"
+                      onPointerDown={handleResizePointerDown('right')}
+                      onDoubleClick={handleResetWidth}
+                      onKeyDown={handleResizeKeyDown('right')}
+                    />
+                  </>
+                ) : null}
+
+                <div className="sheet note-sheet">
             <header className="note-head">
               {displayChapterText || noteGrade !== null || noteSubjectText || noteMeta ? (
                 <div className="note-head__meta">
@@ -564,69 +814,26 @@ export function NoteReader({
 
             <hr className="divider note-head__rule" />
 
-            {hasToc ? (
+            {hasToc && !useSideRailToc ? (
               <nav
-                className={`note-toc${isCompactToc ? ' note-toc--compact' : ''}${isCompactToc && tocExpanded ? ' note-toc--open' : ''}`}
+                className={`note-toc note-toc--compact${tocExpanded ? ' note-toc--open' : ''}`}
                 aria-label="Оглавление урока"
               >
-                {isCompactToc ? (
-                  <button
-                    type="button"
-                    className="note-toc__toggle"
-                    aria-expanded={tocExpanded}
-                    aria-controls={`${headingIdPrefix}-toc-list`}
-                    onClick={() => setTocExpanded((prev) => !prev)}
-                  >
-                    <span className="note-toc__toggle-label">
-                      <BookOpen size={15} aria-hidden="true" />
-                      <span>Оглавление</span>
-                      <span className="note-toc__count meta num">{headings.length}</span>
-                    </span>
-                    <ChevronDown size={16} className="note-toc__chevron" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <p className="note-toc__title">
+                <button
+                  type="button"
+                  className="note-toc__toggle"
+                  aria-expanded={tocExpanded}
+                  aria-controls={`${headingIdPrefix}-toc-list`}
+                  onClick={() => setTocExpanded((prev) => !prev)}
+                >
+                  <span className="note-toc__toggle-label">
                     <BookOpen size={15} aria-hidden="true" />
                     <span>Оглавление</span>
-                  </p>
-                )}
-                {!isCompactToc || tocExpanded ? (
-                  <ol id={`${headingIdPrefix}-toc-list`} className="note-toc__list">
-                    {headings.map((heading) => {
-                      const isSub = heading.level >= 3;
-                      if (!isSub) majorIndex += 1;
-                      const firstNode = heading.children[0];
-                      const hasLeadingNumber =
-                        !isSub &&
-                        firstNode?.type === 'text' &&
-                        /^\s*\d+(?:\.\d+)*[.)]\s+/.test(firstNode.value);
-                      const scopedId = `${headingIdPrefix}-${heading.id}`;
-                      const isActive = activeHeadingId === scopedId;
-                      return (
-                        <li
-                          key={scopedId}
-                          className={`note-toc__item${isSub ? ' note-toc__item--sub' : ''}`}
-                        >
-                          <a
-                            className={`note-toc__link${isActive ? ' note-toc__link--active' : ''}`}
-                            href={`#${scopedId}`}
-                            aria-current={isActive ? 'location' : undefined}
-                            onClick={handleJumpHeading(scopedId)}
-                          >
-                            {!hasLeadingNumber ? (
-                              <span className="note-toc__marker num" aria-hidden="true">
-                                {isSub ? '—' : majorIndex}
-                              </span>
-                            ) : null}
-                            <span className="note-toc__text">
-                              {renderInlineNodes(heading.children)}
-                            </span>
-                          </a>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                ) : null}
+                    <span className="note-toc__count meta num">{headings.length}</span>
+                  </span>
+                  <ChevronDown size={16} className="note-toc__chevron" aria-hidden="true" />
+                </button>
+                {tocExpanded ? renderTocList() : null}
               </nav>
             ) : null}
 
@@ -649,6 +856,7 @@ export function NoteReader({
                 />
               </LessonSelectionNotes>
             </div>
+          </div>
           </div>
 
           {note.textbooks && note.textbooks.length > 0 ? (
@@ -836,8 +1044,10 @@ export function NoteReader({
               </a>
             </footer>
           ) : null}
-        </article>
-      ) : null}
+            </article>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 
