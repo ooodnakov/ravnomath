@@ -225,6 +225,80 @@ describe('renderMarkdownToTelegramHtml', () => {
     assert.ok(html.includes('<blockquote><i>График: Линия &lt;script&gt;</i></blockquote>'));
     assert.ok(!html.includes('<a href='));
   });
+
+  test('renders Wave 1 math extensions (collapsible proof/solution, eq labels/refs, inline blanks/choices, reactive, explore geometry) cleanly', () => {
+    const md = [
+      '$$a^2 + b^2 = c^2$$ {#eq:pythagoras}',
+      '',
+      '$$',
+      'D = b^2 - 4ac',
+      '$$ {#eq:disc}',
+      '',
+      'По формуле @eq:pythagoras и @eq:disc гипотенуза равна [[5]], а дробь равна [[frac: 3/4]].',
+      '',
+      'Функция [[возрастает | убывает]] на всей прямой.',
+      '',
+      '| Случай | Поведение |',
+      '| --- | --- |',
+      '| $a > 0$ | [[вверх | вниз]] |',
+      '',
+      '> [!proof]- Доказательство для $n \\ge 1$',
+      '> Используем равенство @eq:pythagoras.',
+      '',
+      '> [!solution]+',
+      '> Находим ответ $x = 5$.',
+      '',
+      '```reactive',
+      JSON.stringify({
+        title: 'Дискриминант',
+        prompt: 'Изменяй $b$.',
+        sliders: [{ name: 'b', min: -4, max: 4, step: 1, default: 2 }],
+        template: 'При $b = {{b}}$ получаем $b^2 = {{b^2}}$.',
+        cases: [{ when: 'b > 0', text: 'Коэффициент положителен.' }],
+      }),
+      '```',
+      '',
+      '```explore',
+      JSON.stringify({
+        title: 'Окружность',
+        sliders: [{ name: 'r', min: 1, max: 4, step: 0.5, default: 2 }],
+        circles: [{ cx: 0, cy: 0, r: 'r' }],
+      }),
+      '```',
+    ].join('\n');
+
+    const html = renderMarkdownToTelegramHtml(md, {
+      diagramLink: 'https://math.example.com/notes/wave1',
+    });
+
+    assertBalancedTelegramHtml(html, 'wave 1 extensions');
+    assert.ok(!html.includes('!'), 'Telegram HTML must not leak callout exclamation marks');
+    assert.ok(!html.includes('[!proof]'), 'must not leak raw callout tag');
+    assert.ok(!html.includes('[!solution]'), 'must not leak raw callout tag');
+    assert.ok(!html.includes('{#eq:'), 'must not leak raw equation label');
+    assert.ok(!html.includes('@eq:'), 'must not leak raw equation ref');
+    assert.ok(!html.includes('[['), 'must not leak raw inline blank/choice syntax');
+    assert.ok(!html.includes('frac: 3/4'), 'must not leak inline blank answer');
+
+    assert.ok(html.includes('<code>a² + b² = c²</code> (1)'));
+    assert.ok(html.includes('<code>D = b² - 4ac</code> (2)'));
+    assert.ok(html.includes('По формуле (1) и (2) гипотенуза равна ___, а дробь равна ___.'));
+    assert.ok(html.includes('[возрастает | убывает]') || html.includes('[убывает | возрастает]'));
+    assert.ok(
+      html.includes('• <code>a &gt; 0</code> — [вверх | вниз]') ||
+        html.includes('• <code>a &gt; 0</code> — [вниз | вверх]'),
+    );
+    assert.ok(
+      html.includes(
+        '<blockquote expandable><b>Доказательство для <code>n ≥ 1</code></b>\nИспользуем равенство (1).</blockquote>',
+      ),
+    );
+    assert.ok(html.includes('<blockquote><b>Решение.</b>\nНаходим ответ <code>x = 5</code>.</blockquote>'));
+    assert.ok(html.includes('<b>Модель: Дискриминант</b>'));
+    assert.ok(html.includes('При <code>b = 2</code> получаем <code>b² = 4</code>.'));
+    assert.ok(html.includes('Коэффициент положителен.'));
+    assert.ok(html.includes('<b>Исследуй модель: Окружность</b>'));
+  });
 });
 
 describe('paginateTelegramHtml', () => {

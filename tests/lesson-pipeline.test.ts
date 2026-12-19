@@ -1287,6 +1287,227 @@ test('Brilliant-style interactive blocks (check, steps, explore, order, match) v
   assert.equal(exploreWithFuncGoal.ok, true, exploreWithFuncGoal.errors.join('; '));
 });
 
+test('validateLessonMarkdown supports Wave 1 math extensions (collapsible proof/solution, eq labels/refs, inline blanks/choices, reactive, explore geometry) and catches invalid cases', () => {
+  // 1. Valid lesson combining all 5 Wave 1 extensions
+  const wave1Body = [
+    '$$a^2 + b^2 = c^2$$ {#eq:pythagoras}',
+    '',
+    '$$',
+    'D = b^2 - 4ac',
+    '$$ {#eq:disc}',
+    '',
+    'Из равенства @eq:pythagoras и формулы @eq:disc следует, что при катетах $3$ и $4$ гипотенуза равна [[5]], доля равна [[frac: 3/4]], сдвиг [[num: -1,5]], а выражение упрощается до [[expr: 2x + 1]].',
+    '',
+    'При $a > 0$ ветви параболы направлены [[вверх | вниз | вправо]], а при $x > 0$ верно [[$x^2 > 0$ | $x^2 < 0$]].',
+    '',
+    '> [!proof]- Доказательство для $n \\ge 1$',
+    '> Проверим равенство @eq:pythagoras на прямоугольном треугольнике.',
+    '',
+    '> [!solution]+ Пошаговое решение',
+    '> Подставим $a = 3$ и $b = 4$, получим $c = 5$.',
+    '',
+    '```reactive',
+    JSON.stringify({
+      title: 'Реактивный анализ',
+      prompt: 'Меняй параметры $b$ и $c$.',
+      sliders: [
+        { name: 'b', label: 'Параметр $b$', min: -6, max: 6, step: 1, default: -4 },
+        { name: 'c', label: 'Параметр $c$', min: -4, max: 8, step: 1, default: 3 },
+      ],
+      template: 'Дискриминант: $D = ({{b}})^2 - 4 \\cdot {{c}} = {{b^2 - 4*c}}$.',
+      cases: [
+        {
+          when: 'b^2 - 4*c > 0',
+          text: 'Два корня, так как $D = {{b^2 - 4*c}} > 0$.',
+          tone: 'ok',
+        },
+        {
+          when: 'b^2 - 4*c == 0',
+          text: 'Один корень $x = {{-b / 2 | 2}}$.',
+          tone: 'neutral',
+        },
+        {
+          when: 'b^2 - 4*c < 0',
+          text: 'Корней нет.',
+          tone: 'warn',
+        },
+      ],
+      readouts: [{ label: 'Значение D', expr: 'b^2 - 4*c', precision: 0 }],
+      goal: {
+        prompt: 'Получи $D = 0$.',
+        condition: 'b^2 - 4*c == 0',
+        explain: 'При $b^2 = 4c$ корень единственный.',
+      },
+    }),
+    '```',
+    '',
+    '```explore',
+    JSON.stringify({
+      title: 'Вектор и окружность',
+      prompt: 'Поворачивай радиус-вектор.',
+      x: [-5, 5],
+      y: [-5, 5],
+      equalAxis: true,
+      sliders: [
+        { name: 'a', label: 'Угол $a$', min: 0, max: 6.2, step: 0.1, default: 1 },
+        { name: 'r', label: 'Радиус $r$', min: 1, max: 4, step: 0.5, default: 2 },
+      ],
+      circles: [{ cx: 0, cy: 0, r: 'r', dashed: true, color: 'muted', label: 'Окружность' }],
+      vectors: [{ x1: 0, y1: 0, x2: 'r*cos(a)', y2: 'r*sin(a)', color: 'accent', label: '$\\vec{v}$' }],
+      segments: [{ x1: 'r*cos(a)', y1: 0, x2: 'r*cos(a)', y2: 'r*sin(a)', dashed: true, color: 'green', label: 'Высота' }],
+      polygons: [{ vertices: [[0, 0], ['r*cos(a)', 0], ['r*cos(a)', 'r*sin(a)']], fill: true, color: 'teal', label: 'Треугольник' }],
+    }),
+    '```',
+  ].join('\n');
+
+  const validWave1 = validateLessonMarkdown(makeValidLessonMarkdown({ bodyExtra: wave1Body }), {
+    minWords: 100,
+    minInteractive: 2,
+  });
+  assert.equal(
+    validWave1.ok,
+    true,
+    `Wave 1 valid lesson failed: ${validWave1.errors.map((e) => `[${e.code}] ${e.message}`).join('; ')}`,
+  );
+  assert.equal(validWave1.stats.interactiveByKind.reactive, 1);
+  assert.equal(validWave1.stats.interactiveByKind.explore, 1);
+  assert.equal(validWave1.stats.inlineInteractiveCount, 6);
+  assert.ok(validWave1.stats.calloutCount >= 5);
+
+  // 2. Collapsible proof/solution alone satisfies requireCallout: true
+  const proofOnlyLesson = [
+    '---',
+    'id: g8-geom-proof-callout',
+    'title: Теорема о сумме углов',
+    'topic: Треугольники',
+    'grade: 7',
+    'subject: Геометрия',
+    'order: 7450',
+    'summary: Доказательство теоремы о сумме углов треугольника и разбор задачи.',
+    '---',
+    '',
+    '## Формулировка теоремы',
+    '',
+    'Сумма углов любого треугольника на евклидовой плоскости равна $180^\\circ$. Это фундаментальное свойство следует из аксиомы параллельных прямых и признаков равенства накрест лежащих углов при пересечении параллельных прямых секущей.',
+    '',
+    '> [!proof]- Доказательство через параллельную прямую',
+    '> Проведём через вершину $B$ прямую, параллельную стороне $AC$. Накрест лежащие углы равны, поэтому сумма углов треугольника совпадает с развёрнутым углом и равна $180^\\circ$.',
+    '',
+    '## Применение в задачах',
+    '',
+    'Если известны два угла треугольника, третий угол однозначно находится вычитанием их суммы из $180^\\circ$. Этот приём используется при решении планиметрических задач на равнобедренные и прямоугольные треугольники.',
+  ].join('\n');
+  const proofOnlyRes = validateLessonMarkdown(proofOnlyLesson, { minWords: 60, requireCallout: true });
+  assert.equal(proofOnlyRes.ok, true, proofOnlyRes.errors.map((e) => e.message).join('; '));
+  assert.equal(proofOnlyRes.stats.calloutCount, 1);
+
+  // 3. Unresolved @eq: reference emits unresolved_eq_ref
+  const badEqRef = validateLessonMarkdown(
+    makeValidLessonMarkdown({ bodyExtra: 'Подставим выражение в формулу @eq:nonexistent и упростим.' }),
+    { minWords: 100 },
+  );
+  assert.equal(badEqRef.ok, false);
+  assert.ok(badEqRef.errors.some((e) => e.code === 'unresolved_eq_ref'));
+
+  // 4. Invalid reactive block: unknown variable, invalid case tone, broken KaTeX in rendered template, `!` in case text
+  const badReactiveUnknownVar = validateInteractiveBlock(
+    'reactive',
+    JSON.stringify({
+      sliders: [{ name: 'a', min: 1, max: 5, default: 2 }],
+      template: 'Значение $a + z = {{a + z}}$.',
+    }),
+  );
+  assert.equal(badReactiveUnknownVar.ok, false);
+
+  const badReactiveKatexAndExcl = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: [
+        '```reactive',
+        JSON.stringify({
+          title: 'Тест шаблона',
+          sliders: [{ name: 'a', min: 1, max: 5, default: 2 }],
+          template: 'Незакрытая дробь $\\frac{1}{ {{a}} $ в шаблоне.',
+          cases: [{ when: 'a > 0', text: 'Положительное значение!', tone: 'ok' }],
+        }),
+        '```',
+      ].join('\n'),
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badReactiveKatexAndExcl.ok, false);
+  assert.ok(badReactiveKatexAndExcl.errors.some((e) => e.code === 'katex_error'));
+  assert.ok(badReactiveKatexAndExcl.errors.some((e) => e.code === 'exclamation_forbidden'));
+
+  // 5. Invalid explore geometry primitives & `!` inside circle label
+  const badExploreGeom = validateInteractiveBlock(
+    'explore',
+    JSON.stringify({
+      sliders: [{ name: 'r', min: 1, max: 4, default: 2 }],
+      circles: [{ cx: 0, cy: 0, r: 'unknownVar', color: 'not-a-color' }],
+    }),
+  );
+  assert.equal(badExploreGeom.ok, false);
+
+  const badExplorePolygon = validateInteractiveBlock(
+    'explore',
+    JSON.stringify({
+      sliders: [{ name: 'r', min: 1, max: 4, default: 2 }],
+      polygons: [{ vertices: [[0, 0], [1, 1]] }],
+    }),
+  );
+  assert.equal(badExplorePolygon.ok, false);
+
+  const badExploreGeomLabel = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: [
+        '```explore',
+        JSON.stringify({
+          sliders: [{ name: 'r', min: 1, max: 4, default: 2 }],
+          circles: [{ cx: 0, cy: 0, r: 'r', label: 'Важная окружность!' }],
+        }),
+        '```',
+      ].join('\n'),
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badExploreGeomLabel.ok, false);
+  assert.ok(badExploreGeomLabel.errors.some((e) => e.code === 'exclamation_forbidden'));
+
+  // 6. Exclamation mark and broken KaTeX inside collapsible callout title
+  const badCollapsibleTitle = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: [
+        '> [!proof]- Важное доказательство! $\\frac{1}{$',
+        '> Текст доказательства без ошибок.',
+      ].join('\n'),
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badCollapsibleTitle.ok, false);
+  assert.ok(badCollapsibleTitle.errors.some((e) => e.code === 'exclamation_forbidden'));
+  assert.ok(badCollapsibleTitle.errors.some((e) => e.code === 'katex_error'));
+
+  // 7. Exclamation mark, duplicate options, and invalid inline_blank
+  const badInlineChoice = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: 'Выбери верный ответ: [[Верно! | Неверно]] и [[$x$ | $x$]].',
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badInlineChoice.ok, false);
+  assert.ok(badInlineChoice.errors.some((e) => e.code === 'exclamation_forbidden'));
+  assert.ok(badInlineChoice.errors.some((e) => e.code === 'invalid_inline_choice'));
+
+  const badInlineBlanks = validateLessonMarkdown(
+    makeValidLessonMarkdown({
+      bodyExtra: 'Ошибочные пропуски: [[num: abc]], [[frac: 1/0]] и [[expr: 2 + * 3]].',
+    }),
+    { minWords: 100 },
+  );
+  assert.equal(badInlineBlanks.ok, false);
+  assert.equal(badInlineBlanks.errors.filter((e) => e.code === 'invalid_inline_blank').length, 3);
+});
+
 test('sync-meta updates only topic, grade, subject, and order while preserving id, title, summary, textbooks, and interactive body', async () => {
   const manifest = loadCurriculum(DEFAULT_CURRICULUM_PATH);
   const existingLesson = manifest.lessons.find((l) => l.id === 'g6-osnovnoe-svoistvo-drobi-i-sravnenie')!;

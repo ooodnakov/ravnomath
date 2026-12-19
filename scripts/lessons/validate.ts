@@ -1,7 +1,9 @@
 import katex from 'katex';
 import { normalizeNote, validateNote, type NormalizedNote } from '../../lib.ts';
 import { parseDiagram } from '../../src/math/diagram.ts';
+import { parseExpression } from '../../src/math/expression.ts';
 import { parseNoteMarkdown, type ParsedNoteMarkdown } from '../../src/math/frontmatter.ts';
+import { parseFractionInput, parseNumberInput } from '../../src/math/interactive.ts';
 import { parseMarkdown, parseInline, type BlockNode, type InlineNode } from '../../src/math/markdown.ts';
 import {
   isInteractiveKind,
@@ -36,6 +38,7 @@ export interface LessonValidationStats {
   geometryCount: number;
   calloutCount: number;
   interactiveCount: number;
+  inlineInteractiveCount: number;
   interactiveByKind: Record<InteractiveKind, number>;
 }
 
@@ -63,6 +66,7 @@ const MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\([^)]+\)/;
 const UNSUPPORTED_LATEX_DELIM_RE = /\\(?:\(|\)|\[|\])/;
 const MATH_TEXT_EXCLAMATION_RE = /\\text\s*\{[^}]*![^}]*\}/;
 const NON_FACTORIAL_EXCLAMATION_RE = /(?:^|[^0-9A-Za-z)\]}])!/;
+const EQ_LABEL_SUFFIX_RE = /\s*\{#eq[:\-]([a-zA-Z0-9_-]+)\}\s*$/;
 
 /**
  * Cleans common LLM wrapper artifacts (outer ```markdown ... ``` fence, BOM, CRLF).
@@ -110,7 +114,8 @@ function checkRawMathDelimiters(nonFenceLines: string[], errors: ValidationIssue
 
   for (let i = 0; i < nonFenceLines.length; i += 1) {
     const rawLine = nonFenceLines[i];
-    const line = rawLine.replace(/^\s*>\s?/, '').trim();
+    const line = rawLine.replace(/^(?:\s*>\s?)+/, '').trim();
+    const lineWithoutEqLabel = line.replace(EQ_LABEL_SUFFIX_RE, '').trimEnd();
     const lineNo = i + 1;
 
     if (MARKDOWN_IMAGE_RE.test(line)) {
@@ -132,14 +137,14 @@ function checkRawMathDelimiters(nonFenceLines: string[], errors: ValidationIssue
     }
 
     if (inDisplayMath) {
-      if (line === '$$' || line.endsWith('$$')) {
+      if (lineWithoutEqLabel === '$$' || lineWithoutEqLabel.endsWith('$$')) {
         inDisplayMath = false;
       }
       continue;
     }
 
     if (line.startsWith('$$')) {
-      const rest = line.slice(2);
+      const rest = lineWithoutEqLabel.slice(2);
       if (rest.endsWith('$$') && rest.length >= 2) {
         continue;
       }
@@ -269,12 +274,14 @@ function checkGeometryVertexRefs(source: string): string[] {
     if (key === 'point' || key === 'pt') {
       const name = withoutQuotes.replace(/[(),]/g, ' ').split(/\s+/).filter(Boolean)[0];
       if (name) defined.add(name);
-    } else if (key === 'segment' || key === 'seg' || key === 'dashed') {
+    } else if (key === 'segment' || key === 'seg' || key === 'dashed' || key === 'vector') {
       const parts = withoutQuotes.split(/\s+/).filter(Boolean);
       if (parts[0]) referenced.push(parts[0]);
       if (parts[1]) referenced.push(parts[1]);
     } else if (key === 'polygon' || key === 'poly') {
-      for (const v of withoutQuotes.split(/[\s,]+/).filter(Boolean)) referenced.push(v);
+      for (const v of withoutQuotes.split(/[\s,]+/).filter(Boolean)) {
+        if (v.toLowerCase() !== 'fill') referenced.push(v);
+      }
     } else if (key === 'right-angle' || key === 'right_angle' || key === 'rightangle' || key === 'angle') {
       for (const v of withoutQuotes.split(/[\s,]+/).filter(Boolean)) referenced.push(v);
     }
@@ -326,10 +333,12 @@ export function validateLessonMarkdown(
     geometryCount: 0,
     calloutCount: 0,
     interactiveCount: 0,
+    inlineInteractiveCount: 0,
     interactiveByKind: {
       check: 0,
       steps: 0,
       explore: 0,
+      reactive: 0,
       order: 0,
       match: 0,
       'geometry-interactive': 0,
@@ -480,6 +489,22 @@ export function validateLessonMarkdown(
 
   // Parse Markdown AST
   const blocks = parseMarkdown(parsed.content);
+  const definedEqLabels = new Set<string>();
+  const collectEqLabels = (list: BlockNode[]): void => {
+    for (const block of list) {
+      if (block.type === 'math_block' && block.label) {
+        definedEqLabels.add(block.label);
+      } else if (block.type === 'blockquote') {
+        collectEqLabels(block.blocks);
+      } else if (block.type === 'list') {
+        for (const item of block.items) {
+          if (item.blocks.length > 0) collectEqLabels(item.blocks);
+        }
+      }
+    }
+  };
+  collectEqLabels(blocks);
+
   const proseChunks: string[] = [];
   const mixedTokens = new Set<string>();
   let exclamationReported = false;
@@ -576,6 +601,83 @@ export function validateLessonMarkdown(
         case 'link':
           walkInline(node.children);
           break;
+        case 'eq_ref':
+          if (node.eqNumber === null && !definedEqLabels.has(node.label)) {
+            errors.push({
+              severity: 'error',
+              code: 'unresolved_eq_ref',
+              message: `Ссылка @eq:${node.label} указывает на несуществующую формулу.`,
+              detail: `@eq:${node.label}`,
+            });
+          }
+          break;
+        case 'inline_choice': {
+          stats.inlineInteractiveCount += 1;
+          const uniqueOptions = new Set(node.options.map((opt) => opt.trim()).filter(Boolean));
+          if (node.options.length < 2 || uniqueOptions.size < 2 || uniqueOptions.size !== node.options.length) {
+            errors.push({
+              severity: 'error',
+              code: 'invalid_inline_choice',
+              message: 'Инлайн-выбор [[... | ...]] должен содержать не менее 2 уникальных непустых вариантов.',
+              detail: `[[${node.raw}]]`.slice(0, 120),
+            });
+          }
+          for (const opt of node.options) {
+            if (UNSUPPORTED_LATEX_DELIM_RE.test(opt)) {
+              errors.push({
+                severity: 'error',
+                code: 'unsupported_latex_delimiter',
+                message: 'В варианте инлайн-выбора используйте $...$ вместо \\(...\\) и \\[...\\].',
+                detail: opt.slice(0, 120),
+              });
+            }
+            walkInline(parseInline(opt));
+          }
+          break;
+        }
+        case 'inline_blank': {
+          stats.inlineInteractiveCount += 1;
+          const ans = node.answer.trim();
+          if (!ans) {
+            errors.push({
+              severity: 'error',
+              code: 'invalid_inline_blank',
+              message: 'Инлайн-пропуск [[...]] не должен быть пустым.',
+              detail: `[[${node.raw}]]`.slice(0, 120),
+            });
+            break;
+          }
+          if (node.answerType === 'number') {
+            if (parseNumberInput(ans) === null) {
+              errors.push({
+                severity: 'error',
+                code: 'invalid_inline_blank',
+                message: `Инлайн-пропуск [[${node.raw}]] ожидает корректное число.`,
+                detail: `[[${node.raw}]]`.slice(0, 120),
+              });
+            }
+          } else if (node.answerType === 'fraction') {
+            if (parseFractionInput(ans) === null) {
+              errors.push({
+                severity: 'error',
+                code: 'invalid_inline_blank',
+                message: `Инлайн-пропуск [[${node.raw}]] ожидает корректную дробь вида a/b (b != 0) или смешанное число.`,
+                detail: `[[${node.raw}]]`.slice(0, 120),
+              });
+            }
+          } else {
+            const exprParsed = parseExpression(ans);
+            if (!exprParsed.ok) {
+              errors.push({
+                severity: 'error',
+                code: 'invalid_inline_blank',
+                message: `Инлайн-пропуск [[${node.raw}]] содержит некорректное выражение: ${exprParsed.error}`,
+                detail: `[[${node.raw}]]`.slice(0, 120),
+              });
+            }
+          }
+          break;
+        }
         case 'break':
           break;
       }
@@ -618,8 +720,17 @@ export function validateLessonMarkdown(
           validateMathFormula(block.value, true);
           break;
         case 'blockquote':
-          if (block.variant === 'rule' || block.variant === 'example' || block.variant === 'important') {
+          if (
+            block.variant === 'rule' ||
+            block.variant === 'example' ||
+            block.variant === 'important' ||
+            block.variant === 'proof' ||
+            block.variant === 'solution'
+          ) {
             stats.calloutCount += 1;
+          }
+          if (block.titleChildren && block.titleChildren.length > 0) {
+            walkInline(block.titleChildren);
           }
           walkBlocks(block.blocks);
           break;
@@ -715,43 +826,34 @@ export function validateLessonMarkdown(
           }
           break;
         }
-        case 'hr':
-          break;
-        default: {
-          // Forward-compatible support when `src/math/markdown.ts` emits dedicated `interactive` AST nodes
-          const maybeInteractive = block as unknown as { type?: string; kind?: string; source?: string };
-          if (
-            maybeInteractive.type === 'interactive' &&
-            typeof maybeInteractive.kind === 'string' &&
-            isInteractiveKind(maybeInteractive.kind)
-          ) {
-            const kind = maybeInteractive.kind;
-            const source = typeof maybeInteractive.source === 'string' ? maybeInteractive.source : '';
-            stats.interactiveCount += 1;
-            stats.interactiveByKind[kind] += 1;
-            const res = validateInteractiveBlock(kind, source);
-            for (const msg of res.errors) {
+        case 'interactive': {
+          const kind = block.kind;
+          stats.interactiveCount += 1;
+          stats.interactiveByKind[kind] += 1;
+          const res = validateInteractiveBlock(kind, block.source);
+          for (const msg of res.errors) {
+            errors.push({
+              severity: 'error',
+              code: `invalid_${kind}_block`,
+              message: `Ошибка в интерактивном блоке \`${kind}\`: ${msg}`,
+              detail: block.source.trim().slice(0, 140),
+            });
+          }
+          for (const proseStr of res.proseStrings) {
+            if (UNSUPPORTED_LATEX_DELIM_RE.test(proseStr)) {
               errors.push({
                 severity: 'error',
-                code: `invalid_${kind}_block`,
-                message: `Ошибка в интерактивном блоке \`${kind}\`: ${msg}`,
-                detail: source.trim().slice(0, 140),
+                code: 'unsupported_latex_delimiter',
+                message: `В блоке \`${kind}\` используйте $...$ вместо \\(...\\) и \\[...\\].`,
+                detail: proseStr.slice(0, 120),
               });
             }
-            for (const proseStr of res.proseStrings) {
-              if (UNSUPPORTED_LATEX_DELIM_RE.test(proseStr)) {
-                errors.push({
-                  severity: 'error',
-                  code: 'unsupported_latex_delimiter',
-                  message: `В блоке \`${kind}\` используйте $...$ вместо \\(...\\) и \\[...\\].`,
-                  detail: proseStr.slice(0, 120),
-                });
-              }
-              walkInline(parseInline(proseStr));
-            }
+            walkInline(parseInline(proseStr));
           }
           break;
         }
+        case 'hr':
+          break;
       }
     }
   };
@@ -795,7 +897,7 @@ export function validateLessonMarkdown(
     errors.push({
       severity: 'error',
       code: 'too_few_interactive',
-      message: `Недостаточно интерактивных блоков (check/steps/explore/order/match/geometry-interactive): найдено ${stats.interactiveCount}, требуется минимум ${minInteractive}.`,
+      message: `Недостаточно интерактивных блоков (check/steps/explore/reactive/order/match/geometry-interactive): найдено ${stats.interactiveCount}, требуется минимум ${minInteractive}.`,
     });
   }
 

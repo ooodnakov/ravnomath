@@ -1,5 +1,6 @@
 import {
   computeDeterministicShuffle,
+  evaluateReactiveCases,
   getDefaultSliderValues,
   isInteractiveKind,
   parseInteractiveBlock,
@@ -192,6 +193,18 @@ const BLACKBOARD_MAP: Record<string, string> = {
 };
 
 const TELEGRAM_TAGS = new Set(['b', 'i', 'code', 'pre', 'blockquote', 'a']);
+const CALLOUT_TAG_RE = /^\[!(rule|example|important|note|proof|solution)\]([+-])?(?:\s+(.+))?$/i;
+const DEFAULT_CALLOUT_LABELS: Record<string, string> = {
+  rule: 'Правило.',
+  example: 'Пример.',
+  important: 'Важно.',
+  note: 'Заметка.',
+  proof: 'Доказательство.',
+  solution: 'Решение.',
+};
+const EQ_LABEL_SUFFIX_RE = /\s*\{#eq[:\-]([a-zA-Z0-9_-]+)\}\s*$/;
+const EQ_REF_RE = /@eq[:\-]([a-zA-Z0-9_-]+)/y;
+const WORD_OR_EMAIL_CHAR_RE = /[A-Za-zА-Яа-яЁё0-9._%+-]/;
 
 export interface RenderTelegramMarkdownOptions {
   collapsibleExamples?: boolean;
@@ -539,7 +552,173 @@ function isAllowedHref(rawUrl: string): string | null {
   return null;
 }
 
-function renderInlineMarkdown(text: string): string {
+function findUnescapedOnLine(input: string, needle: string, from: number): number {
+  let index = from;
+  while (index < input.length) {
+    if (input[index] === '\n') return -1;
+    if (input[index] === '\\') {
+      index += 2;
+      continue;
+    }
+    if (input.startsWith(needle, index)) return index;
+    index += 1;
+  }
+  return -1;
+}
+
+function findClosingDoubleBracket(input: string, contentStart: number): number {
+  let index = contentStart;
+  let bracketDepth = 0;
+
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === '\n') return -1;
+    if (ch === '\\' && index + 1 < input.length) {
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (input[index + ticks] === '`') ticks += 1;
+      const fence = '`'.repeat(ticks);
+      const end = input.indexOf(fence, index + ticks);
+      if (end !== -1 && !input.slice(index + ticks, end).includes('\n')) {
+        index = end + ticks;
+        continue;
+      }
+    }
+    if (ch === '$') {
+      const display = input[index + 1] === '$';
+      const token = display ? '$$' : '$';
+      const end = findUnescapedOnLine(input, token, index + token.length);
+      if (end > index + token.length) {
+        index = end + token.length;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ']') {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+        index += 1;
+        continue;
+      }
+      if (input[index + 1] === ']') {
+        return index;
+      }
+    }
+    index += 1;
+  }
+
+  return -1;
+}
+
+function splitInlineChoiceOptions(raw: string): string[] | null {
+  const parts: string[] = [];
+  let current = '';
+  let hasPipe = false;
+  let index = 0;
+
+  while (index < raw.length) {
+    const ch = raw[index];
+    if (ch === '\\' && index + 1 < raw.length) {
+      if (raw[index + 1] === '|') {
+        current += '|';
+      } else {
+        current += ch + raw[index + 1];
+      }
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (raw[index + ticks] === '`') ticks += 1;
+      const fence = '`'.repeat(ticks);
+      const end = raw.indexOf(fence, index + ticks);
+      if (end !== -1) {
+        current += raw.slice(index, end + ticks);
+        index = end + ticks;
+        continue;
+      }
+    }
+    if (ch === '$') {
+      const display = raw[index + 1] === '$';
+      const token = display ? '$$' : '$';
+      const end = findUnescapedOnLine(raw, token, index + token.length);
+      if (end > index + token.length) {
+        current += raw.slice(index, end + token.length);
+        index = end + token.length;
+        continue;
+      }
+    }
+    if (ch === '|') {
+      hasPipe = true;
+      parts.push(current.trim());
+      current = '';
+      index += 1;
+      continue;
+    }
+    current += ch;
+    index += 1;
+  }
+
+  if (!hasPipe) return null;
+  parts.push(current.trim());
+  return parts;
+}
+
+function collectEquationNumbers(lines: string[]): Map<string, number> {
+  const eqMap = new Map<string, number>();
+  let seq = 0;
+  let inFence = false;
+  let inDisplayMath = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].replace(/^(?:\s*>\s?)+/, '').trim();
+    if (!inDisplayMath && /^```/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+
+    if (inDisplayMath) {
+      const labelMatch = EQ_LABEL_SUFFIX_RE.exec(trimmed);
+      const withoutLabel = labelMatch ? trimmed.slice(0, labelMatch.index).trimEnd() : trimmed;
+      if (withoutLabel === '$$' || withoutLabel.endsWith('$$')) {
+        inDisplayMath = false;
+        const label = labelMatch?.[1];
+        if (label) {
+          seq += 1;
+          if (!eqMap.has(label)) eqMap.set(label, seq);
+        }
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('$$')) {
+      const rest = trimmed.slice(2);
+      const labelMatch = EQ_LABEL_SUFFIX_RE.exec(rest);
+      const restWithoutLabel = labelMatch ? rest.slice(0, labelMatch.index).trimEnd() : rest;
+      if (restWithoutLabel.endsWith('$$') && restWithoutLabel.length > 2) {
+        const label = labelMatch?.[1];
+        if (label) {
+          seq += 1;
+          if (!eqMap.has(label)) eqMap.set(label, seq);
+        }
+      } else {
+        inDisplayMath = true;
+      }
+    }
+  }
+
+  return eqMap;
+}
+
+function renderInlineMarkdown(text: string, eqMap?: ReadonlyMap<string, number>): string {
   const placeholders: string[] = [];
   const hold = (html: string): string => {
     const token = `${SENTINEL_START}${placeholders.length}${SENTINEL_END}`;
@@ -605,6 +784,40 @@ function renderInlineMarkdown(text: string): string {
       }
     }
 
+    // Equation cross-reference @eq:label / @eq-label
+    if (ch === '@' && (i === 0 || !WORD_OR_EMAIL_CHAR_RE.test(out[i - 1]))) {
+      EQ_REF_RE.lastIndex = i;
+      const eqMatch = EQ_REF_RE.exec(out);
+      if (eqMatch) {
+        const label = eqMatch[1];
+        const eqNum = eqMap?.get(label);
+        scanned += hold(eqNum !== undefined ? `(${eqNum})` : `(${escapeTelegramHtml(label)})`);
+        i = EQ_REF_RE.lastIndex;
+        continue;
+      }
+    }
+
+    // Inline blank [[answer]] or inline choice [[opt1 | opt2]]
+    if (ch === '[' && out[i + 1] === '[') {
+      const closeDouble = findClosingDoubleBracket(out, i + 2);
+      if (closeDouble > i + 2) {
+        const rawInner = out.slice(i + 2, closeDouble);
+        const trimmedInner = rawInner.trim();
+        if (trimmedInner) {
+          const choiceParts = splitInlineChoiceOptions(rawInner);
+          if (choiceParts && choiceParts.length >= 2 && choiceParts.every((part) => Boolean(part))) {
+            const order = computeDeterministicShuffle(choiceParts.length, trimmedInner);
+            const renderedOptions = order.map((idx) => renderInlineMarkdown(choiceParts[idx], eqMap));
+            scanned += hold(`[${renderedOptions.join(' | ')}]`);
+          } else {
+            scanned += hold('___');
+          }
+          i = closeDouble + 2;
+          continue;
+        }
+      }
+    }
+
     // Markdown link [label](url)
     if (ch === '[') {
       const closeBracket = out.indexOf(']', i + 1);
@@ -620,7 +833,7 @@ function renderInlineMarkdown(text: string): string {
         if (parenDepth === 0) {
           const labelRaw = out.slice(i + 1, closeBracket);
           const urlRaw = out.slice(closeBracket + 2, urlCursor - 1);
-          const renderedLabel = renderInlineMarkdown(labelRaw);
+          const renderedLabel = renderInlineMarkdown(labelRaw, eqMap);
           const safeUrl = isAllowedHref(urlRaw);
           if (safeUrl) {
             scanned += hold(`<a href="${escapeTelegramHtmlAttr(safeUrl)}">${renderedLabel}</a>`);
@@ -663,11 +876,12 @@ function splitMarkdownTableRow(line: string): string[] {
   let current = '';
   let inCode = false;
   let inMath = false;
+  let inDoubleBracket = false;
 
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (ch === '\\' && i + 1 < line.length) {
-      if (line[i + 1] === '|' && !inCode && !inMath) {
+      if (line[i + 1] === '|' && !inCode && !inMath && !inDoubleBracket) {
         current += '|';
         i += 1;
         continue;
@@ -691,7 +905,19 @@ function splitMarkdownTableRow(line: string): string[] {
       current += ch;
       continue;
     }
-    if (ch === '|' && !inCode && !inMath) {
+    if (!inCode && !inMath && !inDoubleBracket && ch === '[' && line[i + 1] === '[') {
+      inDoubleBracket = true;
+      current += '[[';
+      i += 1;
+      continue;
+    }
+    if (!inCode && !inMath && inDoubleBracket && ch === ']' && line[i + 1] === ']') {
+      inDoubleBracket = false;
+      current += ']]';
+      i += 1;
+      continue;
+    }
+    if (ch === '|' && !inCode && !inMath && !inDoubleBracket) {
       cells.push(current.trim());
       current = '';
       continue;
@@ -757,6 +983,7 @@ function renderInteractiveTelegramBlock(
   kind: InteractiveKind,
   source: string,
   diagramLink?: string,
+  eqMap?: ReadonlyMap<string, number>,
 ): string {
   const label = INTERACTIVE_TG_LABELS[kind];
   const cleanLink = typeof diagramLink === 'string' ? diagramLink.trim() : '';
@@ -833,21 +1060,26 @@ function renderInteractiveTelegramBlock(
     }
   } else if (parsed.kind === 'reactive') {
     if (parsed.prompt) {
-      out.push(renderInlineMarkdown(parsed.prompt));
+      out.push(renderInlineMarkdown(parsed.prompt, eqMap));
     }
-    const rendered = renderReactiveTemplate(
-      parsed.parsedTemplate,
-      getDefaultSliderValues(parsed.sliders),
-    );
+    const defaultValues = getDefaultSliderValues(parsed.sliders);
+    const rendered = renderReactiveTemplate(parsed.parsedTemplate, defaultValues);
     if (rendered) {
-      out.push(renderInlineMarkdown(rendered));
+      const renderedHtml = renderMarkdownBlocks(rendered.split('\n'), {}, true, eqMap);
+      if (renderedHtml) out.push(renderedHtml);
+    }
+    const matchingCases = evaluateReactiveCases(parsed.cases, defaultValues);
+    for (const match of matchingCases) {
+      if (match.renderedText) {
+        out.push(renderInlineMarkdown(match.renderedText, eqMap));
+      }
     }
     const sliderList = parsed.sliders
       .map((s) => `${escapeTelegramHtml(s.name)} ∈ [${s.min}; ${s.max}]`)
       .join(', ');
     out.push(`Параметры: ${sliderList}`);
     if (parsed.goal) {
-      out.push(`<i>Задание:</i> ${renderInlineMarkdown(parsed.goal.prompt)}`);
+      out.push(`<i>Задание:</i> ${renderInlineMarkdown(parsed.goal.prompt, eqMap)}`);
     }
   } else if (parsed.kind === 'order') {
     out.push(renderInlineMarkdown(parsed.prompt));
@@ -894,6 +1126,7 @@ function renderMarkdownBlocks(
   lines: string[],
   options: RenderTelegramMarkdownOptions,
   inBlockquote = false,
+  eqMap?: ReadonlyMap<string, number>,
 ): string {
   const blocks: string[] = [];
   let i = 0;
@@ -929,6 +1162,7 @@ function renderMarkdownBlocks(
           lang,
           bodyLines.join('\n'),
           options.diagramLink,
+          eqMap,
         );
         blocks.push(
           inBlockquote ? rendered.replace(/^<blockquote[^>]*>|<\/blockquote>$/g, '') : rendered,
@@ -939,24 +1173,37 @@ function renderMarkdownBlocks(
       continue;
     }
 
-    // Display math $$...$$ (single-line or multi-line)
+    // Display math $$...$$ (single-line or multi-line, optional {#eq:label} / {#eq-label})
     if (trimmed.startsWith('$$')) {
-      if (trimmed.length > 4 && trimmed.endsWith('$$')) {
-        const inner = trimmed.slice(2, -2);
+      const rest = trimmed.slice(2);
+      const singleLabelMatch = EQ_LABEL_SUFFIX_RE.exec(rest);
+      const restWithoutLabel = singleLabelMatch
+        ? rest.slice(0, singleLabelMatch.index).trimEnd()
+        : rest;
+      if (restWithoutLabel.length > 2 && restWithoutLabel.endsWith('$$')) {
+        const inner = restWithoutLabel.slice(0, -2);
         const readable = latexToReadableUnicode(inner);
-        blocks.push(`<code>${escapeTelegramHtml(readable)}</code>`);
+        const eqNum = singleLabelMatch?.[1] ? eqMap?.get(singleLabelMatch[1]) : undefined;
+        const eqSuffix = eqNum !== undefined ? ` (${eqNum})` : '';
+        blocks.push(`<code>${escapeTelegramHtml(readable)}</code>${eqSuffix}`);
         i += 1;
         continue;
       }
       const mathLines: string[] = [];
-      const firstRest = trimmed.slice(2).trim();
+      const firstRest = rest.trim();
       if (firstRest) mathLines.push(firstRest);
+      let multiLabel: string | undefined;
       i += 1;
       while (i < lines.length) {
         const curTrimmed = lines[i].trim();
-        if (curTrimmed.endsWith('$$')) {
-          const beforeClose = curTrimmed.slice(0, -2).trim();
+        const closeLabelMatch = EQ_LABEL_SUFFIX_RE.exec(curTrimmed);
+        const curWithoutLabel = closeLabelMatch
+          ? curTrimmed.slice(0, closeLabelMatch.index).trimEnd()
+          : curTrimmed;
+        if (curWithoutLabel.endsWith('$$')) {
+          const beforeClose = curWithoutLabel.slice(0, -2).trim();
           if (beforeClose) mathLines.push(beforeClose);
+          multiLabel = closeLabelMatch?.[1];
           i += 1;
           break;
         }
@@ -964,14 +1211,16 @@ function renderMarkdownBlocks(
         i += 1;
       }
       const readable = latexToReadableUnicode(mathLines.join('\n'));
-      blocks.push(`<code>${escapeTelegramHtml(readable)}</code>`);
+      const eqNum = multiLabel ? eqMap?.get(multiLabel) : undefined;
+      const eqSuffix = eqNum !== undefined ? ` (${eqNum})` : '';
+      blocks.push(`<code>${escapeTelegramHtml(readable)}</code>${eqSuffix}`);
       continue;
     }
 
     // Headings (# / ## / ###)
     const headingMatch = /^#{1,6}\s+(.+?)\s*#*$/.exec(trimmed);
     if (headingMatch) {
-      const titleHtml = stripWrappingBold(renderInlineMarkdown(headingMatch[1]));
+      const titleHtml = stripWrappingBold(renderInlineMarkdown(headingMatch[1], eqMap));
       blocks.push(`\n<b>${titleHtml}</b>\n`);
       i += 1;
       continue;
@@ -984,15 +1233,37 @@ function renderMarkdownBlocks(
       continue;
     }
 
-    // Blockquotes (> ...)
+    // Blockquotes (> ...) including Obsidian-style callouts [!proof]- / [!solution]+ etc.
     if (!inBlockquote && /^>\s?/.test(trimmed)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
         quoteLines.push(lines[i].trimStart().replace(/^>\s?/, ''));
         i += 1;
       }
+      const tagMatch = quoteLines.length > 0 ? CALLOUT_TAG_RE.exec(quoteLines[0].trim()) : null;
+      if (tagMatch) {
+        const tag = tagMatch[1].toLowerCase();
+        const foldMarker = tagMatch[2];
+        const customTitle = tagMatch[3]?.trim();
+        quoteLines.shift();
+        const headerHtml = customTitle
+          ? `<b>${stripWrappingBold(renderInlineMarkdown(customTitle, eqMap))}</b>`
+          : `<b>${escapeTelegramHtml(DEFAULT_CALLOUT_LABELS[tag] ?? 'Заметка.')}</b>`;
+        const bodyHtml = renderMarkdownBlocks(quoteLines, options, true, eqMap);
+        const innerHtml = bodyHtml ? `${headerHtml}\n${bodyHtml}` : headerHtml;
+        const rawBody = quoteLines.join('\n').trim();
+        const isCollapsible =
+          foldMarker === '-' ||
+          (foldMarker !== '+' &&
+            Boolean(options.collapsibleExamples) &&
+            tag === 'example' &&
+            rawBody.length > 280);
+        const openTag = isCollapsible ? '<blockquote expandable>' : '<blockquote>';
+        blocks.push(`${openTag}${innerHtml}</blockquote>`);
+        continue;
+      }
       const rawQuote = quoteLines.join('\n').trim();
-      const innerHtml = renderMarkdownBlocks(quoteLines, options, true);
+      const innerHtml = renderMarkdownBlocks(quoteLines, options, true, eqMap);
       const isCollapsible =
         Boolean(options.collapsibleExamples) &&
         rawQuote.startsWith('**Пример.**') &&
@@ -1019,10 +1290,12 @@ function renderMarkdownBlocks(
       }
       const outLines: string[] = [];
       if (headers.length > 0) {
-        outLines.push(`<b>${headers.map((h) => stripWrappingBold(renderInlineMarkdown(h))).join(' — ')}</b>`);
+        outLines.push(
+          `<b>${headers.map((h) => stripWrappingBold(renderInlineMarkdown(h, eqMap))).join(' — ')}</b>`,
+        );
       }
       for (const row of rows) {
-        const renderedCells = row.map((cell) => renderInlineMarkdown(cell));
+        const renderedCells = row.map((cell) => renderInlineMarkdown(cell, eqMap));
         outLines.push(`• ${renderedCells.join(' — ')}`);
       }
       blocks.push(outLines.join('\n'));
@@ -1037,14 +1310,14 @@ function renderMarkdownBlocks(
         const ulMatch = /^(\s*)[-*]\s+(.+)$/.exec(cur);
         if (ulMatch) {
           const indent = ulMatch[1].length >= 2 ? '  ' : '';
-          listLines.push(`${indent}• ${renderInlineMarkdown(ulMatch[2])}`);
+          listLines.push(`${indent}• ${renderInlineMarkdown(ulMatch[2], eqMap)}`);
           i += 1;
           continue;
         }
         const olMatch = /^(\s*)(\d+)\.\s+(.+)$/.exec(cur);
         if (olMatch) {
           const indent = olMatch[1].length >= 2 ? '  ' : '';
-          listLines.push(`${indent}${olMatch[2]}. ${renderInlineMarkdown(olMatch[3])}`);
+          listLines.push(`${indent}${olMatch[2]}. ${renderInlineMarkdown(olMatch[3], eqMap)}`);
           i += 1;
           continue;
         }
@@ -1074,7 +1347,7 @@ function renderMarkdownBlocks(
       ) {
         break;
       }
-      paraLines.push(renderInlineMarkdown(cur));
+      paraLines.push(renderInlineMarkdown(cur, eqMap));
       i += 1;
     }
     if (paraLines.length > 0) {
@@ -1097,7 +1370,9 @@ export function renderMarkdownToTelegramHtml(
 ): string {
   const normalized = String(markdown ?? '').replace(/\r\n?/g, '\n');
   if (!normalized.trim()) return '';
-  return renderMarkdownBlocks(normalized.split('\n'), options, false);
+  const lines = normalized.split('\n');
+  const eqMap = collectEquationNumbers(lines);
+  return renderMarkdownBlocks(lines, options, false, eqMap);
 }
 
 interface OpenTagInfo {

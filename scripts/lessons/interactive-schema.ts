@@ -1,12 +1,16 @@
 import { parseGeometryBlock } from '../../src/math/geometry.ts';
 import { evaluateExpression, parseExpression } from '../../src/math/expression.ts';
+import {
+  INTERACTIVE_KINDS,
+  getDefaultSliderValues,
+  isInteractiveKind,
+  parseExploreBlock,
+  parseInteractiveBlock,
+  renderReactiveTemplate,
+  type InteractiveKind,
+} from '../../src/math/interactive.ts';
 
-export const INTERACTIVE_KINDS = ['check', 'steps', 'explore', 'order', 'match', 'geometry-interactive'] as const;
-export type InteractiveKind = (typeof INTERACTIVE_KINDS)[number];
-
-export function isInteractiveKind(value: string): value is InteractiveKind {
-  return (INTERACTIVE_KINDS as readonly string[]).includes(value);
-}
+export { INTERACTIVE_KINDS, isInteractiveKind, type InteractiveKind };
 
 export interface InteractiveValidationResult {
   ok: boolean;
@@ -326,6 +330,10 @@ function validateExploreObject(obj: Record<string, unknown>, errors: string[], p
 
   let fnsCount = 0;
   let pointsCount = 0;
+  let segmentsCount = 0;
+  let vectorsCount = 0;
+  let circlesCount = 0;
+  let polygonsCount = 0;
   let readoutsCount = 0;
 
   if (obj.fns !== undefined) {
@@ -435,8 +443,69 @@ function validateExploreObject(obj: Record<string, unknown>, errors: string[], p
     }
   }
 
-  if (fnsCount === 0 && pointsCount === 0 && readoutsCount === 0) {
-    errors.push('Блок «explore» должен содержать хотя бы одно непустое поле: fns, points или readouts.');
+  if (obj.segments !== undefined) {
+    if (!Array.isArray(obj.segments) || obj.segments.length > 24) {
+      errors.push('Поле «segments» должно быть массивом до 24 отрезков.');
+    } else {
+      segmentsCount = obj.segments.length;
+      for (let i = 0; i < obj.segments.length; i += 1) {
+        const item = obj.segments[i];
+        if (isRecord(item)) {
+          checkStringField(item.label, `segments[${i}].label`, { maxLen: 80, collectProse: prose }, errors);
+        }
+      }
+    }
+  }
+
+  if (obj.vectors !== undefined) {
+    if (!Array.isArray(obj.vectors) || obj.vectors.length > 16) {
+      errors.push('Поле «vectors» должно быть массивом до 16 векторов.');
+    } else {
+      vectorsCount = obj.vectors.length;
+      for (let i = 0; i < obj.vectors.length; i += 1) {
+        const item = obj.vectors[i];
+        if (isRecord(item)) {
+          checkStringField(item.label, `vectors[${i}].label`, { maxLen: 80, collectProse: prose }, errors);
+        }
+      }
+    }
+  }
+
+  if (obj.circles !== undefined) {
+    if (!Array.isArray(obj.circles) || obj.circles.length > 12) {
+      errors.push('Поле «circles» должно быть массивом до 12 окружностей.');
+    } else {
+      circlesCount = obj.circles.length;
+      for (let i = 0; i < obj.circles.length; i += 1) {
+        const item = obj.circles[i];
+        if (isRecord(item)) {
+          checkStringField(item.label, `circles[${i}].label`, { maxLen: 80, collectProse: prose }, errors);
+        }
+      }
+    }
+  }
+
+  if (obj.polygons !== undefined) {
+    if (!Array.isArray(obj.polygons) || obj.polygons.length > 12) {
+      errors.push('Поле «polygons» должно быть массивом до 12 многоугольников.');
+    } else {
+      polygonsCount = obj.polygons.length;
+      for (let i = 0; i < obj.polygons.length; i += 1) {
+        const item = obj.polygons[i];
+        if (isRecord(item)) {
+          checkStringField(item.label, `polygons[${i}].label`, { maxLen: 80, collectProse: prose }, errors);
+        }
+      }
+    }
+  }
+
+  if (obj.equalAxis !== undefined && typeof obj.equalAxis !== 'boolean') {
+    errors.push('Поле «equalAxis» должно быть boolean.');
+  }
+
+  const geomCount = segmentsCount + vectorsCount + circlesCount + polygonsCount;
+  if (fnsCount === 0 && pointsCount === 0 && geomCount === 0 && readoutsCount === 0) {
+    errors.push('Блок «explore» должен содержать хотя бы одно непустое поле: fns, points, segments, vectors, circles, polygons или readouts.');
   }
 
   if (obj.goal !== undefined) {
@@ -458,8 +527,107 @@ function validateExploreObject(obj: Record<string, unknown>, errors: string[], p
   }
 }
 
+function checkAccidentalEscapesInString(value: unknown, field: string, errors: string[]): void {
+  if (typeof value !== 'string') return;
+  if (CONTROL_CHAR_RE.test(value)) {
+    errors.push(
+      `Поле «${field}» содержит недопустимый управляющий символ (вероятно, не экранирован обратный слэш LaTeX в JSON, например \\frac вместо \\\\frac или \\beta вместо \\\\beta).`,
+    );
+  } else if (ACCIDENTAL_ESCAPE_RE.test(value)) {
+    errors.push(
+      `Поле «${field}» содержит символ табуляции/возврата каретки перед командой LaTeX (экранируйте \\\\text, \\\\times, \\\\right двойным слэшем в JSON).`,
+    );
+  }
+}
+
+function validateReactiveObject(
+  obj: Record<string, unknown>,
+  rawSource: string,
+  errors: string[],
+  prose: string[],
+): void {
+  checkAccidentalEscapesInString(obj.title, 'title', errors);
+  checkAccidentalEscapesInString(obj.prompt, 'prompt', errors);
+  checkAccidentalEscapesInString(obj.template, 'template', errors);
+
+  if (Array.isArray(obj.sliders)) {
+    for (let i = 0; i < obj.sliders.length; i += 1) {
+      const s = obj.sliders[i];
+      if (!isRecord(s)) continue;
+      checkAccidentalEscapesInString(s.label, `sliders[${i}].label`, errors);
+      checkAccidentalEscapesInString(s.unit, `sliders[${i}].unit`, errors);
+    }
+  }
+
+  if (Array.isArray(obj.cases)) {
+    for (let i = 0; i < obj.cases.length; i += 1) {
+      const c = obj.cases[i];
+      if (!isRecord(c)) continue;
+      checkAccidentalEscapesInString(c.when, `cases[${i}].when`, errors);
+      checkAccidentalEscapesInString(c.text, `cases[${i}].text`, errors);
+    }
+  }
+
+  if (Array.isArray(obj.readouts)) {
+    for (let i = 0; i < obj.readouts.length; i += 1) {
+      const r = obj.readouts[i];
+      if (!isRecord(r)) continue;
+      checkAccidentalEscapesInString(r.label, `readouts[${i}].label`, errors);
+      checkAccidentalEscapesInString(r.unit, `readouts[${i}].unit`, errors);
+    }
+  }
+
+  if (isRecord(obj.goal)) {
+    checkAccidentalEscapesInString(obj.goal.prompt, 'goal.prompt', errors);
+    checkAccidentalEscapesInString(obj.goal.explain, 'goal.explain', errors);
+  }
+
+  const parsedRes = parseInteractiveBlock('reactive', rawSource);
+  if (!parsedRes.ok) {
+    if (errors.length === 0) {
+      errors.push(parsedRes.error);
+    }
+    return;
+  }
+  if (parsedRes.kind !== 'reactive') return;
+
+  const defaultScope = getDefaultSliderValues(parsedRes.sliders);
+
+  if (parsedRes.title) prose.push(parsedRes.title);
+  if (parsedRes.prompt) prose.push(parsedRes.prompt);
+
+  for (const slider of parsedRes.sliders) {
+    if (slider.label) prose.push(slider.label);
+    if (slider.unit) prose.push(slider.unit);
+  }
+
+  // Render template and all conditional cases at default slider values so KaTeX and editorial rules check real formulas
+  const renderedTemplate = renderReactiveTemplate(parsedRes.parsedTemplate, defaultScope);
+  if (renderedTemplate) prose.push(renderedTemplate);
+
+  for (const caseSpec of parsedRes.cases) {
+    const renderedCase = renderReactiveTemplate(caseSpec.textTemplate, defaultScope);
+    if (renderedCase) prose.push(renderedCase);
+  }
+
+  for (let i = 0; i < parsedRes.readouts.length; i += 1) {
+    const readout = parsedRes.readouts[i];
+    prose.push(readout.label);
+    if (readout.unit) prose.push(readout.unit);
+    const evalResult = evaluateExpression(readout.ast, defaultScope);
+    if (!Number.isFinite(evalResult)) {
+      errors.push(`Выражение «readouts[${i}].expr» даёт нечисловое значение при параметрах по умолчанию.`);
+    }
+  }
+
+  if (parsedRes.goal) {
+    prose.push(parsedRes.goal.prompt);
+    if (parsedRes.goal.explain) prose.push(parsedRes.goal.explain);
+  }
+}
+
 /**
- * Strictly validates canonical JSON interactive blocks (`check`, `steps`, `explore`, `order`, `match`, `geometry-interactive`)
+ * Strictly validates canonical JSON interactive blocks (`check`, `steps`, `explore`, `reactive`, `order`, `match`, `geometry-interactive`)
  * matching `src/math/interactive.ts` schema and returning all user-facing prose strings for KaTeX/editorial checks.
  */
 export function validateInteractiveBlock(kind: InteractiveKind, source: string): InteractiveValidationResult {
@@ -535,6 +703,25 @@ export function validateInteractiveBlock(kind: InteractiveKind, source: string):
     }
   } else if (kind === 'explore') {
     validateExploreObject(parsed, errors, proseStrings);
+    const hasGeomFields =
+      parsed.segments !== undefined ||
+      parsed.vectors !== undefined ||
+      parsed.circles !== undefined ||
+      parsed.polygons !== undefined ||
+      parsed.equalAxis !== undefined;
+    if (hasGeomFields || errors.length === 0) {
+      // Delegate geometry primitives & runtime schema checks to parseExploreBlock, omitting `goal`
+      // which validateExploreObject already checked (including outer-parenthesized clauses).
+      const { goal: _ignoredGoal, ...withoutGoal } = parsed;
+      const runtimeExplore = parseExploreBlock(JSON.stringify(withoutGoal));
+      if (!runtimeExplore.ok) {
+        if (errors.length === 0 || /(?:segments|vectors|circles|polygons|equalAxis|цвет)/i.test(runtimeExplore.error)) {
+          errors.push(runtimeExplore.error);
+        }
+      }
+    }
+  } else if (kind === 'reactive') {
+    validateReactiveObject(parsed, trimmed, errors, proseStrings);
   } else if (kind === 'order') {
     checkStringField(parsed.title, 'title', { maxLen: 160, collectProse: proseStrings }, errors);
     checkStringField(parsed.prompt, 'prompt', { required: true, minLen: 1, maxLen: 2000, collectProse: proseStrings }, errors);
