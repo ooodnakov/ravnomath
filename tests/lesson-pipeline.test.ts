@@ -263,8 +263,8 @@ test('curriculum-5-11.json passes full v2 integrity, preservation, chapter order
   assert.deepEqual(errors, [], `Curriculum integrity errors: ${errors.join('; ')}`);
 
   assert.ok(
-    manifest.lessons.length >= 240 && manifest.lessons.length <= 270,
-    `Expected ~240–260 v2 lessons, got ${manifest.lessons.length}`,
+    manifest.lessons.length >= 300 && manifest.lessons.length <= 400,
+    `Expected ~300–400 v2 lessons, got ${manifest.lessons.length}`,
   );
 
   // Every grade 5..11 must be covered
@@ -372,8 +372,13 @@ test('curriculum-5-11.json passes full v2 integrity, preservation, chapter order
   // Generation prompt uses clean chapter topic (no "7 класс · " prefix)
   const samplePromptLesson = ogeLessons[0];
   const userPrompt = buildLessonUserPrompt(samplePromptLesson, []);
-  assert.ok(userPrompt.includes(`topic: ${samplePromptLesson.topic}`));
+  assert.ok(
+    userPrompt.includes(`topic: ${samplePromptLesson.topic}`) ||
+      userPrompt.includes(`topic: ${JSON.stringify(samplePromptLesson.topic)}`),
+    `Expected clean chapter topic in user prompt for ${samplePromptLesson.id}`,
+  );
   assert.ok(!userPrompt.includes(`topic: ${samplePromptLesson.grade} класс ·`));
+  assert.ok(!userPrompt.includes(`topic: "${samplePromptLesson.grade} класс ·`));
 
   // Grade spec parsing
   assert.deepEqual(parseGradeSpec('7'), [7]);
