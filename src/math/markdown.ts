@@ -7,10 +7,39 @@
 
 import { isDiagramKind } from './diagram.ts';
 import type { DiagramKind } from './diagram.ts';
-import { isInteractiveKind } from './interactive.ts';
-import type { InteractiveKind } from './interactive.ts';
+import {
+  computeInteractiveBlockId,
+  hashStringFnv1a,
+  isInteractiveKind,
+  parseInteractiveBlock,
+} from './interactive.ts';
+import type { CheckCoreSpec, CheckVerificationResult, InteractiveKind } from './interactive.ts';
+import { DEFAULT_NUMBER_TOLERANCE } from './interactive/types.ts';
+import { verifyCheckAnswer } from './interactive/checkVerifier.ts';
 
 export type { DiagramKind, InteractiveKind };
+
+export type InlineBlankAnswerType = 'number' | 'fraction' | 'expression';
+
+export interface EqRefNode {
+  type: 'eq_ref';
+  label: string;
+  eqNumber: number | null;
+}
+
+export interface InlineBlankNode {
+  type: 'inline_blank';
+  answer: string;
+  answerType: InlineBlankAnswerType;
+  raw: string;
+}
+
+export interface InlineChoiceNode {
+  type: 'inline_choice';
+  options: string[];
+  answer: string;
+  raw: string;
+}
 
 export type InlineNode =
   | { type: 'text'; value: string }
@@ -20,7 +49,10 @@ export type InlineNode =
   | { type: 'strong'; children: InlineNode[] }
   | { type: 'em'; children: InlineNode[] }
   | { type: 'del'; children: InlineNode[] }
-  | { type: 'link'; href: string; children: InlineNode[] };
+  | { type: 'link'; href: string; children: InlineNode[] }
+  | EqRefNode
+  | InlineBlankNode
+  | InlineChoiceNode;
 
 export interface ListItemNode {
   children: InlineNode[];
@@ -28,14 +60,22 @@ export interface ListItemNode {
 }
 
 export type TableAlign = 'left' | 'center' | 'right' | null;
-export type QuoteVariant = 'default' | 'rule' | 'example' | 'important';
+export type QuoteVariant = 'default' | 'rule' | 'example' | 'important' | 'proof' | 'solution';
 export type HeadingLevel = 1 | 2 | 3 | 4;
 
 export type BlockNode =
   | { type: 'heading'; level: HeadingLevel; id: string; text: string; children: InlineNode[] }
   | { type: 'paragraph'; children: InlineNode[] }
-  | { type: 'math_block'; value: string }
-  | { type: 'blockquote'; variant: QuoteVariant; blocks: BlockNode[] }
+  | { type: 'math_block'; value: string; label?: string; eqNumber?: number }
+  | {
+      type: 'blockquote';
+      variant: QuoteVariant;
+      blocks: BlockNode[];
+      collapsible?: boolean;
+      defaultOpen?: boolean;
+      title?: string;
+      titleChildren?: InlineNode[];
+    }
   | { type: 'list'; ordered: boolean; start: number; items: ListItemNode[] }
   | { type: 'table'; alignments: TableAlign[]; header: InlineNode[][]; rows: InlineNode[][][] }
   | { type: 'code_block'; lang: string; value: string }
@@ -59,13 +99,22 @@ const HR_RE = /^(?:[-*_]\s*){3,}$/;
 const FENCE_RE = /^```([a-zA-Z0-9_-]*)\s*$/;
 const UNORDERED_RE = /^(\s*)[-*+]\s+(.*)$/;
 const ORDERED_RE = /^(\s*)(\d+)\.\s+(.*)$/;
-const CALLOUT_TAG_RE = /^\[!(rule|example|important|note)\]\s*$/i;
+const CALLOUT_TAG_RE = /^\[!(rule|example|important|note|proof|solution)\]([+-])?(?:\s+(.+))?$/i;
+const EQ_LABEL_SUFFIX_RE = /\s*\{#eq[:\-]([a-zA-Z0-9_-]+)\}\s*$/;
+const EQ_REF_RE = /@eq[:\-]([a-zA-Z0-9_-]+)/y;
+const WORD_OR_EMAIL_CHAR_RE = /[A-Za-zА-Яа-яЁё0-9._%+-]/;
+const BLANK_PREFIX_RE = /^(num|frac|expr)\s*:(.*)$/i;
+const BLANK_NUMBER_RE = /^[+-−]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/;
+const BLANK_SIMPLE_FRAC_RE = /^[+-−]?\d+\s*\/\s*([+-−]?\d+)$/;
+const BLANK_MIXED_FRAC_RE = /^[+-−]?\d+\s+\d+\s*\/\s*(\d+)$/;
+const BLANK_LATEX_FRAC_RE = /^[+-−]?(?:\d+\s*)?\\(?:d|t)?frac\s*\{\s*[+-]?\d+\s*\}\s*\{\s*([+-]?\d+)\s*\}$/;
 const TABLE_ALIGN_RE = /^:?-{3,}:?$/;
 const ESCAPABLE = new Set(['\\', '$', '*', '_', '`', '[', ']', '~', '|']);
 
 const RULE_PREFIX_RE = /^(?:правило|определение|теорема|формула|свойство)(?=$|[\s.:,—–-])/i;
 const EXAMPLE_PREFIX_RE = /^(?:пример|разбор|решение)(?=$|[\s.:,—–-])/i;
 const IMPORTANT_PREFIX_RE = /^(?:важно|внимание|запомни|осторожно)(?=$|[\s.:,—–-])/i;
+const PROOF_PREFIX_RE = /^доказательство(?=$|[\s.:,—–-])/i;
 
 function isSafeHref(raw: string): boolean {
   const href = raw.trim();
@@ -93,6 +142,191 @@ function findUnescaped(input: string, needle: string, from: number): number {
   return -1;
 }
 
+function findUnescapedOnLine(input: string, needle: string, from: number): number {
+  let index = from;
+  while (index < input.length) {
+    if (input[index] === '\n') return -1;
+    if (input[index] === '\\') {
+      index += 2;
+      continue;
+    }
+    if (input.startsWith(needle, index)) return index;
+    index += 1;
+  }
+  return -1;
+}
+
+/**
+ * Finds the closing `]]` for an inline blank/choice starting at `contentStart`
+ * (right after `[[`). Never crosses newlines; skips `$...$`, `$$...$$`,
+ * `` `...` ``, escaped characters, and balanced single `[...]`.
+ */
+function findClosingDoubleBracket(input: string, contentStart: number): number {
+  let index = contentStart;
+  let bracketDepth = 0;
+
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === '\n') return -1;
+    if (ch === '\\' && index + 1 < input.length) {
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (input[index + ticks] === '`') ticks += 1;
+      const fence = '`'.repeat(ticks);
+      const end = input.indexOf(fence, index + ticks);
+      if (end !== -1 && !input.slice(index + ticks, end).includes('\n')) {
+        index = end + ticks;
+        continue;
+      }
+    }
+    if (ch === '$') {
+      const display = input[index + 1] === '$';
+      const token = display ? '$$' : '$';
+      const end = findUnescapedOnLine(input, token, index + token.length);
+      if (end > index + token.length) {
+        index = end + token.length;
+        continue;
+      }
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      index += 1;
+      continue;
+    }
+    if (ch === ']') {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+        index += 1;
+        continue;
+      }
+      if (input[index + 1] === ']') {
+        return index;
+      }
+    }
+    index += 1;
+  }
+
+  return -1;
+}
+
+/**
+ * Splits `[[...]]` content on unescaped `|` outside `$...$`, `$$...$$`, and
+ * `` `...` ``. Returns `null` when no top-level `|` is present.
+ */
+function splitInlineChoiceOptions(raw: string): string[] | null {
+  const parts: string[] = [];
+  let current = '';
+  let hasPipe = false;
+  let index = 0;
+
+  while (index < raw.length) {
+    const ch = raw[index];
+    if (ch === '\\' && index + 1 < raw.length) {
+      if (raw[index + 1] === '|') {
+        current += '|';
+      } else {
+        current += ch + raw[index + 1];
+      }
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (raw[index + ticks] === '`') ticks += 1;
+      const fence = '`'.repeat(ticks);
+      const end = raw.indexOf(fence, index + ticks);
+      if (end !== -1) {
+        current += raw.slice(index, end + ticks);
+        index = end + ticks;
+        continue;
+      }
+    }
+    if (ch === '$') {
+      const display = raw[index + 1] === '$';
+      const token = display ? '$$' : '$';
+      const end = findUnescaped(raw, token, index + token.length);
+      if (end > index + token.length) {
+        current += raw.slice(index, end + token.length);
+        index = end + token.length;
+        continue;
+      }
+    }
+    if (ch === '|') {
+      hasPipe = true;
+      parts.push(current.trim());
+      current = '';
+      index += 1;
+      continue;
+    }
+    current += ch;
+    index += 1;
+  }
+
+  if (!hasPipe) return null;
+  parts.push(current.trim());
+  return parts;
+}
+
+function inferInlineBlankType(answer: string): InlineBlankAnswerType {
+  let bare = answer.trim();
+  if (bare.startsWith('$$') && bare.endsWith('$$') && bare.length > 4) {
+    bare = bare.slice(2, -2).trim();
+  } else if (bare.startsWith('$') && bare.endsWith('$') && bare.length > 2) {
+    bare = bare.slice(1, -1).trim();
+  }
+  if (BLANK_NUMBER_RE.test(bare)) return 'number';
+  const simpleFrac = BLANK_SIMPLE_FRAC_RE.exec(bare);
+  if (simpleFrac && Number(simpleFrac[1].replace('−', '-')) !== 0) return 'fraction';
+  const mixedFrac = BLANK_MIXED_FRAC_RE.exec(bare);
+  if (mixedFrac && Number(mixedFrac[1]) !== 0) return 'fraction';
+  const latexFrac = BLANK_LATEX_FRAC_RE.exec(bare);
+  if (latexFrac && Number(latexFrac[1]) !== 0) return 'fraction';
+  return 'expression';
+}
+
+function parseDoubleBracketNode(rawInner: string): InlineBlankNode | InlineChoiceNode | null {
+  const trimmed = rawInner.trim();
+  if (!trimmed) return null;
+
+  const choiceParts = splitInlineChoiceOptions(rawInner);
+  if (choiceParts !== null) {
+    if (choiceParts.length < 2 || choiceParts.some((part) => !part)) {
+      return null;
+    }
+    return {
+      type: 'inline_choice',
+      options: choiceParts,
+      answer: choiceParts[0],
+      raw: trimmed,
+    };
+  }
+
+  const prefixMatch = BLANK_PREFIX_RE.exec(trimmed);
+  if (prefixMatch) {
+    const kind = prefixMatch[1].toLowerCase();
+    const answer = prefixMatch[2].trim();
+    if (!answer) return null;
+    const answerType: InlineBlankAnswerType =
+      kind === 'num' ? 'number' : kind === 'frac' ? 'fraction' : 'expression';
+    return {
+      type: 'inline_blank',
+      answer,
+      answerType,
+      raw: trimmed,
+    };
+  }
+
+  return {
+    type: 'inline_blank',
+    answer: trimmed,
+    answerType: inferInlineBlankType(trimmed),
+    raw: trimmed,
+  };
+}
+
 function findClosingInlineDelimiter(input: string, delimiter: string, from: number): number {
   let index = from;
   while (index < input.length) {
@@ -114,6 +348,13 @@ function findClosingInlineDelimiter(input: string, delimiter: string, from: numb
       const end = findUnescaped(input, token, index + token.length);
       if (end > index + token.length) {
         index = end + token.length;
+        continue;
+      }
+    }
+    if (ch === '[' && input[index + 1] === '[') {
+      const end = findClosingDoubleBracket(input, index + 2);
+      if (end > index + 2) {
+        index = end + 2;
         continue;
       }
     }
@@ -191,6 +432,31 @@ export function parseInline(input: string): InlineNode[] {
       buffer += token;
       index = start;
       continue;
+    }
+
+    if (ch === '@' && (index === 0 || !WORD_OR_EMAIL_CHAR_RE.test(input[index - 1]))) {
+      EQ_REF_RE.lastIndex = index;
+      const eqMatch = EQ_REF_RE.exec(input);
+      if (eqMatch) {
+        flush();
+        nodes.push({ type: 'eq_ref', label: eqMatch[1], eqNumber: null });
+        index = EQ_REF_RE.lastIndex;
+        continue;
+      }
+    }
+
+    if (ch === '[' && input[index + 1] === '[') {
+      const closeDouble = findClosingDoubleBracket(input, index + 2);
+      if (closeDouble > index + 2) {
+        const inner = input.slice(index + 2, closeDouble);
+        const parsed = parseDoubleBracketNode(inner);
+        if (parsed) {
+          flush();
+          nodes.push(parsed);
+          index = closeDouble + 2;
+          continue;
+        }
+      }
     }
 
     if (ch === '[') {
@@ -274,12 +540,13 @@ function splitTableCells(line: string): string[] {
   const cells: string[] = [];
   let current = '';
   let inCode = false;
+  let inDoubleBracket = false;
   let mathDelimiter: '$' | '$$' | null = null;
 
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed[i];
     if (ch === '\\' && i + 1 < trimmed.length) {
-      if (!inCode && !mathDelimiter && trimmed[i + 1] === '|') {
+      if (!inCode && !mathDelimiter && !inDoubleBracket && trimmed[i + 1] === '|') {
         current += '|';
       } else {
         current += ch + trimmed[i + 1];
@@ -304,7 +571,19 @@ function splitTableCells(line: string): string[] {
       if (isDouble) i += 1;
       continue;
     }
-    if (!inCode && !mathDelimiter && ch === '|') {
+    if (!inCode && !mathDelimiter && !inDoubleBracket && ch === '[' && trimmed[i + 1] === '[') {
+      inDoubleBracket = true;
+      current += '[[';
+      i += 1;
+      continue;
+    }
+    if (!inCode && !mathDelimiter && inDoubleBracket && ch === ']' && trimmed[i + 1] === ']') {
+      inDoubleBracket = false;
+      current += ']]';
+      i += 1;
+      continue;
+    }
+    if (!inCode && !mathDelimiter && !inDoubleBracket && ch === '|') {
       cells.push(current.trim());
       current = '';
       continue;
@@ -351,6 +630,10 @@ function plainTextOfInline(nodes: InlineNode[]): string {
       out += node.value;
     } else if (node.type === 'break') {
       out += ' ';
+    } else if (node.type === 'eq_ref') {
+      out += node.eqNumber !== null ? `(${node.eqNumber})` : `@eq:${node.label}`;
+    } else if (node.type === 'inline_blank' || node.type === 'inline_choice') {
+      out += '___';
     } else {
       out += plainTextOfInline(node.children);
     }
@@ -361,12 +644,21 @@ function plainTextOfInline(nodes: InlineNode[]): string {
 function detectQuoteVariant(blocks: BlockNode[], explicitTag: string | null): QuoteVariant {
   if (explicitTag) {
     const tag = explicitTag.toLowerCase();
-    if (tag === 'rule' || tag === 'example' || tag === 'important') return tag;
+    if (
+      tag === 'rule' ||
+      tag === 'example' ||
+      tag === 'important' ||
+      tag === 'proof' ||
+      tag === 'solution'
+    ) {
+      return tag;
+    }
     return 'default';
   }
   const first = blocks[0];
   if (!first || first.type !== 'paragraph') return 'default';
   const text = plainTextOfInline(first.children);
+  if (PROOF_PREFIX_RE.test(text)) return 'proof';
   if (RULE_PREFIX_RE.test(text)) return 'rule';
   if (EXAMPLE_PREFIX_RE.test(text)) return 'example';
   if (IMPORTANT_PREFIX_RE.test(text)) return 'important';
@@ -464,8 +756,17 @@ function parseList(
       }
 
       if (subIndent > baseIndent) {
-        if (nestedLines.length) nestedLines.push(sub);
-        else textLines.push(sub.trim());
+        const subTrim = sub.trim();
+        if (
+          nestedLines.length ||
+          subTrim.startsWith('$$') ||
+          subTrim.startsWith('>') ||
+          FENCE_RE.test(subTrim)
+        ) {
+          nestedLines.push(sub);
+        } else {
+          textLines.push(subTrim);
+        }
         index += 1;
         continue;
       }
@@ -525,29 +826,41 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
       continue;
     }
 
-    // Display math block (single-line or multi-line $$...$$)
+    // Display math block (single-line or multi-line $$...$$, optional {#eq:label} / {#eq-label})
     if (trimmed.startsWith('$$')) {
       const rest = trimmed.slice(2);
-      if (rest.endsWith('$$') && rest.length > 2) {
-        const value = rest.slice(0, -2).trim();
+      const singleLabelMatch = EQ_LABEL_SUFFIX_RE.exec(rest);
+      const restWithoutLabel = singleLabelMatch
+        ? rest.slice(0, singleLabelMatch.index).trimEnd()
+        : rest;
+      if (restWithoutLabel.endsWith('$$') && restWithoutLabel.length > 2) {
+        const value = restWithoutLabel.slice(0, -2).trim();
         if (value) {
-          blocks.push({ type: 'math_block', value });
+          const label = singleLabelMatch?.[1];
+          blocks.push(label ? { type: 'math_block', value, label } : { type: 'math_block', value });
           index += 1;
           continue;
         }
       }
       let end = index + 1;
       let foundClose = false;
+      let multiLabel: string | undefined;
       const body: string[] = rest.trim() ? [rest] : [];
       while (end < lines.length) {
         const candidate = lines[end].trim();
-        if (candidate === '$$') {
+        const closeLabelMatch = EQ_LABEL_SUFFIX_RE.exec(candidate);
+        const candidateWithoutLabel = closeLabelMatch
+          ? candidate.slice(0, closeLabelMatch.index).trimEnd()
+          : candidate;
+        if (candidateWithoutLabel === '$$') {
           foundClose = true;
+          multiLabel = closeLabelMatch?.[1];
           break;
         }
-        if (candidate.endsWith('$$')) {
-          body.push(candidate.slice(0, -2));
+        if (candidateWithoutLabel.endsWith('$$')) {
+          body.push(candidateWithoutLabel.slice(0, -2));
           foundClose = true;
+          multiLabel = closeLabelMatch?.[1];
           break;
         }
         body.push(lines[end]);
@@ -555,7 +868,11 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
       }
       if (foundClose) {
         const value = body.join('\n').trim();
-        if (value) blocks.push({ type: 'math_block', value });
+        if (value) {
+          blocks.push(
+            multiLabel ? { type: 'math_block', value, label: multiLabel } : { type: 'math_block', value },
+          );
+        }
         index = end + 1;
         continue;
       }
@@ -586,7 +903,7 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
       continue;
     }
 
-    // Blockquote / callout
+    // Blockquote / callout (supports optional +/- fold marker and custom title)
     if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];
       while (index < lines.length) {
@@ -597,9 +914,27 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
         index += 1;
       }
       let explicitTag: string | null = null;
+      let collapsible = false;
+      let defaultOpen: boolean | undefined;
+      let title: string | undefined;
+      let titleChildren: InlineNode[] | undefined;
+
       const tagMatch = quoteLines.length ? CALLOUT_TAG_RE.exec(quoteLines[0].trim()) : null;
       if (tagMatch) {
         explicitTag = tagMatch[1];
+        const foldMarker = tagMatch[2];
+        if (foldMarker === '-') {
+          collapsible = true;
+          defaultOpen = false;
+        } else if (foldMarker === '+') {
+          collapsible = true;
+          defaultOpen = true;
+        }
+        const rawTitle = tagMatch[3]?.trim();
+        if (rawTitle) {
+          title = rawTitle;
+          titleChildren = parseInline(rawTitle);
+        }
         quoteLines.shift();
       }
       const inner = parseBlocks(quoteLines, state);
@@ -608,6 +943,8 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
           type: 'blockquote',
           variant: detectQuoteVariant(inner, explicitTag),
           blocks: inner,
+          ...(collapsible ? { collapsible: true, defaultOpen: Boolean(defaultOpen) } : {}),
+          ...(title !== undefined && titleChildren ? { title, titleChildren } : {}),
         });
       }
       continue;
@@ -668,10 +1005,182 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
   return blocks;
 }
 
+function numberLabeledEquations(blocks: BlockNode[]): Map<string, number> {
+  const eqMap = new Map<string, number>();
+  let seq = 0;
+
+  const walk = (list: BlockNode[]): void => {
+    for (const block of list) {
+      if (block.type === 'math_block' && block.label) {
+        seq += 1;
+        block.eqNumber = seq;
+        if (!eqMap.has(block.label)) {
+          eqMap.set(block.label, seq);
+        }
+      } else if (block.type === 'blockquote') {
+        walk(block.blocks);
+      } else if (block.type === 'list') {
+        for (const item of block.items) {
+          walk(item.blocks);
+        }
+      }
+    }
+  };
+
+  walk(blocks);
+  return eqMap;
+}
+
+function resolveInlineEqRefs(nodes: InlineNode[], eqMap: ReadonlyMap<string, number>): void {
+  for (const node of nodes) {
+    if (node.type === 'eq_ref') {
+      node.eqNumber = eqMap.get(node.label) ?? null;
+    } else if (
+      node.type === 'strong' ||
+      node.type === 'em' ||
+      node.type === 'del' ||
+      node.type === 'link'
+    ) {
+      resolveInlineEqRefs(node.children, eqMap);
+    }
+  }
+}
+
+function resolveBlockEqRefs(blocks: BlockNode[], eqMap: ReadonlyMap<string, number>): void {
+  for (const block of blocks) {
+    switch (block.type) {
+      case 'heading':
+        resolveInlineEqRefs(block.children, eqMap);
+        block.text = plainTextOfInline(block.children);
+        break;
+      case 'paragraph':
+        resolveInlineEqRefs(block.children, eqMap);
+        break;
+      case 'blockquote':
+        if (block.titleChildren) resolveInlineEqRefs(block.titleChildren, eqMap);
+        resolveBlockEqRefs(block.blocks, eqMap);
+        break;
+      case 'list':
+        for (const item of block.items) {
+          resolveInlineEqRefs(item.children, eqMap);
+          if (item.blocks.length) resolveBlockEqRefs(item.blocks, eqMap);
+        }
+        break;
+      case 'table':
+        for (const cell of block.header) resolveInlineEqRefs(cell, eqMap);
+        for (const row of block.rows) {
+          for (const cell of row) resolveInlineEqRefs(cell, eqMap);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+}
+
+export function computeInlineInteractiveId(
+  type: 'inline_blank' | 'inline_choice',
+  raw: string,
+  index: number,
+): string {
+  return `${type}-${index}-${hashStringFnv1a(raw)}`;
+}
+
+/**
+ * Collects all trackable interactive IDs in document order: both fenced
+ * interactive blocks (excluding exploratory `geometry-interactive`) and inline
+ * `[[...]]` blanks/choices.
+ */
+export function collectInteractiveIds(blocks: BlockNode[]): string[] {
+  const ids: string[] = [];
+  let blockSeq = 0;
+  let inlineSeq = 0;
+
+  const walkInline = (nodes: InlineNode[]): void => {
+    for (const node of nodes) {
+      if (node.type === 'inline_blank' || node.type === 'inline_choice') {
+        ids.push(computeInlineInteractiveId(node.type, node.raw, inlineSeq));
+        inlineSeq += 1;
+      } else if (
+        node.type === 'strong' ||
+        node.type === 'em' ||
+        node.type === 'del' ||
+        node.type === 'link'
+      ) {
+        walkInline(node.children);
+      }
+    }
+  };
+
+  const walkBlocks = (list: BlockNode[]): void => {
+    for (const block of list) {
+      if (block.type === 'heading') {
+        walkInline(block.children);
+      } else if (block.type === 'paragraph') {
+        walkInline(block.children);
+      } else if (block.type === 'interactive') {
+        if (block.kind === 'geometry-interactive') continue;
+        const blockId = computeInteractiveBlockId(block.kind, block.source, blockSeq);
+        blockSeq += 1;
+        if (parseInteractiveBlock(block.kind, block.source).ok) {
+          ids.push(blockId);
+        }
+      } else if (block.type === 'blockquote') {
+        if (block.titleChildren) walkInline(block.titleChildren);
+        walkBlocks(block.blocks);
+      } else if (block.type === 'list') {
+        for (const item of block.items) {
+          walkInline(item.children);
+          walkBlocks(item.blocks);
+        }
+      } else if (block.type === 'table') {
+        for (const cell of block.header) walkInline(cell);
+        for (const row of block.rows) {
+          for (const cell of row) walkInline(cell);
+        }
+      }
+    }
+  };
+
+  walkBlocks(blocks);
+  return ids;
+}
+
+/**
+ * Verifies a user submission for an `inline_blank` or `inline_choice` node via
+ * the shared safe `verifyCheckAnswer` verifier (zero `eval` / `new Function`).
+ */
+export function verifyInlineBlankAnswer(
+  node: InlineBlankNode | InlineChoiceNode,
+  userInput: string,
+): CheckVerificationResult {
+  const spec: CheckCoreSpec =
+    node.type === 'inline_choice'
+      ? {
+          prompt: '',
+          type: 'choice',
+          options: node.options,
+          answer: node.answer,
+          displayAnswer: node.answer,
+          tolerance: DEFAULT_NUMBER_TOLERANCE,
+        }
+      : {
+          prompt: '',
+          type: node.answerType,
+          answer: node.answer,
+          displayAnswer: node.answer,
+          tolerance: DEFAULT_NUMBER_TOLERANCE,
+        };
+  return verifyCheckAnswer(spec, userInput);
+}
+
 export function parseMarkdown(input: string): BlockNode[] {
   if (typeof input !== 'string' || !input.trim()) return [];
   const lines = input.replace(/\r\n?/g, '\n').split('\n');
-  return parseBlocks(lines, { headingCount: 0 });
+  const blocks = parseBlocks(lines, { headingCount: 0 });
+  const eqMap = numberLabeledEquations(blocks);
+  resolveBlockEqRefs(blocks, eqMap);
+  return blocks;
 }
 
 const TEXTBOOKS_HEADING_RE = /^(?:по\s+учебникам|учебники\s+и\s+источники)\s*\.?$/i;

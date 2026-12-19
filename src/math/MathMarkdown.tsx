@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { MathFormula } from './MathText';
-import { computeInteractiveBlockId, hashStringFnv1a, parseInteractiveBlock } from './interactive';
-import { parseMarkdown } from './markdown';
-import type { BlockNode } from './markdown';
+import { computeInteractiveBlockId, hashStringFnv1a } from './interactive';
+import { collectInteractiveIds, computeInlineInteractiveId, parseMarkdown } from './markdown';
+import type { BlockNode, QuoteVariant } from './markdown';
 import { renderInlineNodes } from './renderInlineNodes';
+import type { RenderInlineOptions } from './renderInlineNodes';
 import './markdown.css';
 
 export { renderInlineNodes };
@@ -17,33 +18,45 @@ const LazyMathInteractive = lazy(() =>
 
 const PROGRESS_STORAGE_PREFIX = 'anymath:interactive:v1:';
 
+const DEFAULT_COLLAPSIBLE_TITLE: Record<QuoteVariant, string> = {
+  proof: 'Доказательство',
+  solution: 'Решение',
+  rule: 'Правило',
+  example: 'Пример',
+  important: 'Важно',
+  default: 'Заметка',
+};
+
 function scopedHeadingId(id: string, prefix?: string): string {
   return prefix ? `${prefix}-${id}` : id;
 }
 
-function collectInteractiveIds(blocks: BlockNode[]): string[] {
-  const ids: string[] = [];
-  let seq = 0;
-  const walk = (list: BlockNode[]) => {
-    for (const block of list) {
-      if (block.type === 'interactive') {
-        if (block.kind === 'geometry-interactive') continue;
-        const blockId = computeInteractiveBlockId(block.kind, block.source, seq);
-        seq += 1;
-        if (parseInteractiveBlock(block.kind, block.source).ok) {
-          ids.push(blockId);
-        }
-      } else if (block.type === 'blockquote') {
-        walk(block.blocks);
-      } else if (block.type === 'list') {
-        for (const item of block.items) {
-          walk(item.blocks);
-        }
-      }
-    }
-  };
-  walk(blocks);
-  return ids;
+function CollapsibleQuote({
+  variant,
+  defaultOpen,
+  summary,
+  children,
+}: {
+  variant: QuoteVariant;
+  defaultOpen?: boolean;
+  summary: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const [isOpen, setIsOpen] = useState(Boolean(defaultOpen));
+
+  return (
+    <details
+      className={`md-quote md-quote--${variant} md-quote--collapsible`}
+      open={isOpen}
+      onToggle={(e) => setIsOpen(e.currentTarget.open)}
+    >
+      <summary className="md-quote__summary">
+        <span className="md-quote__caret" aria-hidden="true" />
+        <span className="md-quote__summary-label">{summary}</span>
+      </summary>
+      <div className="md-quote__body">{children}</div>
+    </details>
+  );
 }
 
 function loadCompletedProgress(storageKey: string, validIds: readonly string[]): Set<string> {
@@ -84,6 +97,7 @@ function saveCompletedProgress(storageKey: string, completed: ReadonlySet<string
 interface RenderContext {
   headingIdPrefix?: string;
   interactiveCursor: { index: number };
+  inlineOptions: RenderInlineOptions;
   completedSet: ReadonlySet<string>;
   onMarkSolved: (id: string) => void;
   resetVersion: number;
@@ -93,7 +107,7 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
   return blocks.map((block, index) => {
     switch (block.type) {
       case 'heading': {
-        const content = renderInlineNodes(block.children);
+        const content = renderInlineNodes(block.children, ctx.inlineOptions);
         const headingId = scopedHeadingId(block.id, ctx.headingIdPrefix);
         if (block.level <= 2) {
           return (
@@ -118,24 +132,61 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
       case 'paragraph':
         return (
           <p key={index} className="md-p">
-            {renderInlineNodes(block.children)}
+            {renderInlineNodes(block.children, ctx.inlineOptions)}
           </p>
         );
-      case 'math_block':
+      case 'math_block': {
+        const eqId = block.label
+          ? scopedHeadingId(`eq-${block.label}`, ctx.headingIdPrefix)
+          : undefined;
+        if (block.label && block.eqNumber !== undefined) {
+          return (
+            <div key={index} id={eqId} className="md-formula md-formula--numbered">
+              <div className="md-formula__body">
+                <MathFormula value={block.value} display />
+              </div>
+              <span className="md-formula__number" aria-label={`Формула ${block.eqNumber}`}>
+                ({block.eqNumber})
+              </span>
+            </div>
+          );
+        }
         return (
-          <div key={index} className="md-formula">
+          <div key={index} id={eqId} className="md-formula">
             <MathFormula value={block.value} display />
           </div>
         );
-      case 'blockquote':
+      }
+      case 'blockquote': {
+        if (block.collapsible) {
+          const summaryContent = block.titleChildren?.length
+            ? renderInlineNodes(block.titleChildren, ctx.inlineOptions)
+            : DEFAULT_COLLAPSIBLE_TITLE[block.variant];
+          return (
+            <CollapsibleQuote
+              key={index}
+              variant={block.variant}
+              defaultOpen={block.defaultOpen}
+              summary={summaryContent}
+            >
+              {renderBlocks(block.blocks, ctx)}
+            </CollapsibleQuote>
+          );
+        }
         return (
           <blockquote
             key={index}
             className={`md-quote md-quote--${block.variant}`}
           >
+            {block.titleChildren?.length ? (
+              <div className="md-quote__title">
+                {renderInlineNodes(block.titleChildren, ctx.inlineOptions)}
+              </div>
+            ) : null}
             {renderBlocks(block.blocks, ctx)}
           </blockquote>
         );
+      }
       case 'list': {
         const Tag = block.ordered ? 'ol' : 'ul';
         return (
@@ -146,7 +197,9 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
           >
             {block.items.map((item, itemIndex) => (
               <li key={itemIndex} className="md-list__item">
-                <div className="md-list__text">{renderInlineNodes(item.children)}</div>
+                <div className="md-list__text">
+                  {renderInlineNodes(item.children, ctx.inlineOptions)}
+                </div>
                 {item.blocks.length ? (
                   <div className="md-list__nested">
                     {renderBlocks(item.blocks, ctx)}
@@ -172,7 +225,7 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
                           : undefined
                       }
                     >
-                      {renderInlineNodes(cell)}
+                      {renderInlineNodes(cell, ctx.inlineOptions)}
                     </th>
                   ))}
                 </tr>
@@ -189,7 +242,7 @@ function renderBlocks(blocks: BlockNode[], ctx: RenderContext): React.ReactNode 
                             : undefined
                         }
                       >
-                        {renderInlineNodes(cell)}
+                        {renderInlineNodes(cell, ctx.inlineOptions)}
                       </td>
                     ))}
                   </tr>
@@ -309,9 +362,25 @@ export function MathMarkdown({
   const progressPct =
     totalInteractive > 0 ? Math.round((completedCount / totalInteractive) * 100) : 0;
 
+  const inlineCursor = { index: 0 };
+  const inlineOptions: RenderInlineOptions = {
+    headingIdPrefix,
+    inlineInteractive: {
+      nextId: (node) => {
+        const id = computeInlineInteractiveId(node.type, node.raw, inlineCursor.index);
+        inlineCursor.index += 1;
+        return id;
+      },
+      completedSet,
+      onMarkSolved: handleMarkSolved,
+      resetVersion,
+    },
+  };
+
   const renderedBlocks = renderBlocks(blocks, {
     headingIdPrefix,
     interactiveCursor: { index: 0 },
+    inlineOptions,
     completedSet,
     onMarkSolved: handleMarkSolved,
     resetVersion,
