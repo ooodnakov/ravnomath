@@ -34,6 +34,7 @@ const VALUE_FLAGS = new Set([
   'out-dir',
   'library-dir',
   'figures',
+  'cleanup-overrides',
   'provider',
   'base-url',
   'api-key',
@@ -164,6 +165,8 @@ function printHelp(): void {
   --library-dir <dir>       Каталог library/ (или переменная ANYMATH_LIBRARY_DIR)
   --figures <file>          Путь к figures-converted.jsonl (автозагрузка из <lib>/bank-staging/figures-converted.jsonl, если файл существует)
   --no-figures              Отключить автозагрузку figures-converted.jsonl
+  --cleanup-overrides <f>   Путь к llm-cleanup-overrides.jsonl (автозагрузка из <lib>/bank-staging/llm-cleanup-overrides.jsonl)
+  --no-cleanup-overrides    Отключить автозагрузку llm-cleanup-overrides.jsonl
   --deterministic-only      Собрать банк без вызовов LLM-API
   --include-needs-cleanup   (с --deterministic-only) Включить кандидатов с needs_llm_math_cleanup
   --provider <name>         Провайдер: ${Object.keys(LLM_PROVIDER_PRESETS).join(', ')}
@@ -323,6 +326,27 @@ async function runNormalizeCommand(
     }
   }
 
+  const noCleanupOverrides = Boolean(flags['no-cleanup-overrides']);
+  const explicitCleanupOverrides = getStringFlag(flags, 'cleanup-overrides');
+  const defaultCleanupOverridesPath = path.join(
+    libraryDir,
+    'bank-staging',
+    'llm-cleanup-overrides.jsonl',
+  );
+  let cleanupOverridesPath: string | undefined;
+  if (!noCleanupOverrides) {
+    if (explicitCleanupOverrides) {
+      const resolvedOverrides = path.resolve(explicitCleanupOverrides);
+      if (!existsSync(resolvedOverrides)) {
+        console.error(`Файл исправлений LLM-очистки не найден: ${resolvedOverrides}`);
+        return 1;
+      }
+      cleanupOverridesPath = resolvedOverrides;
+    } else if (existsSync(defaultCleanupOverridesPath)) {
+      cleanupOverridesPath = defaultCleanupOverridesPath;
+    }
+  }
+
   const candidates = readJsonlLines<StagedCandidate>(inputFile);
   const deterministicOnly = Boolean(flags['deterministic-only']);
   const includeNeedsCleanup = Boolean(flags['include-needs-cleanup']);
@@ -336,6 +360,7 @@ async function runNormalizeCommand(
     deterministicOnly,
     includeNeedsCleanup,
     figuresPath,
+    cleanupOverridesPath,
     provider: providerRaw,
     baseUrl: getStringFlag(flags, 'base-url'),
     apiKey: getStringFlag(flags, 'api-key'),

@@ -31,6 +31,8 @@ export interface TopicMappingInput {
   grades?: readonly number[];
   subject?: string | null;
   exam?: string | null;
+  source?: string | null;
+  source_ref?: string | null;
   topic_hint?: string | null;
   prompt?: string | null;
 }
@@ -63,19 +65,19 @@ const CONCEPT_BOOST_RULES: ReadonlyArray<{
   topics: readonly string[];
   weight: number;
 }> = [
-  { pattern: /обыкновенн\p{L}*\s+дроб|сократ\p{L}*\s+дроб|смешанн\p{L}*\s+числ|общ\p{L}*\s+знаменател/iu, topics: ['Обыкновенные дроби', 'Дроби и проценты'], weight: 16 },
+  { pattern: /обыкновенн\p{L}*\s+дроб|сократ\p{L}*\s+дроб|смешанн\p{L}*\s+числ|общ\p{L}*\s+знаменател/iu, topics: ['Обыкновенные дроби'], weight: 16 },
   { pattern: /десятичн\p{L}*\s+дроб|округлен\p{L}*\s+десятичн/iu, topics: ['Десятичные дроби'], weight: 18 },
-  { pattern: /процент|скидк|наценк|сплав|раствор|концентрац/iu, topics: ['Проценты и текстовые задачи', 'Отношения, пропорции и проценты', 'Дроби и проценты'], weight: 14 },
-  { pattern: /пропорц|масштаб|прям\p{L}*\s+пропорциональн|обратн\p{L}*\s+пропорциональн/iu, topics: ['Отношения, пропорции и проценты', 'Пропорции и отношения'], weight: 18 },
+  { pattern: /процент|скидк|наценк|сплав|раствор|концентрац/iu, topics: ['Проценты и текстовые задачи', 'Отношения, пропорции и проценты'], weight: 14 },
+  { pattern: /пропорц|масштаб|прям\p{L}*\s+пропорциональн|обратн\p{L}*\s+пропорциональн/iu, topics: ['Отношения, пропорции и проценты'], weight: 18 },
   { pattern: /делимост|делител|кратн|признак\p{L}*\s+делимост|прост\p{L}*\s+числ|(?<![\p{L}\p{N}_])(?:нод|нок)(?![\p{L}\p{N}_])/iu, topics: ['Делимость, НОД и НОК', 'Делимость чисел', 'Теория чисел (№19)'], weight: 16 },
   { pattern: /отрицательн\p{L}*\s+числ|модул\p{L}*\s+числ|рациональн\p{L}*\s+числ/iu, topics: ['Рациональные числа'], weight: 15 },
   { pattern: /одночлен|степен\p{L}*\s+с\s+натуральн/iu, topics: ['Степени и одночлены'], weight: 18 },
   { pattern: /многочлен|разложен\p{L}*\s+на\s+множител|вынесен\p{L}*\s+общего\s+множител/iu, topics: ['Многочлены и разложение на множители', 'Многочлены и комплексные числа'], weight: 16 },
   { pattern: /сокращен\p{L}*\s+умножен|разност\p{L}*\s+квадрат|квадрат\p{L}*\s+сумм|квадрат\p{L}*\s+разност|сумм\p{L}*\s+куб|разност\p{L}*\s+куб|(?<![\p{L}\p{N}_])фсу(?![\p{L}\p{N}_])/iu, topics: ['Формулы сокращённого умножения'], weight: 22 },
   { pattern: /систем\p{L}*\s+линейн\p{L}*\s+уравнен|метод\p{L}*\s+подстановк|метод\p{L}*\s+сложен/iu, topics: ['Системы линейных уравнений'], weight: 20 },
-  { pattern: /линейн\p{L}*\s+уравнен/iu, topics: ['Выражения и линейные уравнения', 'Линейные уравнения'], weight: 18 },
+  { pattern: /линейн\p{L}*\s+уравнен/iu, topics: ['Выражения и линейные уравнения'], weight: 18 },
   { pattern: /рациональн\p{L}*\s+дроб|алгебраическ\p{L}*\s+дроб/iu, topics: ['Рациональные дроби'], weight: 20 },
-  { pattern: /квадратн\p{L}*\s+корн|арифметическ\p{L}*\s+квадратн|извлечен\p{L}*\s+корн|\\sqrt/iu, topics: ['Квадратные корни', 'Корни, степени и иррациональные уравнения', 'Степени и корни'], weight: 14 },
+  { pattern: /квадратн\p{L}*\s+корн|арифметическ\p{L}*\s+квадратн|извлечен\p{L}*\s+корн|\\sqrt/iu, topics: ['Квадратные корни', 'Корни, степени и иррациональные уравнения'], weight: 14 },
   { pattern: /квадратн\p{L}*\s+уравнен|дискриминант|теорем\p{L}*\s+виет|биквадратн/iu, topics: ['Квадратные уравнения'], weight: 22 },
   { pattern: /степен\p{L}*\s+с\s+цел\p{L}*\s+показател|стандартн\p{L}*\s+вид\p{L}*\s+числ/iu, topics: ['Степень с целым показателем'], weight: 18 },
   { pattern: /метод\p{L}*\s+интервал|квадратн\p{L}*\s+неравенств/iu, topics: ['Неравенства и метод интервалов', 'Неравенства'], weight: 20 },
@@ -94,22 +96,25 @@ const CONCEPT_BOOST_RULES: ReadonlyArray<{
   { pattern: /параметр\p{L}*\s+[a-zа-я]|при\s+каких\s+значениях\s+параметр/iu, topics: ['Задачи с параметром'], weight: 24 },
   { pattern: /вклад|кредит|аннуитет|дифференцированн\p{L}*\s+платеж|финансов/iu, topics: ['Прикладные и финансовые задачи'], weight: 20 },
   { pattern: /байес|условн\p{L}*\s+вероятност|полной\s+вероятност/iu, topics: ['Условная вероятность и формула Байеса'], weight: 22 },
-  { pattern: /бернулли|геометрическ\p{L}*\s+вероятност|(?:симметричн\p{L}*\s+)?(?:монет\p{L}*|кубик\p{L}*|игральн\p{L}*\s+кост\p{L}*)\s+броса\p{L}*\s+(?:[2-9]|\d{2}|дважды|трижды|четырежды|несколько)|стрелок\s+(?:стреля|производ|в\s+тире)|выстрел\p{L}*\s+по\s+(?:одинаковым\s+)?мишен|наудачу\s+(?:выбира|броса|став)\p{L}*\s+точк/iu, topics: ['Геометрическая вероятность и испытания Бернулли'], weight: 110 },
+  { pattern: /бернулли|геометрическ\p{L}*\s+вероятност|(?:симметричн\p{L}*\s+)?(?:монет\p{L}*|кубик\p{L}*|игральн\p{L}*\s+кост\p{L}*)\s+броса\p{L}*\s+(?:[2-9]|\d{2}|дважды|трижды|четырежды|несколько)|стрелок\s+(?:стреля|производ|в\s+тире)|выстрел\p{L}*\s+по\s+(?:одинаковым\s+)?мишен|наудачу\s+(?:выбира|броса|став)\p{L}*\s+точк|точк\p{L}*\s+(?:наудачу|случайно)\s+(?:выбира|броса|став)|сери\p{L}*\s+независим\p{L}*\s+испытан|испытан\p{L}*\s+бернулли|на\s+отрезк\p{L}*[^.]{0,40}наудачу|внутри\s+(?:квадрат|круг|треугольник)\p{L}*[^.]{0,40}наудачу/iu, topics: ['Геометрическая вероятность и испытания Бернулли'], weight: 110 },
   { pattern: /бином\p{L}*\s+ньютон|сочетан|перестановк|размещен|комбинаторик/iu, topics: ['Комбинаторика и бином Ньютона', 'Комбинаторика', 'Комбинаторика и вероятность'], weight: 16 },
-  { pattern: /случайн\p{L}*\s+величин|математическ\p{L}*\s+ожидан|распределен/iu, topics: ['Случайные величины', 'Дискретные и непрерывные распределения'], weight: 20 },
-  { pattern: /корреляц|регресс/iu, topics: ['Статистика, корреляция и регрессия'], weight: 22 },
+  { pattern: /пуассон|гипергеометрическ|муавр\p{L}*[\s–-]+лаплас|нормальн\p{L}*\s+распределен|плотн\p{L}*\s+распределен|непрерывн\p{L}*\s+(?:случайн|распределен)/iu, topics: ['Дискретные и непрерывные распределения'], weight: 32 },
+  { pattern: /случайн\p{L}*\s+величин|математическ\p{L}*\s+ожидан|дисперс\p{L}*\s+случайн|таблиц\p{L}*\s+распределен|ряд\p{L}*\s+распределен|закон\p{L}*\s+распределен|независим\p{L}*\s+случайн\p{L}*\s+величин/iu, topics: ['Случайные величины', 'Дискретные и непрерывные распределения'], weight: 28 },
+  { pattern: /корреляц|регресс|доверительн\p{L}*\s+интервал|проверк\p{L}*\s+(?:статистическ\p{L}*\s+)?гипотез|точечн\p{L}*\s+оценк|интервальн\p{L}*\s+оценк|метод\p{L}*\s+наименьших\s+квадрат|несмещенн\p{L}*\s+дисперс|ковариац|закон\p{L}*\s+больших\s+чисел|неравенств\p{L}*\s+чебыш/iu, topics: ['Статистика, корреляция и регрессия'], weight: 36 },
   { pattern: /дисперс|стандартн\p{L}*\s+отклонен|рассеиван|размах/iu, topics: ['Рассеивание данных', 'Описательная статистика'], weight: 18 },
+  { pattern: /гистограмм|полигон\p{L}*\s+частот|выборочн\p{L}*\s+(?:исследован|средн|наблюден|дисперс)|генеральн\p{L}*\s+совокупност|статистическ\p{L}*\s+(?:оценк|вероятност|данных|устойчивост)|частотн\p{L}*\s+таблиц/iu, topics: ['Элементы статистики', 'Описательная статистика'], weight: 28 },
   { pattern: /медиан\p{L}*\s+(?:выборк|ряд|набор)|средн\p{L}*\s+арифметическ|мода\s+(?:выборк|ряд)|статистик/iu, topics: ['Описательная статистика', 'Элементы статистики'], weight: 16 },
   { pattern: /(?<![\p{L}\p{N}_])граф(?:а|е|у|ом|ов|ам|ах|ы)?(?![\p{L}\p{N}_])|вершин\p{L}*\s+графа|р[её]бр\p{L}*\s+графа|степен\p{L}*\s+вершин|эйлеров\p{L}*\s+пут|лемм\p{L}*\s+о\s+рукопожат|дерев\p{L}*\s+(?:в\s+теории\s+графов|графа)/iu, topics: ['Графы'], weight: 24 },
   { pattern: /случайн\p{L}*\s+(?:событи|опыт)|относительн\p{L}*\s+частот|частот\p{L}*\s+событи|достоверн\p{L}*\s+и\s+невозможн|равновозможн\p{L}*\s+исход|классическ\p{L}*\s+(?:определен\p{L}*\s+)?вероятност/iu, topics: ['Случайные события и вероятность', 'Комбинаторика и вероятность'], weight: 20 },
   { pattern: /вероятност/iu, topics: ['Случайные события и вероятность', 'Комбинаторика и вероятность'], weight: 12 },
   { pattern: /анализ\s+геометрических\s+высказываний/iu, topics: ['Подготовка к ОГЭ: первая часть'], weight: 28 },
-  { pattern: /сложн\p{L}*\s+тригонометрическ\p{L}*\s+уравнен|тригонометрическ\p{L}*\s+уравнен\p{L}*,\s*(?:разложен|сводим|исследован)|новые\s+задания\s+банка\s+mathегэ/iu, topics: ['ЕГЭ Профиль: первая часть и №13'], weight: 26 },
+  { pattern: /сложн\p{L}*\s+тригонометрическ\p{L}*\s+уравнен|тригонометрическ\p{L}*\s+уравнен\p{L}*,\s*(?:разложен|сводим|исследован)/iu, topics: ['ЕГЭ Профиль: первая часть и №13'], weight: 26 },
+  { pattern: /менела|(?<![\p{L}\p{N}_])чев[аеуы](?![\p{L}\p{N}_])|прям\p{L}*\s+эйлер|окружност\p{L}*\s+(?:девяти\s+точек|эйлер|фейербах)|вневписанн\p{L}*\s+окружност|лемм\p{L}*\s+о\s+трезубц|теорем\p{L}*\s+(?:стюарт|птолеме|дезарг|папп|симсон|симпсон|морле|ван\s+обел|брианшон|паскал|наполеон)|радикальн\p{L}*\s+ос|степен\p{L}*\s+точк\p{L}*\s+относительно\s+окружност|ортоцентр|инцентр|изогональн|антипараллел|гармоническ\p{L}*\s+четверк|инверси\p{L}*\s+(?:относительно\s+окружност|на\s+плоскост)|точки?\s+пересечения\s+высот\s+треугольник|точк\p{L}*\s+торричелли|точк\p{L}*\s+микел|прям\p{L}*\s+симсон/iu, topics: ['Избранные теоремы планиметрии'], weight: 95 },
   { pattern: /множеств|подмножеств|пересечен\p{L}*\s+множеств|объединен\p{L}*\s+множеств|диаграмм\p{L}*\s+эйлер/iu, topics: ['Множества и логика'], weight: 20 },
   { pattern: /пифагор|прямоугольн\p{L}*\s+треугольник|гипотенуз|катет/iu, topics: ['Тригонометрия прямоугольного треугольника', 'Треугольники', 'Площади фигур'], weight: 15 },
   { pattern: /подоб\p{L}*\s+треугольник|коэффициент\p{L}*\s+подоби|теорем\p{L}*\s+фалес/iu, topics: ['Подобие треугольников'], weight: 22 },
   { pattern: /четырехугольник|параллелограмм|трапец|ромб|прямоугольник/iu, topics: ['Четырёхугольники', 'Площади фигур'], weight: 16 },
-  { pattern: /площад\p{L}*\s+(?:треугольник|параллелограмм|трапец|ромб|многоугольник|фигур|круга|квадрат)/iu, topics: ['Площади фигур', 'Наглядная геометрия', 'Геометрия: треугольники и площади'], weight: 16 },
+  { pattern: /площад\p{L}*\s+(?:треугольник|параллелограмм|трапец|ромб|многоугольник|фигур|круга|квадрат)/iu, topics: ['Площади фигур', 'Наглядная геометрия'], weight: 16 },
   { pattern: /окружност|хорд|вписанн\p{L}*\s+угол|центральн\p{L}*\s+угол|касательн\p{L}*\s+к\s+окружност|правильн\p{L}*\s+многоугольник/iu, topics: ['Окружность', 'Окружность и правильные многоугольники', 'Окружность и построения'], weight: 16 },
   { pattern: /параллельн\p{L}*\s+прям|накрест\s+лежащ|соответственн\p{L}*\s+угл|односторонн\p{L}*\s+угл/iu, topics: ['Параллельные прямые'], weight: 20 },
   { pattern: /вектор|скалярн\p{L}*\s+произведен/iu, topics: ['Векторы', 'Векторы и метод координат в пространстве'], weight: 18 },
@@ -180,14 +185,31 @@ function tokenizeStems(raw: string): string[] {
 function normalizeSubjectBucket(subject?: string | null, exam?: string | null): string {
   const s = normalizeRussianText(subject || '');
   const e = normalizeRussianText(exam || '');
+  if (e === 'egeb') return 'egeb';
+  if (e === 'ege') return 'ege';
+  if (e === 'oge') return 'oge';
   if (s.includes('геометр') || s.includes('стереометр') || s.includes('планиметр')) return 'geometry';
   if (s.includes('вероятност') || s.includes('статистик') || s.includes('комбинаторик')) return 'probstat';
   if (s.includes('алгебр')) return 'algebra';
-  if (s.includes('огэ') || e === 'oge') return 'oge';
-  if (s.includes('егэ') || e === 'ege' || e === 'egeb') return 'ege';
+  if (s.includes('огэ')) return 'oge';
+  if (s.includes('егэ')) return 'ege';
   if (s.includes('математик')) return 'math';
   return '';
 }
+
+function extractExamThemeNumber(sourceRef?: string | null): number | null {
+  if (!sourceRef) return null;
+  const m = /(?:^|\s)Тип\s+(\d{1,2})\b/iu.exec(sourceRef);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n >= 1 && n <= 30 ? n : null;
+}
+
+const EGE_BAZA_HINT_RE =
+  /анализ\s+утверждени|цифров\p{L}*\s+запис\p{L}*\s+числ|проценты,\s*округлен|подбор\s+комплект|выбор\s+оптимальн|разные\s+задачи|задачи\s+на\s+смекалк|установлен\p{L}*\s+соответств|числовые\s+промежутк|единиц\p{L}*\s+измерен|размер\p{L}*\s+и\s+единиц|определен\p{L}*\s+величин\p{L}*\s+по\s+(?:диаграмм|график|таблиц)|анализ\s+(?:таблиц|график|диаграмм)|прикладн\p{L}*\s+геометр|план\s+местност|клетчат\p{L}*\s+бумаг|простейш\p{L}*\s+текстов|числа\s+и\s+их\s+свойств|формул\p{L}*\s+с\s+(?:одной|двумя|тремя)\s+переменн|скорость\s+изменен\p{L}*\s+величин/iu;
+
+const EGE_BAZA_PROMPT_RE =
+  /выберите\s+(?:все\s+)?верн\p{L}*\s+утвержден|какие\s+из\s+(?:следующих|привед[её]нных)\s+утвержден|в\s+ответе\s+запишите\s+номера\s+выбранных\s+утвержден|установите\s+соответствие\s+между\s+(?:величин|неравенств|числам|точками)|на\s+клетчатой\s+бумаге\s+с\s+размером\s+клетки|тр[её]хзначн\p{L}*\s+(?:натуральн\p{L}*\s+)?числ\p{L}*[^.]{0,80}делит|четыр[её]хзначн\p{L}*\s+(?:натуральн\p{L}*\s+)?числ\p{L}*[^.]{0,80}делит|пятизначн\p{L}*\s+(?:натуральн\p{L}*\s+)?числ\p{L}*[^.]{0,80}делит|приведите\s+пример\s+(?:тр[её]х|четыр[её]х|пяти|шести)значного/iu;
 
 function entrySubjectBuckets(subjects: readonly string[]): Set<string> {
   const buckets = new Set<string>();
@@ -352,6 +374,7 @@ export function loadTopicCatalog(options: LoadTopicCatalogOptions = {}): TopicCa
   const UMBRELLA_EXAM_TOPICS = new Set([
     'Подготовка к ОГЭ: первая часть',
     'ЕГЭ Профиль: первая часть и №13',
+    'ЕГЭ Базовый уровень',
   ]);
   for (const note of tryLoadNoteTopics(options.notesDir)) {
     let acc = byTopic.get(note.topic);
@@ -375,11 +398,12 @@ export function loadTopicCatalog(options: LoadTopicCatalogOptions = {}): TopicCa
     }
   }
 
+  const hasCurriculumTopics = byTopic.size > 0;
   for (const sbTopic of tryLoadStarterBankTopics(options.starterBankPath)) {
     const existing = byTopic.get(sbTopic);
     if (existing) {
       existing.source = 'both';
-    } else {
+    } else if (!hasCurriculumTopics) {
       const stems = new Map<string, number>();
       addStems(stems, sbTopic, 3.0);
       const subjects = new Set<string>();
@@ -502,6 +526,39 @@ export function mapToCanonicalTopic(
   const hintNorm = normalizeTopicHint(hintRaw);
   const promptNorm = normalizeRussianText(promptRaw);
   const combinedRaw = `${hintRaw} ${promptRaw}`.trim();
+  const examThemeNum = extractExamThemeNumber(input.source_ref);
+  const catalogTopicSet = new Set(catalog.topics);
+
+  // Authoritative exam-number routing for explicit OGE / EGE SdamGIA tasks
+  if (subjectBucket === 'oge' && examThemeNum !== null) {
+    if (examThemeNum >= 23 && examThemeNum <= 25 && catalogTopicSet.has('Геометрия второй части ОГЭ (№23–25)')) {
+      return 'Геометрия второй части ОГЭ (№23–25)';
+    }
+    if (examThemeNum >= 20 && examThemeNum <= 22 && catalogTopicSet.has('Алгебра второй части ОГЭ (№20–22)')) {
+      return 'Алгебра второй части ОГЭ (№20–22)';
+    }
+    if (examThemeNum >= 1 && examThemeNum <= 5 && catalogTopicSet.has('Практические задачи ОГЭ (№1–5)')) {
+      return 'Практические задачи ОГЭ (№1–5)';
+    }
+  }
+
+  if (subjectBucket === 'egeb' && catalogTopicSet.has('ЕГЭ Базовый уровень')) {
+    if (
+      EGE_BAZA_HINT_RE.test(hintRaw) ||
+      EGE_BAZA_PROMPT_RE.test(promptRaw) ||
+      (examThemeNum !== null && (examThemeNum === 18 || examThemeNum === 19 || examThemeNum === 20 || examThemeNum === 21))
+    ) {
+      return 'ЕГЭ Базовый уровень';
+    }
+  }
+
+  if (subjectBucket === 'ege' && examThemeNum !== null && catalogTopicSet.has('ЕГЭ Профиль: первая часть и №13')) {
+    // Authentic EGE Profile Part 1 (#1, #2, #3, #6, #9) route into `ЕГЭ Профиль: первая часть и №13`;
+    // keep #4/#5 probability, #7 expressions, #8/#11/#12 calculus, #13 trig, #14-#19 part 2 routed to their rich domain topics
+    if (examThemeNum === 1 || examThemeNum === 2 || examThemeNum === 3 || examThemeNum === 6 || examThemeNum === 9) {
+      return 'ЕГЭ Профиль: первая часть и №13';
+    }
+  }
 
   // Fast path: exact match on canonical topic name (case & ё-insensitive)
   if (hintNorm) {
@@ -532,11 +589,33 @@ export function mapToCanonicalTopic(
   let bestLexicalScore = 0;
 
   for (const entry of catalog.entries) {
-    // Strictly isolate umbrella exam tracks so non-OGE/non-EGE tasks never leak into them via generic stems ("первая", "часть")
+    // Strictly isolate exam-specific tracks so unrelated tasks never leak into them
     if (entry.topic === 'Подготовка к ОГЭ: первая часть' && subjectBucket !== 'oge') {
       continue;
     }
-    if (entry.topic === 'ЕГЭ Профиль: первая часть и №13' && subjectBucket !== 'ege') {
+    if (entry.topic === 'Геометрия второй части ОГЭ (№23–25)' && subjectBucket !== 'oge') {
+      continue;
+    }
+    if (
+      entry.topic === 'Геометрия второй части ОГЭ (№23–25)' &&
+      subjectBucket === 'oge' &&
+      ((examThemeNum !== null && examThemeNum < 23) || /(?:^|\s)Тип\s+Д\d/iu.test(input.source_ref || ''))
+    ) {
+      continue;
+    }
+    if (entry.topic === 'Алгебра второй части ОГЭ (№20–22)' && subjectBucket !== 'oge') {
+      continue;
+    }
+    if (entry.topic === 'Практические задачи ОГЭ (№1–5)' && subjectBucket !== 'oge') {
+      continue;
+    }
+    if (entry.topic === 'ЕГЭ Базовый уровень' && subjectBucket !== 'egeb') {
+      continue;
+    }
+    if (
+      entry.topic === 'ЕГЭ Профиль: первая часть и №13' &&
+      (subjectBucket !== 'ege' || (examThemeNum !== null && examThemeNum >= 14))
+    ) {
       continue;
     }
 
@@ -612,11 +691,12 @@ export function mapToCanonicalTopic(
         ) {
           totalScore += 28;
         }
-      } else if (subjectBucket === 'ege') {
+      } else if (subjectBucket === 'ege' || subjectBucket === 'egeb') {
         if (entry.grades.some((g) => g >= 10 && g <= 11)) totalScore += 5;
         if (
+          subjectBucket === 'ege' &&
           entry.topic === 'ЕГЭ Профиль: первая часть и №13' &&
-          /сложн\p{L}*\s+тригонометрическ\p{L}*\s+уравнен|тригонометрическ\p{L}*\s+уравнен\p{L}*,\s*(?:разложен|сводим|исследован)|новые задания банка mathегэ/iu.test(
+          /сложн\p{L}*\s+тригонометрическ\p{L}*\s+уравнен|тригонометрическ\p{L}*\s+уравнен\p{L}*,\s*(?:разложен|сводим|исследован)/iu.test(
             hintRaw,
           )
         ) {

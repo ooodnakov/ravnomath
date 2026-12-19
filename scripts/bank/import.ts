@@ -45,8 +45,14 @@ export interface ImportBankResult {
   warnings: string[];
 }
 
+export type ImportableBankItem = StarterBankItem & {
+  textbookId?: string | null;
+  sectionRef?: string | null;
+  exerciseNumber?: string | null;
+};
+
 interface PlannedWrite {
-  item: StarterBankItem;
+  item: ImportableBankItem;
   targetId: string;
   fingerprint: string | null;
   isUpdate: boolean;
@@ -64,6 +70,29 @@ const VALUE_FLAGS = new Set([
   'env-file',
   'library-dir',
 ]);
+
+function normalizeNullableText(raw: string | null | undefined, maxLen: number, lowercase = false): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = lowercase ? trimmed.toLowerCase() : trimmed;
+  return normalized.slice(0, maxLen).trim() || null;
+}
+
+async function hasTextbookAttributionColumns(sql: SqlClient): Promise<boolean> {
+  try {
+    const rows = await sql<{ column_name: string }>`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_name = 'question_bank'
+        AND column_name IN ('textbook_id', 'section_ref', 'exercise_number')
+    `;
+    const names = new Set(rows.map((r) => r.column_name));
+    return names.has('textbook_id') && names.has('section_ref') && names.has('exercise_number');
+  } catch {
+    return false;
+  }
+}
 
 function normalizeFingerprint(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
@@ -183,16 +212,16 @@ export function hasVisualInQuestion(question: HomeworkQuestion): boolean {
  * Filters validated bank items according to CLI/API filter options.
  */
 export function filterBankItems(
-  items: readonly StarterBankItem[],
+  items: readonly ImportableBankItem[],
   options: BankImportFilterOptions = {},
-): StarterBankItem[] {
+): ImportableBankItem[] {
   const gradesSet = resolveGradesSet(options.grades);
   const sourcesSet = resolveSourcesSet(options.source);
   const verifiedOnly = Boolean(options.verifiedOnly);
   const autoOnly = Boolean(options.autoOnly);
   const withVisual = Boolean(options.withVisual);
 
-  const filtered: StarterBankItem[] = [];
+  const filtered: ImportableBankItem[] = [];
   for (const item of items) {
     if (verifiedOnly && item.verified !== true) continue;
     if (autoOnly && isOpenQuestionItem(item.question)) continue;
@@ -254,7 +283,7 @@ async function readTotalCount(sql: SqlClient, allowMissingTable: boolean): Promi
  */
 export async function importBankItems(
   sql: SqlClient,
-  items: readonly StarterBankItem[],
+  items: readonly ImportableBankItem[],
   options: ImportBankOptions = {},
 ): Promise<ImportBankResult> {
   const startedAt = Date.now();
@@ -416,7 +445,8 @@ export async function importBankItems(
     throw new Error('SQL-клиент не поддерживает параметризованные запросы (sql.unsafe / sql.query).');
   }
 
-  const COLS_PER_ROW = 11;
+  const supportsTextbookCols = await hasTextbookAttributionColumns(sql);
+  const COLS_PER_ROW = supportsTextbookCols ? 14 : 11;
   let inserted = 0;
   let updated = 0;
   let updatedByFingerprint = 0;
@@ -432,7 +462,9 @@ export async function importBankItems(
       const item = entry.item;
       const base = i * COLS_PER_ROW;
       placeholders.push(
-        `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}::jsonb, $${base + 5}::smallint, $${base + 6}, $${base + 7}::jsonb, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`,
+        supportsTextbookCols
+          ? `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}::jsonb, $${base + 5}::smallint, $${base + 6}, $${base + 7}::jsonb, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12}, $${base + 13}, $${base + 14})`
+          : `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}::jsonb, $${base + 5}::smallint, $${base + 6}, $${base + 7}::jsonb, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11})`,
       );
       const questionPayload: HomeworkQuestion =
         entry.targetId !== item.question.id
@@ -452,13 +484,20 @@ export async function importBankItems(
         Boolean(item.verified),
         ownerId,
       );
+      if (supportsTextbookCols) {
+        params.push(
+          normalizeNullableText(item.textbookId, 80, true),
+          normalizeNullableText(item.sectionRef, 200),
+          normalizeNullableText(item.exerciseNumber, 60),
+        );
+      }
     }
 
-    const queryText = upsert
-      ? `INSERT INTO question_bank (id, topic, difficulty, question, grade, subject, tags, source, fingerprint, verified, created_by)
-VALUES ${placeholders.join(', ')}
-ON CONFLICT (id) DO UPDATE SET
-  topic = EXCLUDED.topic,
+    const colList = supportsTextbookCols
+      ? 'id, topic, difficulty, question, grade, subject, tags, source, fingerprint, verified, created_by, textbook_id, section_ref, exercise_number'
+      : 'id, topic, difficulty, question, grade, subject, tags, source, fingerprint, verified, created_by';
+    const updateCols = supportsTextbookCols
+      ? `  topic = EXCLUDED.topic,
   difficulty = EXCLUDED.difficulty,
   question = EXCLUDED.question,
   grade = EXCLUDED.grade,
@@ -467,9 +506,28 @@ ON CONFLICT (id) DO UPDATE SET
   source = EXCLUDED.source,
   fingerprint = EXCLUDED.fingerprint,
   verified = EXCLUDED.verified,
-  updated_at = now()
+  textbook_id = EXCLUDED.textbook_id,
+  section_ref = EXCLUDED.section_ref,
+  exercise_number = EXCLUDED.exercise_number,
+  updated_at = now()`
+      : `  topic = EXCLUDED.topic,
+  difficulty = EXCLUDED.difficulty,
+  question = EXCLUDED.question,
+  grade = EXCLUDED.grade,
+  subject = EXCLUDED.subject,
+  tags = EXCLUDED.tags,
+  source = EXCLUDED.source,
+  fingerprint = EXCLUDED.fingerprint,
+  verified = EXCLUDED.verified,
+  updated_at = now()`;
+
+    const queryText = upsert
+      ? `INSERT INTO question_bank (${colList})
+VALUES ${placeholders.join(', ')}
+ON CONFLICT (id) DO UPDATE SET
+${updateCols}
 RETURNING id`
-      : `INSERT INTO question_bank (id, topic, difficulty, question, grade, subject, tags, source, fingerprint, verified, created_by)
+      : `INSERT INTO question_bank (${colList})
 VALUES ${placeholders.join(', ')}
 ON CONFLICT DO NOTHING
 RETURNING id`;

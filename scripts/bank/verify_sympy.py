@@ -381,7 +381,7 @@ def _normalize_expr_for_ts(raw: str) -> tuple[bool, str]:
     s = mapped
 
     # Reject mixed numbers like `2 \frac{1}{3}` inside expressions (handled as fractions, not `2 * (1/3)`)
-    if re.search(r"(?:^|[+\-(])\s*\d+\s*\\(?:d|t)?frac\{", s):
+    if re.search(r"(?:^|[+\-({*:/])\s*\d+\s*\\(?:d|t)?frac\{", s):
         return False, ""
 
     # Expand LaTeX commands strictly
@@ -1736,6 +1736,18 @@ _INEQUALITY_PROMPT_RE = re.compile(r"(?i)решите\s+неравенство")
 
 _MIN_ROOT_HINT_RE = re.compile(r"(?i)меньший\s+из\s+корней|наименьший\s+корень")
 _MAX_ROOT_HINT_RE = re.compile(r"(?i)больший\s+из\s+корней|наибольший\s+корень")
+_CONCAT_ROOTS_RE = re.compile(r"(?i)без\s+пробелов")
+_CONCAT_DESC_RE = re.compile(r"(?i)порядке\s+убывания")
+_ROUNDING_PRECISION_RE = re.compile(r"(?i)округлите\s+до\s+(целых|десятых|сотых|тысячных)")
+
+_MIXED_FRAC_IN_PROMPT_RE = re.compile(
+    r"(^|[+\-({*:/,\s])(\d+)\s*\\(?:d|t)?frac\{\s*(\d+)\s*\}\{\s*(\d+)\s*\}"
+)
+
+
+def _expand_mixed_fractions_in_prompt_expr(raw: str) -> str:
+    """Convert LaTeX mixed numbers (`3\\frac{6}{7}`) in prompt expressions to `(3 + \\frac{6}{7})`."""
+    return _MIXED_FRAC_IN_PROMPT_RE.sub(r"\1(\2 + \\frac{\3}{\4})", raw)
 
 
 def _extract_math_segments(prompt: str) -> list[str]:
@@ -1752,9 +1764,16 @@ def _extract_substitutions(prompt: str) -> dict[sp.Symbol, sp.Expr]:
     if not m_pri:
         return {}
     tail = m_pri.group(1)
+    # Truncate trailing exam instructions like `. В ответ запишите полученное число.`
+    tail = re.split(
+        r"(?i)(?:\.\s*(?:в\s+ответ|ответ|запишите|если|округлите)|\bв\s+ответ\s+запишите\b|\bответ\s+округлите\b)",
+        tail,
+        maxsplit=1,
+    )[0]
     tail_clean = tail.replace("$", "").rstrip(".?!")
     subs: dict[sp.Symbol, sp.Expr] = {}
-    for part in re.split(r"[,;]|\bи\b", tail_clean):
+    # Split substitution clauses WITHOUT breaking Russian decimal commas like `a = 0,4` or `b = 36,7`!
+    for part in re.split(r";|\bи\b|,\s+|,(?=[a-zA-Zа-яА-ЯёЁ])", tail_clean):
         part = part.strip()
         if "=" not in part:
             continue
@@ -1912,7 +1931,7 @@ def _solve_single_var_equation_real(prompt: str) -> list[sp.Expr] | None:
     raw_eq = _extract_primary_expression_from_prompt(prompt)
     if not raw_eq or "=" not in raw_eq or raw_eq.count("=") != 1:
         return None
-    raw_eq_clean = raw_eq.replace(":", "/")
+    raw_eq_clean = _expand_mixed_fractions_in_prompt_expr(raw_eq.replace(":", "/"))
     lhs_s, rhs_s = raw_eq_clean.split("=", 1)
 
     if re.search(r"(?i)нули\s+функции", prompt):
@@ -2125,6 +2144,26 @@ def verify_candidate_with_sympy(
                     computed_str,
                 )
         else:
+            # Handle OGE/EGE prompts asking to concatenate roots without spaces (`без пробелов в порядке возрастания/убывания`)
+            if _CONCAT_ROOTS_RE.search(prompt):
+                try:
+                    num_roots = sorted(
+                        {_to_clean_num(float(r.evalf())) for r in real_sols},
+                        reverse=bool(_CONCAT_DESC_RE.search(prompt)),
+                    )
+                except Exception:
+                    num_roots = []
+                if len(num_roots) >= 2 and all(isinstance(v, int) for v in num_roots):
+                    concat_str = "".join(str(v) for v in num_roots)
+                    ans_str = str(normalized_answer).strip()
+                    if concat_str == ans_str:
+                        return "verified", None, concat_str
+                    return (
+                        "mismatch",
+                        f"Concatenated roots {concat_str} != answer {normalized_answer}",
+                        concat_str,
+                    )
+                return default_status, "Concatenated non-integer roots; skipped exact match", None
             matches_any = any(_exprs_equivalent_sympy(r, expected_sym, []) is True for r in real_sols)
             computed_str = ", ".join(_format_sympy_val(r) for r in real_sols)
             if not matches_any:
@@ -2141,7 +2180,7 @@ def verify_candidate_with_sympy(
         raw_expr = _extract_primary_expression_from_prompt(prompt)
         if not raw_expr or "=" in raw_expr:
             return default_status, None, None
-        raw_expr_clean = raw_expr.replace(":", "/")
+        raw_expr_clean = _expand_mixed_fractions_in_prompt_expr(raw_expr.replace(":", "/"))
         ok_p, norm_p, vars_p = parse_expression_ts_compat(raw_expr_clean)
         if not ok_p:
             return default_status, None, None
@@ -2149,20 +2188,41 @@ def verify_candidate_with_sympy(
         if sym_p is None:
             return default_status, None, None
 
+        def _check_numeric_match(computed_expr: sp.Expr, label: str) -> tuple[str, str | None, str | None]:
+            eq_res = _exprs_equivalent_sympy(computed_expr, expected_sym, [])
+            computed_str = _format_sympy_val(computed_expr)
+            if eq_res is True:
+                return "verified", None, computed_str
+            m_rnd = _ROUNDING_PRECISION_RE.search(prompt)
+            if m_rnd and isinstance(normalized_answer, (int, float)):
+                digits_map = {"целых": 0, "десятых": 1, "сотых": 2, "тысячных": 3}
+                digits = digits_map.get(m_rnd.group(1).lower(), 1)
+                try:
+                    c_val = complex(computed_expr.evalf(30))
+                    if abs(c_val.imag) < 1e-12 and math.isfinite(c_val.real):
+                        # Accept standard half-up or banker's rounding within 1e-9
+                        step = 10 ** digits
+                        half_up = math.floor(c_val.real * step + 0.5 + 1e-12) / step if c_val.real >= 0 else -math.floor(-c_val.real * step + 0.5 + 1e-12) / step
+                        if (
+                            abs(round(c_val.real, digits) - float(normalized_answer)) <= 1e-9
+                            or abs(half_up - float(normalized_answer)) <= 1e-9
+                        ):
+                            return "verified", None, computed_str
+                except Exception:
+                    pass
+            if eq_res is False:
+                return (
+                    "mismatch",
+                    f"{label} {computed_str} != answer {normalized_answer}",
+                    computed_str,
+                )
+            return default_status, None, None
+
         subs = _extract_substitutions(prompt)
         if vars_p:
             if subs and all(sp.Symbol(v, real=True) in subs for v in vars_p):
                 sym_eval = sym_p.subs(subs)
-                eq_res = _exprs_equivalent_sympy(sym_eval, expected_sym, [])
-                computed_str = _format_sympy_val(sym_eval)
-                if eq_res is True:
-                    return "verified", None, computed_str
-                if eq_res is False:
-                    return (
-                        "mismatch",
-                        f"Evaluated value {computed_str} != answer {normalized_answer}",
-                        computed_str,
-                    )
+                return _check_numeric_match(sym_eval, "Evaluated value")
             elif not subs and set(vars_p) == set(variables):
                 eq_res = _exprs_equivalent_sympy(sym_p, expected_sym, vars_p)
                 computed_str = _format_sympy_val(sym_p)
@@ -2175,16 +2235,7 @@ def verify_candidate_with_sympy(
                         computed_str,
                     )
         else:
-            eq_res = _exprs_equivalent_sympy(sym_p, expected_sym, [])
-            computed_str = _format_sympy_val(sym_p)
-            if eq_res is True:
-                return "verified", None, computed_str
-            if eq_res is False:
-                return (
-                    "mismatch",
-                    f"Computed {computed_str} != answer {normalized_answer}",
-                    computed_str,
-                )
+            return _check_numeric_match(sym_p, "Computed")
         return default_status, None, None
 
     # 5. Algebraic Simplification / Factoring / Expansion
@@ -2192,7 +2243,7 @@ def verify_candidate_with_sympy(
         raw_expr = _extract_primary_expression_from_prompt(prompt)
         if not raw_expr or "=" in raw_expr:
             return default_status, None, None
-        raw_expr_clean = raw_expr.replace(":", "/")
+        raw_expr_clean = _expand_mixed_fractions_in_prompt_expr(raw_expr.replace(":", "/"))
         ok_p, norm_p, vars_p = parse_expression_ts_compat(raw_expr_clean)
         if not ok_p:
             return default_status, None, None

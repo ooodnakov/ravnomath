@@ -148,11 +148,27 @@ export interface ConvertedFigureRecord {
   reason?: string;
 }
 
+export interface LlmCleanupOverrideRecord {
+  candidate_id: string;
+  reason?: string;
+  prompt?: string | null;
+  raw_answer?: string | null;
+  solution?: string | null;
+  hint?: string | null;
+  options?: string[] | null;
+  katex_valid?: boolean;
+  model?: string;
+}
+
 export interface NormalizeCandidatesOptions extends LoadTopicCatalogOptions {
   deterministicOnly?: boolean;
   includeNeedsCleanup?: boolean;
   figuresPath?: string;
   figuresMap?: ReadonlyMap<string, ConvertedFigureRecord> | Record<string, ConvertedFigureRecord>;
+  cleanupOverridesPath?: string;
+  cleanupOverridesMap?:
+    | ReadonlyMap<string, LlmCleanupOverrideRecord>
+    | Record<string, LlmCleanupOverrideRecord>;
   provider?: BankLlmProviderName;
   baseUrl?: string;
   apiKey?: string;
@@ -212,6 +228,83 @@ function clampDifficulty(value: unknown, fallback = 2): number {
   return Math.max(1, Math.min(5, Math.round(n)));
 }
 
+const HARD_STAR_EX_RE = /\*\s*$/;
+const HARD_EGE_THEME_RE = /(?:^|\s)Тип\s+(\d{1,2})(?=\s|$)/iu;
+const HARD_PROOF_AND_COMPUTE_RE =
+  /(?:^|[^\p{L}\p{N}_])(?:а|1)\)[\s\S]{0,400}докаж[\s\S]{0,600}(?:^|[^\p{L}\p{N}_])(?:б|2)\)/iu;
+
+/**
+ * Calibrates task difficulty to a realistic 1..5 scale so genuinely hard problems
+ * (EGE #18 parameters, #19 number theory, #14/#17 multi-part geometry, OGE #25,
+ * starred textbook exercises `*`, Prasolov/olympiad tasks) earn difficulty 5 (~3-8% of bank).
+ */
+export function calibrateDifficulty(
+  candidate: Pick<
+    StagedCandidate,
+    'difficulty_hint' | 'source' | 'source_id' | 'source_ref' | 'exam' | 'grade' | 'exercise_number' | 'topic_hint' | 'prompt'
+  >,
+  canonicalTopic: string,
+): number {
+  let diff = clampDifficulty(candidate.difficulty_hint, 2);
+  const exam = String(candidate.exam || '').trim().toLowerCase();
+  const sourceRef = String(candidate.source_ref || '');
+  const sourceId = String(candidate.source_id || '').toLowerCase();
+  const exNum = String(candidate.exercise_number || '').trim();
+  const prompt = String(candidate.prompt || '');
+  const topicHint = String(candidate.topic_hint || '');
+
+  if (exam === 'ege') {
+    const m = HARD_EGE_THEME_RE.exec(sourceRef);
+    const themeNum = m ? Number(m[1]) : null;
+    if (themeNum === 18 || themeNum === 19 || canonicalTopic === 'Задачи с параметром' || canonicalTopic === 'Теория чисел (№19)') {
+      return 5;
+    }
+    if (themeNum === 14 || themeNum === 17) {
+      return prompt.length >= 380 && HARD_PROOF_AND_COMPUTE_RE.test(prompt) ? 5 : Math.max(diff, 4);
+    }
+    if (themeNum !== null && themeNum >= 13) {
+      return Math.max(diff, 4);
+    }
+    if (themeNum !== null && themeNum <= 12) {
+      return Math.min(diff, 3);
+    }
+  } else if (exam === 'egeb') {
+    const m = HARD_EGE_THEME_RE.exec(sourceRef);
+    const themeNum = m ? Number(m[1]) : null;
+    if (themeNum !== null) {
+      if (themeNum >= 19) return 3;
+      return 2;
+    }
+    return Math.min(diff, 3);
+  } else if (exam === 'oge') {
+    const m = HARD_EGE_THEME_RE.exec(sourceRef);
+    const themeNum = m ? Number(m[1]) : null;
+    if (themeNum === 25) return 5;
+    if (themeNum !== null && themeNum >= 20) return Math.max(diff, 4);
+    if (themeNum !== null && themeNum <= 19) return Math.min(diff, 3);
+  }
+
+  // Starred textbook exercises (`*`) or explicitly marked повышенная трудность / Prasolov
+  const isStarred =
+    HARD_STAR_EX_RE.test(exNum) ||
+    /повышенн\p{L}*\s+(?:трудност|сложност)|олимпиадн/iu.test(topicHint);
+  if (candidate.source === 'textbook_ocr') {
+    if (sourceId.includes('prasolov')) {
+      return Math.max(diff, isStarred ? 5 : 4);
+    }
+    if (isStarred) {
+      const g = candidate.grade ?? 8;
+      return g >= 9 ? 5 : g >= 7 ? Math.max(diff, 4) : Math.max(diff, 3);
+    }
+  }
+
+  if (canonicalTopic === 'Избранные теоремы планиметрии') {
+    diff = Math.max(diff, 4);
+  }
+
+  return clampDifficulty(diff, 2);
+}
+
 function findNextUnescapedDollar(input: string, from: number): number {
   let pos = from;
   while (pos < input.length) {
@@ -241,25 +334,43 @@ export function sanitizeKatexMath(rawMath: string): string {
     .replace(/\\hm(?=\s|[+\-=<>,.;:\\]|$)/g, '')
     // Duplicate `\operatorname \operatorname{...}`
     .replace(/\\operatorname\s+\\operatorname\b/g, '\\operatorname')
-    // Glued unambiguous geometry/math commands (`\angleABC`, `\overlineabcd`, `\mathcalE`)
+    // Legacy TeX `\mathop\rm ctg\nolimits` and redundant `\mbox \text{...}`
+    .replace(/\\mathop\s*\\rm\s+([a-zA-Z]+)(?:\s*\\nolimits)?\b/g, '\\operatorname{$1}')
+    .replace(/\\mbox\s+(?=\\text\s*\{)/g, '')
+    // Unambiguous OCR/TeX escape typos (`\·`, `\∞`, `\+`, `\-`, `\tng`, `\rigth`, `\nbsp`)
+    .replace(/\\·/g, ' \\cdot ')
+    .replace(/\\∞/g, '\\infty')
+    .replace(/\\([+-])/g, '$1')
+    .replace(/\\tng\b/g, '\\tg')
+    .replace(/\\rigth\b/g, '\\right')
+    .replace(/\\nbsp\b/g, '~')
+    // Glued unambiguous geometry/math/trig commands (`\angleABC`, `\overlineabcd`, `\overlinexy9z`, `\mathcalE`, `\boldsymbola`, `\ctgx`)
     .replace(/\\angle([A-Z]{2,4})\b/g, '\\angle $1')
-    .replace(/\\overline([a-zA-Z]{2,6})\b/g, '\\overline{$1}')
+    .replace(/\\overline([a-zA-Z0-9]{2,8})\b/g, '\\overline{$1}')
     .replace(/\\mathcal([A-Z])\b/g, '\\mathcal{$1}')
-    // KaTeX requires braces around `\frac`/`\sqrt` argument of `\sqrt[n]` and around `\sqrt` subscript
-    .replace(/\\sqrt(\[[^\]]*\])\s*(\\d?t?frac\{[^{}]*\}\{[^{}]*\})/g, '\\sqrt$1{$2}')
-    .replace(/\\sqrt(\[[^\]]*\])\s*(\\sqrt(?:\[[^\]]*\])?\{[^{}]*\})/g, '\\sqrt$1{$2}')
-    .replace(/_\\sqrt(\[[^\]]*\])?\{([^{}]*)\}/g, '_{\\sqrt$1{$2}}');
+    .replace(/\\boldsymbol([a-zA-Z])\b/g, '\\boldsymbol{$1}')
+    .replace(/\\(sin|cos|tg|ctg|tan|cot)([xyz])\b/g, '\\$1 $2')
+    // KaTeX requires braces around `\frac`/`\sqrt` argument of `\sqrt[n]` and around `\sqrt`/`\frac` subscript (allowing 1 nested brace level)
+    .replace(/\\sqrt(\[[^\]]*\])\s*(\\(?:d|t)?frac\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\})/g, '\\sqrt$1{$2}')
+    .replace(/\\sqrt(\[[^\]]*\])\s*(\\sqrt(?:\[[^\]]*\])?\{(?:[^{}]|\{[^{}]*\})*\})/g, '\\sqrt$1{$2}')
+    .replace(/_\s*\\sqrt(\[[^\]]*\])?\{((?:[^{}]|\{[^{}]*\})*)\}/g, '_{\\sqrt$1{$2}}')
+    .replace(/_\s*(\\(?:d|t)?frac\{(?:[^{}]|\{[^{}]*\})*\}\{(?:[^{}]|\{[^{}]*\})*\})/g, '_{$1}');
 
-  // Repair stereometry vertex double-subscript chains (`ABCDA_{1B}_{1C}_{1D}_1` -> `ABCDA_1B_1C_1D_1`)
+  // Repair stereometry & formula double-subscript chains:
+  // `ABCDA_{1B}_{1C}_{1D}_1` -> `ABCDA_1B_1C_1D_1`, `d_{1d}_2` -> `d_1d_2`, `p_{1V}_1` -> `p_1V_1`, `a_{2024a}_{2025}` -> `a_{2024}a_{2025}`
   for (let pass = 0; pass < 8; pass += 1) {
-    const next = m.replace(/([A-Z])_\{(\d+)([A-Z]+)\}_/g, '$1_$2$3_');
+    const next = m.replace(
+      /([a-zA-Z])_\{(\d+|[ijkmn])([a-zA-Z]+)\}_/g,
+      (_all, base: string, sub: string, tail: string) =>
+        sub.length === 1 ? `${base}_${sub}${tail}_` : `${base}_{${sub}}${tail}_`,
+    );
     if (next === m) break;
     m = next;
   }
 
-  // Repair `\left| ... |` where closing bar lacked `\right` (only when bars are balanced)
-  if (/\\left\|/.test(m) && !/\\right\|/.test(m)) {
-    const withoutLeft = m.replace(/\\left\|/g, '|');
+  // Repair `\left|` / `\left |` where closing bar lacked `\right` (only when bars are balanced)
+  if (/\\left\s*\|/.test(m) && !/\\right\s*\|/.test(m)) {
+    const withoutLeft = m.replace(/\\left\s*\|/g, '|');
     const barCount = (withoutLeft.match(/(?<!\\)\|/g) || []).length;
     if (barCount >= 2 && barCount % 2 === 0) {
       m = withoutLeft;
@@ -888,6 +999,81 @@ function resolveFiguresMap(
   return new Map<string, ConvertedFigureRecord>();
 }
 
+/**
+ * Loads `llm-cleanup-overrides.jsonl` (produced by local Qwen4 cleanup pass), keyed by `candidate_id`.
+ * Only entries with `katex_valid === true` are accepted.
+ */
+export function loadCleanupOverrides(filePath: string): Map<string, LlmCleanupOverrideRecord> {
+  const map = new Map<string, LlmCleanupOverrideRecord>();
+  const resolved = path.resolve(filePath);
+  if (!existsSync(resolved)) return map;
+
+  const raw = readFileSync(resolved, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (!isRecord(parsed)) continue;
+      const cid = typeof parsed.candidate_id === 'string' ? parsed.candidate_id.trim() : '';
+      if (!cid || parsed.katex_valid !== true) continue;
+      map.set(cid, {
+        ...(parsed as unknown as LlmCleanupOverrideRecord),
+        candidate_id: cid,
+      });
+    } catch {
+      // Skip partial/malformed JSONL line safely
+    }
+  }
+  return map;
+}
+
+function resolveCleanupOverridesMap(
+  options: Pick<NormalizeCandidatesOptions, 'cleanupOverridesMap' | 'cleanupOverridesPath'>,
+): ReadonlyMap<string, LlmCleanupOverrideRecord> {
+  if (options.cleanupOverridesMap) {
+    if (options.cleanupOverridesMap instanceof Map) {
+      return options.cleanupOverridesMap;
+    }
+    const map = new Map<string, LlmCleanupOverrideRecord>();
+    for (const [key, value] of Object.entries(options.cleanupOverridesMap)) {
+      if (key && value && value.katex_valid === true) map.set(key, value);
+    }
+    return map;
+  }
+  if (options.cleanupOverridesPath && options.cleanupOverridesPath.trim()) {
+    return loadCleanupOverrides(options.cleanupOverridesPath.trim());
+  }
+  return new Map<string, LlmCleanupOverrideRecord>();
+}
+
+function applyCleanupOverride(
+  candidate: StagedCandidate,
+  override: LlmCleanupOverrideRecord | undefined,
+): StagedCandidate {
+  if (!override || override.katex_valid !== true) return candidate;
+  const next: StagedCandidate = {
+    ...candidate,
+    needs_llm_math_cleanup: false,
+  };
+  if (typeof override.prompt === 'string' && override.prompt.trim()) {
+    next.prompt = override.prompt;
+  }
+  if (typeof override.raw_answer === 'string' && override.raw_answer.trim()) {
+    next.raw_answer = override.raw_answer;
+  }
+  if (typeof override.solution === 'string' && override.solution.trim()) {
+    next.solution = override.solution;
+  }
+  if (typeof override.hint === 'string' && override.hint.trim()) {
+    next.hint = override.hint;
+  }
+  if (Array.isArray(override.options) && override.options.length > 0) {
+    next.options = override.options.filter((o): o is string => typeof o === 'string' && Boolean(o.trim()));
+  }
+  return next;
+}
+
 function sanitizeOptionalVisualText(raw: unknown, field: string): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
   const cleaned = normalizeCopyAndMath(raw).slice(0, MAX_VISUAL_TEXT_LEN).trim();
@@ -1434,11 +1620,69 @@ function appendCheckpointRecords(checkpointPath: string, records: readonly Enric
   appendFileSync(checkpointPath, lines, 'utf8');
 }
 
+function normalizeTextbookAttribution(candidate: StagedCandidate): {
+  textbookId: string | null;
+  sectionRef: string | null;
+  exerciseNumber: string | null;
+} {
+  let textbookId: string | null = null;
+  const rawTb = typeof candidate.textbook_id === 'string' ? candidate.textbook_id.trim().toLowerCase() : '';
+  if (rawTb && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(rawTb)) {
+    textbookId = rawTb;
+  } else if (candidate.source === 'textbook_ocr' && typeof candidate.source_id === 'string') {
+    const derived = candidate.source_id
+      .trim()
+      .toLowerCase()
+      .replace(/-gpu-ocr$/, '');
+    if (derived && /^[a-z0-9][a-z0-9_-]{0,79}$/.test(derived)) {
+      textbookId = derived;
+    }
+  }
+
+  let sectionRef: string | null = null;
+  const rawSection =
+    typeof candidate.section_ref === 'string' && candidate.section_ref.trim()
+      ? candidate.section_ref
+      : textbookId && typeof candidate.topic_hint === 'string' && candidate.topic_hint.trim()
+        ? candidate.topic_hint
+        : '';
+  if (rawSection) {
+    const cleanSection = rawSection
+      .replace(EMOJI_RE, '')
+      .replace(/!/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200)
+      .trim();
+    if (cleanSection) sectionRef = cleanSection;
+  }
+
+  let exerciseNumber: string | null = null;
+  if (textbookId && typeof candidate.exercise_number === 'string' && candidate.exercise_number.trim()) {
+    const baseEx = candidate.exercise_number
+      .replace(EMOJI_RE, '')
+      .replace(/!/g, '')
+      .replace(/^№\s*/u, '')
+      .replace(/\*+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const sub =
+      typeof candidate.sub_label === 'string' && candidate.sub_label.trim()
+        ? candidate.sub_label.replace(EMOJI_RE, '').replace(/!/g, '').trim()
+        : '';
+    const formatted = baseEx ? (sub ? `${baseEx} ${sub})` : baseEx).slice(0, 60).trim() : '';
+    if (formatted) exerciseNumber = formatted;
+  }
+
+  return { textbookId, sectionRef, exerciseNumber };
+}
+
 function buildEnrichedRecord(
   candidate: StagedCandidate,
   item: BankOutputItem,
   rephrased: boolean,
 ): EnrichedBankRecord {
+  const attr = normalizeTextbookAttribution(candidate);
   return {
     item,
     meta: {
@@ -1446,6 +1690,9 @@ function buildEnrichedRecord(
       source: candidate.source,
       source_id: candidate.source_id,
       source_ref: candidate.source_ref,
+      ...(attr.textbookId ? { textbook_id: attr.textbookId } : {}),
+      ...(attr.sectionRef ? { section_ref: attr.sectionRef } : {}),
+      ...(attr.exerciseNumber ? { exercise_number: attr.exerciseNumber } : {}),
       url: candidate.url,
       grade: candidate.grade,
       grades: Array.isArray(candidate.grades) ? candidate.grades : candidate.grade !== null ? [candidate.grade] : [],
@@ -1472,6 +1719,7 @@ function buildBankOutputItem(
   const source = String(candidate.source || '').trim().slice(0, 60);
   const fingerprint = (candidate.fingerprint || computePromptFingerprint(question.prompt)).trim().slice(0, 80);
   const verified = candidate.sympy_status === 'verified';
+  const attr = normalizeTextbookAttribution(candidate);
 
   return {
     id,
@@ -1483,6 +1731,9 @@ function buildBankOutputItem(
     ...(source ? { source } : {}),
     ...(fingerprint ? { fingerprint } : {}),
     verified,
+    ...(attr.textbookId ? { textbookId: attr.textbookId } : {}),
+    ...(attr.sectionRef ? { sectionRef: attr.sectionRef } : {}),
+    ...(attr.exerciseNumber ? { exerciseNumber: attr.exerciseNumber } : {}),
     question,
   };
 }
@@ -1497,6 +1748,8 @@ function buildDeterministicRecord(
       grades: candidate.grades,
       subject: candidate.subject,
       exam: candidate.exam,
+      source: candidate.source,
+      source_ref: candidate.source_ref,
       topic_hint: candidate.topic_hint,
       prompt: candidate.prompt,
     },
@@ -1510,7 +1763,7 @@ function buildDeterministicRecord(
     candidate,
     id,
     topic,
-    clampDifficulty(candidate.difficulty_hint, 2),
+    calibrateDifficulty(candidate, topic),
     question,
   );
   return buildEnrichedRecord(candidate, item, false);
@@ -1535,15 +1788,23 @@ export async function normalizeCandidates(
   };
 
   const figuresMap = resolveFiguresMap(options);
+  const cleanupOverridesMap = resolveCleanupOverridesMap(options);
   const filtered: FilteredCandidateRecord[] = [];
   const eligible: StagedCandidate[] = [];
 
   for (const cand of candidates) {
+    const overrideEntry =
+      cand && typeof cand.candidate_id === 'string'
+        ? cleanupOverridesMap.get(cand.candidate_id)
+        : undefined;
+    const overriddenCand = cand ? applyCleanupOverride(cand, overrideEntry) : cand;
     const figureEntry =
-      cand && typeof cand.candidate_id === 'string' ? figuresMap.get(cand.candidate_id) : undefined;
-    const { candidate: effectiveCand, rescuedFigure } = cand
-      ? applyConvertedFigure(cand, figureEntry)
-      : { candidate: cand, rescuedFigure: false };
+      overriddenCand && typeof overriddenCand.candidate_id === 'string'
+        ? figuresMap.get(overriddenCand.candidate_id)
+        : undefined;
+    const { candidate: effectiveCand, rescuedFigure } = overriddenCand
+      ? applyConvertedFigure(overriddenCand, figureEntry)
+      : { candidate: overriddenCand, rescuedFigure: false };
     const reason = filterCandidate(effectiveCand, mode, includeNeedsCleanup, rescuedFigure);
     if (reason) {
       filtered.push({
@@ -1708,6 +1969,8 @@ export async function normalizeCandidates(
                 grades: cand.grades,
                 subject: cand.subject,
                 exam: cand.exam,
+                source: cand.source,
+                source_ref: cand.source_ref,
                 topic_hint: rawTopic || cand.topic_hint,
                 prompt: llmEntry.prompt || cand.prompt,
               },

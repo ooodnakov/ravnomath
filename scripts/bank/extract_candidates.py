@@ -146,6 +146,30 @@ TEXTBOOK_SPECS: tuple[TextbookSpec, ...] = (
         default_difficulty=1,
     ),
     TextbookSpec(
+        filename="vilenkin-5-part2-gpu-ocr.md",
+        source_id="vilenkin-5-part2-gpu-ocr",
+        slug="vilenkin-5-part2",
+        grade=5,
+        grades=(5,),
+        subject="Математика",
+        num_style="dotted",
+        body_pages=(3, 170),
+        answer_pages=(171, 174),
+        default_difficulty=1,
+    ),
+    TextbookSpec(
+        filename="alimov-10-11-gpu-ocr.md",
+        source_id="alimov-10-11-gpu-ocr",
+        slug="alimov-10-11",
+        grade=10,
+        grades=(10, 11),
+        subject="Алгебра и начала математического анализа",
+        num_style="int",
+        body_pages=(5, 440),
+        answer_pages=(441, 465),
+        default_difficulty=3,
+    ),
+    TextbookSpec(
         filename="makarychev-7-gpu-ocr.md",
         source_id="makarychev-7-gpu-ocr",
         slug="makarychev-7",
@@ -348,6 +372,8 @@ def make_candidate(
     source: str,
     source_id: str,
     source_ref: str,
+    textbook_id: str | None = None,
+    section_ref: str | None = None,
     url: str | None,
     grade: int | None,
     grades: list[int],
@@ -367,13 +393,16 @@ def make_candidate(
     has_dirty_ocr: bool | None = None,
     needs_llm_math_cleanup: bool = False,
 ) -> dict[str, Any]:
-    """Build a candidate record conforming strictly to the shared 29-key JSONL contract."""
+    """Build a candidate record conforming strictly to the shared 31-key JSONL contract."""
     clean_prompt = _clean_text(prompt)
     clean_answer = _clean_text(raw_answer)
     clean_parent = _clean_text(parent_prompt) if parent_prompt else None
     clean_hint = _clean_text(hint) if hint else None
     clean_solution = _clean_text(solution) if solution else None
     clean_topic = _clean_topic(topic_hint)
+    clean_tb_id = textbook_id.strip().lower() if isinstance(textbook_id, str) and textbook_id.strip() else None
+    clean_sec_ref = _clean_text(section_ref)[:200] if section_ref else None
+    clean_ex_num = exercise_number.strip().rstrip("*") if isinstance(exercise_number, str) and exercise_number.strip() else None
 
     fig = bool(has_figure) if has_figure is not None else detect_has_figure(clean_prompt)
     dirty = bool(has_dirty_ocr) if has_dirty_ocr is not None else detect_has_dirty_ocr(clean_prompt, clean_answer)
@@ -384,6 +413,8 @@ def make_candidate(
         "source": source,
         "source_id": source_id,
         "source_ref": source_ref,
+        "textbook_id": clean_tb_id,
+        "section_ref": clean_sec_ref or None,
         "url": url,
         "grade": grade,
         "grades": grades,
@@ -391,7 +422,7 @@ def make_candidate(
         "exam": exam,
         "topic_hint": clean_topic,
         "difficulty_hint": max(1, min(5, int(difficulty_hint))),
-        "exercise_number": exercise_number,
+        "exercise_number": clean_ex_num,
         "sub_label": sub_label,
         "parent_prompt": clean_parent,
         "prompt": clean_prompt,
@@ -957,6 +988,36 @@ def _parse_answer_section_smirnov(
     return answers
 
 
+def _compute_textbook_difficulty(
+    default_difficulty: int,
+    grade: int | None,
+    *,
+    is_starred: bool = False,
+    in_hard_section: bool = False,
+) -> int:
+    diff = max(1, min(5, int(default_difficulty)))
+    if is_starred or in_hard_section:
+        g = grade if isinstance(grade, int) else 8
+        if g >= 9:
+            return 5
+        if g >= 7:
+            return max(diff + 1, 4)
+        return min(5, diff + 2)
+    return diff
+
+
+def _build_section_ref(chapter_num: str | None, sec_num: str | None, fallback_topic: str) -> str | None:
+    parts: list[str] = []
+    if chapter_num:
+        parts.append(f"Глава {chapter_num}")
+    if sec_num:
+        parts.append(f"§ {sec_num}")
+    if parts:
+        return ", ".join(parts)
+    clean_fb = _clean_topic(fallback_topic)
+    return clean_fb[:200] if clean_fb else None
+
+
 def _extract_body_exercises(
     pages: dict[int, str],
     spec: TextbookSpec,
@@ -967,9 +1028,11 @@ def _extract_body_exercises(
     exercises: list[dict[str, Any]] = []
 
     current_chapter = ""
+    current_chapter_num: str | None = None
     current_section = ""
     current_sec_num: str | None = None
     in_review = False
+    in_hard_section = False
 
     # Shared instruction header like `Решите неравенство (63—68):`
     range_instruction: tuple[str, tuple[int, int], tuple[int, int]] | None = None
@@ -983,18 +1046,18 @@ def _extract_body_exercises(
             return (int(a), int(b))
         return (int(s), 0)
 
-    # Line-start exercise detector per numbering style
+    # Line-start exercise detector per numbering style (group 2 captures optional `*` hard-exercise marker)
     if spec.num_style == "dotted":
-        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,2}\.\d{1,3})(?:\\?\*)?\.?(?:\*\*)?\s+(.+)$")
+        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,2}\.\d{1,3})(\\?\*)?\.?(?:\*\*)?\s+(.+)$")
     elif spec.num_style == "dotted_plus_review":
-        ex_line_dotted_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,2}\.\d{1,3})(?:\\?\*)?\.?(?:\*\*)?\s+(.+)$")
-        ex_line_int_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,3})(?:\\?\*)?\.(?:\*\*)?\s+(.+)$")
+        ex_line_dotted_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,2}\.\d{1,3})(\\?\*)?\.?(?:\*\*)?\s+(.+)$")
+        ex_line_int_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,3})(\\?\*)?\.(?:\*\*)?\s+(.+)$")
     elif spec.num_style == "int_nodot":
-        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,4})(?:\\?\*)?\.?(?:\*\*)?\s+(.+)$")
+        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,4})(\\?\*)?\.?(?:\*\*)?\s+(.+)$")
     elif spec.num_style == "section_int":
-        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,2})(?:\\?\*)?\.(?:\*\*)?\s+(.+)$")
+        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,3})(\\?\*)?\.(?:\*\*)?\s+(.+)$")
     else:
-        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,4})(?:\\?\*)?\.(?:\*\*)?\s+(.+)$")
+        ex_line_re = re.compile(r"^(?:#{1,4}\s*)?(?:\*\*)?(\d{1,4})(\\?\*)?\.(?:\*\*)?\s+(.+)$")
 
     cur_ex: dict[str, Any] | None = None
     in_section_exercises = spec.num_style != "section_int"
@@ -1027,6 +1090,7 @@ def _extract_body_exercises(
             ):
                 _flush_current()
                 in_review = True
+                in_hard_section = False
                 current_section = "Задания для повторения"
                 continue
 
@@ -1034,23 +1098,38 @@ def _extract_body_exercises(
             m_ch = re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?(?:Глава|ГЛАВА)\s+([IVX0-9]+)\.?\s*(.*)$", line)
             if m_ch and len(line) < 120:
                 _flush_current()
+                current_chapter_num = m_ch.group(1)
+                in_hard_section = False
                 rest = _clean_topic(m_ch.group(2))
                 if rest:
                     current_chapter = rest
                 continue
 
-            m_sec = re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?§\s*(\d+)(?:\\?\*)?\.?\s*(.*)$", line)
+            m_sec = re.match(r"^(?:#{1,4}\s*)?(?:\*\*)?§\s*(\d+)(\\?\*)?\.?\s*(.*)$", line)
             if m_sec and len(line) < 130:
                 _flush_current()
                 current_sec_num = m_sec.group(1)
+                in_hard_section = bool(m_sec.group(2))
                 if spec.num_style == "section_int":
                     in_section_exercises = False
-                sec_title = _clean_topic(m_sec.group(2))
+                sec_title = _clean_topic(m_sec.group(3))
                 if sec_title and not re.match(r"^\d+\)", sec_title):
                     current_section = sec_title
                 continue
 
-            # In section_int textbooks (Smirnov), exercises begin after `Упражнения` / `Задачи` header
+            # Detect hard-problem subsection headers across textbooks
+            if re.match(
+                r"^(?:#{1,4}\s*)?(?:\*\*)?(?:Задачи|Упражнения)\s+повышенн(?:ой|ого)\s+(?:трудности|сложности|уровня)(?:\*\*)?\s*$",
+                line,
+                re.I,
+            ):
+                _flush_current()
+                in_hard_section = True
+                if spec.num_style == "section_int":
+                    in_section_exercises = True
+                continue
+
+            # In section_int textbooks (Smirnov / Pogorelov / Tyurin-Vysotsky), exercises begin after `Упражнения` / `Задачи` header
             if spec.num_style == "section_int" and re.match(
                 r"^(?:#{1,4}\s*)?(?:\*\*)?(?:Упражнения|Задачи(?:\s+повышенной\s+трудности)?)(?:\*\*)?\s*$",
                 line,
@@ -1075,15 +1154,16 @@ def _extract_body_exercises(
 
             # Check if line starts a new exercise
             ex_num: str | None = None
+            ex_star: bool = False
             ex_rest: str = ""
             if spec.num_style == "dotted_plus_review":
                 m_ex = (ex_line_int_re if in_review else ex_line_dotted_re).match(line)
                 if m_ex:
-                    ex_num, ex_rest = m_ex.group(1), m_ex.group(2)
+                    ex_num, ex_star, ex_rest = m_ex.group(1), bool(m_ex.group(2)), m_ex.group(3)
             else:
                 m_ex = ex_line_re.match(line)
                 if m_ex:
-                    ex_num, ex_rest = m_ex.group(1), m_ex.group(2)
+                    ex_num, ex_star, ex_rest = m_ex.group(1), bool(m_ex.group(2)), m_ex.group(3)
 
             if ex_num is not None:
                 # Construct join_key and check against known answers to avoid confusing
@@ -1099,11 +1179,6 @@ def _extract_body_exercises(
                 else:
                     join_key = ex_num
 
-                # Avoid mistaking theory headings or numbered lists for exercises:
-                # 1. Must not be a short unit/heading like `10 cm = 1 дм.` or `12 Тетраэдр`
-                # 2. If `valid_answer_keys` is non-empty, only start a new exercise if:
-                #    - `join_key` is in `valid_answer_keys`, OR
-                #    - it looks like a genuine sequential exercise (so it cleanly terminates the previous exercise!).
                 is_known_ans = join_key in valid_answer_keys
                 looks_like_unit = bool(re.match(r"^(?:см|мм|дм|м|км|кг|г|т|л|ч|мин|°C|ц|руб)\b", ex_rest, re.I))
                 looks_like_heading = (
@@ -1119,7 +1194,6 @@ def _extract_body_exercises(
                     and (
                         is_known_ans
                         or (
-                            # Genuine exercise boundary (so previous exercise doesn't swallow next exercise!)
                             (len(ex_rest) >= 12 or ex_rest.endswith(":") or re.match(r"^[аa1]\)", ex_rest))
                             and (
                                 "." in ex_num
@@ -1146,7 +1220,10 @@ def _extract_body_exercises(
                     cur_ex = {
                         "join_key": join_key,
                         "num_raw": ex_num,
+                        "is_starred": ex_star,
+                        "in_hard_section": in_hard_section,
                         "section_num": current_sec_num,
+                        "section_ref": _build_section_ref(current_chapter_num, current_sec_num, topic),
                         "page": pnum,
                         "topic": topic,
                         "shared_prompt": shared_prompt,
@@ -1229,6 +1306,12 @@ def extract_textbook_file(
         elif shared_prompt and not ex_subs:
             ex_text = _compose_subitem_prompt(shared_prompt, ex_text)
 
+        ex_diff = _compute_textbook_difficulty(
+            spec.default_difficulty,
+            spec.grade,
+            is_starred=bool(ex.get("is_starred")),
+            in_hard_section=bool(ex.get("in_hard_section")),
+        )
         # Join per sub-item when BOTH exercise and answer have matching sub-labels!
         common_labels = [lbl for lbl in ex_subs if lbl in ans_subs]
         if common_labels:
@@ -1249,13 +1332,15 @@ def extract_textbook_file(
                         source="textbook_ocr",
                         source_id=spec.source_id,
                         source_ref=ref,
+                        textbook_id=spec.slug,
+                        section_ref=ex.get("section_ref"),
                         url=None,
                         grade=spec.grade,
                         grades=list(spec.grades),
                         subject=spec.subject,
                         exam=None,
                         topic_hint=ex["topic"],
-                        difficulty_hint=spec.default_difficulty,
+                        difficulty_hint=ex_diff,
                         exercise_number=ex_num_display,
                         sub_label=lbl,
                         parent_prompt=effective_parent or None,
@@ -1286,13 +1371,15 @@ def extract_textbook_file(
                     source="textbook_ocr",
                     source_id=spec.source_id,
                     source_ref=ref,
+                    textbook_id=spec.slug,
+                    section_ref=ex.get("section_ref"),
                     url=None,
                     grade=spec.grade,
                     grades=list(spec.grades),
                     subject=spec.subject,
                     exam=None,
                     topic_hint=ex["topic"],
-                    difficulty_hint=spec.default_difficulty,
+                    difficulty_hint=ex_diff,
                     exercise_number=ex_num_display,
                     sub_label=None,
                     parent_prompt=shared_prompt,
@@ -1323,8 +1410,9 @@ class TextLayerTextbookSpec:
     grade: int
     grades: tuple[int, ...]
     subject: str
-    num_style: str  # "int" | "dotted" | "int_nodot"
+    num_style: str  # "int" | "dotted" | "int_nodot" | "section_int" | "dotted_plus_review"
     default_difficulty: int = 2
+    subdir: str = ""  # "" for 01-uchebniki/, "extra" for 01-uchebniki/extra/
 
 
 TEXT_LAYER_TEXTBOOK_SPECS: tuple[TextLayerTextbookSpec, ...] = (
@@ -1349,6 +1437,16 @@ TEXT_LAYER_TEXTBOOK_SPECS: tuple[TextLayerTextbookSpec, ...] = (
         default_difficulty=2,
     ),
     TextLayerTextbookSpec(
+        filename="vilenkin-6-part2.md",
+        source_id="vilenkin-6-part2",
+        slug="vilenkin-6-part2",
+        grade=6,
+        grades=(6,),
+        subject="Математика",
+        num_style="dotted",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
         filename="atanasyan-7-9.md",
         source_id="atanasyan-7-9",
         slug="atanasyan-7-9",
@@ -1357,6 +1455,138 @@ TEXT_LAYER_TEXTBOOK_SPECS: tuple[TextLayerTextbookSpec, ...] = (
         subject="Геометрия",
         num_style="int_nodot",
         default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="pogorelov-7-9.md",
+        source_id="pogorelov-7-9",
+        slug="pogorelov-7-9",
+        grade=7,
+        grades=(7, 8, 9),
+        subject="Геометрия",
+        num_style="section_int",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="tyurin-vysotsky-vis-7-9.md",
+        source_id="tyurin-vysotsky-vis-7-9",
+        slug="tyurin-vysotsky-vis-7-9",
+        grade=8,
+        grades=(7, 8, 9),
+        subject="Вероятность и статистика",
+        num_style="section_int",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="vis-10-11-mccme.md",
+        source_id="vis-10-11-mccme",
+        slug="vis-10-11-mccme",
+        grade=10,
+        grades=(10, 11),
+        subject="Вероятность и статистика",
+        num_style="int",
+        default_difficulty=3,
+    ),
+    TextLayerTextbookSpec(
+        filename="makarychev-7.md",
+        source_id="makarychev-7",
+        slug="makarychev-7",
+        grade=7,
+        grades=(7,),
+        subject="Алгебра",
+        num_style="int",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="makarychev-8.md",
+        source_id="makarychev-8",
+        slug="makarychev-8",
+        grade=8,
+        grades=(8,),
+        subject="Алгебра",
+        num_style="int",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="nikolsky-7.md",
+        source_id="nikolsky-7",
+        slug="nikolsky-7",
+        grade=7,
+        grades=(7,),
+        subject="Алгебра",
+        num_style="int",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="nikolsky-9.md",
+        source_id="nikolsky-9",
+        slug="nikolsky-9",
+        grade=9,
+        grades=(9,),
+        subject="Алгебра",
+        num_style="int",
+        default_difficulty=3,
+    ),
+    TextLayerTextbookSpec(
+        filename="nikolsky-10.md",
+        source_id="nikolsky-10",
+        slug="nikolsky-10",
+        grade=10,
+        grades=(10,),
+        subject="Алгебра и начала математического анализа",
+        num_style="dotted_plus_review",
+        default_difficulty=3,
+    ),
+    TextLayerTextbookSpec(
+        filename="nikolsky-11.md",
+        source_id="nikolsky-11",
+        slug="nikolsky-11",
+        grade=11,
+        grades=(11,),
+        subject="Алгебра и начала математического анализа",
+        num_style="dotted",
+        default_difficulty=3,
+    ),
+    TextLayerTextbookSpec(
+        filename="atanasyan-10-11.md",
+        source_id="atanasyan-10-11",
+        slug="atanasyan-10-11",
+        grade=10,
+        grades=(10, 11),
+        subject="Геометрия",
+        num_style="int_nodot",
+        default_difficulty=3,
+    ),
+    TextLayerTextbookSpec(
+        filename="smirnov-10-11.md",
+        source_id="smirnov-10-11",
+        slug="smirnov-10-11",
+        grade=10,
+        grades=(10, 11),
+        subject="Геометрия",
+        num_style="section_int",
+        default_difficulty=3,
+    ),
+    TextLayerTextbookSpec(
+        filename="pogorelov-10-11.md",
+        source_id="pogorelov-10-11",
+        slug="pogorelov-10-11",
+        grade=10,
+        grades=(10, 11),
+        subject="Геометрия",
+        num_style="section_int",
+        default_difficulty=3,
+        subdir="extra",
+    ),
+    TextLayerTextbookSpec(
+        filename="mordkovich-9.md",
+        source_id="mordkovich-9",
+        slug="mordkovich-9",
+        grade=9,
+        grades=(9,),
+        subject="Алгебра",
+        num_style="dotted",
+        default_difficulty=3,
+        subdir="extra",
     ),
 )
 
@@ -1378,6 +1608,139 @@ _ATANASYAN_CHAPTER_META: dict[str, tuple[int, str]] = {
     "XV": (9, "Подобие треугольников"),
 }
 
+_ATANASYAN_10_11_CHAPTER_META: dict[str, tuple[int, str]] = {
+    "I": (10, "Параллельность в пространстве"),
+    "II": (10, "Перпендикулярность в пространстве"),
+    "III": (10, "Многогранники и сечения"),
+    "IV": (10, "Векторы и метод координат в пространстве"),
+    "V": (11, "Векторы и метод координат в пространстве"),
+    "VI": (11, "Тела вращения"),
+    "VII": (11, "Объёмы и комбинации тел"),
+    "VIII": (9, "Избранные теоремы планиметрии"),
+}
+
+_POGORELOV_7_9_SEC_META: dict[str, tuple[int, str]] = {
+    "1": (7, "Начальные геометрические сведения"),
+    "2": (7, "Начальные геометрические сведения"),
+    "3": (7, "Треугольники"),
+    "4": (7, "Параллельные прямые"),
+    "5": (7, "Окружность и построения"),
+    "6": (8, "Четырёхугольники"),
+    "7": (8, "Тригонометрия прямоугольного треугольника"),
+    "8": (8, "Метод координат"),
+    "9": (9, "Движения плоскости"),
+    "10": (9, "Векторы"),
+    "11": (8, "Подобие треугольников"),
+    "12": (9, "Соотношения в треугольнике"),
+    "13": (9, "Окружность и правильные многоугольники"),
+    "14": (8, "Площади фигур"),
+}
+
+_VIS_10_11_CHAPTER_META: dict[str, tuple[int, str]] = {
+    "I": (10, "Случайные события и вероятность"),
+    "II": (10, "Условная вероятность и формула Байеса"),
+    "III": (10, "Комбинаторика и бином Ньютона"),
+    "IV": (10, "Случайные величины"),
+    "V": (10, "Случайные величины"),
+    "VI": (10, "Случайные величины"),
+    "VII": (10, "Случайные величины"),
+    "VIII": (11, "Дискретные и непрерывные распределения"),
+    "IX": (11, "Геометрическая вероятность и испытания Бернулли"),
+    "X": (11, "Статистика, корреляция и регрессия"),
+    "XI": (11, "Статистика, корреляция и регрессия"),
+    "XII": (11, "Статистика, корреляция и регрессия"),
+}
+
+_PRASOLOV_CHAPTER_META: dict[int, tuple[int, str, int]] = {
+    1: (8, "Подобие треугольников", 4),
+    2: (8, "Окружность", 4),
+    3: (8, "Окружность", 4),
+    4: (8, "Площади фигур", 4),
+    5: (9, "Избранные теоремы планиметрии", 4),
+    6: (8, "Четырёхугольники", 4),
+    7: (9, "Окружность и правильные многоугольники", 4),
+    8: (9, "Окружность и построения", 4),
+    9: (9, "Избранные теоремы планиметрии", 4),
+    10: (9, "Избранные теоремы планиметрии", 4),
+    11: (9, "Избранные теоремы планиметрии", 4),
+    12: (9, "Соотношения в треугольнике", 4),
+    13: (9, "Векторы", 4),
+    14: (9, "Избранные теоремы планиметрии", 4),
+    15: (9, "Движения плоскости", 4),
+    16: (9, "Движения плоскости", 4),
+    17: (9, "Движения плоскости", 4),
+    18: (9, "Движения плоскости", 4),
+    19: (9, "Движения плоскости", 4),
+    20: (9, "Избранные теоремы планиметрии", 4),
+    21: (9, "Избранные теоремы планиметрии", 4),
+    22: (9, "Избранные теоремы планиметрии", 4),
+    23: (9, "Избранные теоремы планиметрии", 4),
+    24: (9, "Избранные теоремы планиметрии", 4),
+    25: (9, "Избранные теоремы планиметрии", 4),
+    26: (9, "Избранные теоремы планиметрии", 4),
+    27: (9, "Избранные теоремы планиметрии", 4),
+    28: (9, "Избранные теоремы планиметрии", 4),
+    29: (9, "Движения плоскости", 4),
+    30: (9, "Избранные теоремы планиметрии", 4),
+    31: (11, "Тела вращения", 4),
+}
+
+# Deterministic CMap table for `pogorelov-7-9.md` PDF font `/matNNN` tokens & `ш`-hyphens
+_POGORELOV_MAT_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("/mat165", "°"),
+    ("/mat116", "|"),
+    ("/mat114", "''"),
+    ("/mat113", "'"),
+    ("/mat112", "°"),
+    ("/mat91", "△"),
+    ("/mat70", "→"),
+    ("/mat54", "∼"),
+    ("/mat49", "∠"),
+    ("/mat46", "⊥"),
+    ("/mat45", "∥"),
+    ("/mat42", "<"),
+    ("/mat41", "≥"),
+    ("/mat40", ">"),
+    ("/mat39", ">"),
+    ("/mat35", "≈"),
+    ("/mat33", "≠"),
+    ("/mat8", "·"),
+)
+
+
+def decode_pogorelov_cmap(text: str) -> str:
+    """Deterministically decode Pogorelov 7-9 PDF `/matNNN` font codes and `ш` soft-hyphens."""
+    work = text
+    # 1. Rejoin `ш\n` word-wrap hyphens (`Разош\nбьём` -> `Разобьём`, `обозначаетш\nся` -> `обозначается`)
+    work = re.sub(r"([а-яА-ЯёЁ])ш\s*\n\s*([а-яА-ЯёЁ])", r"\1\2", work)
+    # 2. Inline `ш`-hyphen inside compound words (`какойшнибудь`, `пошразному`, `какшлибо`)
+    work = re.sub(r"([а-яА-ЯёЁ]{2,})ш(нибудь|либо|то|таки)\b", r"\1-\2", work)
+    work = re.sub(r"\b(по)ш([а-яё]{3,})\b", r"\1-\2", work, flags=re.I)
+    # 3. Replace known `/matNNN` prefixes, preserving glued trailing digits (`/mat16536` -> `°36`, `/mat491` -> `∠1`)
+    for code, sym in _POGORELOV_MAT_PREFIXES:
+        work = re.sub(rf"{re.escape(code)}(\d*)", lambda m, s=sym: s + m.group(1), work)
+    return work
+
+
+def _normalize_math_alphanum(text: str) -> str:
+    """Convert Unicode Mathematical Italic/Bold Latin letters (U+1D400..U+1D7FF) to plain ASCII."""
+    out: list[str] = []
+    for ch in text:
+        cp = ord(ch)
+        if 0x1D400 <= cp <= 0x1D419:
+            out.append(chr(ord("A") + (cp - 0x1D400)))
+        elif 0x1D41A <= cp <= 0x1D433:
+            out.append(chr(ord("a") + (cp - 0x1D41A)))
+        elif 0x1D434 <= cp <= 0x1D44D:
+            out.append(chr(ord("A") + (cp - 0x1D434)))
+        elif 0x1D44E <= cp <= 0x1D467:
+            out.append(chr(ord("a") + (cp - 0x1D44E)))
+        elif cp == 0x210E:  # italic h
+            out.append("h")
+        else:
+            out.append(ch)
+    return "".join(out)
+
 
 _BROKEN_PDF_FRAC_RE = re.compile(
     r"(?:^|[\s;(])"
@@ -1393,9 +1756,12 @@ _BROKEN_PDF_VAR_DENOM_RE = re.compile(r"(?:^|[\s(])[a-zA-Zа-яА-Я]\s+\d(?:\s|
 
 
 def _has_text_layer_math_corruption(prompt: str, answer: str) -> bool:
-    """Detect broken PDF text-layer fractions/radicals (lost fraction bar, vanished numbers)."""
+    """Detect broken PDF text-layer fractions/radicals (lost fraction bar, vanished numbers, tall bracket pieces)."""
     combined = f"{prompt}\n{answer}"
     if _BROKEN_PDF_MISSING_NUM_RE.search(combined):
+        return True
+    # Tall multi-line PDF bracket fragments (`⎛`, `⎝`, `⎜`, `⎡`, `⎣`, `⎢`, `⎞`, `⎠`, `⎤`, `⎦`, `¤`)
+    if re.search(r"[\u239b-\u23ae\u00a4]", combined):
         return True
     if _BROKEN_PDF_FRAC_RE.search(answer):
         return True
@@ -1410,7 +1776,104 @@ def _has_text_layer_math_corruption(prompt: str, answer: str) -> bool:
     # Broken isolated single-letter + digit denominator like `S = a 2` or `h = b 3`
     if re.search(r"=\s*[a-zA-Z]\s+\d(?:\s|$|[.,;])", answer):
         return True
+    # Broken standalone operator sequences from exploded multi-line fractions (`a b + c` -> `= +`, `+ ;`)
+    if re.search(r"(?:^|\s)[=+\-]\s+[=+\-*/;](?:\s|$)", combined):
+        return True
     return False
+
+
+def _merge_lone_exercise_numbers(lines: list[str]) -> list[str]:
+    """Join lines consisting solely of an exercise number (`1.`, `24.`, `1.12.`) with the next non-empty line."""
+    merged: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        st = lines[i].strip()
+        if re.fullmatch(r"\d{1,4}(?:\.\d{1,3})?\*?\.", st):
+            j = i + 1
+            while j < n and not lines[j].strip():
+                j += 1
+            if j < n:
+                nxt = lines[j].strip()
+                if not re.match(r"^(?:Глава|ГЛАВА|§\s*\d+|Упражнения|Задачи|ОТВЕТЫ|Ответы|\d{1,4}\.$)", nxt, re.I):
+                    merged.append(f"{st} {nxt}")
+                    i = j + 1
+                    continue
+        merged.append(lines[i])
+        i += 1
+    return merged
+
+
+def _parse_answer_section_section_int(
+    pages: dict[int, str],
+    spec: TextbookSpec,
+    *,
+    section_pattern: str = r"§\s*(\d+)\*?\.?",
+) -> dict[str, tuple[str, int]]:
+    """Parse section-indexed answers (`§ N. 1. ...` or `К п. N. 1. ...`) into `{§N.num: (answer, page)}`."""
+    start_p, end_p = spec.answer_pages
+    chunks: list[tuple[int, int, int]] = []
+    parts: list[str] = []
+    off = 0
+    for pnum in sorted(pages):
+        if not (start_p <= pnum <= end_p):
+            continue
+        cleaned = re.sub(r"(?m)^\s*(?:ОТВЕТЫ|Ответы(?:\s+и\s+указания(?:\s+к\s+задачам)?)?|\d{2,3})\s*$", "", pages[pnum], flags=re.I).strip()
+        if not cleaned:
+            continue
+        if parts:
+            parts.append("\n")
+            off += 1
+        chunks.append((off, off + len(cleaned), pnum))
+        parts.append(cleaned)
+        off += len(cleaned)
+    full = "".join(parts)
+    if not full:
+        return {}
+
+    def _page_at(pos: int) -> int:
+        for a, b, pn in chunks:
+            if a <= pos <= b:
+                return pn
+        return start_p
+
+    sec_re = re.compile(section_pattern, re.I)
+    sec_matches = list(sec_re.finditer(full))
+    answers: dict[str, tuple[str, int]] = {}
+    num_re = re.compile(r"(?:^|(?<=[\s\n]))(\d{1,3})\*?\.(?=\s)")
+
+    for idx, sm in enumerate(sec_matches):
+        sec_num = sm.group(1)
+        sec_start = sm.end()
+        sec_end = sec_matches[idx + 1].start() if idx + 1 < len(sec_matches) else len(full)
+        sec_body = full[sec_start:sec_end]
+        math_spans = [
+            (m.start(), m.end())
+            for m in re.finditer(r"\$\$[^$]{1,350}?\$\$|\$[^$\n]{1,200}?\$", sec_body, re.S)
+        ]
+
+        def _in_math(pos: int) -> bool:
+            return any(a <= pos < b for a, b in math_spans)
+
+        num_hits: list[tuple[int, int, int]] = []
+        last_n = 0
+        for nm in num_re.finditer(sec_body):
+            if _in_math(nm.start()):
+                continue
+            n = int(nm.group(1))
+            if n <= last_n or n > 150:
+                continue
+            num_hits.append((nm.start(), nm.end(), n))
+            last_n = n
+
+        for j, (ns, ne, n) in enumerate(num_hits):
+            n_next = num_hits[j + 1][0] if j + 1 < len(num_hits) else len(sec_body)
+            ans_txt = sec_body[ne:n_next].strip()
+            if ans_txt:
+                key = f"§{sec_num}.{n}"
+                if key not in answers:
+                    answers[key] = (ans_txt, _page_at(sec_start + ns))
+    return answers
 
 
 def _preprocess_text_layer_book(
@@ -1420,17 +1883,21 @@ def _preprocess_text_layer_book(
     """Split a native PDF text-layer markdown file into `(virtual_pages, ans_page, chapter_overrides)`.
 
     Virtual page 1 holds the cleaned body; virtual page 2 holds the cleaned answers section.
-    For multi-grade books like `atanasyan-7-9.md`, `chapter_overrides` maps each Roman chapter
-    numeral to `(grade, canonical_topic)`.
     """
     work = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").replace("\t", " ")
     # Remove soft hyphens (very common in LitRes/Prosveshchenie PDFs like Atanasyan 7-9)
     work = re.sub(r"\u00ad\s*\n\s*", "", work)
     work = work.replace("\u00ad", "")
 
-    if spec.slug == "vilenkin-6":
-        # PDF font maps degree symbol `°` to `Ë` in Vilenkin 6
+    if spec.slug in ("vilenkin-6", "vilenkin-6-part2"):
         work = re.sub(r"(\d)Ë", r"\1°", work)
+    if spec.slug == "pogorelov-7-9":
+        work = decode_pogorelov_cmap(work)
+    if spec.slug == "pogorelov-10-11":
+        # Pogorelov 10-11 PDF encodes soft hyphens as `!` (`Докажи!\nте`, `какие!нибудь`)
+        work = re.sub(r"([а-яА-ЯёЁ])!\s*\n\s*([а-яА-ЯёЁ])", r"\1\2", work)
+        work = re.sub(r"([а-яА-ЯёЁ]{2,})!(нибудь|либо|то|таки)\b", r"\1-\2", work, flags=re.I)
+        work = re.sub(r"\b(по)!([а-яё]{3,})\b", r"\1-\2", work, flags=re.I)
 
     lines = work.splitlines()
     n_lines = len(lines)
@@ -1456,10 +1923,11 @@ def _preprocess_text_layer_book(
             ):
                 ans_end = i
                 break
-    elif spec.slug == "vilenkin-6":
+    elif spec.slug in ("vilenkin-6", "vilenkin-6-part2"):
+        sec_pat = r"^§\s*1\." if spec.slug == "vilenkin-6" else r"^§\s*4\."
         for i, ln in enumerate(lines):
             st = ln.strip()
-            if body_start == 0 and i > int(n_lines * 0.05) and re.match(r"^§\s*1\.", st):
+            if body_start == 0 and i > int(n_lines * 0.01) and re.match(sec_pat, st):
                 body_start = i
             elif ans_start == n_lines and i > int(n_lines * 0.75) and re.match(r"^ОТВЕТЫ$", st):
                 body_end = i
@@ -1471,10 +1939,10 @@ def _preprocess_text_layer_book(
             ):
                 ans_end = i
                 break
-    elif spec.slug == "atanasyan-7-9":
+    elif spec.slug in ("atanasyan-7-9", "atanasyan-10-11"):
         for i, ln in enumerate(lines):
             st = ln.strip()
-            if body_start == 0 and i > 50 and re.match(r"^Глава\s+I\b", st):
+            if body_start == 0 and i > 50 and re.match(r"^(?:Введение|Глава\s+I)\b", st):
                 body_start = i
             elif ans_start == n_lines and i > int(n_lines * 0.7) and re.match(
                 r"^Ответы\s+и\s+указания$", st, re.I
@@ -1482,7 +1950,103 @@ def _preprocess_text_layer_book(
                 body_end = i
                 ans_start = i + 1
             elif ans_start < n_lines and i > ans_start and re.match(
-                r"^Предметный\s+указатель$",
+                r"^(?:Предметный\s+указатель|Задачи\s+для\s+подготовки\s+к\s+ЕГЭ|Оглавление)$",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "smirnov-10-11":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 80 and re.match(r"^§\s*1\.", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.75) and re.match(r"^ОТВЕТЫ$", st):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Предметный\s+указатель|Содержание|Оглавление|Абсцисса\s+точки)",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "pogorelov-7-9":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 30 and re.search(r"(?:^|\D)1§\s*$", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.75) and re.match(
+                r"^(?:\d{2,3}\s+)?Ответы\s+и\s+указания(?:\s+к\s+задачам)?$", st, re.I
+            ):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Предметный\s+указатель|Оглавление|Содержание)\b",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "pogorelov-10-11":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 20 and st == "§":
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.75) and re.match(
+                r"^(?:\d{2,3}\s+)?Ответы\s+и\s+указания(?:\s+к\s+задачам)?$", st, re.I
+            ):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Предметный\s+указатель|Оглавление|Содержание)\b",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "tyurin-vysotsky-vis-7-9":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 100 and re.match(r"^Глава\s+I\.", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.8) and re.match(
+                r"^Ответы\s+и\s+указания$", st, re.I
+            ):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Предметный\s+указатель|Содержание|Оглавление|У\s*ч\s*е\s*б\s*н\s*о\s*е)",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "vis-10-11-mccme":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 120 and re.match(r"^Глава\s+I\b", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.78) and re.match(r"^Ответы$", st):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Ответы\s+к\s+заданиям\s+контрольных|Предметный\s+указатель|Содержание|Оглавление)",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug in ("makarychev-7", "makarychev-8", "nikolsky-7", "nikolsky-9", "nikolsky-10", "nikolsky-11", "mordkovich-9"):
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 40 and re.match(r"^(?:Глава\s+[1I]\b|§\s*1\.)", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.75) and re.match(r"^Ответы$", st, re.I):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Предметный\s+указатель|Оглавление|Содержание|Список\s+литературы|Задания\s+на\s+исследование)",
                 st,
                 re.I,
             ):
@@ -1492,25 +2056,35 @@ def _preprocess_text_layer_book(
     body_lines_raw = lines[body_start:body_end]
     ans_lines_raw = lines[ans_start:ans_end]
 
+    if spec.slug in ("smirnov-10-11", "pogorelov-10-11", "makarychev-7", "makarychev-8", "nikolsky-7", "nikolsky-9", "nikolsky-10", "nikolsky-11", "mordkovich-9"):
+        body_lines_raw = _merge_lone_exercise_numbers(body_lines_raw)
+
     # Clean running headers / margin noise specific to each text-layer PDF
     body_lines: list[str] = []
+    pog10_sec_counter = 0
     for ln in body_lines_raw:
         st = ln.strip()
         if spec.slug == "atanasyan-7-9":
-            # Running headers like `Глава I6`, `Глава II32`, `Глава XII288`
             if re.match(r"^Глава\s+[IVX]+\d+\s*$", st):
                 continue
             if re.match(r"^(?:Ответы\s*$|и\s+указания\s*$)", st, re.I):
                 continue
-            # Normalize bare `Глава IV` followed by chapter title on next line
             m_ch = re.match(r"^Глава\s+([IVX]+)\s*\.?\s*(.*)$", st)
             if m_ch and m_ch.group(1) in _ATANASYAN_CHAPTER_META:
                 rom = m_ch.group(1)
                 _, ch_title = _ATANASYAN_CHAPTER_META[rom]
                 body_lines.append(f"Глава {rom}. {ch_title}")
                 continue
-        elif spec.slug == "vilenkin-6":
-            # Running margin headers like `171. СРЕДНЕЕ АРИФМЕТИЧЕСКОЕ`, standalone margin refs `1.19`, lone `Л`
+        elif spec.slug == "atanasyan-10-11":
+            if re.match(r"^Глава\s+[IVX]+\d+\s*$", st):
+                continue
+            m_ch = re.match(r"^Глава\s+([IVX]+)\s*\.?\s*(.*)$", st)
+            if m_ch and m_ch.group(1) in _ATANASYAN_10_11_CHAPTER_META:
+                rom = m_ch.group(1)
+                _, ch_title = _ATANASYAN_10_11_CHAPTER_META[rom]
+                body_lines.append(f"Глава {rom}. {ch_title}")
+                continue
+        elif spec.slug in ("vilenkin-6", "vilenkin-6-part2"):
             if re.match(r"^\d{1,3}\d\.\s+[А-ЯЁ\s]{6,}$", st):
                 continue
             if re.match(r"^\d\.\d{1,3}$", st):
@@ -1518,41 +2092,114 @@ def _preprocess_text_layer_book(
             if st in ("Л", "%"):
                 continue
         elif spec.slug == "merzlyak-5":
-            # Skip computer appendix `Дружим с компьютером` headers and tag final review section cleanly
             if re.match(r"^Упражнения\s+для\s+повторения\s+курса\s+математики", st, re.I):
                 body_lines.append("§ 39. Повторение курса математики 5 класса")
                 continue
             if re.match(r"^Дружим\s+с\s+компьютером", st, re.I):
                 body_lines.append("Глава 5. Десятичные дроби")
                 continue
-            # Normalize spaced section numbers like `§  8 .  Вычитание`
             st_norm = re.sub(r"^§\s+(\d+)\s+\.", r"§ \1.", st)
             if st_norm != st:
                 body_lines.append(st_norm)
+                continue
+        elif spec.slug == "tyurin-vysotsky-vis-7-9":
+            if re.match(r"^cyan\s+с\.", st, re.I):
+                continue
+            # Paragraph titles like `10. Среднее значение`, `11. Медиана`, `59. Дисперсия числа успехов`
+            m_p = re.match(r"^(\d{1,2})\.\s+([А-ЯЁ][а-яА-ЯёЁ\s,–-]{3,70})$", st)
+            if m_p and not st.endswith(("?", ".")):
+                body_lines.append(f"§ {m_p.group(1)}. {m_p.group(2).strip()}")
+                body_lines.append("Упражнения")
+                continue
+        elif spec.slug == "vis-10-11-mccme":
+            if re.match(r"^cyan\s+с\.", st, re.I):
+                continue
+            m_ch = re.match(r"^Глава\s+([IVX]+)\.\s*(.*)$", st)
+            if m_ch and m_ch.group(1) in _VIS_10_11_CHAPTER_META:
+                rom = m_ch.group(1)
+                _, ch_title = _VIS_10_11_CHAPTER_META[rom]
+                body_lines.append(f"Глава {rom}. {ch_title}")
+                continue
+        elif spec.slug == "pogorelov-7-9":
+            m_s = re.search(r"(?:^|\D)(\d{1,2})§\s*$", st)
+            if m_s and len(st) < 90:
+                snum = m_s.group(1)
+                stitle = _POGORELOV_7_9_SEC_META.get(snum, (7, "Геометрия"))[1]
+                body_lines.append(f"§ {snum}. {stitle}")
+                continue
+            if re.match(r"^Задачи\s*$", st, re.I):
+                body_lines.append("Задачи")
+                continue
+        elif spec.slug == "pogorelov-10-11":
+            if st == "§":
+                pog10_sec_counter += 1
+                pog10_topics = {
+                    1: "Введение в стереометрию",
+                    2: "Параллельность в пространстве",
+                    3: "Перпендикулярность в пространстве",
+                    4: "Векторы и метод координат в пространстве",
+                    5: "Многогранники и сечения",
+                    6: "Тела вращения",
+                    7: "Объёмы и комбинации тел",
+                    8: "Объёмы и комбинации тел",
+                    9: "Объёмы и комбинации тел",
+                }
+                body_lines.append(f"§ {pog10_sec_counter}. {pog10_topics.get(pog10_sec_counter, 'Стереометрия')}")
+                continue
+            if re.match(r"^Пункт\s+\d+", st, re.I):
+                continue
+            if re.match(r"^Задачи\s*$", st, re.I):
+                body_lines.append("Задачи")
+                continue
+        elif spec.slug == "smirnov-10-11":
+            if re.match(r"^(?:ПОВТОРЕНИЕ|ГЛАВА\s+[IVX]+|\d{1,3})$", st):
                 continue
         body_lines.append(ln)
 
     ans_lines: list[str] = []
     for ln in ans_lines_raw:
         st = ln.strip()
-        if spec.slug == "atanasyan-7-9":
-            if re.match(r"^(?:Ответы|и\s+указания|[789]\s+класс|Глава\s+[IVX]+|\d{3})$", st, re.I):
+        if spec.slug in ("atanasyan-7-9", "atanasyan-10-11"):
+            if re.match(r"^(?:Ответы|и\s+указания|[789]\s+класс|10\s+класс|11\s+класс|Глава\s+[IVX]+|Введение|\d{3})$", st, re.I):
                 continue
         elif spec.slug == "merzlyak-5":
-            # Fix spaced-out answer numbers like `3 3 .  408 цифр.` -> `33. 408 цифр.`
             ln = re.sub(r"(?:^|(?<=\s))(\d)\s+(\d)\s+\.(?=\s)", r"\1\2.", ln)
             ln = re.sub(r"(?:^|(?<=\s))(\d)\s+(\d)\s+(\d)\s+\.(?=\s)", r"\1\2\3.", ln)
-        elif spec.slug == "vilenkin-6":
+        elif spec.slug in ("vilenkin-6", "vilenkin-6-part2"):
             if re.match(r"^§\s*\d+\.", st):
                 continue
+        elif spec.slug == "tyurin-vysotsky-vis-7-9":
+            if re.match(r"^cyan\s+с\.", st, re.I):
+                continue
+        elif spec.slug == "vis-10-11-mccme":
+            if re.match(r"^(?:К\s+главе\s+[IVX]+|Ответы|\d{3})$", st, re.I):
+                continue
+            # Fix glued `10.1024.` -> `10. 1024.`
+            ln = re.sub(r"^(\d{1,3})\.(\d)", r"\1. \2", ln)
+        elif spec.slug in ("pogorelov-7-9", "pogorelov-10-11"):
+            if re.match(r"^(?:\d{2,3}\s+)?Ответы\s+и\s+указания", st, re.I):
+                continue
+        elif spec.slug in ("makarychev-7", "makarychev-8", "nikolsky-7", "nikolsky-9", "nikolsky-10", "nikolsky-11", "mordkovich-9"):
+            if re.match(r"^(?:Ответы|Глава\s+[IVX0-9]+|\d{3})$", st, re.I):
+                continue
+            # Strip inline `§ 1 ` prefixes before dotted answer numbers in Mordkovich/Nikolsky
+            ln = re.sub(r"^\s*§\s*\d+\.?\s+", "", ln)
         ans_lines.append(ln)
 
-    # Rejoin hyphenated words across line breaks inside answers so `_parse_answer_section_standard` gets clean text
     ans_text = "\n".join(ans_lines)
     ans_text = re.sub(r"([а-яА-ЯёЁ])-\s*\n\s*([а-яА-ЯёЁ])", r"\1\2", ans_text)
 
     body_text = "\n".join(body_lines)
-    chapter_overrides = _ATANASYAN_CHAPTER_META if spec.slug == "atanasyan-7-9" else {}
+    if spec.slug == "atanasyan-7-9":
+        chapter_overrides = _ATANASYAN_CHAPTER_META
+    elif spec.slug == "atanasyan-10-11":
+        chapter_overrides = _ATANASYAN_10_11_CHAPTER_META
+    elif spec.slug == "pogorelov-7-9":
+        chapter_overrides = _POGORELOV_7_9_SEC_META
+    elif spec.slug == "vis-10-11-mccme":
+        chapter_overrides = _VIS_10_11_CHAPTER_META
+    else:
+        chapter_overrides = {}
     return {1: body_text, 2: ans_text}, 2, chapter_overrides
 
 
@@ -1579,7 +2226,34 @@ def extract_text_layer_textbook_file(
         default_difficulty=spec.default_difficulty,
     )
 
-    answers = _parse_answer_section_standard(pages, tb_spec)
+    if spec.slug == "vis-10-11-mccme":
+        # Line-start answers (`1. 36.`, `2. 8.`, `413. ...`); require non-empty content on line and guard against denominator jumps (`512.`)
+        ans_text = pages.get(ans_page, "")
+        hits = list(re.finditer(r"(?m)^(\d{1,3})\*?\.[ \t]+(\S)", ans_text))
+        answers = {}
+        last_n = 0
+        filtered_hits: list[tuple[int, int, str]] = []
+        for idx_h, hm in enumerate(hits):
+            n = int(hm.group(1))
+            if not (last_n < n <= 800):
+                continue
+            # Reject wild forward jump caused by a wrapped denominator when subsequent keys resume near last_n
+            if n - last_n > 35:
+                ahead = [int(h.group(1)) for h in hits[idx_h + 1 : idx_h + 5]]
+                if ahead and any(last_n < a < n for a in ahead):
+                    continue
+            filtered_hits.append((hm.start(), hm.end() - 1, str(n)))
+            last_n = n
+        for idx_h, (hs, he, k) in enumerate(filtered_hits):
+            nxt = filtered_hits[idx_h + 1][0] if idx_h + 1 < len(filtered_hits) else len(ans_text)
+            val = ans_text[he:nxt].strip().rstrip(".").strip()
+            if val and k not in answers:
+                answers[k] = (val, ans_page)
+    elif spec.num_style == "section_int":
+        sec_pat = r"К\s+п\.\s*(\d+)\.?" if spec.slug == "tyurin-vysotsky-vis-7-9" else r"§\s*(\d+)\*?\.?"
+        answers = _parse_answer_section_section_int(pages, tb_spec, section_pattern=sec_pat)
+    else:
+        answers = _parse_answer_section_standard(pages, tb_spec)
     if not answers:
         return []
 
@@ -1590,18 +2264,23 @@ def extract_text_layer_textbook_file(
         if jk in answers and jk not in ex_by_key:
             ex_by_key[jk] = ex
 
-    # Build reverse map from chapter title -> grade for multi-grade textbooks (Atanasyan 7-9)
     title_to_grade: dict[str, int] = {title: g for g, title in chapter_overrides.values()}
 
     candidates: list[dict[str, Any]] = []
     for jk, ex in ex_by_key.items():
         ans_block, _ = answers[jk]
         ex_text = ex["raw_text"]
-        ex_num_display = ex["num_raw"]
+        ex_num_display = jk if spec.num_style == "section_int" else ex["num_raw"]
         shared_prompt = ex.get("shared_prompt")
         topic_hint = ex["topic"]
         grade_for_ex = title_to_grade.get(topic_hint, spec.grade)
         grades_for_ex = [grade_for_ex] if topic_hint in title_to_grade else list(spec.grades)
+        ex_diff = _compute_textbook_difficulty(
+            spec.default_difficulty,
+            grade_for_ex,
+            is_starred=bool(ex.get("is_starred")),
+            in_hard_section=bool(ex.get("in_hard_section")),
+        )
 
         ex_parent, ex_subs = _split_subitems(ex_text, is_answer=False)
         ans_parent, ans_subs = _split_subitems(ans_block, is_answer=True)
@@ -1633,13 +2312,15 @@ def extract_text_layer_textbook_file(
                         source="textbook_ocr",
                         source_id=spec.source_id,
                         source_ref=ref,
+                        textbook_id=spec.slug,
+                        section_ref=ex.get("section_ref"),
                         url=None,
                         grade=grade_for_ex,
                         grades=grades_for_ex,
                         subject=spec.subject,
                         exam=None,
                         topic_hint=topic_hint,
-                        difficulty_hint=spec.default_difficulty,
+                        difficulty_hint=ex_diff,
                         exercise_number=ex_num_display,
                         sub_label=lbl,
                         parent_prompt=effective_parent or None,
@@ -1666,13 +2347,15 @@ def extract_text_layer_textbook_file(
                     source="textbook_ocr",
                     source_id=spec.source_id,
                     source_ref=ref,
+                    textbook_id=spec.slug,
+                    section_ref=ex.get("section_ref"),
                     url=None,
                     grade=grade_for_ex,
                     grades=grades_for_ex,
                     subject=spec.subject,
                     exam=None,
                     topic_hint=topic_hint,
-                    difficulty_hint=spec.default_difficulty,
+                    difficulty_hint=ex_diff,
                     exercise_number=ex_num_display,
                     sub_label=None,
                     parent_prompt=shared_prompt,
@@ -1685,26 +2368,295 @@ def extract_text_layer_textbook_file(
     return candidates
 
 
+def extract_prasolov_planimetry(path: Path) -> list[dict[str, Any]]:
+    """Extract chapter-paired `(problem, solution)` candidates from `extra/prasolov-planimetry.md`."""
+    if not path.is_file():
+        return []
+    raw = _normalize_math_alphanum(path.read_text(encoding="utf-8", errors="replace"))
+    raw = re.sub(r"\u00ad\s*\n\s*", "", raw).replace("\u00ad", "")
+    lines = raw.splitlines()
+
+    # Locate body start (first `1.1.` after TOC)
+    body_start = 0
+    for i, ln in enumerate(lines):
+        if i > 350 and re.match(r"^Глава\s+1\.", ln.strip()):
+            body_start = i
+            break
+    if body_start == 0:
+        return []
+
+    chapter_num = 1
+    chapter_title = "Подобные треугольники"
+    in_solutions = False
+    problems: dict[str, dict[str, Any]] = {}
+    solutions: dict[str, str] = {}
+
+    cur_key: str | None = None
+    cur_lines: list[str] = []
+    cur_is_sol = False
+    cur_star = False
+    cur_meta: tuple[int, str, int] = (9, "Избранные теоремы планиметрии", 4)
+
+    def _flush() -> None:
+        nonlocal cur_key, cur_lines
+        if cur_key is None:
+            return
+        body = _clean_text("\n".join(cur_lines))
+        if cur_is_sol:
+            if body and cur_key not in solutions:
+                solutions[cur_key] = body
+        else:
+            if len(body) >= 18 and cur_key not in problems:
+                g, top, diff = cur_meta
+                problems[cur_key] = {
+                    "prompt": body,
+                    "grade": g,
+                    "topic": top,
+                    "difficulty": 5 if (cur_star and chapter_num >= 20) else diff,
+                    "chapter": chapter_num,
+                    "chapter_title": chapter_title,
+                }
+        cur_key = None
+        cur_lines = []
+
+    prob_re = re.compile(r"^(\d{1,2}\.\d{1,3})(\*)?\.\s+(.+)$")
+
+    for ln in lines[body_start:]:
+        st = ln.strip()
+        if not st or re.fullmatch(r"\d{1,3}", st):
+            continue
+        if re.match(r"^(?:Предметный\s+указатель|Указатель|Список\s+литературы)$", st, re.I):
+            _flush()
+            break
+        m_ch = re.match(r"^Глава\s+(\d{1,2})\.\s*(.+)$", st)
+        if m_ch and len(st) < 110:
+            new_ch = int(m_ch.group(1))
+            # Running header repeats same chapter name; only switch mode when chapter changes!
+            if new_ch != chapter_num:
+                _flush()
+                chapter_num = new_ch
+                chapter_title = _clean_topic(m_ch.group(2))
+                in_solutions = False
+            continue
+        if re.fullmatch(r"Решения", st):
+            _flush()
+            in_solutions = True
+            continue
+        if re.match(r"^§\s*\d+\.", st):
+            _flush()
+            continue
+
+        m_p = prob_re.match(st)
+        if m_p:
+            pnum = m_p.group(1)
+            p_ch = int(pnum.split(".", 1)[0])
+            if p_ch == chapter_num:
+                _flush()
+                cur_key = pnum
+                cur_star = bool(m_p.group(2))
+                cur_is_sol = in_solutions
+                cur_meta = _PRASOLOV_CHAPTER_META.get(chapter_num, (9, "Избранные теоремы планиметрии", 4))
+                cur_lines = [m_p.group(3).strip()]
+                continue
+        if cur_key is not None and len(cur_lines) < 30:
+            cur_lines.append(st)
+    _flush()
+
+    out: list[dict[str, Any]] = []
+    for pnum, info in problems.items():
+        sol = solutions.get(pnum, "")
+        if not sol:
+            continue
+        prompt = info["prompt"]
+        # Extract concise `Ответ: ...` if present at end of solution, else use short solution summary
+        m_ans = re.search(r"(?i)Ответ\s*:\s*([^.\n]{1,160})", sol)
+        raw_ans = m_ans.group(1).strip() if m_ans else sol[:350].strip()
+        dirty = detect_has_dirty_ocr(prompt, raw_ans) or _has_text_layer_math_corruption(prompt, raw_ans)
+        if dirty:
+            continue
+        out.append(
+            make_candidate(
+                candidate_id=f"tb-prasolov-planimetry-{slugify_id(pnum)}",
+                source="textbook_ocr",
+                source_id="prasolov-planimetry",
+                source_ref=f"№ {pnum} (Глава {info['chapter']})",
+                textbook_id="prasolov-planimetry",
+                section_ref=f"Глава {info['chapter']}. {info['chapter_title']}",
+                url=None,
+                grade=info["grade"],
+                grades=[info["grade"]],
+                subject="Геометрия",
+                exam=None,
+                topic_hint=info["topic"],
+                difficulty_hint=info["difficulty"],
+                exercise_number=pnum,
+                sub_label=None,
+                parent_prompt=None,
+                prompt=prompt,
+                raw_answer=raw_ans,
+                solution=sol[:3000],
+                has_dirty_ocr=False,
+            )
+        )
+    return out
+
+
+_VYSOTSKY_LISTKI_SPECS: tuple[tuple[str, str, int, tuple[int, ...], int], ...] = (
+    ("vysotsky-listki-7.md", "vysotsky-listki-7", 7, (7,), 2),
+    ("vysotsky-listki-8-ch1.md", "vysotsky-listki-8-ch1", 8, (8,), 2),
+    ("vysotsky-listki-8-ch2.md", "vysotsky-listki-8-ch2", 8, (8,), 2),
+    ("vysotsky-listki-9.md", "vysotsky-listki-9", 9, (9,), 3),
+    ("vysotsky-listki-10-11.md", "vysotsky-listki-10-11", 10, (10, 11), 3),
+)
+
+
+def extract_vysotsky_worksheets(extra_dir: Path) -> list[dict[str, Any]]:
+    """Extract clean numbered Probability & Statistics tasks from Vysotsky 2026 worksheets."""
+    if not extra_dir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for fname, slug, grade, grades, default_diff in _VYSOTSKY_LISTKI_SPECS:
+        p = extra_dir / fname
+        if not p.is_file():
+            continue
+        raw = p.read_text(encoding="utf-8", errors="replace")
+        raw = re.sub(r"\u00ad\s*\n\s*", "", raw).replace("\u00ad", "")
+        lines = raw.splitlines()
+        cur_topic = f"Вероятность и статистика ({grade} класс)"
+        cur_num: str | None = None
+        cur_star = False
+        cur_lines: list[str] = []
+        seq_idx = 0
+
+        def _flush() -> None:
+            nonlocal cur_num, cur_lines, seq_idx
+            if cur_num is None:
+                return
+            pr = _clean_text("\n".join(cur_lines))
+            if len(pr) >= 24 and not _has_text_layer_math_corruption(pr, "") and not detect_has_dirty_ocr(pr, ""):
+                seq_idx += 1
+                diff = _compute_textbook_difficulty(default_diff, grade, is_starred=cur_star)
+                out.append(
+                    make_candidate(
+                        candidate_id=f"ptlab-{slug}-{seq_idx}-{slugify_id(cur_num)}",
+                        source="ptlab_vertical",
+                        source_id=slug,
+                        source_ref=f"{slug} № {cur_num}",
+                        textbook_id=None,
+                        section_ref=cur_topic,
+                        url=None,
+                        grade=grade,
+                        grades=list(grades),
+                        subject="Вероятность и статистика",
+                        exam=None,
+                        topic_hint=cur_topic,
+                        difficulty_hint=diff,
+                        exercise_number=cur_num,
+                        sub_label=None,
+                        parent_prompt=None,
+                        prompt=pr,
+                        raw_answer="",
+                    )
+                )
+            cur_num = None
+            cur_lines = []
+
+        for ln in lines:
+            st = ln.strip()
+            if not st or st.startswith("#") or st.startswith("**Текстовый слой") or st.startswith("Источник:"):
+                continue
+            if re.match(r"^(?:И\.\s*ВЫСОЦКИЙ|г\.\s*Москва|Начало\s+см\.|ЛИСТКИ|ПО\s+ВЕРОЯТНОСТИ|И\s+СТАТИСТИКЕ|\d{1,2}\s+класс|Повторение|\d{1,3})$", st, re.I):
+                _flush()
+                continue
+            m_t = re.match(r"^(\d{1,2})(\*)?\.\s+(.+)$", st)
+            if m_t and len(m_t.group(3)) >= 12:
+                _flush()
+                cur_num = m_t.group(1)
+                cur_star = bool(m_t.group(2))
+                cur_lines = [m_t.group(3).strip()]
+                continue
+            # Short standalone capitalized heading sets topic for upcoming worksheet block
+            if (
+                cur_num is None
+                and 8 <= len(st) <= 75
+                and re.match(r"^[А-ЯЁ]", st)
+                and not st.endswith((".", "?", "!", ":", ";"))
+                and not re.search(r"\d{3,}", st)
+            ):
+                cur_topic = st
+                continue
+            if cur_num is not None and len(cur_lines) < 20:
+                cur_lines.append(st)
+        _flush()
+    return out
+
+
+# A/B-selected archive OCR slugs where GPU-OCR LaTeX strictly beats native PDF text-layer
+# (native PDFs explode vertical fractions/exponents in algebra and stereometry formulas;
+# `smirnov-10-11` is kept NATIVE because native beat GPU-OCR 838 vs 465 clean tasks!)
+ARCHIVE_OCR_PREFERRED_SLUGS: frozenset[str] = frozenset(
+    {
+        "makarychev-7",
+        "makarychev-8",
+        "atanasyan-10-11",
+        "nikolsky-7",
+        "nikolsky-9",
+        "nikolsky-10",
+    }
+)
+
+
 def extract_all_textbooks(library_dir: Path) -> list[dict[str, Any]]:
-    """Extract candidates from all GPU-OCR and clean native text-layer textbooks in `<library_dir>/01-uchebniki`."""
+    """Extract candidates from all GPU-OCR, clean native text-layer textbooks, and MCCME extra books."""
     tb_dir = library_dir / "01-uchebniki"
     if not tb_dir.is_dir():
         return []
     out: list[dict[str, Any]] = []
+    extracted_slugs: set[str] = set()
     spec_map = {s.filename: s for s in TEXTBOOK_SPECS}
+    archive_dir = tb_dir / "_archive-ocr"
+
+    # 1. Active `*-gpu-ocr.md` files in `01-uchebniki/` (and any A/B-preferred archived OCR files)
     for spec in TEXTBOOK_SPECS:
         p = tb_dir / spec.filename
+        if not p.is_file() and spec.slug in ARCHIVE_OCR_PREFERRED_SLUGS:
+            arch_p = archive_dir / spec.filename
+            if arch_p.is_file():
+                p = arch_p
         if p.is_file():
-            out.extend(extract_textbook_file(p, spec))
-    # Also pick up any additional `*-gpu-ocr.md` not in the 10-book spec list
+            items = extract_textbook_file(p, spec)
+            if items:
+                out.extend(items)
+                extracted_slugs.add(spec.slug)
+
+    # Also pick up any additional `*-gpu-ocr.md` not in the explicit spec list
     for p in sorted(tb_dir.glob("*-gpu-ocr.md")):
         if p.name not in spec_map:
-            out.extend(extract_textbook_file(p, None))
-    # Also extract clean native text-layer textbooks (Merzlyak 5, Vilenkin 6, Atanasyan 7-9)
+            slug = re.sub(r"-gpu-ocr$", "", p.stem)
+            if slug not in extracted_slugs:
+                items = extract_textbook_file(p, None)
+                if items:
+                    out.extend(items)
+                    extracted_slugs.add(slug)
+
+    # 2. Clean native text-layer textbooks (skip any slug already extracted from a preferred GPU-OCR file)
     for tl_spec in TEXT_LAYER_TEXTBOOK_SPECS:
-        p = tb_dir / tl_spec.filename
+        if tl_spec.slug in extracted_slugs:
+            continue
+        base_dir = (tb_dir / tl_spec.subdir) if tl_spec.subdir else tb_dir
+        p = base_dir / tl_spec.filename
         if p.is_file():
-            out.extend(extract_text_layer_textbook_file(p, tl_spec))
+            items = extract_text_layer_textbook_file(p, tl_spec)
+            if items:
+                out.extend(items)
+                extracted_slugs.add(tl_spec.slug)
+
+    # 3. Extra MCCME sources (Prasolov planimetry + Vysotsky 2026 ViS worksheets)
+    extra_dir = tb_dir / "extra"
+    if extra_dir.is_dir():
+        out.extend(extract_prasolov_planimetry(extra_dir / "prasolov-planimetry.md"))
+        out.extend(extract_vysotsky_worksheets(extra_dir))
+
     return out
 
 
@@ -1730,23 +2682,38 @@ def _infer_sdamgia_exam_from_url(url: str | None) -> str:
     return "egeb"
 
 
-def _sdamgia_difficulty(exam: str, theme_num: str | None) -> int:
+_PROOF_AND_COMPUTE_RE = re.compile(r"(?is)(?:\bа\)|\b1\)).{0,400}?докаж.{0,600}?(?:\bб\)|\b2\))")
+
+
+def _sdamgia_difficulty(exam: str, theme_num: str | None, prompt: str = "") -> int:
+    try:
+        t = int(theme_num or "0")
+    except ValueError:
+        t = 0
     if exam in ("vpr5", "vpr6"):
-        return 2
+        return 1 if (0 < t <= 5) else 2
     if exam in ("vpr7", "vpr8"):
-        return 2
-    if exam in ("oge", "egeb"):
-        try:
-            t = int(theme_num or "0")
-            return 4 if (exam == "oge" and t >= 20) else 3
-        except ValueError:
-            return 3
+        return 3 if t >= 12 else 2
+    if exam == "egeb":
+        return 3 if t >= 19 else 2
+    if exam == "oge":
+        if t == 25:
+            return 5
+        if t >= 20:
+            return 4
+        if 0 < t <= 14:
+            return 2
+        return 3
     if exam == "ege":
-        try:
-            t = int(theme_num or "0")
-            return 4 if t >= 13 else 3
-        except ValueError:
-            return 3
+        if t in (18, 19):
+            return 5
+        if t in (14, 17):
+            return 5 if (len(prompt or "") >= 380 and _PROOF_AND_COMPUTE_RE.search(prompt or "")) else 4
+        if t >= 13:
+            return 4
+        if 0 < t <= 7:
+            return 2
+        return 3
     return 3
 
 
@@ -1811,7 +2778,7 @@ def extract_sdamgia_jsonl(path: Path) -> tuple[list[dict[str, Any]], set[tuple[s
                 subject=subject,
                 exam=exam,
                 topic_hint=topic,
-                difficulty_hint=_sdamgia_difficulty(exam, theme_num),
+                difficulty_hint=_sdamgia_difficulty(exam, theme_num, prompt_tex),
                 exercise_number=pid,
                 sub_label=None,
                 parent_prompt=None,
@@ -1932,7 +2899,7 @@ def extract_sdamgia_legacy_md(path: Path, seen_ids: set[tuple[str, str]]) -> lis
                 subject=subject,
                 exam=exam,
                 topic_hint=file_topic,
-                difficulty_hint=_sdamgia_difficulty(exam, theme_num),
+                difficulty_hint=_sdamgia_difficulty(exam, theme_num, prompt_tex),
                 exercise_number=pid,
                 sub_label=None,
                 parent_prompt=None,
@@ -1948,15 +2915,18 @@ def extract_sdamgia_legacy_md(path: Path, seen_ids: set[tuple[str, str]]) -> lis
 
 
 def extract_all_sdamgia(library_dir: Path) -> list[dict[str, Any]]:
-    """Extract candidates from all new sdamgia JSONLs and legacy `sdamgia-t*.md` files."""
+    """Extract candidates from all sdamgia JSONLs (`sdamgia/` + `08-sdamgia-extra/`) and legacy `sdamgia-t*.md` files."""
     out: list[dict[str, Any]] = []
     seen_ids: set[tuple[str, str]] = set()
-    sdamgia_dir = library_dir / "sdamgia"
-    if sdamgia_dir.is_dir():
-        for jsonl_path in sorted(sdamgia_dir.glob("*/problems.jsonl")):
-            rows, ids = extract_sdamgia_jsonl(jsonl_path)
-            out.extend(rows)
-            seen_ids.update(ids)
+    for sdamgia_dir in (library_dir / "sdamgia", library_dir / "08-sdamgia-extra"):
+        if sdamgia_dir.is_dir():
+            for jsonl_path in sorted(sdamgia_dir.glob("*/problems.jsonl")):
+                rows, ids = extract_sdamgia_jsonl(jsonl_path)
+                for row in rows:
+                    key = (str(row.get("exam") or ""), str(row.get("exercise_number") or ""))
+                    if key not in seen_ids:
+                        out.append(row)
+                seen_ids.update(ids)
     # Fallback / supplement from legacy `**/sdamgia-t*.md`
     for md_path in sorted(library_dir.rglob("sdamgia-t*.md")):
         out.extend(extract_sdamgia_legacy_md(md_path, seen_ids))
@@ -2000,11 +2970,20 @@ def _map_problems_ru_subject(section: str, grades: list[int]) -> str:
 
 
 def _map_difficulty_10_to_5(raw_diff: int | float | str | None) -> int:
+    """Calibrated mapping for problems.ru raw difficulty (real dataset clusters at 2..5, with 5+ olympiad)."""
     try:
         d = int(float(str(raw_diff)))
     except (TypeError, ValueError):
         return 3
-    return max(1, min(5, (d + 1) // 2))
+    if d <= 1:
+        return 1
+    if d == 2:
+        return 2
+    if d == 3:
+        return 3
+    if d == 4:
+        return 4
+    return 5
 
 
 def extract_problems_ru_jsonl(path: Path) -> tuple[list[dict[str, Any]], set[str]]:

@@ -20,6 +20,8 @@ export interface StagedCandidate {
   source: StagedCandidateSource;
   source_id: string;
   source_ref: string;
+  textbook_id?: string | null;
+  section_ref?: string | null;
   url: string | null;
   grade: number | null;
   grades: number[];
@@ -62,6 +64,9 @@ export interface BankOutputItem {
   source?: string;
   fingerprint?: string | null;
   verified?: boolean;
+  textbookId?: string | null;
+  sectionRef?: string | null;
+  exerciseNumber?: string | null;
   question: HomeworkQuestion;
 }
 
@@ -70,6 +75,9 @@ export interface BankRecordMeta {
   source: StagedCandidateSource | string;
   source_id: string;
   source_ref: string;
+  textbook_id?: string | null;
+  section_ref?: string | null;
+  exercise_number?: string | null;
   url?: string | null;
   grade: number | null;
   grades: number[];

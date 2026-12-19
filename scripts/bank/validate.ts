@@ -654,6 +654,101 @@ export function validateBankItem(rawItem: unknown): ItemValidationResult {
     }
   }
 
+  let normalizedTextbookId: string | null | undefined;
+  if (rawItem.textbookId !== undefined && rawItem.textbookId !== null) {
+    if (typeof rawItem.textbookId !== 'string') {
+      issues.push({
+        code: 'invalid_textbook_id',
+        field: 'textbookId',
+        message: 'Поле textbookId должно быть строкой или null.',
+      });
+    } else {
+      const tb = rawItem.textbookId.trim().toLowerCase();
+      if (!tb) {
+        normalizedTextbookId = null;
+      } else if (!/^[a-z0-9][a-z0-9_-]{0,79}$/.test(tb)) {
+        issues.push({
+          code: 'invalid_textbook_id',
+          field: 'textbookId',
+          message: 'Поле textbookId должно соответствовать формату ^[a-z0-9][a-z0-9_-]{0,79}$.',
+          detail: tb.slice(0, 80),
+        });
+      } else {
+        normalizedTextbookId = tb;
+      }
+    }
+  } else if (rawItem.textbookId === null) {
+    normalizedTextbookId = null;
+  }
+
+  let normalizedSectionRef: string | null | undefined;
+  if (rawItem.sectionRef !== undefined && rawItem.sectionRef !== null) {
+    if (typeof rawItem.sectionRef !== 'string' || rawItem.sectionRef.trim().length > 200) {
+      issues.push({
+        code: 'invalid_section_ref',
+        field: 'sectionRef',
+        message: 'Поле sectionRef должно быть строкой длиной до 200 символов или null.',
+      });
+    } else {
+      const sr = rawItem.sectionRef.trim();
+      if (!sr) {
+        normalizedSectionRef = null;
+      } else {
+        if (sr.includes('!')) {
+          issues.push({
+            code: 'exclamation_forbidden',
+            field: 'sectionRef',
+            message: 'Поле sectionRef не должно содержать восклицательный знак.',
+          });
+        }
+        if (hasEmoji(sr)) {
+          issues.push({
+            code: 'emoji_forbidden',
+            field: 'sectionRef',
+            message: 'Поле sectionRef не должно содержать эмодзи.',
+          });
+        }
+        normalizedSectionRef = sr;
+      }
+    }
+  } else if (rawItem.sectionRef === null) {
+    normalizedSectionRef = null;
+  }
+
+  let normalizedExerciseNumber: string | null | undefined;
+  if (rawItem.exerciseNumber !== undefined && rawItem.exerciseNumber !== null) {
+    if (typeof rawItem.exerciseNumber !== 'string' || rawItem.exerciseNumber.trim().length > 60) {
+      issues.push({
+        code: 'invalid_exercise_number',
+        field: 'exerciseNumber',
+        message: 'Поле exerciseNumber должно быть строкой длиной до 60 символов или null.',
+      });
+    } else {
+      const en = rawItem.exerciseNumber.trim();
+      if (!en) {
+        normalizedExerciseNumber = null;
+      } else {
+        if (en.includes('!')) {
+          issues.push({
+            code: 'exclamation_forbidden',
+            field: 'exerciseNumber',
+            message: 'Поле exerciseNumber не должно содержать восклицательный знак.',
+          });
+        }
+        if (hasEmoji(en)) {
+          issues.push({
+            code: 'emoji_forbidden',
+            field: 'exerciseNumber',
+            message: 'Поле exerciseNumber не должно содержать эмодзи.',
+          });
+        }
+        normalizedExerciseNumber = en;
+      }
+    }
+  } else if (rawItem.exerciseNumber === null) {
+    normalizedExerciseNumber = null;
+  }
+
   if (!isRecord(rawItem.question)) {
     issues.push({
       code: 'missing_question',
@@ -732,6 +827,9 @@ export function validateBankItem(rawItem: unknown): ItemValidationResult {
     ...(normalizedSource !== undefined && normalizedSource !== '' ? { source: normalizedSource } : {}),
     ...(normalizedFingerprint !== undefined ? { fingerprint: normalizedFingerprint } : {}),
     ...(normalizedVerified !== undefined ? { verified: normalizedVerified } : {}),
+    ...(normalizedTextbookId !== undefined ? { textbookId: normalizedTextbookId } : {}),
+    ...(normalizedSectionRef !== undefined ? { sectionRef: normalizedSectionRef } : {}),
+    ...(normalizedExerciseNumber !== undefined ? { exerciseNumber: normalizedExerciseNumber } : {}),
     question: rawQuestion,
   };
   return { ok: true, item: normalizedItem, issues: [] };

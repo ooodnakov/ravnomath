@@ -22,6 +22,8 @@ EXPECTED_JSONL_KEYS = {
     "source",
     "source_id",
     "source_ref",
+    "textbook_id",
+    "section_ref",
     "url",
     "grade",
     "grades",
@@ -347,7 +349,8 @@ class TestExtractCandidates(unittest.TestCase):
         self.assertEqual(by_src["sdamgia"]["prompt"], r"Найдите значение выражения $\frac{3}{4} + 0,25$.")
         self.assertFalse(by_src["sdamgia"]["needs_llm_math_cleanup"])
         self.assertEqual(by_src["problems_ru"]["prompt"], "Вычислите $2^3 + 1$.")
-        self.assertEqual(by_src["problems_ru"]["difficulty_hint"], 4)  # raw 7 -> 4
+        self.assertEqual(by_src["problems_ru"]["difficulty_hint"], 5)  # raw 7 -> calibrated olympiad 5
+        self.assertIsNone(by_src["problems_ru"]["textbook_id"])
         self.assertEqual(by_src["ptlab_vertical"]["raw_answer"], "0,5")
         self.assertEqual(by_src["ptlab_vertical"]["grade"], 7)
         self.assertEqual(by_src["vasmirnov_didakt"]["raw_answer"], r"$120^\circ$")
@@ -400,6 +403,66 @@ class TestExtractCandidates(unittest.TestCase):
         self.assertTrue(ec._has_text_layer_math_corruption("Вычислите.", "4 2 3"))
         self.assertTrue(ec._has_text_layer_math_corruption("Найдите значение.", "15 16"))
         self.assertFalse(ec._has_text_layer_math_corruption("Сколько всего?", "11 520 см3"))
+
+    def test_pogorelov_cmap_prasolov_worksheets_and_difficulty_calibration(self) -> None:
+        # 1. Pogorelov CMap decoder (`/matNNN` + `ш`-hyphens)
+        decoded = ec.decode_pogorelov_cmap(
+            "Разош\nбьём угол /mat491 = 22/mat16536/mat113 и /mat91ABC, если a /mat45 b и какойшнибудь луч."
+        )
+        self.assertIn("Разобьём", decoded)
+        self.assertIn("∠1 = 22°36'", decoded)
+        self.assertIn("△ABC", decoded)
+        self.assertIn("a ∥ b", decoded)
+        self.assertIn("какой-нибудь", decoded)
+
+        # 2. Difficulty calibration for EGE #18/#19, OGE #25, problems.ru, and starred textbook exercises
+        self.assertEqual(ec._sdamgia_difficulty("ege", "18"), 5)
+        self.assertEqual(ec._sdamgia_difficulty("ege", "19"), 5)
+        self.assertEqual(ec._sdamgia_difficulty("ege", "6"), 2)
+        self.assertEqual(ec._sdamgia_difficulty("oge", "25"), 5)
+        self.assertEqual(ec._sdamgia_difficulty("oge", "12"), 2)
+        self.assertEqual(ec._sdamgia_difficulty("egeb", "20"), 3)
+        self.assertEqual(ec._map_difficulty_10_to_5(2), 2)
+        self.assertEqual(ec._map_difficulty_10_to_5(4), 4)
+        self.assertEqual(ec._map_difficulty_10_to_5(5), 5)
+        self.assertEqual(ec._compute_textbook_difficulty(3, 10, is_starred=True), 5)
+
+        # 3. Prasolov planimetry chapter-paired problem + solution extraction
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = Path(tmp)
+            filler = "\n".join(f"Оглавление {i}" for i in range(360))
+            (extra / "prasolov-planimetry.md").write_text(
+                f"{filler}\n"
+                "Глава 1. Подобные треугольники\n"
+                "1.1. Основания AD и BC трапеции ABCD равны 6 и 4. Найдите отрезок на средней линии.\n"
+                "Решения\n"
+                "1.1. По свойству средней линии отрезок равен полуразности оснований. Ответ: 1.\n"
+                "Глава 20. Геометрические неравенства\n"
+                "20.2*. Докажите свойство диагоналей произвольной трапеции ABCD.\n"
+                "Решения\n"
+                "20.2. Проведём прямую через середины сторон и применим подобие.\n",
+                encoding="utf-8",
+            )
+            pr_items = ec.extract_prasolov_planimetry(extra / "prasolov-planimetry.md")
+            self.assertEqual(len(pr_items), 2)
+            by_ex = {it["exercise_number"]: it for it in pr_items}
+            self.assertEqual(by_ex["1.1"]["textbook_id"], "prasolov-planimetry")
+            self.assertEqual(by_ex["1.1"]["raw_answer"], "1")
+            self.assertEqual(by_ex["1.1"]["difficulty_hint"], 4)
+            self.assertEqual(by_ex["20.2"]["difficulty_hint"], 5)
+
+            # 4. Vysotsky ViS worksheet extraction
+            (extra / "vysotsky-listki-9.md").write_text(
+                "# Рабочие листки\n"
+                "Испытания Бернулли\n"
+                "1. Монету бросают 5 раз. Найдите вероятность ровно двух орлов.\n"
+                "2*. Игральный кубик бросают 6 раз. Найдите вероятность выпадения шестёрки хотя бы один раз.\n",
+                encoding="utf-8",
+            )
+            vl_items = ec.extract_vysotsky_worksheets(extra)
+            self.assertEqual(len(vl_items), 2)
+            self.assertEqual(vl_items[0]["topic_hint"], "Испытания Бернулли")
+            self.assertEqual(vl_items[1]["difficulty_hint"], 5)
 
 
 class TestVerifySympy(unittest.TestCase):
@@ -855,6 +918,66 @@ class TestVerifySympy(unittest.TestCase):
         self.assertEqual(stats["by_grade"]["7"], 1)
         self.assertEqual(stats["by_inferred_type"]["expression"], 1)
         self.assertEqual(stats["by_sympy_status"]["verified"], 1)
+
+    def test_sympy_decimal_substitution_mixed_fraction_concat_roots_and_rounding(self) -> None:
+        # 1. Russian decimal comma in `при a = 0,4` must NOT split on `,`!
+        r_dec = vs.verify_record(
+            {
+                "prompt": r"Найдите значение выражения $\frac{a^{7,4}}{a^{8,4}}$ при $a=0,4$.",
+                "raw_answer": "2,5",
+                "options": None,
+            }
+        )
+        self.assertEqual(r_dec["sympy_status"], "verified")
+
+        # 2. Trailing Russian exam sentence after `при a = -1/2` must be truncated cleanly
+        r_tail = vs.verify_record(
+            {
+                "prompt": r"Упростите выражение $\frac{a^{-11} \cdot a^{4}}{a^{-3}}$ и найдите его значение при $a = -\frac{1}{2}$. В ответ запишите полученное число.",
+                "raw_answer": "16",
+                "options": None,
+            }
+        )
+        self.assertEqual(r_tail["sympy_status"], "verified")
+
+        # 3. Mixed fractions in prompt expressions (`3\frac{6}{7}` = 27/7, NOT 3 * 6/7)
+        r_mix = vs.verify_record(
+            {
+                "prompt": r"Найдите значение выражения $(\sqrt{3\frac{6}{7}} - \sqrt{1\frac{5}{7}}): \sqrt{\frac{3}{28}}$.",
+                "raw_answer": "2",
+                "options": None,
+            }
+        )
+        self.assertEqual(r_mix["sympy_status"], "verified")
+
+        # 4. OGE/EGE `без пробелов в порядке возрастания` root concatenation (valid vs wrong!)
+        r_cat_ok = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение $x^{2} - x - 6 = 0$. Если корней несколько, запишите их в ответ без пробелов в порядке возрастания.",
+                "raw_answer": "-23",
+                "options": None,
+            }
+        )
+        self.assertEqual(r_cat_ok["sympy_status"], "verified")
+
+        r_cat_bad = vs.verify_record(
+            {
+                "prompt": r"Решите уравнение $x^{2} - x - 6 = 0$. Если корней несколько, запишите их в ответ без пробелов в порядке возрастания.",
+                "raw_answer": "-24",
+                "options": None,
+            }
+        )
+        self.assertEqual(r_cat_bad["sympy_status"], "mismatch")
+
+        # 5. Rounding instruction (`Ответ округлите до десятых`) verifies rounded decimal
+        r_rnd = vs.verify_record(
+            {
+                "prompt": r"Найдите значение выражения $\frac{0,2 \cdot 0,7}{0,42}$. Ответ округлите до десятых.",
+                "raw_answer": "0,3",
+                "options": None,
+            }
+        )
+        self.assertEqual(r_rnd["sympy_status"], "verified")
 
 
 if __name__ == "__main__":

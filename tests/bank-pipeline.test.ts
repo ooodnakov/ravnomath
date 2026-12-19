@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isQuestionGroup } from '../lib.ts';
 import { runBankCli } from '../scripts/bank/cli.ts';
+import { importBankItems } from '../scripts/bank/import.ts';
 import {
+  calibrateDifficulty,
   LLM_PROVIDER_PRESETS,
+  loadCleanupOverrides,
   normalizeCandidates,
   normalizeCopyAndMath,
   parseLlmBatchJson,
@@ -30,6 +33,7 @@ import {
   validateBankBatch,
   validateBankItem,
 } from '../scripts/bank/validate.ts';
+import { createMigratedTestDb } from './helpers/db.ts';
 
 const tempDirs: string[] = [];
 
@@ -56,6 +60,8 @@ function makeCandidate(overrides: Partial<StagedCandidate> = {}): StagedCandidat
     source: overrides.source ?? 'textbook_ocr',
     source_id: overrides.source_id ?? 'makarychev-7-gpu-ocr',
     source_ref: overrides.source_ref ?? '№ 101 а) (стр. 24 / отв. стр. 248)',
+    textbook_id: overrides.textbook_id ?? null,
+    section_ref: overrides.section_ref ?? null,
     url: overrides.url ?? null,
     grade: overrides.grade === undefined ? 7 : overrides.grade,
     grades: overrides.grades ?? [7],
@@ -1305,5 +1311,372 @@ describe('sanitizeKatexMath and aligned topic routing regressions', () => {
       opts,
     );
     expect(grade6Topic).not.toBe('Подготовка к ОГЭ: первая часть');
+  });
+
+  test('routes ЕГЭ База, ОГЭ №23–25, ЕГЭ Профиль ч.1, Избранные теоремы планиметрии, and thin ViS topics without legacy ghosts', () => {
+    const opts = { starterBankPath: null };
+
+    // 1. ЕГЭ Базовый уровень (`exam: 'egeb'`) and strict isolation from EGE Profile
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 11,
+          subject: 'Подготовка к ЕГЭ',
+          exam: 'egeb',
+          source_ref: 'Тип 18 № 506001',
+          topic_hint: 'Анализ утверждений',
+          prompt: 'Выберите верные утверждения о свойствах чисел.',
+        },
+        opts,
+      ),
+    ).toBe('ЕГЭ Базовый уровень');
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 11,
+          subject: 'Подготовка к ЕГЭ',
+          exam: 'ege',
+          source_ref: 'Тип 19 № 548569',
+          topic_hint: 'Новые задания банка MathЕГЭ',
+          prompt: 'На доске написано 70 чисел. Какое наибольшее количество чисел можно стереть?',
+        },
+        opts,
+      ),
+    ).not.toBe('ЕГЭ Профиль: первая часть и №13');
+
+    // 2. ЕГЭ Профиль Part 1 (#1, #3, #6, #9)
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 11,
+          subject: 'Подготовка к ЕГЭ',
+          exam: 'ege',
+          source_ref: 'Тип 9 № 27955',
+          topic_hint: 'Задачи с прикладным содержанием',
+          prompt: 'Для обогрева помещения используется формула $Q = cm\\Delta t$. Найдите $t$.',
+        },
+        opts,
+      ),
+    ).toBe('ЕГЭ Профиль: первая часть и №13');
+
+    // 3. ОГЭ №23–25 geometry routing & isolation of non-23-25 (`Тип Д5`)
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 9,
+          subject: 'Подготовка к ОГЭ',
+          exam: 'oge',
+          source_ref: 'Тип 25 № 353456',
+          topic_hint: 'Четырёхугольники',
+          prompt: 'В трапеции ABCD основания равны 12 и 18. Найдите отрезок, соединяющий середины диагоналей.',
+        },
+        opts,
+      ),
+    ).toBe('Геометрия второй части ОГЭ (№23–25)');
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 9,
+          subject: 'Подготовка к ОГЭ',
+          exam: 'oge',
+          source_ref: 'Тип Д5 № 132757',
+          topic_hint: 'Окружность',
+          prompt: 'Сколько спиц в колесе, в котором угол между соседними спицами равен 18°?',
+        },
+        opts,
+      ),
+    ).not.toBe('Геометрия второй части ОГЭ (№23–25)');
+
+    // 4. Избранные теоремы планиметрии & thin ViS topics
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 9,
+          subject: 'Геометрия',
+          topic_hint: 'Задачи на треугольник',
+          prompt: 'Примените теорему Менелая и найдите отношение отрезков на стороне $BC$.',
+        },
+        opts,
+      ),
+    ).toBe('Избранные теоремы планиметрии');
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 11,
+          subject: 'Вероятность и статистика',
+          topic_hint: 'Выборочные данные',
+          prompt: 'Постройте прямую линейной регрессии и найдите коэффициент корреляции выборки.',
+        },
+        opts,
+      ),
+    ).toBe('Статистика, корреляция и регрессия');
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 10,
+          subject: 'Вероятность и статистика',
+          topic_hint: 'Дискретная величина',
+          prompt: 'Задана таблица распределения случайной величины $X$. Найдите математическое ожидание и дисперсию.',
+        },
+        opts,
+      ),
+    ).toBe('Случайные величины');
+
+    // 5. No non-curriculum ghost topics even when a legacy starter-bank file exists
+    const tmp = makeTempDir();
+    const legacySb = path.join(tmp, 'legacy-starter.json');
+    writeFileSync(
+      legacySb,
+      JSON.stringify([
+        { id: 'sb-1', topic: 'Пропорции и отношения', difficulty: 1, question: { id: 'sb-1', type: 'number', prompt: 'x', answer: 1 } },
+        { id: 'sb-2', topic: 'Геометрия: треугольники и площади', difficulty: 2, question: { id: 'sb-2', type: 'number', prompt: 'y', answer: 2 } },
+      ]),
+      'utf8',
+    );
+    const topicsWithLegacy = listCanonicalTopics({ starterBankPath: legacySb });
+    expect(topicsWithLegacy).not.toContain('Пропорции и отношения');
+    expect(topicsWithLegacy).not.toContain('Геометрия: треугольники и площади');
+  });
+
+  test('repairs extended unambiguous KaTeX slips while keeping genuinely broken formulas rejected', () => {
+    expect(sanitizeKatexMath('S = \\frac{1}{2} d_{1d}_2 \\sin \\alpha')).toBe(
+      'S = \\frac{1}{2} d_1d_2 \\sin \\alpha',
+    );
+    expect(sanitizeKatexMath('p_{1V}_1^{1,4} = p_{2V}_2^{1,4}')).toBe('p_1V_1^{1,4} = p_2V_2^{1,4}');
+    expect(sanitizeKatexMath('a_{2024a}_{2025}')).toBe('a_{2024}a_{2025}');
+    expect(sanitizeKatexMath('\\log _ \\sqrt[6]{13} 13 + \\log _ \\frac{1}{4} x')).toBe(
+      '\\log _{\\sqrt[6]{13}} 13 + \\log _{\\frac{1}{4}} x',
+    );
+    expect(sanitizeKatexMath('\\sqrt[\\frac{5}{3}]\\sqrt[3]{x^{10}}')).toBe(
+      '\\sqrt[\\frac{5}{3}]{\\sqrt[3]{x^{10}}}',
+    );
+    expect(sanitizeKatexMath('\\frac{5!\\+6!}{8!\\-7!} + 306\\·54')).toBe(
+      '\\frac{5!+6!}{8!-7!} + 306 \\cdot 54',
+    );
+    expect(sanitizeKatexMath('(-\\∞; 1) \\rigth')).toBe('(-\\infty; 1) \\right');
+    expect(sanitizeKatexMath('\\sin x (2 \\sin x - 3\\ctgx) = 3')).toBe(
+      '\\sin x (2 \\sin x - 3\\ctg x) = 3',
+    );
+    expect(sanitizeKatexMath('t = \\frac{L}{u} \\mathop\\rm ctg\\nolimits \\alpha')).toBe(
+      't = \\frac{L}{u} \\operatorname{ctg} \\alpha',
+    );
+    expect(sanitizeKatexMath('\\overlinexy9z + \\boldsymbola')).toBe('\\overline{xy9z} + \\boldsymbol{a}');
+    expect(sanitizeKatexMath('\\left | 2x^2 - 1 | \\ge 3')).toBe('| 2x^2 - 1 | \\ge 3');
+
+    // Genuinely truncated/ambiguous formula must still fail the strict KaTeX gate
+    const broken = validateBankItem(
+      makeBankItem({
+        id: 'qb-katex-still-broken',
+        question: {
+          id: 'qb-katex-still-broken',
+          type: 'open',
+          prompt: normalizeCopyAndMath('Решите уравнение $b^{\\tfrac9} 10 = 1$.'),
+          rubric: '1 балл за решение.',
+          maxPoints: 1,
+        },
+      }),
+    );
+    expect(broken.ok).toBe(false);
+    expect(broken.issues.some((i) => i.code === 'katex_error')).toBe(true);
+  });
+
+  test('calibrates difficulty 1..5 accurately for EGE #18/#19/#14/#17, OGE #25, starred textbook exercises, and Prasolov', () => {
+    expect(
+      calibrateDifficulty(
+        makeCandidate({ source: 'sdamgia', exam: 'ege', source_ref: 'Тип 18 № 508001', difficulty_hint: 4 }),
+        'Задачи с параметром',
+      ),
+    ).toBe(5);
+    expect(
+      calibrateDifficulty(
+        makeCandidate({ source: 'sdamgia', exam: 'ege', source_ref: 'Тип 19 № 508002', difficulty_hint: 4 }),
+        'Теория чисел (№19)',
+      ),
+    ).toBe(5);
+    const longProofComputePrompt =
+      'В правильной четырёхугольной пирамиде SABCD с вершиной S сторона основания равна 6, а боковое ребро равно 9. ' +
+      'На рёбрах AB и SC отмечены точки M и K соответственно так, что AM : MB = 1 : 2 и SK : KC = 2 : 1. ' +
+      'Через точки M, K и центр основания проведена плоскость сечения. ' +
+      'а) Докажите, что плоскость сечения перпендикулярна плоскости основания. ' +
+      'б) Найдите площадь полученного сечения пирамиды SABCD.';
+    expect(longProofComputePrompt.length).toBeGreaterThanOrEqual(380);
+    expect(
+      calibrateDifficulty(
+        makeCandidate({
+          source: 'sdamgia',
+          exam: 'ege',
+          source_ref: 'Тип 14 № 508014',
+          difficulty_hint: 4,
+          prompt: longProofComputePrompt,
+        }),
+        'Многогранники и сечения',
+      ),
+    ).toBe(5);
+    expect(
+      calibrateDifficulty(
+        makeCandidate({
+          source: 'sdamgia',
+          exam: 'ege',
+          source_ref: 'Тип 17 № 508017',
+          difficulty_hint: 4,
+          prompt: 'а) Докажите, что треугольники подобны. б) Найдите радиус описанной окружности.',
+        }),
+        'Окружность',
+      ),
+    ).toBe(4);
+    expect(
+      calibrateDifficulty(
+        makeCandidate({ source: 'sdamgia', exam: 'oge', source_ref: 'Тип 25 № 353001', difficulty_hint: 4 }),
+        'Геометрия второй части ОГЭ (№23–25)',
+      ),
+    ).toBe(5);
+    expect(
+      calibrateDifficulty(
+        makeCandidate({
+          source: 'textbook_ocr',
+          source_id: 'nikolsky-10',
+          grade: 10,
+          exercise_number: '5.12*',
+          difficulty_hint: 3,
+        }),
+        'Логарифмы',
+      ),
+    ).toBe(5);
+    expect(
+      calibrateDifficulty(
+        makeCandidate({
+          source: 'textbook_ocr',
+          source_id: 'prasolov-planimetry',
+          grade: 9,
+          exercise_number: '1.4',
+          difficulty_hint: 4,
+        }),
+        'Подобие треугольников',
+      ),
+    ).toBe(4);
+  });
+
+  test('propagates textbookId, sectionRef, exerciseNumber through normalize -> validate -> importBankItems (11-col fallback & 14-col schema) and supports cleanup overrides', async () => {
+    const tmp = makeTempDir();
+    const overridesPath = path.join(tmp, 'llm-cleanup-overrides.jsonl');
+    writeFileSync(
+      overridesPath,
+      [
+        JSON.stringify({
+          candidate_id: 'tb-atanasyan-7-9-245-a',
+          reason: 'needs_llm_math_cleanup',
+          prompt: 'В треугольнике $ABC$ сторона $AB = 6$, найдите периметр.',
+          katex_valid: true,
+          model: 'qwen4-35b-a3b',
+        }),
+        JSON.stringify({
+          candidate_id: 'cand-invalid-override',
+          prompt: 'Ignored because katex_valid=false',
+          katex_valid: false,
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    );
+
+    const loadedOverrides = loadCleanupOverrides(overridesPath);
+    expect(loadedOverrides.size).toBe(1);
+
+    const tbCand = makeCandidate({
+      candidate_id: 'tb-atanasyan-7-9-245-a',
+      source: 'textbook_ocr',
+      source_id: 'atanasyan-7-9',
+      textbook_id: 'atanasyan-7-9',
+      section_ref: 'Глава III, § 2',
+      exercise_number: '245',
+      sub_label: 'а',
+      grade: 7,
+      grades: [7],
+      subject: 'Геометрия',
+      topic_hint: 'Параллельные прямые',
+      prompt: 'В треугольнике [[tex: ABC]] сторона AB = 6.',
+      needs_llm_math_cleanup: true,
+      inferred_type: 'number',
+      normalized_answer: 18,
+      raw_answer: '18',
+    });
+    const nonTbCand = makeCandidate({
+      candidate_id: 'sdamgia-egeb-506001',
+      source: 'sdamgia',
+      source_id: 'sdamgia-egeb',
+      source_ref: 'Тип 18 № 506001',
+      textbook_id: null,
+      section_ref: null,
+      exercise_number: '506001',
+      sub_label: null,
+      grade: 11,
+      grades: [11],
+      subject: 'Подготовка к ЕГЭ',
+      exam: 'egeb',
+      topic_hint: 'Анализ утверждений',
+      prompt: 'Выберите номер верного утверждения о делимости на $3$.',
+      inferred_type: 'number',
+      normalized_answer: 2,
+      raw_answer: '2',
+    });
+
+    const norm = await normalizeCandidates([tbCand, nonTbCand], {
+      deterministicOnly: true,
+      cleanupOverridesPath: overridesPath,
+      starterBankPath: null,
+    });
+    expect(norm.records).toHaveLength(2);
+
+    const tbItem = norm.records[0].item;
+    expect(tbItem.textbookId).toBe('atanasyan-7-9');
+    expect(tbItem.sectionRef).toBe('Глава III, § 2');
+    expect(tbItem.exerciseNumber).toBe('245 а)');
+    expect(tbItem.question.prompt).toBe('В треугольнике $ABC$ сторона $AB = 6$, найдите периметр.');
+
+    const nonTbItem = norm.records[1].item;
+    expect(nonTbItem.textbookId).toBeUndefined();
+    expect(nonTbItem.sectionRef).toBeUndefined();
+    expect(nonTbItem.exerciseNumber).toBeUndefined();
+
+    // Gate accepts valid attribution and rejects invalid textbookId format
+    const gate = validateBankBatch(norm.records);
+    expect(gate.rejected).toEqual([]);
+    expect(gate.valid).toHaveLength(2);
+    expect(validateBankItem(makeBankItem({ textbookId: 'BAD ID!' })).issues.some((i) => i.code === 'invalid_textbook_id')).toBe(true);
+
+    // DB import works cleanly on both 11-column pre-0031 schema and 14-column post-0031 schema
+    const db = await createMigratedTestDb();
+    try {
+      const preRes = await importBankItems(db.sql, gate.valid, { upsert: true });
+      expect(preRes.inserted).toBe(2);
+
+      // Simulate migration 0031 columns and re-upsert
+      await db.sql`ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS textbook_id text`;
+      await db.sql`ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS section_ref text`;
+      await db.sql`ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS exercise_number text`;
+
+      const postRes = await importBankItems(db.sql, gate.valid, { upsert: true });
+      expect(postRes.updated).toBe(2);
+
+      const rows = await db.sql<{
+        id: string;
+        textbook_id: string | null;
+        section_ref: string | null;
+        exercise_number: string | null;
+      }>`SELECT id, textbook_id, section_ref, exercise_number FROM question_bank ORDER BY id`;
+      const tbRow = rows.find((r) => r.id === tbItem.id);
+      const nonTbRow = rows.find((r) => r.id === nonTbItem.id);
+      expect(tbRow?.textbook_id).toBe('atanasyan-7-9');
+      expect(tbRow?.section_ref).toBe('Глава III, § 2');
+      expect(tbRow?.exercise_number).toBe('245 а)');
+      expect(nonTbRow?.textbook_id).toBeNull();
+      expect(nonTbRow?.section_ref).toBeNull();
+      expect(nonTbRow?.exercise_number).toBeNull();
+    } finally {
+      await db.sql.end();
+    }
   });
 });
