@@ -5,6 +5,7 @@ import { CheckBlockView } from './interactive-ui/CheckBlockView';
 import { ExploreBlockView } from './interactive-ui/ExploreBlockView';
 import { MatchBlockView } from './interactive-ui/MatchBlockView';
 import { OrderBlockView } from './interactive-ui/OrderBlockView';
+import { ReactiveBlockView } from './interactive-ui/ReactiveBlockView';
 import { KIND_LABELS } from './interactive-ui/shared';
 import { StepsBlockView } from './interactive-ui/StepsBlockView';
 import './interactive.css';
@@ -54,6 +55,8 @@ export function MathInteractive({
       return <StepsBlockView spec={parsed} solved={solved} onSolved={onSolved} />;
     case 'explore':
       return <ExploreBlockView spec={parsed} solved={solved} onSolved={onSolved} />;
+    case 'reactive':
+      return <ReactiveBlockView spec={parsed} solved={solved} onSolved={onSolved} />;
     case 'order':
       return (
         <OrderBlockView

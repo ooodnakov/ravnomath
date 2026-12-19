@@ -9,11 +9,15 @@ import {
 import { DEFAULT_GOAL_TOLERANCE } from './types.ts';
 import type {
   ComparisonOp,
+  ExploreCircleSpec,
   ExploreConditionComparison,
   ExploreGoalSpec,
   ExplorePointSpec,
+  ExplorePolygonSpec,
   ExploreReadoutSpec,
+  ExploreSegmentSpec,
   ExploreSliderSpec,
+  ExploreVectorSpec,
 } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -174,8 +178,9 @@ export function parseExploreCondition(
       const chain = splitComparisonChain(andPart);
       if (!chain.ok) return chain;
       const asts: ExpressionAst[] = [];
+      const explicitVars = Array.from(allowedVars);
       for (const exprText of chain.exprs) {
-        const parsed = parseExpression(exprText);
+        const parsed = parseExpression(exprText, { variables: explicitVars });
         if (!parsed.ok) {
           return { ok: false, error: `Ошибка в выражении условия «${exprText}»: ${parsed.error}` };
         }
@@ -203,14 +208,16 @@ export function parseExploreCondition(
 }
 
 /**
- * Safely evaluates an `explore` block's goal condition against the current slider values.
+ * Safely evaluates parsed boolean condition clauses (DNF of AST comparisons)
+ * against the current slider values.
  */
-export function evaluateExploreGoal(
-  goal: ExploreGoalSpec,
+export function evaluateExploreCondition(
+  clauses: readonly ExploreConditionComparison[][],
   scope: Record<string, number>,
+  tolerance = DEFAULT_GOAL_TOLERANCE,
 ): boolean {
-  const tol = goal.tolerance > 0 ? goal.tolerance : DEFAULT_GOAL_TOLERANCE;
-  for (const conjunction of goal.clauses) {
+  const tol = tolerance > 0 ? tolerance : DEFAULT_GOAL_TOLERANCE;
+  for (const conjunction of clauses) {
     let allTrue = true;
     for (const cmp of conjunction) {
       const left = evaluateExpression(cmp.left, scope);
@@ -248,6 +255,16 @@ export function evaluateExploreGoal(
     if (allTrue) return true;
   }
   return false;
+}
+
+/**
+ * Safely evaluates an `explore` or `reactive` block's goal condition against the current slider values.
+ */
+export function evaluateExploreGoal(
+  goal: ExploreGoalSpec,
+  scope: Record<string, number>,
+): boolean {
+  return evaluateExploreCondition(goal.clauses, scope, goal.tolerance);
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +359,71 @@ export function evaluateExplorePoint(
   const y = evaluateExpression(point.yAst, scope);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   return { x, y };
+}
+
+export function evaluateExploreSegment(
+  segment: ExploreSegmentSpec,
+  scope: Record<string, number>,
+): { x1: number; y1: number; x2: number; y2: number } | null {
+  const x1 = evaluateExpression(segment.x1Ast, scope);
+  const y1 = evaluateExpression(segment.y1Ast, scope);
+  const x2 = evaluateExpression(segment.x2Ast, scope);
+  const y2 = evaluateExpression(segment.y2Ast, scope);
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return null;
+  }
+  return { x1, y1, x2, y2 };
+}
+
+export function evaluateExploreVector(
+  vector: ExploreVectorSpec,
+  scope: Record<string, number>,
+): { x1: number; y1: number; x2: number; y2: number } | null {
+  const x1 = evaluateExpression(vector.x1Ast, scope);
+  const y1 = evaluateExpression(vector.y1Ast, scope);
+  const x2 = evaluateExpression(vector.x2Ast, scope);
+  const y2 = evaluateExpression(vector.y2Ast, scope);
+  if (
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2)
+  ) {
+    return null;
+  }
+  return { x1, y1, x2, y2 };
+}
+
+export function evaluateExploreCircle(
+  circle: ExploreCircleSpec,
+  scope: Record<string, number>,
+): { cx: number; cy: number; r: number } | null {
+  const cx = evaluateExpression(circle.cxAst, scope);
+  const cy = evaluateExpression(circle.cyAst, scope);
+  const r = evaluateExpression(circle.rAst, scope);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return null;
+  }
+  return { cx, cy, r };
+}
+
+export function evaluateExplorePolygon(
+  polygon: ExplorePolygonSpec,
+  scope: Record<string, number>,
+): Array<{ x: number; y: number }> | null {
+  const pts: Array<{ x: number; y: number }> = [];
+  for (const v of polygon.vertices) {
+    const x = evaluateExpression(v.xAst, scope);
+    const y = evaluateExpression(v.yAst, scope);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    pts.push({ x, y });
+  }
+  return pts.length >= 3 ? pts : null;
 }
 
 export function evaluateExploreReadout(

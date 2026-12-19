@@ -7,6 +7,7 @@ export const KIND_LABELS: Record<InteractiveKind, string> = {
   check: 'Проверь себя',
   steps: 'Пошаговый разбор',
   explore: 'Исследуй модель',
+  reactive: 'Модель',
   order: 'Собери по порядку',
   match: 'Сопоставь пары',
   'geometry-interactive': 'Интерактивное построение',

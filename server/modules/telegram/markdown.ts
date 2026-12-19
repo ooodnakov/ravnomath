@@ -1,7 +1,9 @@
 import {
   computeDeterministicShuffle,
+  getDefaultSliderValues,
   isInteractiveKind,
   parseInteractiveBlock,
+  renderReactiveTemplate,
 } from '../../../src/math/interactive.ts';
 import type { InteractiveKind } from '../../../src/math/interactive.ts';
 
@@ -743,6 +745,7 @@ const INTERACTIVE_TG_LABELS: Record<InteractiveKind, string> = {
   check: 'Проверь себя',
   steps: 'Пошаговый разбор',
   explore: 'Исследуй модель',
+  reactive: 'Модель',
   order: 'Собери по порядку',
   match: 'Сопоставь пары',
   'geometry-interactive': 'Интерактивное построение',
@@ -820,6 +823,24 @@ function renderInteractiveTelegramBlock(
         )
         .join(', ');
       out.push(`Функции: ${fnList}`);
+    }
+    const sliderList = parsed.sliders
+      .map((s) => `${escapeTelegramHtml(s.name)} ∈ [${s.min}; ${s.max}]`)
+      .join(', ');
+    out.push(`Параметры: ${sliderList}`);
+    if (parsed.goal) {
+      out.push(`<i>Задание:</i> ${renderInlineMarkdown(parsed.goal.prompt)}`);
+    }
+  } else if (parsed.kind === 'reactive') {
+    if (parsed.prompt) {
+      out.push(renderInlineMarkdown(parsed.prompt));
+    }
+    const rendered = renderReactiveTemplate(
+      parsed.parsedTemplate,
+      getDefaultSliderValues(parsed.sliders),
+    );
+    if (rendered) {
+      out.push(renderInlineMarkdown(rendered));
     }
     const sliderList = parsed.sliders
       .map((s) => `${escapeTelegramHtml(s.name)} ∈ [${s.min}; ${s.max}]`)

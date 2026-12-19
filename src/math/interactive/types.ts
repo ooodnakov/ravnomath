@@ -1,12 +1,20 @@
 import type { ExpressionAst } from '../expression.ts';
 import type { GeometryBlockSpec } from '../geometry.ts';
 
-export type InteractiveKind = 'check' | 'steps' | 'explore' | 'order' | 'match' | 'geometry-interactive';
+export type InteractiveKind =
+  | 'check'
+  | 'steps'
+  | 'explore'
+  | 'reactive'
+  | 'order'
+  | 'match'
+  | 'geometry-interactive';
 
 export const INTERACTIVE_KINDS: readonly InteractiveKind[] = [
   'check',
   'steps',
   'explore',
+  'reactive',
   'order',
   'match',
   'geometry-interactive',
@@ -104,6 +112,61 @@ export interface ExplorePointSpec {
   label?: string;
 }
 
+export interface ExploreSegmentSpec {
+  x1Expr: string;
+  y1Expr: string;
+  x2Expr: string;
+  y2Expr: string;
+  x1Ast: ExpressionAst;
+  y1Ast: ExpressionAst;
+  x2Ast: ExpressionAst;
+  y2Ast: ExpressionAst;
+  label?: string;
+  dashed: boolean;
+  color: string;
+}
+
+export interface ExploreVectorSpec {
+  x1Expr: string;
+  y1Expr: string;
+  x2Expr: string;
+  y2Expr: string;
+  x1Ast: ExpressionAst;
+  y1Ast: ExpressionAst;
+  x2Ast: ExpressionAst;
+  y2Ast: ExpressionAst;
+  label?: string;
+  color: string;
+}
+
+export interface ExploreCircleSpec {
+  cxExpr: string;
+  cyExpr: string;
+  rExpr: string;
+  cxAst: ExpressionAst;
+  cyAst: ExpressionAst;
+  rAst: ExpressionAst;
+  label?: string;
+  dashed: boolean;
+  color: string;
+  fill: boolean;
+}
+
+export interface ExplorePolygonVertexSpec {
+  xExpr: string;
+  yExpr: string;
+  xAst: ExpressionAst;
+  yAst: ExpressionAst;
+}
+
+export interface ExplorePolygonSpec {
+  vertices: ExplorePolygonVertexSpec[];
+  label?: string;
+  color: string;
+  fill: boolean;
+  dashed: boolean;
+}
+
 export interface ExploreReadoutSpec {
   label: string;
   expr: string;
@@ -137,9 +200,52 @@ export interface ParsedExploreBlock {
   xRange: [number, number];
   yRange: [number, number];
   hasPlot: boolean;
+  equalAxis: boolean;
   sliders: ExploreSliderSpec[];
   fns: ExploreFnSpec[];
   points: ExplorePointSpec[];
+  segments: ExploreSegmentSpec[];
+  vectors: ExploreVectorSpec[];
+  circles: ExploreCircleSpec[];
+  polygons: ExplorePolygonSpec[];
+  readouts: ExploreReadoutSpec[];
+  goal?: ExploreGoalSpec;
+}
+
+export type ReactiveTemplateToken =
+  | { type: 'text'; value: string }
+  | {
+      type: 'expr';
+      raw: string;
+      expr: string;
+      ast: ExpressionAst;
+      precision?: number;
+    };
+
+export interface ParsedReactiveTemplate {
+  raw: string;
+  tokens: ReactiveTemplateToken[];
+}
+
+export type ReactiveCaseTone = 'neutral' | 'ok' | 'warn';
+
+export interface ReactiveCaseSpec {
+  when: string;
+  clauses: ExploreConditionComparison[][];
+  text: string;
+  textTemplate: ParsedReactiveTemplate;
+  tone?: ReactiveCaseTone;
+}
+
+export interface ParsedReactiveBlock {
+  ok: true;
+  kind: 'reactive';
+  title?: string;
+  prompt?: string;
+  sliders: ExploreSliderSpec[];
+  template: string;
+  parsedTemplate: ParsedReactiveTemplate;
+  cases: ReactiveCaseSpec[];
   readouts: ExploreReadoutSpec[];
   goal?: ExploreGoalSpec;
 }
@@ -184,6 +290,7 @@ export type ParsedInteractiveBlock =
   | ParsedCheckBlock
   | ParsedStepsBlock
   | ParsedExploreBlock
+  | ParsedReactiveBlock
   | ParsedOrderBlock
   | ParsedMatchBlock
   | ParsedGeometryBlock

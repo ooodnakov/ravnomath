@@ -421,6 +421,12 @@
   color: var(--ink);
 }
 
+.ix-callout--warn {
+  border-color: rgba(var(--warn-rgb), 0.34);
+  background: var(--warn-soft);
+  color: var(--ink);
+}
+
 .ix-callout__head {
   font-weight: 600;
   color: var(--ink);
@@ -693,6 +699,42 @@
 
 .ix-goal--solved .ix-goal__head {
   color: var(--success);
+}
+
+/* Reactive formula & prose model block */
+
+.ix-reactive-output {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: var(--text-md);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.ix-reactive-para {
+  min-width: 0;
+  text-wrap: pretty;
+}
+
+.ix-reactive-formula {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.ix-reactive-formula .math-block {
+  margin: 2px 0;
+}
+
+.ix-reactive-cases {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 /* Order sequence block */

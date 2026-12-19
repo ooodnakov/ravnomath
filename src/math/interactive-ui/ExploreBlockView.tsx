@@ -4,9 +4,13 @@ import { diagramColor } from '../diagramColors';
 import {
   clampSliderValue,
   computeExploreTicks,
+  evaluateExploreCircle,
   evaluateExploreGoal,
   evaluateExplorePoint,
+  evaluateExplorePolygon,
   evaluateExploreReadout,
+  evaluateExploreSegment,
+  evaluateExploreVector,
   formatExploreNumber,
   formatExploreTick,
   getDefaultSliderValues,
@@ -84,22 +88,156 @@ export function ExploreBlockView({
     setValues(defaultValues);
   };
 
+  const innerW = PLOT_WIDTH - PLOT_PAD_LEFT - PLOT_PAD_RIGHT;
+  const innerH = PLOT_HEIGHT - PLOT_PAD_TOP - PLOT_PAD_BOTTOM;
+
+  const [viewXRange, viewYRange] = useMemo((): [[number, number], [number, number]] => {
+    const [rxMin, rxMax] = spec.xRange;
+    const [ryMin, ryMax] = spec.yRange;
+    if (!spec.equalAxis) return [spec.xRange, spec.yRange];
+    const xSpan = rxMax - rxMin;
+    const ySpan = ryMax - ryMin;
+    const scale = Math.min(innerW / xSpan, innerH / ySpan);
+    const effXSpan = innerW / scale;
+    const effYSpan = innerH / scale;
+    const xMid = (rxMin + rxMax) / 2;
+    const yMid = (ryMin + ryMax) / 2;
+    return [
+      [xMid - effXSpan / 2, xMid + effXSpan / 2],
+      [yMid - effYSpan / 2, yMid + effYSpan / 2],
+    ];
+  }, [spec.xRange, spec.yRange, spec.equalAxis, innerW, innerH]);
+
   const xTicks = useMemo(
-    () => (spec.hasPlot ? computeExploreTicks(spec.xRange[0], spec.xRange[1]) : []),
-    [spec.hasPlot, spec.xRange],
+    () => (spec.hasPlot ? computeExploreTicks(viewXRange[0], viewXRange[1]) : []),
+    [spec.hasPlot, viewXRange],
   );
   const yTicks = useMemo(
-    () => (spec.hasPlot ? computeExploreTicks(spec.yRange[0], spec.yRange[1]) : []),
-    [spec.hasPlot, spec.yRange],
+    () => (spec.hasPlot ? computeExploreTicks(viewYRange[0], viewYRange[1]) : []),
+    [spec.hasPlot, viewYRange],
   );
 
   const sampledFns = useMemo(() => {
     if (!spec.hasPlot) return [];
     return spec.fns.map((fn) => ({
       ...fn,
-      polylines: sampleExploreFunction(fn.ast, spec.xRange, spec.yRange, values),
+      polylines: sampleExploreFunction(fn.ast, viewXRange, viewYRange, values),
     }));
-  }, [spec.hasPlot, spec.fns, spec.xRange, spec.yRange, values]);
+  }, [spec.hasPlot, spec.fns, viewXRange, viewYRange, values]);
+
+  const evaluatedPolygons = useMemo(() => {
+    if (!spec.hasPlot) return [];
+    return spec.polygons
+      .map((poly) => {
+        const vertices = evaluateExplorePolygon(poly, values);
+        return vertices
+          ? {
+              vertices,
+              label: poly.label,
+              color: poly.color,
+              fill: poly.fill,
+              dashed: poly.dashed,
+            }
+          : null;
+      })
+      .filter(
+        (
+          item,
+        ): item is {
+          vertices: Array<{ x: number; y: number }>;
+          label: string | undefined;
+          color: string;
+          fill: boolean;
+          dashed: boolean;
+        } => item !== null,
+      );
+  }, [spec.hasPlot, spec.polygons, values]);
+
+  const evaluatedCircles = useMemo(() => {
+    if (!spec.hasPlot) return [];
+    return spec.circles
+      .map((circle) => {
+        const coords = evaluateExploreCircle(circle, values);
+        return coords
+          ? {
+              ...coords,
+              label: circle.label,
+              color: circle.color,
+              dashed: circle.dashed,
+              fill: circle.fill,
+            }
+          : null;
+      })
+      .filter(
+        (
+          item,
+        ): item is {
+          cx: number;
+          cy: number;
+          r: number;
+          label: string | undefined;
+          color: string;
+          dashed: boolean;
+          fill: boolean;
+        } => item !== null,
+      );
+  }, [spec.hasPlot, spec.circles, values]);
+
+  const evaluatedSegments = useMemo(() => {
+    if (!spec.hasPlot) return [];
+    return spec.segments
+      .map((seg) => {
+        const coords = evaluateExploreSegment(seg, values);
+        return coords
+          ? {
+              ...coords,
+              label: seg.label,
+              color: seg.color,
+              dashed: seg.dashed,
+            }
+          : null;
+      })
+      .filter(
+        (
+          item,
+        ): item is {
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+          label: string | undefined;
+          color: string;
+          dashed: boolean;
+        } => item !== null,
+      );
+  }, [spec.hasPlot, spec.segments, values]);
+
+  const evaluatedVectors = useMemo(() => {
+    if (!spec.hasPlot) return [];
+    return spec.vectors
+      .map((vec) => {
+        const coords = evaluateExploreVector(vec, values);
+        return coords
+          ? {
+              ...coords,
+              label: vec.label,
+              color: vec.color,
+            }
+          : null;
+      })
+      .filter(
+        (
+          item,
+        ): item is {
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+          label: string | undefined;
+          color: string;
+        } => item !== null,
+      );
+  }, [spec.hasPlot, spec.vectors, values]);
 
   const evaluatedPoints = useMemo(() => {
     if (!spec.hasPlot) return [];
@@ -120,12 +258,12 @@ export function ExploreBlockView({
     [spec.readouts, values],
   );
 
-  const [xMin, xMax] = spec.xRange;
-  const [yMin, yMax] = spec.yRange;
-  const innerW = PLOT_WIDTH - PLOT_PAD_LEFT - PLOT_PAD_RIGHT;
-  const innerH = PLOT_HEIGHT - PLOT_PAD_TOP - PLOT_PAD_BOTTOM;
-  const toSvgX = (x: number) => PLOT_PAD_LEFT + ((x - xMin) / (xMax - xMin)) * innerW;
-  const toSvgY = (y: number) => PLOT_PAD_TOP + ((yMax - y) / (yMax - yMin)) * innerH;
+  const [xMin, xMax] = viewXRange;
+  const [yMin, yMax] = viewYRange;
+  const scaleX = innerW / (xMax - xMin);
+  const scaleY = innerH / (yMax - yMin);
+  const toSvgX = (x: number) => PLOT_PAD_LEFT + (x - xMin) * scaleX;
+  const toSvgY = (y: number) => PLOT_PAD_TOP + (yMax - y) * scaleY;
   const xAxisVisible = yMin <= 0 && yMax >= 0;
   const yAxisVisible = xMin <= 0 && xMax >= 0;
   const axisY = xAxisVisible ? toSvgY(0) : PLOT_PAD_TOP + innerH;
@@ -190,6 +328,20 @@ export function ExploreBlockView({
                 >
                   <path d="M 0 1 L 7 4 L 0 7 z" fill="rgba(var(--ink-rgb), 0.56)" />
                 </marker>
+                {evaluatedVectors.map((vec, idx) => (
+                  <marker
+                    key={`vec-m-${idx}`}
+                    id={`${uid}-vec-arrow-${idx}`}
+                    viewBox="0 0 10 10"
+                    refX="8.5"
+                    refY="5"
+                    markerWidth="6.5"
+                    markerHeight="6.5"
+                    orient="auto"
+                  >
+                    <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill={diagramColor(vec.color)} />
+                  </marker>
+                ))}
               </defs>
 
               <rect
@@ -339,6 +491,167 @@ export function ExploreBlockView({
               ) : null}
 
               <g clipPath={`url(#${clipId})`}>
+                {evaluatedPolygons.map((poly, idx) => {
+                  const strokeColor = diagramColor(poly.color);
+                  const ptsStr = poly.vertices
+                    .map((v) => `${toSvgX(v.x).toFixed(2)},${toSvgY(v.y).toFixed(2)}`)
+                    .join(' ');
+                  const cx =
+                    poly.vertices.reduce((acc, v) => acc + toSvgX(v.x), 0) / poly.vertices.length;
+                  const cy =
+                    poly.vertices.reduce((acc, v) => acc + toSvgY(v.y), 0) / poly.vertices.length;
+                  return (
+                    <g key={`poly-${idx}`}>
+                      <polygon
+                        points={ptsStr}
+                        fill={poly.fill ? strokeColor : 'none'}
+                        fillOpacity={poly.fill ? 0.14 : undefined}
+                        stroke={strokeColor}
+                        strokeWidth={2}
+                        strokeDasharray={poly.dashed ? '6 4' : undefined}
+                        strokeLinejoin="round"
+                      />
+                      {poly.label ? (
+                        <text
+                          x={cx}
+                          y={cy + 4}
+                          textAnchor="middle"
+                          fontSize={12}
+                          fontWeight={500}
+                          fill={strokeColor}
+                          className="md-diagram__label"
+                        >
+                          {poly.label}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
+                {evaluatedCircles.map((circle, idx) => {
+                  const strokeColor = diagramColor(circle.color);
+                  const sx = toSvgX(circle.cx);
+                  const sy = toSvgY(circle.cy);
+                  const rx = circle.r * scaleX;
+                  const ry = circle.r * scaleY;
+                  return (
+                    <g key={`circ-${idx}`}>
+                      <ellipse
+                        cx={sx}
+                        cy={sy}
+                        rx={rx}
+                        ry={ry}
+                        fill={circle.fill ? strokeColor : 'none'}
+                        fillOpacity={circle.fill ? 0.12 : undefined}
+                        stroke={strokeColor}
+                        strokeWidth={2}
+                        strokeDasharray={circle.dashed ? '6 4' : undefined}
+                      />
+                      {circle.label ? (
+                        <text
+                          x={sx + rx * 0.72 + 6}
+                          y={sy - ry * 0.72 - 4}
+                          textAnchor="start"
+                          fontSize={12}
+                          fontWeight={500}
+                          fill={strokeColor}
+                          className="md-diagram__label"
+                        >
+                          {circle.label}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
+                {evaluatedSegments.map((seg, idx) => {
+                  const strokeColor = diagramColor(seg.color);
+                  const sx1 = toSvgX(seg.x1);
+                  const sy1 = toSvgY(seg.y1);
+                  const sx2 = toSvgX(seg.x2);
+                  const sy2 = toSvgY(seg.y2);
+                  const dx = sx2 - sx1;
+                  const dy = sy2 - sy1;
+                  const len = Math.hypot(dx, dy);
+                  const nx = len > 1e-6 ? -dy / len : 0;
+                  const ny = len > 1e-6 ? dx / len : -1;
+                  const midX = (sx1 + sx2) / 2 + nx * 10;
+                  const midY = (sy1 + sy2) / 2 + ny * 10;
+                  return (
+                    <g key={`segm-${idx}`}>
+                      <line
+                        x1={sx1}
+                        y1={sy1}
+                        x2={sx2}
+                        y2={sy2}
+                        stroke={strokeColor}
+                        strokeWidth={2.2}
+                        strokeDasharray={seg.dashed ? '6 4' : undefined}
+                        strokeLinecap="round"
+                      />
+                      {seg.label ? (
+                        <text
+                          x={midX}
+                          y={midY}
+                          textAnchor="middle"
+                          fontSize={12}
+                          fontWeight={500}
+                          fill={strokeColor}
+                          className="md-diagram__label"
+                        >
+                          {seg.label}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
+                {evaluatedVectors.map((vec, idx) => {
+                  const strokeColor = diagramColor(vec.color);
+                  const sx1 = toSvgX(vec.x1);
+                  const sy1 = toSvgY(vec.y1);
+                  const sx2 = toSvgX(vec.x2);
+                  const sy2 = toSvgY(vec.y2);
+                  const dx = sx2 - sx1;
+                  const dy = sy2 - sy1;
+                  const len = Math.hypot(dx, dy);
+                  const nx = len > 1e-6 ? -dy / len : 0;
+                  const ny = len > 1e-6 ? dx / len : -1;
+                  const midX = (sx1 + sx2) / 2 + nx * 12;
+                  const midY = (sy1 + sy2) / 2 + ny * 12;
+                  return (
+                    <g key={`vec-${idx}`}>
+                      {len < 0.5 ? (
+                        <circle cx={sx1} cy={sy1} r={3} fill={strokeColor} />
+                      ) : (
+                        <line
+                          x1={sx1}
+                          y1={sy1}
+                          x2={sx2}
+                          y2={sy2}
+                          stroke={strokeColor}
+                          strokeWidth={2.4}
+                          strokeLinecap="round"
+                          markerEnd={`url(#${uid}-vec-arrow-${idx})`}
+                        />
+                      )}
+                      {vec.label ? (
+                        <text
+                          x={midX}
+                          y={midY}
+                          textAnchor="middle"
+                          fontSize={12}
+                          fontWeight={500}
+                          fill={strokeColor}
+                          className="md-diagram__label"
+                        >
+                          {vec.label}
+                        </text>
+                      ) : null}
+                    </g>
+                  );
+                })}
+
                 {sampledFns.map((fn, idx) => (
                   <g key={`fn-${idx}`}>
                     {fn.polylines.map((poly, segIdx) => {

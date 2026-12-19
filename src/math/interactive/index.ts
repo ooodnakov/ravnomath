@@ -1,7 +1,7 @@
 /**
  * Pure TypeScript parser, strict validator, math grading engine, and live
  * exploration evaluator for Brilliant-style interactive Markdown blocks:
- * `check`, `steps`, `explore`, `order`, `match`, and `geometry-interactive`.
+ * `check`, `steps`, `explore`, `reactive`, `order`, `match`, and `geometry-interactive`.
  *
  * ZERO `eval` / `new Function` — all algebraic evaluation uses `src/math/expression.ts`.
  */
@@ -14,6 +14,7 @@ import {
   parseOrderBlock,
   parseStepsBlock,
 } from './parsers.ts';
+import { parseReactiveBlock } from './reactive.ts';
 import type { InteractiveKind, ParsedInteractiveBlock } from './types.ts';
 
 export {
@@ -28,12 +29,17 @@ export type {
   CheckCoreSpec,
   CheckVerificationResult,
   ComparisonOp,
+  ExploreCircleSpec,
   ExploreConditionComparison,
   ExploreFnSpec,
   ExploreGoalSpec,
   ExplorePointSpec,
+  ExplorePolygonSpec,
+  ExplorePolygonVertexSpec,
   ExploreReadoutSpec,
+  ExploreSegmentSpec,
   ExploreSliderSpec,
+  ExploreVectorSpec,
   InteractiveKind,
   InteractiveParseError,
   MatchPairSpec,
@@ -43,7 +49,12 @@ export type {
   ParsedInteractiveBlock,
   ParsedMatchBlock,
   ParsedOrderBlock,
+  ParsedReactiveBlock,
+  ParsedReactiveTemplate,
   ParsedStepsBlock,
+  ReactiveCaseSpec,
+  ReactiveCaseTone,
+  ReactiveTemplateToken,
   ReducedFraction,
   StepItemSpec,
 } from './types.ts';
@@ -63,15 +74,26 @@ export {
 export {
   clampSliderValue,
   computeExploreTicks,
+  evaluateExploreCircle,
+  evaluateExploreCondition,
   evaluateExploreGoal,
   evaluateExplorePoint,
+  evaluateExplorePolygon,
   evaluateExploreReadout,
+  evaluateExploreSegment,
+  evaluateExploreVector,
   formatExploreNumber,
   formatExploreTick,
   getDefaultSliderValues,
   sampleExploreFunction,
 } from './exploreEngine.ts';
 export { parseExploreBlock } from './explore.ts';
+export {
+  evaluateReactiveCases,
+  parseReactiveBlock,
+  parseReactiveTemplate,
+  renderReactiveTemplate,
+} from './reactive.ts';
 export {
   parseCheckBlock,
   parseMatchBlock,
@@ -94,6 +116,8 @@ export function parseInteractiveBlock(
       return parseStepsBlock(source);
     case 'explore':
       return parseExploreBlock(source);
+    case 'reactive':
+      return parseReactiveBlock(source);
     case 'order':
       return parseOrderBlock(source);
     case 'match':
