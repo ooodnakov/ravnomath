@@ -100,9 +100,12 @@ OPENAI_RETRY_USER_PROMPT = (
 REFUSAL_RE = re.compile(
     r"(?:cannot reproduce|copyrighted material|published educational text|"
     r"brief summary of|i can help you with|cannot provide a verbatim|"
-    r"i['’]m sorry,\s*i can['’]t)",
+    r"i['’]m sorry,\s*i can['’]t|"
+    r"don['’]t see any image|do not see any image|no image attached|"
+    r"please upload (?:the|an) image|изображение не прикреплено)",
     re.I,
 )
+THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 REPEAT_LOOP_RE = re.compile(r"(.{8,40})\1{4,}")
 MD_TABLE_SEP_LINE_RE = re.compile(r"^[ \t]*\|(?:[ \t]*:?-{2,}:?[ \t]*\|){1,20}[ \t]*$", re.M)
@@ -244,6 +247,7 @@ def _ocr_page_openai(
                 "max_tokens": budget,
                 "repeat_penalty": 1.05,
                 "cache_prompt": cache_prompt,
+                "chat_template_kwargs": {"enable_thinking": False},
                 "messages": [
                     {"role": "system", "content": OPENAI_SYSTEM_PROMPT},
                     {
@@ -261,7 +265,7 @@ def _ocr_page_openai(
                 content = ""
                 if choices and isinstance(choices[0], dict):
                     msg = choices[0].get("message") or {}
-                    content = str(msg.get("content") or "")
+                    content = THINK_BLOCK_RE.sub("", str(msg.get("content") or "")).strip()
                 if _looks_like_refusal(content):
                     last = RuntimeError("модель вернула отказ/пересказ вместо OCR")
                     continue
@@ -348,6 +352,8 @@ def dirty_reasons(body: str) -> list[str]:
         reasons.append("failed")
     elif not stripped:
         reasons.append("empty")
+    elif _looks_like_refusal(stripped):
+        reasons.append("refusal")
     if CJK_RE.search(stripped):
         reasons.append("cjk")
     scrubbed = MD_TABLE_SEP_LINE_RE.sub("", stripped)
@@ -487,6 +493,10 @@ class ManagedLlamaServer:
             "--reasoning",
             "off",
         ]
+        if getattr(self.args, "ple", ""):
+            cmd.extend(["--ple", str(self.args.ple)])
+        if getattr(self.args, "alias", ""):
+            cmd.extend(["--alias", str(self.args.alias)])
         if self.workers > 1:
             cmd.append("--cont-batching")
         if cache_prompt:
@@ -610,6 +620,8 @@ def main() -> None:
     # Опциональный автозапуск локального llama-server
     parser.add_argument("--llama-bin", default=os.environ.get("LLAMA_SERVER_BIN", ""))
     parser.add_argument("--gguf", default=os.environ.get("BOOK_OCR_MODEL_PATH", ""))
+    parser.add_argument("--ple", default=os.environ.get("BOOK_OCR_PLE_PATH", ""))
+    parser.add_argument("--alias", default=os.environ.get("BOOK_OCR_MODEL_ALIAS", ""))
     parser.add_argument("--mmproj", default=os.environ.get("BOOK_OCR_MMPROJ_PATH", ""))
     parser.add_argument("--port", type=int, default=18092)
     parser.add_argument("--ctx-size", type=int, default=16384)
@@ -690,7 +702,7 @@ def main() -> None:
                     dirty = {p: r for p, r in dirty.items() if p in allowed}
                 n_cjk = sum(1 for r in dirty.values() if "cjk" in r)
                 n_rep = sum(1 for r in dirty.values() if "repeat" in r)
-                n_fail = sum(1 for r in dirty.values() if "failed" in r or "empty" in r)
+                n_fail = sum(1 for r in dirty.values() if "failed" in r or "empty" in r or "refusal" in r)
                 sample = ", ".join(str(p) for p in list(dirty)[:8])
                 if len(dirty) > 8:
                     sample += ", ..."

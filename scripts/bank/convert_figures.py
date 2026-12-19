@@ -357,6 +357,7 @@ def build_vision_payload(
         "temperature": temperature,
         "max_tokens": max_tokens,
         "cache_prompt": True,
+        "chat_template_kwargs": {"enable_thinking": False},
         "messages": messages,
     }
 
@@ -879,6 +880,54 @@ def low_yield_reason(
     return None
 
 
+OGE_PART2_GEOM_RE = re.compile(r"^Тип\s+(?:23|24|25)(?:\s|№|$)", re.IGNORECASE)
+EGE_PART1_HIGH_YIELD_RE = re.compile(r"^Тип\s+(?:1|2|3|8|11)(?:\s|№|$)", re.IGNORECASE)
+
+
+def priority_wave_of(candidate: dict[str, Any]) -> int:
+    """Assign conversion priority wave (1 = highest ROI exam tasks, 2 = OGE part 1 & VPR, 3 = rest)."""
+    exam = str(candidate.get("exam") or "").strip().lower()
+    source_ref = str(candidate.get("source_ref") or "").strip()
+    if exam == "oge" and OGE_PART2_GEOM_RE.match(source_ref):
+        return 1
+    if exam == "ege" and EGE_PART1_HIGH_YIELD_RE.match(source_ref):
+        return 1
+    if exam == "egeb":
+        return 1
+    if exam in ("oge", "vpr5", "vpr6", "vpr7", "vpr8"):
+        return 2
+    return 3
+
+
+def select_priority_candidates(
+    candidates: list[dict[str, Any]],
+    *,
+    limit: int = 0,
+    completed_counts_by_bucket: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Order candidates by priority wave (1 -> 2 -> 3), round-robin balanced within each wave."""
+    waves: dict[int, list[dict[str, Any]]] = {1: [], 2: [], 3: []}
+    for cand in candidates:
+        waves[priority_wave_of(cand)].append(cand)
+    running_counts = dict(completed_counts_by_bucket or {})
+    selected: list[dict[str, Any]] = []
+    remaining = len(candidates) if limit <= 0 else min(limit, len(candidates))
+    for wave_id in (1, 2, 3):
+        if remaining <= 0:
+            break
+        batch = select_balanced_candidates(
+            waves[wave_id],
+            limit=remaining,
+            completed_counts_by_bucket=running_counts,
+        )
+        for cand in batch:
+            bucket = exam_bucket_of(cand)
+            running_counts[bucket] = running_counts.get(bucket, 0) + 1
+        selected.extend(batch)
+        remaining -= len(batch)
+    return selected
+
+
 def select_balanced_candidates(
     candidates: list[dict[str, Any]],
     *,
@@ -1328,6 +1377,10 @@ class ManagedLlamaServer:
             "--reasoning",
             "off",
         ]
+        if getattr(self.args, "ple", ""):
+            cmd.extend(["--ple", str(self.args.ple)])
+        if getattr(self.args, "alias", ""):
+            cmd.extend(["--alias", str(self.args.alias)])
         if self.workers > 1:
             cmd.append("--cont-batching")
         if self.args.n_cpu_moe > 0:
@@ -1456,6 +1509,7 @@ def run_batch(
     dry_run: bool = False,
     fetch_urls: bool = False,
     balanced_by_exam: bool = False,
+    priority_waves: bool = False,
     skip_low_yield: bool = False,
     max_retries: int = 1,
     timeout: float = 180.0,
@@ -1490,7 +1544,7 @@ def run_batch(
     skipped_no_source = 0
     eligible: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
-    if skip_low_yield or balanced_by_exam:
+    if skip_low_yield or balanced_by_exam or priority_waves:
         for cand in not_completed:
             info = inspect_candidate_figure_sources(
                 cand,
@@ -1517,25 +1571,26 @@ def run_batch(
         for cand in not_completed:
             eligible.append((cand, {}))
 
-    if balanced_by_exam:
+    if balanced_by_exam or priority_waves:
         completed_by_bucket: dict[str, int] = {}
         for cid, rec in completed_records.items():
             bucket = id_to_bucket.get(cid) or exam_bucket_of(rec)
             completed_by_bucket[bucket] = completed_by_bucket.get(bucket, 0) + 1
 
+        selector = select_priority_candidates if priority_waves else select_balanced_candidates
         effective_limit = 0
         if limit > 0:
             effective_limit = max(0, limit - len(completed_ids)) if resume else limit
             if effective_limit == 0:
                 pending_cands: list[dict[str, Any]] = []
             else:
-                pending_cands = select_balanced_candidates(
+                pending_cands = selector(
                     [c for c, _ in eligible],
                     limit=effective_limit,
                     completed_counts_by_bucket=completed_by_bucket,
                 )
         else:
-            pending_cands = select_balanced_candidates(
+            pending_cands = selector(
                 [c for c, _ in eligible],
                 limit=0,
                 completed_counts_by_bucket=completed_by_bucket,
@@ -1806,6 +1861,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="группировать кандидатов с доступными рисунками по экзаменам (vpr5..egeb, затем прочие) и выбирать в round-robin порядке",
     )
     parser.add_argument(
+        "--priority-waves",
+        action="store_true",
+        help="приоритизировать волны (1: ОГЭ №23-25, ЕГЭ ч.1 #1/#2/#3/#8/#11, ЕГЭ База; 2: ОГЭ ч.1 и ВПР 5-8; 3: остальные)",
+    )
+    parser.add_argument(
         "--skip-low-yield",
         action="store_true",
         help="пропускать низкоэффективные для MathDiagram DSL задания (ОГЭ №1-5, сетки из 3-4 рисунков, грязный OCR, sympy mismatch, без картинок)",
@@ -1831,6 +1891,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Optional managed llama-server flags (parity with scripts/library/gpu_ocr.py)
     parser.add_argument("--llama-bin", default=os.environ.get("LLAMA_SERVER_BIN", ""))
     parser.add_argument("--gguf", default=os.environ.get("OCR_MODEL_PATH", ""))
+    parser.add_argument("--ple", default=os.environ.get("OCR_PLE_PATH", ""))
+    parser.add_argument("--alias", default=os.environ.get("OCR_MODEL_ALIAS", ""))
     parser.add_argument("--mmproj", default=os.environ.get("OCR_MMPROJ_PATH", ""))
     parser.add_argument("--port", type=int, default=18093)
     parser.add_argument("--ctx-size", type=int, default=16384)
@@ -1874,6 +1936,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             fetch_urls=not args.no_fetch_urls,
             balanced_by_exam=args.balanced_by_exam,
+            priority_waves=args.priority_waves,
             skip_low_yield=args.skip_low_yield,
             max_retries=args.max_retries,
             timeout=args.timeout,
