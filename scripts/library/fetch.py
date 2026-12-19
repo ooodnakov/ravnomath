@@ -8,8 +8,8 @@
 Источники: interneturok (5-6 класс), sdamgia (ВПР 5-8, ОГЭ, ЕГЭ профиль и база:
 каталоги и задачи в JSONL), fipi (навигатор, открытый банк, демоверсия/спецификация/
 кодификатор 2026), edsoo (федеральная программа 5-9), mathprosto (уроки по темам
-с формулами-картинками). ЯКласс и моиуроки.рф пишут только статус: первый отдаёт
-редирект-петлю, второй не резолвится.
+с формулами-картинками), а также делегирование к umschool и yaklass (extra_sources.py).
+Моиуроки.рф пишет только статус (домен не резолвится).
 
 library/ в .gitignore: это локальная копия чужих материалов, не для репозитория.
 """
@@ -161,6 +161,47 @@ def clean(text: str) -> str:
     return re.sub(r"[ \t]+", " ", text).strip()
 
 
+class CaptchaOrWafError(RuntimeError):
+    """Выбрасывается при обнаружении CAPTCHA- или WAF-страницы без попыток обхода."""
+
+
+_CAPTCHA_TITLE_RE = re.compile(
+    r"just a moment|attention required|verify you are human|вы не робот|"
+    r"подтвердите,?\s+что\s+вы\s+не\s+робот|проверка\s+браузера|"
+    r"ddos-guard|access denied|qrator",
+    re.I,
+)
+_CAPTCHA_MARKER_RE = re.compile(
+    r"cf-turnstile|challenges\.cloudflare\.com/turnstile|cdn-cgi/challenge-platform|"
+    r"smartcaptcha\.yandexcloud\.net|captcha\.yandex|g-recaptcha|h-captcha|altcha|"
+    r"checking your browser before accessing",
+    re.I,
+)
+
+
+def detect_captcha_or_waf(html: str, *, status_code: int = 200, url: str = "") -> str | None:
+    """Возвращает причину блокировки, если ответ является CAPTCHA/WAF-заглушкой, иначе None.
+
+    Обычные страницы с длинным контентом, на которых капча подключена лишь в форме
+    обратной связи (например, edsoo.ru или math100.ru), не считаются блокировкой.
+    """
+    if status_code in (401, 403) and _CAPTCHA_MARKER_RE.search(html or ""):
+        return f"HTTP {status_code} WAF/CAPTCHA ({url})"
+    if not html:
+        return None
+    title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.I | re.S)
+    title_text = clean(title_match.group(1)) if title_match else ""
+    if title_text and _CAPTCHA_TITLE_RE.search(title_text):
+        return f"CAPTCHA/WAF interstitial title={title_text!r} ({url})"
+    # Короткая HTML-заглушка с маркером капчи без основного текста статьи.
+    if len(html) < 25000 and _CAPTCHA_MARKER_RE.search(html):
+        stripped = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
+        visible = clean(re.sub(r"<[^>]+>", " ", stripped))
+        if len(visible) < 600:
+            return f"CAPTCHA/WAF gate ({url})"
+    return None
+
+
 class Fetcher:
     def __init__(
         self,
@@ -269,10 +310,18 @@ class Fetcher:
                     last = RuntimeError(f"HTTP 429 Too Many Requests ({url})")
                     print(f"  429 {url}: общая пауза {wait_sec:.1f} с", file=sys.stderr)
                     continue
+                if not binary:
+                    gate_reason = detect_captcha_or_waf(
+                        response.text, status_code=response.status_code, url=url
+                    )
+                    if gate_reason:
+                        raise CaptchaOrWafError(gate_reason)
                 response.raise_for_status()
                 with self._state_lock:
                     self._consecutive_429 = 0
                 return response.content if binary else response.text
+            except CaptchaOrWafError:
+                raise
             except Exception as exc:  # сеть, таймаут, 5xx
                 last = exc
                 if attempt + 1 < tries:
@@ -351,8 +400,27 @@ SDAMGIA_NOISE_RE = re.compile(
 )
 
 
+def _parse_sdamgia_theme_header(name_el: Tag) -> tuple[str, str]:
+    """Извлекает (theme_num, theme_name) из заголовка темы каталога СДАМ ГИА."""
+    num_el = name_el.find("span", class_="pcat_num")
+    name_copy = BeautifulSoup(str(name_el), "lxml")
+    for span in name_copy.find_all("span"):
+        span.decompose()
+    cleaned_name = clean(name_copy.get_text(" ")).strip(" .")
+
+    if num_el:
+        return clean(num_el.get_text()), cleaned_name
+
+    # Убираем возможный префикс теории («Т Задания Д5. ...») перед парсингом номера.
+    normalized = re.sub(r"^[ТT]\s+(?=Задания?\b)", "", cleaned_name)
+    m_extra = re.match(r"^(?:Задания?\s+)?([А-ЯA-Z]?\d+[^.]*)\.\s*(.+)$", normalized)
+    if m_extra:
+        return clean(m_extra.group(1)), clean(m_extra.group(2)).strip(" .")
+    return "", normalized.strip(" .")
+
+
 def parse_sdamgia_catalog(html: str, base_url: str) -> list[dict]:
-    """Разбирает /prob_catalog для любого экзамена СДАМ ГИА (включая задания Д1..Д38)."""
+    """Разбирает /prob_catalog для любого экзамена СДАМ ГИА (включая задания Д1..Д38 и листовые темы)."""
     soup = BeautifulSoup(html, "lxml")
     themes: list[dict] = []
     seen_cats: set[str] = set()
@@ -361,51 +429,64 @@ def parse_sdamgia_catalog(html: str, base_url: str) -> list[dict]:
         if row.find_parent("div", class_="cat_children"):
             continue
         name_el = row.find("b", class_="cat_name")
-        if not name_el:
+        if name_el:
+            num_text, theme_name = _parse_sdamgia_theme_header(name_el)
+            items: list[dict] = []
+            for item in row.select(".cat_children > .cat_category"):
+                link = item.find("a", class_="cat_name", href=True)
+                if not link:
+                    continue
+                href = link["href"]
+                cat_id = str(item.get("data-id") or "").strip()
+                if not cat_id:
+                    m_cid = re.search(r"category_id=(\d+)", href)
+                    cat_id = m_cid.group(1) if m_cid else ""
+                if not cat_id or cat_id in seen_cats:
+                    continue
+                seen_cats.add(cat_id)
+                count_el = item.find("div", class_="cat_count")
+                count_digits = re.search(r"\d+", clean(count_el.get_text())) if count_el else None
+                items.append(
+                    {
+                        "id": cat_id,
+                        "name": clean(link.get_text(" ")),
+                        "url": urljoin(base_url.rstrip("/") + "/", href),
+                        "count": int(count_digits.group(0)) if count_digits else 0,
+                    }
+                )
+            if items:
+                themes.append({"num": num_text, "name": theme_name, "items": items})
+                continue
+
+        # Листовая категория верхнего уровня без .cat_children (например, ВПР 5: Д1, Д8, Д9, Д15-Д17).
+        leaf_link = row.find("a", class_="cat_name", href=True)
+        if not leaf_link or leaf_link.find_parent("div", class_="cat_children"):
             continue
-
-        num_el = row.find("span", class_="pcat_num")
-        raw_name = clean(name_el.get_text(" "))
-        if num_el:
-            num_text = clean(num_el.get_text())
-            name_copy = BeautifulSoup(str(name_el), "lxml")
-            for span in name_copy.find_all("span"):
-                span.decompose()
-            theme_name = clean(name_copy.get_text(" ")).strip(" .")
-        else:
-            m_extra = re.match(r"^(?:Задания?\s+)?([А-ЯA-Z]?\d+[^.]*)\.\s*(.+)$", raw_name)
-            if m_extra:
-                num_text = clean(m_extra.group(1))
-                theme_name = clean(m_extra.group(2)).strip(" .")
-            else:
-                num_text = ""
-                theme_name = raw_name.strip(" .")
-
-        items: list[dict] = []
-        for item in row.select(".cat_children > .cat_category"):
-            link = item.find("a", class_="cat_name", href=True)
-            if not link:
-                continue
-            href = link["href"]
-            cat_id = str(item.get("data-id") or "").strip()
-            if not cat_id:
-                m_cid = re.search(r"category_id=(\d+)", href)
-                cat_id = m_cid.group(1) if m_cid else ""
-            if not cat_id or cat_id in seen_cats:
-                continue
-            seen_cats.add(cat_id)
-            count_el = item.find("div", class_="cat_count")
-            count_digits = re.search(r"\d+", clean(count_el.get_text())) if count_el else None
-            items.append(
-                {
-                    "id": cat_id,
-                    "name": clean(link.get_text(" ")),
-                    "url": urljoin(base_url.rstrip("/") + "/", href),
-                    "count": int(count_digits.group(0)) if count_digits else 0,
-                }
-            )
-        if items:
-            themes.append({"num": num_text, "name": theme_name, "items": items})
+        href = leaf_link["href"]
+        cat_id = str(row.get("data-id") or "").strip()
+        if not cat_id:
+            m_cid = re.search(r"category_id=(\d+)", href)
+            cat_id = m_cid.group(1) if m_cid else ""
+        if not cat_id or cat_id in seen_cats:
+            continue
+        seen_cats.add(cat_id)
+        num_text, theme_name = _parse_sdamgia_theme_header(leaf_link)
+        count_el = row.find("div", class_="cat_count")
+        count_digits = re.search(r"\d+", clean(count_el.get_text())) if count_el else None
+        themes.append(
+            {
+                "num": num_text,
+                "name": theme_name,
+                "items": [
+                    {
+                        "id": cat_id,
+                        "name": theme_name or clean(leaf_link.get_text(" ")),
+                        "url": urljoin(base_url.rstrip("/") + "/", href),
+                        "count": int(count_digits.group(0)) if count_digits else 0,
+                    }
+                ],
+            }
+        )
     return themes
 
 
@@ -849,6 +930,97 @@ def _format_legacy_problem_md(rec: dict) -> str:
     return "\n".join(parts) + "\n"
 
 
+def _parse_csv_set(raw: str | None) -> set[str] | None:
+    if not raw:
+        return None
+    parts = {part.strip() for part in raw.split(",") if part.strip()}
+    return parts or None
+
+
+def audit_sdamgia_coverage(
+    fetcher: Fetcher,
+    *,
+    out_dir: Path,
+    exams: list[str] | None = None,
+    sdamgia_subdir: str = "sdamgia",
+    extra_subdir: str | None = None,
+) -> dict[str, dict]:
+    """Сравнивает живые каталоги СДАМ ГИА с локальными JSONL и возвращает отчёт по пробелам."""
+    selected = exams or list(SDAMGIA_EXAM_ORDER)
+    report: dict[str, dict] = {}
+    for exam in selected:
+        if exam not in SDAMGIA_EXAMS:
+            continue
+        meta = SDAMGIA_EXAMS[exam]
+        base_url = meta["base_url"]
+        themes = sdamgia_catalog(fetcher, base_url)
+        existing_pids: set[str] = set()
+        cat_counts: Counter[str] = Counter()
+        candidate_paths = [out_dir / sdamgia_subdir / exam / "problems.jsonl"]
+        if extra_subdir and extra_subdir != sdamgia_subdir:
+            candidate_paths.append(out_dir / extra_subdir / exam / "problems.jsonl")
+        for jl_path in candidate_paths:
+            if not jl_path.exists():
+                continue
+            recs, _, _ = _load_existing_jsonl(jl_path)
+            for rec in recs:
+                pid = str(rec.get("problem_id") or "")
+                if not pid or pid in existing_pids:
+                    continue
+                existing_pids.add(pid)
+                cid = str(rec.get("category_id") or "")
+                if cid:
+                    cat_counts[cid] += 1
+
+        total_cats = 0
+        covered_cats = 0
+        catalog_total = 0
+        missing_categories: list[dict] = []
+        shortfall_categories: list[dict] = []
+        for theme in themes:
+            for item in theme["items"]:
+                total_cats += 1
+                avail = int(item.get("count") or 0)
+                have = cat_counts.get(str(item["id"]), 0)
+                catalog_total += avail
+                if have > 0:
+                    covered_cats += 1
+                if avail > 0 and have == 0:
+                    missing_categories.append(
+                        {
+                            "theme_num": theme["num"],
+                            "theme_name": theme["name"],
+                            "category_id": item["id"],
+                            "category_name": item["name"],
+                            "available": avail,
+                        }
+                    )
+                elif avail > have:
+                    shortfall_categories.append(
+                        {
+                            "theme_num": theme["num"],
+                            "theme_name": theme["name"],
+                            "category_id": item["id"],
+                            "category_name": item["name"],
+                            "have": have,
+                            "available": avail,
+                            "missing": avail - have,
+                        }
+                    )
+
+        report[exam] = {
+            "base_url": base_url,
+            "themes": len(themes),
+            "catalog_categories": total_cats,
+            "covered_categories": covered_cats,
+            "catalog_problems": catalog_total,
+            "local_problems": len(existing_pids),
+            "missing_categories": missing_categories,
+            "shortfall_categories": shortfall_categories,
+        }
+    return report
+
+
 def fetch_sdamgia_exam(
     fetcher: Fetcher,
     exam: str,
@@ -859,6 +1031,10 @@ def fetch_sdamgia_exam(
     resume: bool = False,
     legacy_md: bool = False,
     concurrency: int = 1,
+    sdamgia_subdir: str = "sdamgia",
+    categories: set[str] | None = None,
+    themes: set[str] | None = None,
+    exclude_jsonl_dir: Path | None = None,
 ) -> dict[str, int]:
     meta = SDAMGIA_EXAMS[exam]
     base_url = meta["base_url"]
@@ -866,13 +1042,13 @@ def fetch_sdamgia_exam(
     subject = meta["subject"]
     title = meta["title"]
 
-    exam_dir = out_dir / "sdamgia" / exam
+    exam_dir = out_dir / sdamgia_subdir / exam
     exam_dir.mkdir(parents=True, exist_ok=True)
     jsonl_path = exam_dir / "problems.jsonl"
     images_dir = exam_dir / "images"
 
     print(f"sdamgia/{exam}: каталог ({base_url})", flush=True)
-    themes = sdamgia_catalog(fetcher, base_url)
+    catalog_themes = sdamgia_catalog(fetcher, base_url)
     catalog_lines = [
         f"# РЕШУ ({title}): каталог заданий",
         "",
@@ -880,14 +1056,20 @@ def fetch_sdamgia_exam(
         "",
     ]
     tasks: list[tuple[int, dict, dict]] = []
-    for theme in themes:
+    normalized_theme_filter = {t.strip().upper() for t in themes} if themes else None
+    for theme in catalog_themes:
         prefix = f"Т{theme['num']}. " if theme["num"] else ""
         catalog_lines += [f"## {prefix}{theme['name']}", ""]
+        theme_num_norm = str(theme["num"] or "").strip().upper()
         for item in theme["items"]:
-            tasks.append((len(tasks), theme, item))
             catalog_lines.append(
                 f"- {item['name']} — {item['count']} заданий (category_id={item['id']})"
             )
+            if categories is not None and str(item["id"]) not in categories:
+                continue
+            if normalized_theme_filter is not None and theme_num_norm not in normalized_theme_filter:
+                continue
+            tasks.append((len(tasks), theme, item))
         catalog_lines.append("")
     total_subcats = len(tasks)
     write(exam_dir / "catalog.md", "\n".join(catalog_lines), out_dir)
@@ -901,6 +1083,22 @@ def fetch_sdamgia_exam(
         existing, seen_ids, cat_counts = _load_existing_jsonl(jsonl_path)
         _write_jsonl_atomic(jsonl_path, existing)
         print(f"  resume: загружено {len(seen_ids)} существующих задач", flush=True)
+
+    excluded_count = 0
+    if exclude_jsonl_dir is not None:
+        base_jsonl = exclude_jsonl_dir / exam / "problems.jsonl"
+        if base_jsonl.exists() and base_jsonl.resolve() != jsonl_path.resolve():
+            _, base_ids, base_cat_counts = _load_existing_jsonl(base_jsonl)
+            for pid in base_ids:
+                if pid not in seen_ids:
+                    seen_ids.add(pid)
+                    excluded_count += 1
+            for cid, cnt in base_cat_counts.items():
+                cat_counts[cid] += cnt
+            print(
+                f"  exclude: учтено {excluded_count} уже выгруженных задач из {base_jsonl.parent.name}",
+                flush=True,
+            )
 
     seen_by_cat_order: dict[str, int] = {pid: -1 for pid in seen_ids}
     added_by_pid: dict[str, tuple[int, int, dict]] = {}
@@ -921,7 +1119,7 @@ def fetch_sdamgia_exam(
 
             with state_lock:
                 existing_in_cat = cat_counts.get(cat_id, 0)
-                if resume and existing_in_cat >= target:
+                if (resume or exclude_jsonl_dir is not None) and existing_in_cat >= target:
                     skipped_cats += 1
                     done_subcats += 1
                     if progress_step and (done_subcats % progress_step == 0 or done_subcats == total_subcats):
@@ -1085,16 +1283,17 @@ def fetch_sdamgia_exam(
         ]
         _write_jsonl_atomic(jsonl_path, existing + ordered_added)
 
+    total_in_output = len(existing) + added
     print(
         f"sdamgia/{exam}: подтем={total_subcats}, пропущено={skipped_cats}, "
-        f"добавлено={added}, всего в JSONL={len(seen_ids)}",
+        f"добавлено={added}, всего в JSONL={total_in_output}",
         flush=True,
     )
     return {
         "subcategories": total_subcats,
         "skipped": skipped_cats,
         "added": added,
-        "total": len(seen_ids),
+        "total": total_in_output,
     }
 
 
@@ -1108,6 +1307,10 @@ def fetch_sdamgia(
     resume: bool = False,
     legacy_md: bool = False,
     concurrency: int = 1,
+    sdamgia_subdir: str = "sdamgia",
+    categories: set[str] | None = None,
+    themes: set[str] | None = None,
+    exclude_jsonl_dir: Path | None = None,
 ) -> dict[str, dict[str, int]]:
     lib_dir = out_dir or OUT
     selected = exams or list(SDAMGIA_EXAM_ORDER)
@@ -1126,7 +1329,13 @@ def fetch_sdamgia(
                 resume=resume,
                 legacy_md=legacy_md,
                 concurrency=concurrency,
+                sdamgia_subdir=sdamgia_subdir,
+                categories=categories,
+                themes=themes,
+                exclude_jsonl_dir=exclude_jsonl_dir,
             )
+        except CaptchaOrWafError as exc:
+            print(f"  [skip-captcha] sdamgia/{exam}: {exc}", file=sys.stderr)
         except Exception as exc:
             print(f"  [warn] sdamgia/{exam}: {exc}", file=sys.stderr)
     return summary
@@ -1402,16 +1611,15 @@ def fetch_mathprosto(fetcher: Fetcher) -> None:
 
 
 def fetch_unavailable(fetcher: Fetcher) -> None:
-    print("yaklass / моиуроки.рф")
+    print("моиуроки.рф")
     notes = [
         "# Статус источников, недоступных для выгрузки",
         "",
         "| Источник | Адрес | Что произошло |",
         "|---|---|---|",
-        "| ЯКласс | https://www.yaklass.ru/p/matematika | редирект-петля (307 × 50) на запросы без браузерной сессии |",
         "| Библиотека ЦОК | https://моиуроки.рф/ | домен не резолвится с этой машины |",
         "",
-        "Оба требуют входа или браузера; материалы доступны только вручную.",
+        "ЯКласс (`yaklass.ru`) восстановлен и выгружается через `scripts/library/extra_sources.py --sources yaklass`.",
     ]
     write(OUT / "00-programma-i-karta-tem" / "nedostupnye-istochniki.md", "\n".join(notes))
 
@@ -1468,7 +1676,7 @@ def main() -> None:
     parser.add_argument(
         "sources",
         nargs="*",
-        help="interneturok, sdamgia, fipi, edsoo, mathprosto, notes (по умолчанию все)",
+        help="interneturok, sdamgia, fipi, edsoo, mathprosto, umschool, yaklass, notes (по умолчанию базовые)",
     )
     parser.add_argument(
         "--library-dir",
@@ -1481,6 +1689,36 @@ def main() -> None:
         type=str,
         default="all",
         help="экзамены СДАМ ГИА через запятую или all: vpr5,vpr6,vpr7,vpr8,oge,ege,egeb",
+    )
+    parser.add_argument(
+        "--sdamgia-subdir",
+        type=str,
+        default="sdamgia",
+        help="подпапка внутри library/ для выгрузки СДАМ ГИА (по умолчанию sdamgia; для дельты: 08-sdamgia-extra)",
+    )
+    parser.add_argument(
+        "--categories",
+        type=str,
+        default=None,
+        help="фильтр по category_id СДАМ ГИА через запятую",
+    )
+    parser.add_argument(
+        "--themes",
+        type=str,
+        default=None,
+        help="фильтр по номерам тем СДАМ ГИА через запятую (например 23,24,25)",
+    )
+    parser.add_argument(
+        "--exclude-existing",
+        type=str,
+        default=None,
+        help="подпапка или путь к базовому sdamgia/ с уже скачанными JSONL для пропуска дублей",
+    )
+    parser.add_argument(
+        "--audit-sdamgia",
+        action="store_true",
+        default=False,
+        help="вывести аудит покрытия живых каталогов СДАМ ГИА против локальных JSONL без скачивания",
     )
     parser.add_argument("--problems", type=int, default=5, help="задач на подтему (по умолчанию 5)")
     parser.add_argument("--delay", type=float, default=0.35, help="пауза между запросами, с")
@@ -1519,9 +1757,27 @@ def main() -> None:
 
     OUT = resolve_library_dir(args.library_dir)
     exams = parse_exams_arg(args.exams)
+    categories_filter = _parse_csv_set(args.categories)
+    themes_filter = _parse_csv_set(args.themes)
+    exclude_dir: Path | None = None
+    if args.exclude_existing:
+        cand = Path(args.exclude_existing)
+        exclude_dir = cand if cand.is_absolute() else (OUT / cand)
 
     fetcher = Fetcher(args.delay)
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.audit_sdamgia:
+        extra_sub = args.sdamgia_subdir if args.sdamgia_subdir != "sdamgia" else None
+        report = audit_sdamgia_coverage(
+            fetcher,
+            out_dir=OUT,
+            exams=exams,
+            sdamgia_subdir="sdamgia",
+            extra_subdir=extra_sub,
+        )
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+
     wanted = args.sources or ["interneturok", "sdamgia", "fipi", "edsoo", "mathprosto", "notes"]
 
     if "interneturok" in wanted:
@@ -1536,6 +1792,10 @@ def main() -> None:
             resume=args.resume,
             legacy_md=args.legacy_md,
             concurrency=max(1, args.concurrency),
+            sdamgia_subdir=args.sdamgia_subdir,
+            categories=categories_filter,
+            themes=themes_filter,
+            exclude_jsonl_dir=exclude_dir,
         )
     if "fipi" in wanted:
         fetch_fipi(fetcher)
@@ -1543,6 +1803,20 @@ def main() -> None:
         fetch_edsoo(fetcher)
     if "mathprosto" in wanted:
         fetch_mathprosto(fetcher)
+    if "umschool" in wanted or "yaklass" in wanted:
+        this_dir = str(Path(__file__).resolve().parent)
+        if this_dir not in sys.path:
+            sys.path.insert(0, this_dir)
+        import extra_sources as _extra
+
+        ex_fetcher = _extra.Fetcher(delay=max(0.0, args.delay))
+        try:
+            if "umschool" in wanted:
+                _extra.fetch_umschool(ex_fetcher, lib_dir=OUT, resume=args.resume)
+            if "yaklass" in wanted:
+                _extra.fetch_yaklass(ex_fetcher, lib_dir=OUT, resume=args.resume)
+        finally:
+            ex_fetcher.close()
     if "notes" in wanted:
         fetch_unavailable(fetcher)
     if len(wanted) > 1:
