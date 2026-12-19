@@ -464,6 +464,30 @@ class TestExtractCandidates(unittest.TestCase):
             self.assertEqual(vl_items[0]["topic_hint"], "Испытания Бернулли")
             self.assertEqual(vl_items[1]["difficulty_hint"], 5)
 
+    def test_vilenkin_5_part2_spec_includes_page_170_answers(self) -> None:
+        spec = [s for s in ec.TEXTBOOK_SPECS if s.slug == "vilenkin-5-part2"][0]
+        self.assertEqual(spec.body_pages, (3, 169))
+        self.assertEqual(spec.answer_pages, (170, 174))
+        self.assertEqual(spec.grade, 5)
+        self.assertEqual(spec.num_style, "dotted")
+        fixture = (
+            "## Страница 12\n"
+            "§ 5. Обыкновенные дроби\n"
+            "5.22. Масса груза равна 504 кг. Найдите массу половины груза.\n"
+            "## Страница 170\n"
+            "# ОТВЕТЫ\n"
+            "## § 5. Обыкновенные дроби\n"
+            "5.22. 252 кг.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "vilenkin-5-part2-gpu-ocr.md"
+            p.write_text(fixture, encoding="utf-8")
+            items = ec.extract_textbook_file(p, spec)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["textbook_id"], "vilenkin-5-part2")
+        self.assertEqual(items[0]["exercise_number"], "5.22")
+        self.assertEqual(items[0]["raw_answer"], "252 кг")
+
 
 class TestVerifySympy(unittest.TestCase):
     def test_number_classification_and_guards(self) -> None:

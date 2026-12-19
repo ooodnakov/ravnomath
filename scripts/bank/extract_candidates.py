@@ -153,8 +153,8 @@ TEXTBOOK_SPECS: tuple[TextbookSpec, ...] = (
         grades=(5,),
         subject="Математика",
         num_style="dotted",
-        body_pages=(3, 170),
-        answer_pages=(171, 174),
+        body_pages=(3, 169),
+        answer_pages=(170, 174),
         default_difficulty=1,
     ),
     TextbookSpec(
