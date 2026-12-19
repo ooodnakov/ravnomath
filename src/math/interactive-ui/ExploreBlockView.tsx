@@ -1,6 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Minus, Plus, RotateCcw } from 'lucide-react';
 import { diagramColor } from '../diagramColors';
+import { placeExploreLabels } from '../diagram-svg/exploreLabelPlacement.ts';
+import { SvgMathLabel } from '../diagram-svg/SvgMathLabel';
+import { formatMathLabelForKaTeX } from '../diagram-svg/svgMathFormat.ts';
 import {
   clampSliderValue,
   computeExploreTicks,
@@ -271,6 +274,134 @@ export function ExploreBlockView({
   const clipId = `${uid}-ix-clip`;
   const arrowId = `${uid}-ix-arrow`;
 
+  const placedLabels = useMemo(() => {
+    if (!spec.hasPlot) return null;
+
+    const xTickLabels = xTicks
+      .filter((tx) => !(Math.abs(tx) < 1e-9 && xAxisVisible && yAxisVisible))
+      .map((tx) => {
+        const labelY = axisY > PLOT_PAD_TOP + innerH - 18 ? axisY + 15 : axisY + 16;
+        return {
+          sx: toSvgX(tx),
+          y: Math.min(PLOT_HEIGHT - 8, labelY),
+          text: formatExploreTick(tx),
+        };
+      });
+
+    const yTickLabels = yTicks
+      .filter((ty) => !(Math.abs(ty) < 1e-9 && xAxisVisible && yAxisVisible))
+      .map((ty) => ({
+        x: axisX < PLOT_PAD_LEFT + 28 ? PLOT_PAD_LEFT - 7 : axisX - 7,
+        sy: toSvgY(ty),
+        text: formatExploreTick(ty),
+      }));
+
+    const curveSamples: Array<[number, number]> = [];
+    for (const fn of sampledFns) {
+      let countForFn = 0;
+      const maxPerFn = 240;
+      for (const poly of fn.polylines) {
+        if (poly.length === 0) continue;
+        let prevX = toSvgX(poly[0][0]);
+        let prevY = toSvgY(poly[0][1]);
+        curveSamples.push([prevX, prevY]);
+        countForFn += 1;
+        for (let i = 1; i < poly.length && countForFn < maxPerFn; i += 1) {
+          const cx = toSvgX(poly[i][0]);
+          const cy = toSvgY(poly[i][1]);
+          const dist = Math.hypot(cx - prevX, cy - prevY);
+          if (dist < 6) continue;
+          const steps = Math.min(12, Math.floor(dist / 7));
+          for (let s = 1; s <= steps && countForFn < maxPerFn; s += 1) {
+            const t = s / (steps + 1);
+            curveSamples.push([prevX + (cx - prevX) * t, prevY + (cy - prevY) * t]);
+            countForFn += 1;
+          }
+          curveSamples.push([cx, cy]);
+          countForFn += 1;
+          prevX = cx;
+          prevY = cy;
+        }
+      }
+    }
+
+    const visiblePoints = evaluatedPoints
+      .map((pt, idx) =>
+        pt.x >= xMin && pt.x <= xMax && pt.y >= yMin && pt.y <= yMax
+          ? { idx, sx: toSvgX(pt.x), sy: toSvgY(pt.y), label: pt.label }
+          : null,
+      )
+      .filter((pt): pt is { idx: number; sx: number; sy: number; label: string | undefined } => pt !== null);
+
+    return placeExploreLabels({
+      plotWidth: PLOT_WIDTH,
+      plotHeight: PLOT_HEIGHT,
+      padLeft: PLOT_PAD_LEFT,
+      padRight: PLOT_PAD_RIGHT,
+      padTop: PLOT_PAD_TOP,
+      padBottom: PLOT_PAD_BOTTOM,
+      axisX,
+      axisY,
+      xAxisVisible,
+      yAxisVisible,
+      xTickLabels,
+      yTickLabels,
+      curveSamples,
+      points: visiblePoints,
+      segments: evaluatedSegments.map((seg, idx) => ({
+        idx,
+        sx1: toSvgX(seg.x1),
+        sy1: toSvgY(seg.y1),
+        sx2: toSvgX(seg.x2),
+        sy2: toSvgY(seg.y2),
+        label: seg.label,
+      })),
+      vectors: evaluatedVectors.map((vec, idx) => ({
+        idx,
+        sx1: toSvgX(vec.x1),
+        sy1: toSvgY(vec.y1),
+        sx2: toSvgX(vec.x2),
+        sy2: toSvgY(vec.y2),
+        label: vec.label,
+      })),
+      circles: evaluatedCircles.map((circle, idx) => ({
+        idx,
+        sx: toSvgX(circle.cx),
+        sy: toSvgY(circle.cy),
+        rx: circle.r * scaleX,
+        ry: circle.r * scaleY,
+        label: circle.label,
+      })),
+      polygons: evaluatedPolygons.map((poly, idx) => ({
+        idx,
+        vertices: poly.vertices.map((v) => ({ sx: toSvgX(v.x), sy: toSvgY(v.y) })),
+        label: poly.label,
+      })),
+      fontSize: 12,
+    });
+  }, [
+    spec.hasPlot,
+    xTicks,
+    yTicks,
+    xAxisVisible,
+    yAxisVisible,
+    axisX,
+    axisY,
+    sampledFns,
+    evaluatedPoints,
+    evaluatedSegments,
+    evaluatedVectors,
+    evaluatedCircles,
+    evaluatedPolygons,
+    xMin,
+    xMax,
+    yMin,
+    yMax,
+    scaleX,
+    scaleY,
+    innerH,
+  ]);
+
   const isComplete = solved || (spec.goal ? goalReached : interacted);
 
   return (
@@ -286,7 +417,7 @@ export function ExploreBlockView({
           </span>
           {spec.title ? (
             <h3 className="ix-card__title">
-              <MathText text={spec.title} />
+              <MathText text={formatMathLabelForKaTeX(spec.title)} />
             </h3>
           ) : null}
         </div>
@@ -496,35 +627,17 @@ export function ExploreBlockView({
                   const ptsStr = poly.vertices
                     .map((v) => `${toSvgX(v.x).toFixed(2)},${toSvgY(v.y).toFixed(2)}`)
                     .join(' ');
-                  const cx =
-                    poly.vertices.reduce((acc, v) => acc + toSvgX(v.x), 0) / poly.vertices.length;
-                  const cy =
-                    poly.vertices.reduce((acc, v) => acc + toSvgY(v.y), 0) / poly.vertices.length;
                   return (
-                    <g key={`poly-${idx}`}>
-                      <polygon
-                        points={ptsStr}
-                        fill={poly.fill ? strokeColor : 'none'}
-                        fillOpacity={poly.fill ? 0.14 : undefined}
-                        stroke={strokeColor}
-                        strokeWidth={2}
-                        strokeDasharray={poly.dashed ? '6 4' : undefined}
-                        strokeLinejoin="round"
-                      />
-                      {poly.label ? (
-                        <text
-                          x={cx}
-                          y={cy + 4}
-                          textAnchor="middle"
-                          fontSize={12}
-                          fontWeight={500}
-                          fill={strokeColor}
-                          className="md-diagram__label"
-                        >
-                          {poly.label}
-                        </text>
-                      ) : null}
-                    </g>
+                    <polygon
+                      key={`poly-${idx}`}
+                      points={ptsStr}
+                      fill={poly.fill ? strokeColor : 'none'}
+                      fillOpacity={poly.fill ? 0.14 : undefined}
+                      stroke={strokeColor}
+                      strokeWidth={2}
+                      strokeDasharray={poly.dashed ? '6 4' : undefined}
+                      strokeLinejoin="round"
+                    />
                   );
                 })}
 
@@ -535,32 +648,18 @@ export function ExploreBlockView({
                   const rx = circle.r * scaleX;
                   const ry = circle.r * scaleY;
                   return (
-                    <g key={`circ-${idx}`}>
-                      <ellipse
-                        cx={sx}
-                        cy={sy}
-                        rx={rx}
-                        ry={ry}
-                        fill={circle.fill ? strokeColor : 'none'}
-                        fillOpacity={circle.fill ? 0.12 : undefined}
-                        stroke={strokeColor}
-                        strokeWidth={2}
-                        strokeDasharray={circle.dashed ? '6 4' : undefined}
-                      />
-                      {circle.label ? (
-                        <text
-                          x={sx + rx * 0.72 + 6}
-                          y={sy - ry * 0.72 - 4}
-                          textAnchor="start"
-                          fontSize={12}
-                          fontWeight={500}
-                          fill={strokeColor}
-                          className="md-diagram__label"
-                        >
-                          {circle.label}
-                        </text>
-                      ) : null}
-                    </g>
+                    <ellipse
+                      key={`circ-${idx}`}
+                      cx={sx}
+                      cy={sy}
+                      rx={rx}
+                      ry={ry}
+                      fill={circle.fill ? strokeColor : 'none'}
+                      fillOpacity={circle.fill ? 0.12 : undefined}
+                      stroke={strokeColor}
+                      strokeWidth={2}
+                      strokeDasharray={circle.dashed ? '6 4' : undefined}
+                    />
                   );
                 })}
 
@@ -570,39 +669,18 @@ export function ExploreBlockView({
                   const sy1 = toSvgY(seg.y1);
                   const sx2 = toSvgX(seg.x2);
                   const sy2 = toSvgY(seg.y2);
-                  const dx = sx2 - sx1;
-                  const dy = sy2 - sy1;
-                  const len = Math.hypot(dx, dy);
-                  const nx = len > 1e-6 ? -dy / len : 0;
-                  const ny = len > 1e-6 ? dx / len : -1;
-                  const midX = (sx1 + sx2) / 2 + nx * 10;
-                  const midY = (sy1 + sy2) / 2 + ny * 10;
                   return (
-                    <g key={`segm-${idx}`}>
-                      <line
-                        x1={sx1}
-                        y1={sy1}
-                        x2={sx2}
-                        y2={sy2}
-                        stroke={strokeColor}
-                        strokeWidth={2.2}
-                        strokeDasharray={seg.dashed ? '6 4' : undefined}
-                        strokeLinecap="round"
-                      />
-                      {seg.label ? (
-                        <text
-                          x={midX}
-                          y={midY}
-                          textAnchor="middle"
-                          fontSize={12}
-                          fontWeight={500}
-                          fill={strokeColor}
-                          className="md-diagram__label"
-                        >
-                          {seg.label}
-                        </text>
-                      ) : null}
-                    </g>
+                    <line
+                      key={`segm-${idx}`}
+                      x1={sx1}
+                      y1={sy1}
+                      x2={sx2}
+                      y2={sy2}
+                      stroke={strokeColor}
+                      strokeWidth={2.2}
+                      strokeDasharray={seg.dashed ? '6 4' : undefined}
+                      strokeLinecap="round"
+                    />
                   );
                 })}
 
@@ -612,43 +690,21 @@ export function ExploreBlockView({
                   const sy1 = toSvgY(vec.y1);
                   const sx2 = toSvgX(vec.x2);
                   const sy2 = toSvgY(vec.y2);
-                  const dx = sx2 - sx1;
-                  const dy = sy2 - sy1;
-                  const len = Math.hypot(dx, dy);
-                  const nx = len > 1e-6 ? -dy / len : 0;
-                  const ny = len > 1e-6 ? dx / len : -1;
-                  const midX = (sx1 + sx2) / 2 + nx * 12;
-                  const midY = (sy1 + sy2) / 2 + ny * 12;
-                  return (
-                    <g key={`vec-${idx}`}>
-                      {len < 0.5 ? (
-                        <circle cx={sx1} cy={sy1} r={3} fill={strokeColor} />
-                      ) : (
-                        <line
-                          x1={sx1}
-                          y1={sy1}
-                          x2={sx2}
-                          y2={sy2}
-                          stroke={strokeColor}
-                          strokeWidth={2.4}
-                          strokeLinecap="round"
-                          markerEnd={`url(#${uid}-vec-arrow-${idx})`}
-                        />
-                      )}
-                      {vec.label ? (
-                        <text
-                          x={midX}
-                          y={midY}
-                          textAnchor="middle"
-                          fontSize={12}
-                          fontWeight={500}
-                          fill={strokeColor}
-                          className="md-diagram__label"
-                        >
-                          {vec.label}
-                        </text>
-                      ) : null}
-                    </g>
+                  const len = Math.hypot(sx2 - sx1, sy2 - sy1);
+                  return len < 0.5 ? (
+                    <circle key={`vec-${idx}`} cx={sx1} cy={sy1} r={3} fill={strokeColor} />
+                  ) : (
+                    <line
+                      key={`vec-${idx}`}
+                      x1={sx1}
+                      y1={sy1}
+                      x2={sx2}
+                      y2={sy2}
+                      stroke={strokeColor}
+                      strokeWidth={2.4}
+                      strokeLinecap="round"
+                      markerEnd={`url(#${uid}-vec-arrow-${idx})`}
+                    />
                   );
                 })}
 
@@ -677,35 +733,113 @@ export function ExploreBlockView({
 
               {evaluatedPoints.map((pt, idx) => {
                 if (pt.x < xMin || pt.x > xMax || pt.y < yMin || pt.y > yMax) return null;
-                const sx = toSvgX(pt.x);
-                const sy = toSvgY(pt.y);
-                const labelOnLeft = sx > PLOT_PAD_LEFT + innerW - 76;
                 return (
-                  <g key={`pt-${idx}`}>
-                    <circle
-                      cx={sx}
-                      cy={sy}
-                      r={4.5}
-                      fill="var(--surface)"
-                      stroke="var(--accent)"
-                      strokeWidth={2.2}
-                    />
-                    {pt.label ? (
-                      <text
-                        x={labelOnLeft ? sx - 9 : sx + 9}
-                        y={sy - 7}
-                        textAnchor={labelOnLeft ? 'end' : 'start'}
+                  <circle
+                    key={`pt-dot-${idx}`}
+                    cx={toSvgX(pt.x)}
+                    cy={toSvgY(pt.y)}
+                    r={4.5}
+                    fill="var(--surface)"
+                    stroke="var(--accent)"
+                    strokeWidth={2.2}
+                  />
+                );
+              })}
+
+              {/* De-overlapped, viewBox-clamped labels rendered above all curves and dots */}
+              {placedLabels ? (
+                <g className="md-diagram__labels">
+                  {evaluatedPolygons.map((poly, idx) => {
+                    if (!poly.label) return null;
+                    const placed = placedLabels.polygons.get(idx);
+                    if (!placed) return null;
+                    return (
+                      <SvgMathLabel
+                        key={`poly-lbl-${idx}`}
+                        text={poly.label}
+                        x={Number(placed.x.toFixed(2))}
+                        y={Number(placed.y.toFixed(2))}
+                        textAnchor={placed.textAnchor}
+                        fontSize={12}
+                        fontWeight={500}
+                        fill={diagramColor(poly.color)}
+                      />
+                    );
+                  })}
+
+                  {evaluatedCircles.map((circle, idx) => {
+                    if (!circle.label) return null;
+                    const placed = placedLabels.circles.get(idx);
+                    if (!placed) return null;
+                    return (
+                      <SvgMathLabel
+                        key={`circ-lbl-${idx}`}
+                        text={circle.label}
+                        x={Number(placed.x.toFixed(2))}
+                        y={Number(placed.y.toFixed(2))}
+                        textAnchor={placed.textAnchor}
+                        fontSize={12}
+                        fontWeight={500}
+                        fill={diagramColor(circle.color)}
+                      />
+                    );
+                  })}
+
+                  {evaluatedSegments.map((seg, idx) => {
+                    if (!seg.label) return null;
+                    const placed = placedLabels.segments.get(idx);
+                    if (!placed) return null;
+                    return (
+                      <SvgMathLabel
+                        key={`seg-lbl-${idx}`}
+                        text={seg.label}
+                        x={Number(placed.x.toFixed(2))}
+                        y={Number(placed.y.toFixed(2))}
+                        textAnchor={placed.textAnchor}
+                        fontSize={12}
+                        fontWeight={500}
+                        fill={diagramColor(seg.color)}
+                      />
+                    );
+                  })}
+
+                  {evaluatedVectors.map((vec, idx) => {
+                    if (!vec.label) return null;
+                    const placed = placedLabels.vectors.get(idx);
+                    if (!placed) return null;
+                    return (
+                      <SvgMathLabel
+                        key={`vec-lbl-${idx}`}
+                        text={vec.label}
+                        x={Number(placed.x.toFixed(2))}
+                        y={Number(placed.y.toFixed(2))}
+                        textAnchor={placed.textAnchor}
+                        fontSize={12}
+                        fontWeight={500}
+                        fill={diagramColor(vec.color)}
+                      />
+                    );
+                  })}
+
+                  {evaluatedPoints.map((pt, idx) => {
+                    if (!pt.label) return null;
+                    const placed = placedLabels.points.get(idx);
+                    if (!placed) return null;
+                    return (
+                      <SvgMathLabel
+                        key={`pt-lbl-${idx}`}
+                        text={pt.label}
+                        x={Number(placed.x.toFixed(2))}
+                        y={Number(placed.y.toFixed(2))}
+                        textAnchor={placed.textAnchor}
                         fontSize={12}
                         fontWeight={500}
                         fill="var(--ink)"
-                        className="md-diagram__label"
-                      >
-                        {pt.label}
-                      </text>
-                    ) : null}
-                  </g>
-                );
-              })}
+                      />
+                    );
+                  })}
+                </g>
+              ) : null}
             </svg>
           </div>
 
@@ -721,7 +855,7 @@ export function ExploreBlockView({
                     }
                     style={{ borderTopColor: diagramColor(fn.color) }}
                   />
-                  <MathText text={fn.label} />
+                  <MathText text={formatMathLabelForKaTeX(fn.label)} />
                 </span>
               ))}
             </div>

@@ -558,6 +558,13 @@
   font-family: var(--font-ui);
 }
 
+.ix-explore-svg .md-diagram__label {
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+
 .ix-explore-legend {
   display: flex;
   flex-wrap: wrap;

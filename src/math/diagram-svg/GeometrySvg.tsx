@@ -12,6 +12,8 @@ import {
   unitVec,
 } from './labelPlacement.ts';
 import type { Box2D, LabelCandidate, PlacedLabel, SvgTextAnchor } from './labelPlacement.ts';
+import { SvgMathLabel } from './SvgMathLabel';
+import { formatMathLabelForKaTeX } from './svgMathFormat.ts';
 
 interface GeomSegmentLine {
   x1: number;
@@ -659,8 +661,9 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               const placed = placedLabels.circles.get(idx);
               if (!placed) return null;
               return (
-                <text
+                <SvgMathLabel
                   key={`circle-lbl-${idx}`}
+                  text={circle.label}
                   x={fmtSvg(placed.x)}
                   y={fmtSvg(placed.y)}
                   textAnchor={placed.textAnchor}
@@ -668,9 +671,8 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   fill="var(--ink-2)"
                   className="md-diagram__label"
                   style={labelStyle}
-                >
-                  {circle.label}
-                </text>
+                  haloWidth={m.labelHaloWidth}
+                />
               );
             })}
 
@@ -679,8 +681,9 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               const placed = placedLabels.angles.get(idx);
               if (!placed) return null;
               return (
-                <text
+                <SvgMathLabel
                   key={`ang-lbl-${idx}`}
+                  text={ang.label}
                   x={fmtSvg(placed.x)}
                   y={fmtSvg(placed.y)}
                   textAnchor={placed.textAnchor}
@@ -689,9 +692,8 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   fill="var(--success)"
                   className="md-diagram__label"
                   style={labelStyle}
-                >
-                  {ang.label}
-                </text>
+                  haloWidth={m.labelHaloWidth}
+                />
               );
             })}
 
@@ -700,8 +702,9 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               const placed = placedLabels.segments.get(idx);
               if (!placed) return null;
               return (
-                <text
+                <SvgMathLabel
                   key={`seg-lbl-${idx}`}
+                  text={seg.label}
                   x={fmtSvg(placed.x)}
                   y={fmtSvg(placed.y)}
                   textAnchor={placed.textAnchor}
@@ -710,9 +713,8 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   fill="var(--accent-ink)"
                   className="md-diagram__label"
                   style={labelStyle}
-                >
-                  {seg.label}
-                </text>
+                  haloWidth={m.labelHaloWidth}
+                />
               );
             })}
 
@@ -720,8 +722,9 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
               const placed = placedLabels.vertices.get(pt.name);
               if (!placed) return null;
               return (
-                <text
+                <SvgMathLabel
                   key={`pt-lbl-${pt.name}`}
+                  text={pt.label || pt.name}
                   x={fmtSvg(placed.x)}
                   y={fmtSvg(placed.y)}
                   textAnchor={placed.textAnchor}
@@ -730,9 +733,8 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
                   fill="var(--ink)"
                   className="md-diagram__label"
                   style={labelStyle}
-                >
-                  {pt.label || pt.name}
-                </text>
+                  haloWidth={m.labelHaloWidth}
+                />
               );
             })}
           </g>
@@ -741,7 +743,7 @@ export function GeometrySvg({ data }: { data: ParsedGeometryDiagram }) {
 
       {data.title ? (
         <figcaption className="md-diagram__caption">
-          <MathText className="md-diagram__title" text={data.title} />
+          <MathText className="md-diagram__title" text={formatMathLabelForKaTeX(data.title)} />
         </figcaption>
       ) : null}
     </figure>

@@ -2,7 +2,9 @@ import { useMemo } from 'react';
 import { formatTickNumber } from '../diagram/shared.ts';
 import type { ParsedNumberLineDiagram } from '../diagram/shared.ts';
 import { MathText } from '../MathText';
-import { fmtSvg } from './labelPlacement.ts';
+import { estimateTextWidth, fmtSvg } from './labelPlacement.ts';
+import { SvgMathLabel } from './SvgMathLabel';
+import { formatMathLabelForKaTeX } from './svgMathFormat.ts';
 
 const NL_WIDTH = 520;
 const NL_PAD_LEFT = 32;
@@ -162,17 +164,19 @@ export function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; ui
                   />
                 ) : null}
                 {iv.label ? (
-                  <text
-                    x={(leftX + rightX) / 2}
+                  <SvgMathLabel
+                    text={iv.label}
+                    x={Math.max(
+                      8 + estimateTextWidth(iv.label, 12) / 2,
+                      Math.min(NL_WIDTH - 8 - estimateTextWidth(iv.label, 12) / 2, (leftX + rightX) / 2),
+                    )}
                     y={bandTop - 6}
                     textAnchor="middle"
                     fontSize={12}
                     fontWeight={500}
                     fill="var(--accent-ink)"
                     className="md-diagram__label"
-                  >
-                    {iv.label}
-                  </text>
+                  />
                 ) : null}
               </g>
             );
@@ -292,17 +296,19 @@ export function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; ui
                   strokeWidth={pt.open ? 2.2 : 1.8}
                 />
                 {pt.label ? (
-                  <text
-                    x={sx}
+                  <SvgMathLabel
+                    text={pt.label}
+                    x={Math.max(
+                      8 + estimateTextWidth(pt.label, 12.5) / 2,
+                      Math.min(NL_WIDTH - 8 - estimateTextWidth(pt.label, 12.5) / 2, sx),
+                    )}
                     y={labelY}
                     textAnchor="middle"
                     fontSize={12.5}
                     fontWeight={600}
                     fill="var(--ink)"
                     className="md-diagram__label"
-                  >
-                    {pt.label}
-                  </text>
+                  />
                 ) : null}
               </g>
             );
@@ -312,7 +318,7 @@ export function NumberLineSvg({ data, uid }: { data: ParsedNumberLineDiagram; ui
 
       {data.title ? (
         <figcaption className="md-diagram__caption">
-          <MathText className="md-diagram__title" text={data.title} />
+          <MathText className="md-diagram__title" text={formatMathLabelForKaTeX(data.title)} />
         </figcaption>
       ) : null}
     </figure>

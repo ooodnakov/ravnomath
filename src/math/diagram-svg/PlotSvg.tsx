@@ -4,12 +4,15 @@ import type { ParsedPlotDiagram } from '../diagram/shared.ts';
 import { diagramColor } from '../diagramColors';
 import { MathText } from '../MathText';
 import {
+  PLOT_CANDIDATE_OFFSETS,
   buildClampedCandidate,
   estimateTextWidth,
   pointInBox,
   rectOverlapArea,
 } from './labelPlacement.ts';
-import type { Box2D, LabelCandidate, PlacedLabel, SvgTextAnchor } from './labelPlacement.ts';
+import type { Box2D, LabelCandidate, PlacedLabel } from './labelPlacement.ts';
+import { SvgMathLabel } from './SvgMathLabel';
+import { formatMathLabelForKaTeX } from './svgMathFormat.ts';
 
 const PLOT_WIDTH = 480;
 const PLOT_HEIGHT = 320;
@@ -21,45 +24,6 @@ const PLOT_PAD_BOTTOM = 34;
 const PLOT_POINT_LABEL_FONT = 11;
 const PLOT_POINT_LABEL_HEIGHT = 15;
 const PLOT_POINT_LABEL_DESCENT = 3.5;
-
-const PLOT_CANDIDATE_OFFSETS: ReadonlyArray<{
-  dx: number;
-  dy: number;
-  anchor: SvgTextAnchor;
-  cost: number;
-}> = [
-  // Tier 1: 8 compass positions at standard radius
-  { dx: 8, dy: -7, anchor: 'start', cost: 0 },
-  { dx: -8, dy: -7, anchor: 'end', cost: 2 },
-  { dx: 8, dy: 16, anchor: 'start', cost: 3 },
-  { dx: -8, dy: 16, anchor: 'end', cost: 4 },
-  { dx: 0, dy: -10, anchor: 'middle', cost: 5 },
-  { dx: 0, dy: 19, anchor: 'middle', cost: 6 },
-  { dx: 10, dy: 4, anchor: 'start', cost: 7 },
-  { dx: -10, dy: 4, anchor: 'end', cost: 8 },
-  // Tier 2: wider offsets when all 8 standard positions collide
-  { dx: 0, dy: -24, anchor: 'middle', cost: 34 },
-  { dx: 0, dy: 33, anchor: 'middle', cost: 35 },
-  { dx: 14, dy: -19, anchor: 'start', cost: 37 },
-  { dx: -14, dy: -19, anchor: 'end', cost: 38 },
-  { dx: 14, dy: 28, anchor: 'start', cost: 39 },
-  { dx: -14, dy: 28, anchor: 'end', cost: 40 },
-  { dx: 22, dy: 4, anchor: 'start', cost: 43 },
-  { dx: -22, dy: 4, anchor: 'end', cost: 44 },
-  // Tier 3: deep vertical/horizontal shifts for dense clusters
-  { dx: 0, dy: -38, anchor: 'middle', cost: 78 },
-  { dx: 0, dy: 47, anchor: 'middle', cost: 80 },
-  { dx: 16, dy: -33, anchor: 'start', cost: 84 },
-  { dx: -16, dy: -33, anchor: 'end', cost: 85 },
-  { dx: 16, dy: 42, anchor: 'start', cost: 86 },
-  { dx: -16, dy: 42, anchor: 'end', cost: 87 },
-  { dx: -10, dy: -24, anchor: 'start', cost: 90 },
-  { dx: -10, dy: 33, anchor: 'start', cost: 92 },
-  { dx: 10, dy: -24, anchor: 'end', cost: 94 },
-  { dx: 10, dy: 33, anchor: 'end', cost: 96 },
-  { dx: 0, dy: -54, anchor: 'middle', cost: 120 },
-  { dx: 0, dy: 63, anchor: 'middle', cost: 122 },
-];
 
 export function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string }) {
   const [xMin, xMax] = data.xRange;
@@ -568,8 +532,9 @@ export function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string })
             const placed = placedPointLabels.get(pt.idx);
             if (!placed) return null;
             return (
-              <text
+              <SvgMathLabel
                 key={`pt-lbl-${pt.idx}`}
+                text={pt.label}
                 x={Number(placed.x.toFixed(2))}
                 y={Number(placed.y.toFixed(2))}
                 textAnchor={placed.textAnchor}
@@ -577,9 +542,7 @@ export function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string })
                 fontWeight={500}
                 fill="var(--ink)"
                 className="md-diagram__label"
-              >
-                {pt.label}
-              </text>
+              />
             );
           })}
         </svg>
@@ -587,7 +550,9 @@ export function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string })
 
       {data.title || data.functions.length > 0 ? (
         <figcaption className="md-diagram__caption">
-          {data.title ? <MathText className="md-diagram__title" text={data.title} /> : null}
+          {data.title ? (
+            <MathText className="md-diagram__title" text={formatMathLabelForKaTeX(data.title)} />
+          ) : null}
           {data.functions.length > 0 ? (
             <span className="md-diagram__legend">
               {data.functions.map((fn, idx) => (
@@ -597,7 +562,7 @@ export function PlotSvg({ data, uid }: { data: ParsedPlotDiagram; uid: string })
                     style={{ backgroundColor: diagramColor(fn.color) }}
                     aria-hidden="true"
                   />
-                  <MathText text={fn.label} />
+                  <MathText text={formatMathLabelForKaTeX(fn.label)} />
                 </span>
               ))}
             </span>

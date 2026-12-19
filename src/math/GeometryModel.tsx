@@ -4,6 +4,8 @@ import JXG from 'jsxgraph';
 import { RotateCcw } from 'lucide-react';
 import type { GeometryBlockSpec } from './geometry';
 import type { GeometryConstruction } from './geometry-constructions/types';
+import { formatMathLabelForKaTeX } from './diagram-svg/svgMathFormat.ts';
+import { MathText } from './MathText';
 import './geometry-lesson.css';
 
 type GeometryConstructionKey = GeometryBlockSpec['construction'];
@@ -265,7 +267,7 @@ export default function GeometryModel({
         <div className="geometry-lesson__header">
           <div className="geometry-lesson__header-copy">
             <Heading id={headingId} className="geometry-lesson__title">
-              {title ?? 'Интерактивная модель'}
+              <MathText text={formatMathLabelForKaTeX(title ?? 'Интерактивная модель')} />
             </Heading>
           </div>
           {backLink}
@@ -293,7 +295,9 @@ export default function GeometryModel({
     >
       <div className="geometry-lesson__header">
         <div className="geometry-lesson__header-copy">
-          <Heading id={headingId} className="geometry-lesson__title">{title ?? model.title}</Heading>
+          <Heading id={headingId} className="geometry-lesson__title">
+            <MathText text={formatMathLabelForKaTeX(title ?? model.title)} />
+          </Heading>
           <p className="geometry-lesson__instruction">{model.instruction}</p>
         </div>
         {backLink}
@@ -363,7 +367,9 @@ export default function GeometryModel({
           ) : null}
           <div className="geometry-lesson__question">
             <span className="geometry-lesson__question-label">Наблюдение</span>
-            <p className="geometry-lesson__question-text">{prompt ?? model.prompt}</p>
+            <p className="geometry-lesson__question-text">
+              <MathText text={formatMathLabelForKaTeX(prompt ?? model.prompt)} />
+            </p>
           </div>
         </aside>
       </div>

@@ -1,6 +1,46 @@
 import type { GeometryPoint } from '../diagram/shared.ts';
+import { parseSvgMathRuns } from './svgMathFormat.ts';
 
 export type SvgTextAnchor = 'start' | 'middle' | 'end';
+
+export const PLOT_CANDIDATE_OFFSETS: ReadonlyArray<{
+  dx: number;
+  dy: number;
+  anchor: SvgTextAnchor;
+  cost: number;
+}> = [
+  // Tier 1: 8 compass positions at standard radius
+  { dx: 8, dy: -7, anchor: 'start', cost: 0 },
+  { dx: -8, dy: -7, anchor: 'end', cost: 2 },
+  { dx: 8, dy: 16, anchor: 'start', cost: 3 },
+  { dx: -8, dy: 16, anchor: 'end', cost: 4 },
+  { dx: 0, dy: -10, anchor: 'middle', cost: 5 },
+  { dx: 0, dy: 19, anchor: 'middle', cost: 6 },
+  { dx: 10, dy: 4, anchor: 'start', cost: 7 },
+  { dx: -10, dy: 4, anchor: 'end', cost: 8 },
+  // Tier 2: wider offsets when all 8 standard positions collide
+  { dx: 0, dy: -24, anchor: 'middle', cost: 34 },
+  { dx: 0, dy: 33, anchor: 'middle', cost: 35 },
+  { dx: 14, dy: -19, anchor: 'start', cost: 37 },
+  { dx: -14, dy: -19, anchor: 'end', cost: 38 },
+  { dx: 14, dy: 28, anchor: 'start', cost: 39 },
+  { dx: -14, dy: 28, anchor: 'end', cost: 40 },
+  { dx: 22, dy: 4, anchor: 'start', cost: 43 },
+  { dx: -22, dy: 4, anchor: 'end', cost: 44 },
+  // Tier 3: deep vertical/horizontal shifts for dense clusters
+  { dx: 0, dy: -38, anchor: 'middle', cost: 78 },
+  { dx: 0, dy: 47, anchor: 'middle', cost: 80 },
+  { dx: 16, dy: -33, anchor: 'start', cost: 84 },
+  { dx: -16, dy: -33, anchor: 'end', cost: 85 },
+  { dx: 16, dy: 42, anchor: 'start', cost: 86 },
+  { dx: -16, dy: 42, anchor: 'end', cost: 87 },
+  { dx: -10, dy: -24, anchor: 'start', cost: 90 },
+  { dx: -10, dy: 33, anchor: 'start', cost: 92 },
+  { dx: 10, dy: -24, anchor: 'end', cost: 94 },
+  { dx: 10, dy: 33, anchor: 'end', cost: 96 },
+  { dx: 0, dy: -54, anchor: 'middle', cost: 120 },
+  { dx: 0, dy: 63, anchor: 'middle', cost: 122 },
+];
 
 export interface Box2D {
   x1: number;
@@ -26,25 +66,38 @@ export interface LabelCandidate {
 }
 
 const WIDE_GLYPHS = new Set('ЖШЩМЮФЫжшщмюфыWM@%—');
-const NARROW_GLYPHS = new Set(' .,:;|!ilI1()[]{}\'"');
+const NARROW_GLYPHS = new Set(' .,:;|!ilI1()[]{}\'"′');
+
+function isCombiningMark(code: number): boolean {
+  return (code >= 0x0300 && code <= 0x036f) || (code >= 0x20d0 && code <= 0x20ff);
+}
 
 export function estimateTextWidth(text: string, fontSize: number): number {
+  const runs = /[\$\\_^]/.test(text) ? parseSvgMathRuns(text) : [{ text }];
   let units = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (NARROW_GLYPHS.has(ch)) {
-      units += 0.42;
-    } else if (WIDE_GLYPHS.has(ch)) {
-      units += 0.82;
-    } else if ((ch >= 'А' && ch <= 'Я') || (ch >= 'A' && ch <= 'Z') || ch === 'Ё') {
-      units += 0.72;
-    } else {
-      units += 0.62;
+  let visibleChars = 0;
+
+  for (const run of runs) {
+    const runScale = run.script ? 0.72 : 1;
+    for (let i = 0; i < run.text.length; i += 1) {
+      const ch = run.text[i];
+      if (isCombiningMark(ch.charCodeAt(0))) continue;
+      visibleChars += runScale;
+      if (NARROW_GLYPHS.has(ch)) {
+        units += 0.42 * runScale;
+      } else if (WIDE_GLYPHS.has(ch)) {
+        units += 0.82 * runScale;
+      } else if ((ch >= 'А' && ch <= 'Я') || (ch >= 'A' && ch <= 'Z') || ch === 'Ё') {
+        units += 0.72 * runScale;
+      } else {
+        units += 0.62 * runScale;
+      }
     }
   }
+
   const scale = fontSize / 11;
   const weighted = units * fontSize + 7 * scale;
-  const linear = text.length * 6.6 * scale + 8 * scale;
+  const linear = visibleChars * 6.6 * scale + 8 * scale;
   return Math.max(fontSize * 0.9, weighted, linear);
 }
 

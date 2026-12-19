@@ -1,6 +1,8 @@
 import { formatTickNumber } from '../diagram/shared.ts';
 import type { ParsedChartDiagram } from '../diagram/shared.ts';
 import { MathText } from '../MathText';
+import { SvgMathLabel } from './SvgMathLabel';
+import { formatMathLabelForKaTeX } from './svgMathFormat.ts';
 
 const CHART_WIDTH = 520;
 const CHART_HEIGHT = 320;
@@ -231,51 +233,54 @@ export function ChartSvg({ data, uid }: { data: ParsedChartDiagram; uid: string 
                   stroke="rgba(var(--ink-rgb), 0.42)"
                   strokeWidth={1}
                 />
-                <text
+                <SvgMathLabel
+                  text={item.label}
                   x={sx}
                   y={padTop + innerH + 17}
                   textAnchor="middle"
                   fontSize={xTickFontSize}
                   fill="var(--ink-2)"
-                >
-                  {item.label}
-                </text>
+                  className=""
+                  haloWidth={0}
+                />
               </g>
             );
           })}
 
           {/* Optional axis labels */}
           {data.xLabel ? (
-            <text
+            <SvgMathLabel
+              text={data.xLabel}
               x={padLeft + innerW / 2}
               y={CHART_HEIGHT - 10}
               textAnchor="middle"
               fontSize={12}
               fontWeight={500}
               fill="var(--ink-2)"
-            >
-              {data.xLabel}
-            </text>
+              className=""
+              haloWidth={0}
+            />
           ) : null}
           {data.yLabel ? (
-            <text
+            <SvgMathLabel
+              text={data.yLabel}
               x={15}
               y={padTop + innerH / 2}
               textAnchor="middle"
               fontSize={12}
               fontWeight={500}
               fill="var(--ink-2)"
+              className=""
+              haloWidth={0}
               transform={`rotate(-90 15 ${padTop + innerH / 2})`}
-            >
-              {data.yLabel}
-            </text>
+            />
           ) : null}
         </svg>
       </div>
 
       {data.title ? (
         <figcaption className="md-diagram__caption">
-          <MathText className="md-diagram__title" text={data.title} />
+          <MathText className="md-diagram__title" text={formatMathLabelForKaTeX(data.title)} />
         </figcaption>
       ) : null}
     </figure>
