@@ -6,6 +6,7 @@ import { TEXTBOOK_ID_RE, type NoteTextbookRef } from '../shared/contracts/textbo
 import { getNoteTextbooksMap, listTextbooksWithLessons, replaceNoteTextbooks } from './modules/textbooks.ts';
 import { noteContentHash } from './notes-sync.ts';
 import { deleteStorageKeys, runInTx } from './shared/http.ts';
+import { validateNoteMarkup } from './shared/note-validator.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
 
@@ -621,11 +622,69 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     },
   );
 
+  const noteMarkupIssueShape = z.object({
+    severity: z.enum(['error', 'warning']),
+    code: z.string(),
+    message: z.string(),
+    detail: z.string().optional(),
+  });
+
+  server.registerTool(
+    'validate_note',
+    {
+      title: 'Проверить разметку урока',
+      description:
+        'Проверяет черновик урока перед публикацией через publish_note/update_note: валидирует KaTeX ($...$/$$...$$), сворачиваемые выноски ([!proof]-/[!solution]-), ссылки @eq:..., инлайн-пропуски [[...]], диаграммы (plot, geometry, numberline, chart), интерактивные блоки (check, steps, explore с геометрией, reactive, order, match, geometry-interactive) и редакционные правила (без эмодзи и восклицательных знаков). Справочник синтаксиса — в ресурсе anymath://schema/lesson.',
+      inputSchema: {
+        title: z.string().max(160).optional().describe('Название урока (опционально)'),
+        topic: z.string().max(60).optional().describe('Тема учебника (опционально)'),
+        summary: z.string().max(300).optional().describe('Краткое описание (опционально)'),
+        content: z.string().min(1).max(40000).describe('Текст урока в Markdown + KaTeX'),
+        strict_editorial: z
+          .boolean()
+          .optional()
+          .describe('Считать ли редакционные нарушения (!, эмодзи, H1 в теле) ошибками (по умолчанию true)'),
+      },
+      outputSchema: {
+        ok: z.boolean(),
+        errors: z.array(noteMarkupIssueShape),
+        warnings: z.array(noteMarkupIssueShape),
+        stats: z.object({
+          wordCount: z.number(),
+          headingCount: z.number(),
+          mathCount: z.number(),
+          diagramCount: z.number(),
+          calloutCount: z.number(),
+          collapsibleCalloutCount: z.number(),
+          labeledEquationCount: z.number(),
+          interactiveCount: z.number(),
+          inlineInteractiveCount: z.number(),
+          interactiveByKind: z.record(z.string(), z.number()),
+        }),
+      },
+      annotations: annotations.read,
+    },
+    async ({ title, topic, summary, content, strict_editorial }) => {
+      const result = validateNoteMarkup({
+        title,
+        topic,
+        summary,
+        content,
+        strictEditorial: strict_editorial ?? true,
+      });
+      const summaryLine = result.ok
+        ? `Проверка пройдена: ошибок 0, предупреждений ${result.warnings.length} (слов: ${result.stats.wordCount}, формул: ${result.stats.mathCount}, интерактивов: ${result.stats.interactiveCount}, инлайн-проверок: ${result.stats.inlineInteractiveCount}).`
+        : `Найдено ошибок: ${result.errors.length}, предупреждений: ${result.warnings.length}.`;
+      return okResult(`${summaryLine}\n${JSON.stringify(result, null, 2)}`, { ...result });
+    },
+  );
+
   server.registerTool(
     'publish_note',
     {
       title: 'Добавить конспект в учебник',
-      description: 'Проверяет и публикует новый конспект в раздел учебника. Поддерживаются Markdown (заголовки ##, списки, таблицы, блоки > **Правило.** / > **Пример.** / > **Важно.**) и формулы KaTeX ($...$ и $$...$$). Поле topic задаёт тему учебника (существующую или новую), grade — класс (5–11), subject — предмет, order — порядок сортировки, textbooks — ссылки на учебники.',
+      description:
+        'Проверяет и публикует новый конспект в раздел учебника (только администратор). Перед публикацией прочитайте ресурс anymath://schema/lesson и при необходимости проверьте черновик через validate_note. Поддерживаются Markdown (##/###, списки, таблицы), KaTeX ($...$/$$...$$), сворачиваемые выноски (> [!proof]- / > [!solution]-), нумерованные формулы ({#eq:...} и @eq:...), инлайн-пропуски/выбор ([[...]]), SVG-диаграммы (plot, geometry, numberline, chart) и интерактивные блоки (check, steps, explore с геометрией, reactive, order, match, geometry-interactive).',
       inputSchema: {
         title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
         topic: z.string().max(60).optional().describe('Тема учебника (например: Дроби, Уравнения, Алгебра). Новое значение автоматически создаст новую тему в каталоге.'),
@@ -633,10 +692,20 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
         order: z.number().int().min(-100000).max(100000).optional().describe('Порядок сортировки в учебнике (меньше — выше, по умолчанию 1000)'),
         grade: z.number().int().min(5).max(11).nullable().optional().describe('Класс (целое число от 5 до 11 или null)'),
         subject: z.string().max(80).optional().describe('Предмет (например: Математика, Алгебра, Геометрия)'),
-        content: z.string().min(1).max(40000).describe('Текст конспекта в Markdown + KaTeX'),
+        content: z
+          .string()
+          .min(1)
+          .max(40000)
+          .describe(
+            'Текст урока в Markdown + KaTeX. Поддерживает [!proof]-/[!solution]-, {#eq:...}/@eq:..., [[...]], диаграммы (plot/geometry/numberline/chart) и интерактивы (check/steps/explore/reactive/order/match/geometry-interactive). Подробная схема: anymath://schema/lesson.',
+          ),
         textbooks: z.array(noteTextbookRefInputShape).max(20).optional().describe('Ссылки на учебники (textbookId, section, pages)'),
       },
-      outputSchema: { id: z.string(), note: noteOutputShape },
+      outputSchema: {
+        id: z.string(),
+        note: noteOutputShape,
+        warnings: z.array(noteMarkupIssueShape).optional(),
+      },
       annotations: annotations.write,
     },
     async ({ title, topic, summary, order, grade, subject, content, textbooks }) => {
@@ -653,6 +722,17 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       };
       const error = validateNote(input);
       if (error) return errResult(error);
+      const markup = validateNoteMarkup({
+        title: input.title,
+        topic: input.topic,
+        summary: input.summary,
+        content: input.content,
+        strictEditorial: false,
+      });
+      if (!markup.ok) {
+        const details = markup.errors.slice(0, 6).map((item) => `- ${item.message}`).join('\n');
+        return errResult(`Ошибки в разметке урока (проверьте схему anymath://schema/lesson):\n${details}`);
+      }
       const clean = normalizeNote(input);
       const sortOrder = clean.order ?? 1000;
       const cleanGrade = clean.grade ?? null;
@@ -669,7 +749,14 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       }
       const hydratedTextbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
       const note = noteItem(rows[0], iso, hydratedTextbooks);
-      return okResult(`Конспект «${note.title}» опубликован в теме «${note.topic || NO_TOPIC}». id: ${note.id}`, { id: note.id, note });
+      const warnSuffix =
+        markup.warnings.length > 0
+          ? ` Предупреждений: ${markup.warnings.length} (${markup.warnings[0].message}).`
+          : '';
+      return okResult(
+        `Конспект «${note.title}» опубликован в теме «${note.topic || NO_TOPIC}». id: ${note.id}.${warnSuffix}`,
+        { id: note.id, note, ...(markup.warnings.length > 0 ? { warnings: markup.warnings } : {}) },
+      );
     },
   );
 
@@ -677,7 +764,8 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     'update_note',
     {
       title: 'Обновить конспект',
-      description: 'Обновляет существующий конспект учебника по id: можно изменить название, тему, класс, предмет, краткое описание, порядок сортировки, ссылки на учебники или текст Markdown + KaTeX.',
+      description:
+        'Обновляет существующий конспект учебника по id (только администратор): можно изменить название, тему, класс, предмет, краткое описание, порядок сортировки, ссылки на учебники или текст Markdown + KaTeX. Схема разметки и интерактивов: anymath://schema/lesson; предварительная проверка: validate_note.',
       inputSchema: {
         id: z.string().min(1).describe('id конспекта из list_notes'),
         title: z.string().min(1).max(160).describe('Название конспекта, до 160 символов'),
@@ -686,10 +774,19 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
         order: z.number().int().min(-100000).max(100000).optional().describe('Порядок сортировки в учебнике (если не указан, сохраняется текущий)'),
         grade: z.number().int().min(5).max(11).nullable().optional().describe('Класс (5–11 или null; если не указан, сохраняется текущий)'),
         subject: z.string().max(80).optional().describe('Предмет (если не указан, сохраняется текущий)'),
-        content: z.string().min(1).max(40000).describe('Обновлённый текст конспекта в Markdown + KaTeX'),
+        content: z
+          .string()
+          .min(1)
+          .max(40000)
+          .describe(
+            'Обновлённый текст урока в Markdown + KaTeX (поддерживает [!proof]-/[!solution]-, {#eq:...}/@eq:..., [[...]], диаграммы и блоки check/steps/explore/reactive/order/match/geometry-interactive).',
+          ),
         textbooks: z.array(noteTextbookRefInputShape).max(20).optional().describe('Обновлённый список ссылок на учебники (передайте [], чтобы очистить)'),
       },
-      outputSchema: { note: noteOutputShape },
+      outputSchema: {
+        note: noteOutputShape,
+        warnings: z.array(noteMarkupIssueShape).optional(),
+      },
       annotations: annotations.write,
     },
     async ({ id, title, topic, summary, order, grade, subject, content, textbooks }) => {
@@ -706,6 +803,17 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       };
       const error = validateNote(input);
       if (error) return errResult(error);
+      const markup = validateNoteMarkup({
+        title: input.title,
+        topic: input.topic,
+        summary: input.summary,
+        content: input.content,
+        strictEditorial: false,
+      });
+      if (!markup.ok) {
+        const details = markup.errors.slice(0, 6).map((item) => `- ${item.message}`).join('\n');
+        return errResult(`Ошибки в разметке урока (проверьте схему anymath://schema/lesson):\n${details}`);
+      }
       const clean = normalizeNote(input);
       const existing = await sql`SELECT sort_order, grade, subject FROM notes WHERE id=${id} LIMIT 1`;
       if (!existing.length) return errResult('Конспект не найден');
@@ -727,7 +835,14 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       }
       const hydratedTextbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
       const note = noteItem(rows[0], iso, hydratedTextbooks);
-      return okResult(`Конспект «${note.title}» обновлён.`, { note });
+      const warnSuffix =
+        markup.warnings.length > 0
+          ? ` Предупреждений: ${markup.warnings.length} (${markup.warnings[0].message}).`
+          : '';
+      return okResult(
+        `Конспект «${note.title}» обновлён.${warnSuffix}`,
+        { note, ...(markup.warnings.length > 0 ? { warnings: markup.warnings } : {}) },
+      );
     },
   );
 

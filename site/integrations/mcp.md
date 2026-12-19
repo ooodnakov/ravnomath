@@ -17,9 +17,9 @@
 
 ## Инструменты MCP
 
-Сервер отдаёт 41 инструмент преподавателю и администратору (включая 8 инструментов чата) и 21 личный инструмент ученику (13 учебных и те же 8 инструментов чата). Тело запроса к `/api/mcp` ограничено 24 МБ, чтобы передавать фотографии в base64; суммарный размер декодированных фото — до 16 МБ. Ссылки на вложения чата и работ подписанные (`exp` и `sig`), поэтому PDF и крупные файлы скачиваются без cookie.
+Сервер отдаёт 42 инструмента преподавателю и администратору (включая 8 инструментов чата и `validate_note`), 21 личный инструмент ученику (13 учебных и те же 8 инструментов чата), а также 4 read-only ресурса (`anymath://methodology/grading`, `anymath://schema/homework`, `anymath://schema/review`, `anymath://schema/lesson`) и промпты сценариев (включая `write-lesson`). Тело запроса к `/api/mcp` ограничено 24 МБ, чтобы передавать фотографии в base64; суммарный размер декодированных фото — до 16 МБ. Ссылки на вложения чата и работ подписанные (`exp` и `sig`), поэтому PDF и крупные файлы скачиваются без cookie.
 
-### Преподаватель и администратор (41 инструмент)
+### Преподаватель и администратор (42 инструмента)
 
 | Группа | Инструменты |
 | --- | --- |
@@ -28,7 +28,7 @@
 | OCR | `request_submission_ocr`, `get_submission_ocr` — постановка распознавания в очередь и чтение статуса, совпадений и доступности воркера |
 | Ученики и план | `list_students`, `get_student_mastery`, `list_assignments`, `create_assignment`, `update_assignment`, `delete_assignment`, `manage_study_plan`, `list_question_bank` |
 | Аналитика и администрирование | `get_teacher_analytics`, `create_student_invite`, `link_student` |
-| Уроки и учебники | `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note` (запись и удаление — только администратор), `list_textbooks` |
+| Уроки и учебники | `list_notes`, `get_note`, `validate_note`, `publish_note`, `update_note`, `delete_note` (запись и удаление — только администратор), `list_textbooks` |
 | Чат | `list_chat_threads`, `get_chat_messages`, `send_chat_message`, `get_chat_attachment`, `edit_chat_message`, `delete_chat_message`, `toggle_chat_reaction`, `mark_chat_read` |
 
 ### Ученик (21 личный инструмент)

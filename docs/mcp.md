@@ -13,9 +13,9 @@
 
 ## Инструменты MCP
 
-Сервер отдаёт **41 инструмент преподавателю и администратору** (включая 8 инструментов чата) и **21 личный инструмент ученику** (13 учебных и те же 8 инструментов чата). Тело запроса к `/api/mcp` ограничено 24 МБ, чтобы передавать фотографии в base64: суммарный размер декодированных фото — до 16 МБ (в чате до 4 файлов по 8 МБ, при сдаче работы учеником до 6 файлов по 15 МБ, но не более 16 МБ вместе). Ссылки на вложения чата и работ подписанные (`exp` и `sig`), поэтому PDF и крупные файлы можно скачать без cookie.
+Сервер отдаёт **42 инструмента преподавателю и администратору** (включая 8 инструментов чата и проверку разметки `validate_note`) и **21 личный инструмент ученику** (13 учебных и те же 8 инструментов чата). Тело запроса к `/api/mcp` ограничено 24 МБ, чтобы передавать фотографии в base64: суммарный размер декодированных фото — до 16 МБ (в чате до 4 файлов по 8 МБ, при сдаче работы учеником до 6 файлов по 15 МБ, но не более 16 МБ вместе). Ссылки на вложения чата и работ подписанные (`exp` и `sig`), поэтому PDF и крупные файлы можно скачать без cookie.
 
-### Преподаватель и администратор (41 инструмент)
+### Преподаватель и администратор (42 инструмента)
 
 | Группа | Инструменты |
 | --- | --- |
@@ -24,7 +24,7 @@
 | OCR | `request_submission_ocr`, `get_submission_ocr` — постановка распознавания в очередь и чтение статуса, совпадений и доступности воркера |
 | Ученики и план | `list_students`, `get_student_mastery`, `list_assignments`, `create_assignment`, `update_assignment`, `delete_assignment`, `manage_study_plan`, `list_question_bank` |
 | Аналитика и администрирование | `get_teacher_analytics`, `create_student_invite`, `link_student` |
-| Уроки и учебники | `list_notes`, `get_note`, `publish_note`, `update_note`, `delete_note`, `list_textbooks` |
+| Уроки и учебники | `list_notes`, `get_note`, `validate_note`, `publish_note`, `update_note`, `delete_note`, `list_textbooks` |
 | Чат | `list_chat_threads`, `get_chat_messages`, `send_chat_message`, `get_chat_attachment`, `edit_chat_message`, `delete_chat_message`, `toggle_chat_reaction`, `mark_chat_read` |
 
 ### Ученик (21 личный инструмент)
@@ -87,8 +87,9 @@
 
 - `list_notes` (`topic`, `grade` 5–11, `subject`) — конспекты учебника и существующие темы с количеством уроков; возвращает `notes[]` и `topics[]`; доступ: преподаватель и админ.
 - `get_note` (`id`) — полный текст конспекта в Markdown + KaTeX со ссылками на учебники; возвращает `note`; доступ: преподаватель и админ.
-- `publish_note` (`title`, `topic`, `summary`, `content`, `order`, `grade`, `subject`, `textbooks`) — проверить и добавить урок в учебник; возвращает `id` и `note`; доступ: только админ.
-- `update_note` (`id` и те же поля, что у `publish_note`) — обновить урок, сохранив неуказанные поля; возвращает `note`; доступ: только админ.
+- `validate_note` (`content`, опционально `title`, `topic`, `summary`, `strict_editorial` по умолчанию `true`) — проверить черновик урока до публикации: валидирует KaTeX, сворачиваемые выноски (`[!proof]-`/`[!solution]-`), ссылки `@eq:...`, инлайн-пропуски/выбор `[[...]]`, диаграммы (`plot`/`geometry`/`numberline`/`chart`), интерактивные блоки (`check`/`steps`/`explore`/`reactive`/`order`/`match`/`geometry-interactive`) и редакционные правила; возвращает `ok`, `errors[]`, `warnings[]`, `stats`; доступ: преподаватель и админ.
+- `publish_note` (`title`, `topic`, `summary`, `content`, `order`, `grade`, `subject`, `textbooks`) — проверить схему и разметку (отклоняет битый KaTeX, сломанные диаграммы/интерактивы и несуществующие `@eq:`) и добавить урок в учебник; возвращает `id`, `note` и при наличии `warnings[]`; доступ: только админ.
+- `update_note` (`id` и те же поля, что у `publish_note`) — проверить разметку и обновить урок, сохранив неуказанные поля; возвращает `note` и при наличии `warnings[]`; доступ: только админ.
 - `delete_note` (`id`) — удалить урок; возвращает `deleted`; доступ: только админ.
 - `list_textbooks` — реестр учебников и уроки, которые на них ссылаются; аргументов нет; возвращает `textbooks[]` с разделами и страницами; доступ: преподаватель и админ.
 
@@ -160,6 +161,7 @@ BASE=http://localhost:5173/api/mcp bun run mcp:smoke
 - `review-photo-homework` (`submission_id`) — пошаговая проверка по фото: `get_submission`, `get_submission_photos`, `review_submission` с вердиктами и баллами, финализация `reviewed` / `needs_revision`, затем `annotate_submission_photo` для ошибок; OCR считается подсказкой, а не вердиктом.
 - `explain-mistakes` (`student_id`) — разбор слабых тем через `get_student_mastery` и `list_submissions` с предложением практики.
 - `plan-week` (`student_id`) — план на неделю по `get_student_mastery`, `list_assignments` и `manage_study_plan`.
+- `write-lesson` (`topic`, опционально `grade`, `subject`) — создание или обновление интерактивного урока: чтение `anymath://schema/lesson`, сверка с `list_notes` / `list_textbooks`, проверка разметки через `validate_note` и публикация через `publish_note` / `update_note`.
 
 Ученик:
 
@@ -173,5 +175,6 @@ BASE=http://localhost:5173/api/mcp bun run mcp:smoke
 - `anymath://methodology/grading` — правила выставления баллов и вердиктов `correct` / `partial` / `incorrect` / `revision`, семантика `reviewed` и `needs_revision`, однократное обновление освоения тем, порядок проверки по фото и ограничение OCR.
 - `anymath://schema/homework` — типы заданий (`choice`, `multi_choice`, `number`, `number_set`, `fraction`, `interval`, `expression`, `matching`, `open`, `group` с `subquestions`), обязательные и необязательные поля и пример JSON для `publish_homework`.
 - `anymath://schema/review` — последовательность проверки по фото, правила вложений (JPEG/PNG/WEBP до 8 МБ inline, PDF по ссылке), геометрия аннотаций `pin` / `rect` в долях 0..1 и статусы сдачи `submitted`, `in_review`, `needs_revision`, `reviewed`.
+- `anymath://schema/lesson` — полная схема и синтаксис уроков для `validate_note`, `publish_note` и `update_note`: сворачиваемые доказательства и решения (`[!proof]-`/`[!solution]-`), нумерация формул (`{#eq:...}`/`@eq:...`), инлайн-пропуски (`[[...]]`), диаграммы (`plot`/`geometry`/`numberline`/`chart`), интерактивные блоки (`reactive`, `explore` с геометрией, `check`, `steps`, `order`, `match`, `geometry-interactive` со списком всех 75 моделей) и редакционные правила.
 
 Ресурсы и промпты — только read-only подсказки: чтение ресурса или получение промпта не записывает данные, не требует доступа к ученику и не заменяет проверку прав при вызове инструментов.

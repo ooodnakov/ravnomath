@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { GetPromptResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { GEOMETRY_CONSTRUCTIONS } from '../src/math/geometry.ts';
 
 function promptResult(text: string): GetPromptResult {
   return { messages: [{ role: 'user', content: { type: 'text', text } }] };
@@ -135,6 +136,113 @@ const REVIEW_SCHEMA_GUIDE = `# Схема проверки и сдачи
 - \`needs_revision\` — работа возвращена на доработку с замечаниями.
 - \`reviewed\` — проверка завершена, баллы и комментарии зафиксированы.`;
 
+const LESSON_SCHEMA_GUIDE = `# Схема и разметка урока (Markdown + KaTeX + интерактив)
+
+Перед публикацией урока через \`publish_note\` или \`update_note\` проверяйте текст инструментом \`validate_note\`.
+
+## Обязательные и рекомендуемые поля
+- \`title\` — название урока (до 160 символов, без восклицательных знаков).
+- \`topic\` — школьная глава без префикса класса (до 60 символов, например «Квадратные уравнения»).
+- \`grade\` — класс (целое 5–11 или \`null\`).
+- \`subject\` — предмет («Математика», «Алгебра», «Геометрия», «Вероятность и статистика»).
+- \`summary\` — 1–2 коротких предложения для карточки (до 300 символов, можно с \`$...$\`).
+- \`order\` — числовой порядок сортировки (по умолчанию 1000).
+- \`textbooks\` — ссылки на учебники из \`list_textbooks\`.
+- \`content\` — тело урока в Markdown + KaTeX (до 40 000 символов; используйте заголовки \`##\` и \`###\`, не ставьте \`#\`).
+
+## Редакционные правила
+- Спокойный русский язык, без эмодзи и без восклицательных знаков в тексте, заголовках, выносках и JSON-строках (допустим только факториал \`$n!$\` внутри формулы и теги вида \`[!proof]-\`).
+- Только \`$...$\` и \`$$...$$\`, без \`\\(...\\)\`, \`\\[...\\]\`, сырого HTML и Markdown-картинок.
+- В JSON-блоках удваивайте обратные слэши LaTeX (\`\\\\frac\`, \`\\\\sqrt\`, \`\\\\cdot\`).
+
+## 1. Выноски и сворачиваемые доказательства/решения
+Открытые выноски: \`> **Правило.**\`, \`> **Определение.**\`, \`> **Пример.**\`, \`> **Важно.**\`, \`> **Доказательство.**\`.
+Теги со сворачиванием: \`[!rule]\`, \`[!example]\`, \`[!important]\`, \`[!note]\`, \`[!proof]\`, \`[!solution]\`.
+- Суффикс \`-\` — свёрнуто по умолчанию (идеально для доказательств и решений примеров).
+- Суффикс \`+\` — раскрыто по умолчанию с возможностью свернуть.
+- После маркера можно указать свой заголовок с KaTeX:
+\`\`\`markdown
+> [!proof]- Доказательство формулы корней для $a \\ne 0$
+> Выделим полный квадрат в уравнении @eq:quad.
+
+> [!solution]- Решение примера 1
+> Подставим $a = 1$, $b = -5$, $c = 6$ в @eq:disc.
+\`\`\`
+
+## 2. Нумерация формул и ссылки
+Добавляйте \`{#eq:label}\` в конце однострочной \`$$...$$ {#eq:label}\` или на закрывающей строке \`$$ {#eq:label}\`, затем ссылайтесь через \`@eq:label\` (отображается как \`(1)\`, \`(2)\`):
+\`\`\`markdown
+$$ax^2 + bx + c = 0$$ {#eq:quad}
+
+$$
+D = b^2 - 4ac
+$$ {#eq:disc}
+
+Знак выражения @eq:disc определяет число корней уравнения @eq:quad.
+\`\`\`
+
+## 3. Инлайн-пропуски и инлайн-выбор
+Вне формул \`$...$\` и обратных кавычек можно вставлять микропроверки \`[[...]]\`:
+- Пропуск (число / дробь / выражение): \`[[42]]\`, \`[[3/4]]\`, \`[[x + 2]]\` или с явным типом \`[[num: -2.5]]\`, \`[[frac: 5/6]]\`, \`[[expr: 2x - 1]]\`.
+- Выбор (первый вариант верный, порядок перемешивается): \`[[возрастает | убывает | постоянна]]\` или \`[[$D > 0$ | $D = 0$ | $D < 0$]]\`.
+
+## 4. Статические SVG-диаграммы
+- \`plot\`: графики функций (\`title:\`, \`x: -5..5\`, \`y: -5..5\`, \`equalAspect: true\`, \`fn: x^2 "y = x²"\`, \`point: (0, 0) "O"\`).
+- \`geometry\`: плоский чертёж (\`point: A 0 0\`, \`polygon: A B C fill\`, \`segment: A B "5"\`, \`dashed: C H\`, \`vector: A B\`, \`circle: O 3 dashed\`, \`right-angle: A C B\`, \`angle: C B A "α"\`, \`grid: true\`).
+- \`numberline\`: числовая прямая (\`range: -5..5\`, \`interval: (-2, 3]\`, \`point: 1 closed\`).
+- \`chart\`: столбчатая или линейная диаграмма (\`type: bar | line\`, \`data:\`).
+
+## 5. Интерактивные блоки (выбирайте 2–4 под тему)
+Все выражения вычисляются безопасным парсером без \`eval\`. Имена ползунков — одна латинская буква \`[a-zA-Z]\` (и не \`x\`, если заданы \`fns\`).
+
+### \`reactive\` — живой текст и KaTeX с ползунками
+\`\`\`reactive
+{
+  "title": "Знак дискриминанта",
+  "sliders": [
+    { "name": "b", "label": "$b$", "min": -6, "max": 6, "step": 1, "default": -4 },
+    { "name": "c", "label": "$c$", "min": -5, "max": 10, "step": 1, "default": 3 }
+  ],
+  "template": "При $b = {{b}}$ и $c = {{c}}$ дискриминант равен $D = {{b^2 - 4*c}}$.",
+  "cases": [
+    { "when": "b^2 - 4*c > 0", "text": "Два различных корня.", "tone": "ok" },
+    { "when": "b^2 - 4*c == 0", "text": "Один корень $x = {{-b / 2 | 2}}$.", "tone": "neutral" },
+    { "when": "b^2 - 4*c < 0", "text": "Действительных корней нет.", "tone": "warn" }
+  ],
+  "readouts": [{ "label": "$D$", "expr": "b^2 - 4*c", "precision": 0 }],
+  "goal": { "prompt": "Получите $D = 0$.", "condition": "b^2 - 4*c == 0" }
+}
+\`\`\`
+
+### \`explore\` — графики функций и декларативная геометрия
+Поддерживает \`fns\`, \`points\`, \`segments\` (до 24), \`vectors\` (до 16), \`circles\` (до 12), \`polygons\` (до 12), \`equalAxis: true\`, \`readouts\`, \`goal\`.
+\`\`\`explore
+{
+  "title": "Поворот вектора на окружности",
+  "x": [-4, 4],
+  "y": [-4, 4],
+  "equalAxis": true,
+  "sliders": [
+    { "name": "a", "label": "Угол $a$", "min": 0, "max": 6.2, "step": 0.1, "default": 1 },
+    { "name": "r", "label": "Радиус $r$", "min": 1, "max": 3, "step": 0.5, "default": 2 }
+  ],
+  "circles": [{ "cx": 0, "cy": 0, "r": "r", "dashed": true, "color": "muted" }],
+  "vectors": [{ "x1": 0, "y1": 0, "x2": "r*cos(a)", "y2": "r*sin(a)", "color": "accent", "label": "$\\\\vec{v}$" }],
+  "polygons": [{ "vertices": [[0, 0], ["r*cos(a)", 0], ["r*cos(a)", "r*sin(a)"]], "fill": true, "color": "teal" }],
+  "readouts": [{ "label": "$x$", "expr": "r*cos(a)", "precision": 2 }]
+}
+\`\`\`
+
+### \`check\`, \`steps\`, \`order\`, \`match\`
+- \`check\`: \`{ title?, prompt, type: "choice"|"number"|"fraction"|"expression", options?, answer, variables?, hint?, explain? }\`.
+- \`steps\`: \`{ title?, prompt?, steps: [{ title?, body, check? }] }\` (пошаговый разбор с микропроверками).
+- \`order\`: \`{ title?, prompt, items: ["шаг 1", "шаг 2", ...], hint?, explain? }\` (в правильном порядке, интерфейс перемешает).
+- \`match\`: \`{ title?, prompt, pairs: [{ left, right }], hint?, explain? }\`.
+
+### \`geometry-interactive\` — готовые JSXGraph-модели
+\`{ "construction": "<id>", "title?": "...", "prompt?": "..." }\` (только эти 3 поля).
+Доступные значения \`construction\` (${GEOMETRY_CONSTRUCTIONS.length}): ${GEOMETRY_CONSTRUCTIONS.join(', ')}.`;
+
 interface ResourceDefinition {
   name: string;
   uri: string;
@@ -164,6 +272,13 @@ const MCP_RESOURCES: ResourceDefinition[] = [
     title: 'Схема проверки и сдачи',
     description: 'Последовательность проверки по фото, правила вложений и изображений, геометрия аннотаций и статусы сдачи.',
     text: REVIEW_SCHEMA_GUIDE,
+  },
+  {
+    name: 'schema-lesson',
+    uri: 'anymath://schema/lesson',
+    title: 'Схема и разметка урока',
+    description: 'Полный справочник формата уроков для publish_note, update_note и validate_note: сворачиваемые доказательства/решения, нумерация формул, инлайн-пропуски, reactive, explore с геометрией, диаграммы и список geometry-interactive.',
+    text: LESSON_SCHEMA_GUIDE,
   },
 ];
 
@@ -228,6 +343,35 @@ export function registerMcpPrompts(server: McpServer, mode: 'staff' | 'student')
 2. Вызови list_assignments с student_id "${student_id}" и посмотри активные назначения, сроки и статусы.
 3. Вызови manage_study_plan с action "list" и student_id "${student_id}", чтобы увидеть текущие планы и пункты.
 4. Предложи план на неделю: 3–5 пунктов с уроками, назначениями или вехами. Создай новый план через manage_study_plan (action "create_plan", student_id, title) или добавь пункты в существующий через action "add_item" с kind lesson, assignment или milestone, due_at и sort_order.`,
+        ),
+    );
+
+    server.registerPrompt(
+      'write-lesson',
+      {
+        title: 'Создать или обновить урок',
+        description: 'Пошаговый сценарий подготовки интерактивного урока с проверкой разметки через validate_note и публикацией через publish_note.',
+        argsSchema: {
+          topic: z.string().min(1).describe('Тема или название урока'),
+          grade: z.string().optional().describe('Класс (5–11)'),
+          subject: z.string().optional().describe('Предмет (Математика, Алгебра, Геометрия, Вероятность и статистика)'),
+        },
+      },
+      ({ topic, grade, subject }) =>
+        promptResult(
+          `Подготовь и опубликуй урок по теме «${topic}»${grade ? ` (${grade} класс)` : ''}${subject ? `, предмет: ${subject}` : ''}.
+
+Порядок действий:
+1. Прочитай ресурс anymath://schema/lesson, чтобы соблюсти точный синтаксис всех расширений и редакционные правила.
+2. Вызови list_notes и list_textbooks, чтобы проверить существующие темы, порядок сортировки и ссылки на учебники, не создавая дублей.
+3. Напиши структурированный урок с разделами ## / ###, открытыми правилами (> **Правило.**) и 2–4 подходящими инструментами:
+   - сворачиваемые доказательства и решения (> [!proof]- и > [!solution]-);
+   - нумерация ключевых формул ({#eq:...}) и ссылки (@eq:...);
+   - инлайн-пропуски и инлайн-выбор ([[...]] и [[верный | неверный]]);
+   - блок reactive для исследования параметров в тексте и формулах;
+   - блок explore (графики или декларативная геометрия) либо готовый geometry-interactive, а также check / steps / order / match и SVG-диаграммы (plot, geometry, numberline, chart).
+4. Проверь черновик через validate_note и исправь все ошибки (KaTeX, JSON, @eq:, восклицательные знаки, эмодзи).
+5. Опубликуй урок через publish_note (или обнови существующий через update_note) и сообщи пользователю id, название и набор добавленных интерактивов.`,
         ),
     );
     return;
