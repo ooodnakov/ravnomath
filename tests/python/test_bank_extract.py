@@ -488,6 +488,50 @@ class TestExtractCandidates(unittest.TestCase):
         self.assertEqual(items[0]["exercise_number"], "5.22")
         self.assertEqual(items[0]["raw_answer"], "252 кг")
 
+    def test_alimov_10_11_spec_grades_cutoff_and_high_numbers(self) -> None:
+        spec = next(s for s in ec.TEXTBOOK_SPECS if s.slug == "alimov-10-11")
+        self.assertEqual(spec.num_style, "int_nodot")
+        self.assertEqual(spec.body_pages, (5, 432))
+        self.assertEqual(spec.answer_pages, (433, 459))
+        fixture = (
+            "## Страница 10\n"
+            "§ 2. Действительные числа\n"
+            "**4** 1) Вычислите значение $2 + 2$.\n"
+            "© АО «Издательство «Просвещение» для коллекции ООО «ЭБС Лань»\n"
+            "## Страница 250\n"
+            "§ 48. Геометрический смысл производной\n"
+            "**878** Найдите производную функции $f(x) = x^2$ в точке $x_0 = 3$.\n"
+            "## Страница 350\n"
+            "§ 65. Вероятность события\n"
+            "**1120** Найдите вероятность выпадения чётного числа очков на кубике.\n"
+            "## Страница 431\n"
+            "§ 5. Повторение\n"
+            "**1606** Решите уравнение $x^2 - 9 = 0$.\n"
+            "## Страница 433\n"
+            "# Ответы и указания\n"
+            "4. 1) 4.\n"
+            "## Страница 447\n"
+            "**878.** 6.\n"
+            "## Страница 452\n"
+            "**1120.** 0,5.\n"
+            "## Страница 459\n"
+            "1606. $\\pm 3$.\n"
+            "**Ответы к заданиям «Проверь себя!»**\n"
+            "Глава I. 4. 999.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "alimov-10-11-gpu-ocr.md"
+            p.write_text(fixture, encoding="utf-8")
+            items = ec.extract_textbook_file(p, spec)
+        by_num = {it["exercise_number"]: it for it in items}
+        self.assertEqual(set(by_num), {"4", "878", "1120", "1606"})
+        self.assertEqual(by_num["4"]["raw_answer"], "4")
+        self.assertNotIn("ЭБС Лань", by_num["4"]["prompt"])
+        self.assertEqual((by_num["4"]["grade"], by_num["4"]["subject"]), (10, "Алгебра и начала математического анализа"))
+        self.assertEqual((by_num["878"]["grade"], by_num["878"]["subject"]), (11, "Алгебра и начала математического анализа"))
+        self.assertEqual((by_num["1120"]["grade"], by_num["1120"]["subject"]), (11, "Вероятность и статистика"))
+        self.assertEqual((by_num["1606"]["grade"], by_num["1606"]["raw_answer"]), (11, r"$\pm 3$"))
+
 
 class TestVerifySympy(unittest.TestCase):
     def test_number_classification_and_guards(self) -> None:

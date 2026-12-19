@@ -164,9 +164,9 @@ TEXTBOOK_SPECS: tuple[TextbookSpec, ...] = (
         grade=10,
         grades=(10, 11),
         subject="Алгебра и начала математического анализа",
-        num_style="int",
-        body_pages=(5, 440),
-        answer_pages=(441, 465),
+        num_style="int_nodot",
+        body_pages=(5, 432),
+        answer_pages=(433, 459),
         default_difficulty=3,
     ),
     TextbookSpec(
@@ -764,6 +764,8 @@ def _parse_answer_section_standard(
                 continue
             if re.match(r"^\$?\d{2,3}\$?$", st):
                 continue
+            if re.search(r"ЭБС\s+Лань|©\s*АО\s*«?Издательство", st, re.I):
+                continue
             lines.append(line)
         cleaned = "\n".join(lines).strip()
         if not cleaned:
@@ -804,6 +806,10 @@ def _parse_answer_section_standard(
     if m_res:
         # Stop before `Задания на исследование` in nikolsky-9 (separate 1..N numbering)
         full = full[: m_res.start()]
+    m_chk = re.search(r"(?i)(?:#{1,4}\s*)?(?:\*\*)?Ответы\s+к\s+заданиям\s+«?Проверь\s+себя", full)
+    if m_chk:
+        # Stop before `Ответы к заданиям «Проверь себя!»` in alimov-10-11 (separate 1..N per chapter)
+        full = full[: m_chk.start()]
 
     # Collect raw hits
     hits: list[tuple[int, int, str, int]] = []  # (start, end, key, page)
@@ -819,8 +825,8 @@ def _parse_answer_section_standard(
         # Skip numbers immediately preceded by `-`, `+`, `=`, `/`, `(`, `,` (math values like `- 5.`)
         if re.search(r"[-+=/(,;]\s*$", prefix) and not re.search(r"[.;\n]\s*$", prefix):
             continue
-        # Skip year numbers (e.g. `2010.`) or numbers > 2000 for int books
-        if "." not in num_str and int(num_str) > 1600:
+        # Skip year numbers (e.g. `1980.`, `2010.`) while preserving high exercise numbers (e.g. Alimov 1601..1624)
+        if "." not in num_str and int(num_str) > 1800:
             continue
         # Skip numbers that look like sentence-ending numeric answers followed by a new sentence?
         # Wait: in answers like `**980. 64.** **984. a)**`, `64.` is the ANSWER to 980, NOT exercise 64!
@@ -1080,8 +1086,10 @@ def _extract_body_exercises(
             line = raw_line.strip()
             if not line:
                 continue
-            # Ignore isolated running page numbers
+            # Ignore isolated running page numbers and digital-library watermarks
             if re.match(r"^\$?\d{1,3}\$?$", line):
+                continue
+            if re.search(r"ЭБС\s+Лань|©\s*АО\s*«?Издательство", line, re.I):
                 continue
 
             # Detect review section start in Nikolsky 10
@@ -1306,9 +1314,24 @@ def extract_textbook_file(
         elif shared_prompt and not ex_subs:
             ex_text = _compose_subitem_prompt(shared_prompt, ex_text)
 
+        ex_grade = spec.grade
+        ex_grades = list(spec.grades)
+        ex_subject = spec.subject
+        if spec.slug == "alimov-10-11":
+            if ex_page < 230:
+                ex_grade, ex_grades, ex_subject = 10, [10], "Алгебра и начала математического анализа"
+            elif ex_page < 318:
+                ex_grade, ex_grades, ex_subject = 11, [11], "Алгебра и начала математического анализа"
+            elif ex_page < 337:
+                ex_grade, ex_grades, ex_subject = 10, [10], "Вероятность и статистика"
+            elif ex_page < 383:
+                ex_grade, ex_grades, ex_subject = 11, [11], "Вероятность и статистика"
+            else:
+                ex_grade, ex_grades, ex_subject = 11, [10, 11], "Алгебра и начала математического анализа"
+
         ex_diff = _compute_textbook_difficulty(
             spec.default_difficulty,
-            spec.grade,
+            ex_grade,
             is_starred=bool(ex.get("is_starred")),
             in_hard_section=bool(ex.get("in_hard_section")),
         )
@@ -1335,9 +1358,9 @@ def extract_textbook_file(
                         textbook_id=spec.slug,
                         section_ref=ex.get("section_ref"),
                         url=None,
-                        grade=spec.grade,
-                        grades=list(spec.grades),
-                        subject=spec.subject,
+                        grade=ex_grade,
+                        grades=ex_grades,
+                        subject=ex_subject,
                         exam=None,
                         topic_hint=ex["topic"],
                         difficulty_hint=ex_diff,
@@ -1374,9 +1397,9 @@ def extract_textbook_file(
                     textbook_id=spec.slug,
                     section_ref=ex.get("section_ref"),
                     url=None,
-                    grade=spec.grade,
-                    grades=list(spec.grades),
-                    subject=spec.subject,
+                    grade=ex_grade,
+                    grades=ex_grades,
+                    subject=ex_subject,
                     exam=None,
                     topic_hint=ex["topic"],
                     difficulty_hint=ex_diff,
