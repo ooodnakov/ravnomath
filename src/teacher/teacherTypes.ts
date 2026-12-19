@@ -1,4 +1,5 @@
 import type {
+  BankItemTextbookSummary,
   BankItemsListResponse,
   BankLeafQuestion,
   BankListQuery,
@@ -24,6 +25,7 @@ import type {
 import type { AnswerValue, QuestionResult, QuestionVisual, SelfCheck } from '../types';
 
 export type {
+  BankItemTextbookSummary,
   BankItemsListResponse,
   BankLeafQuestion,
   BankListQuery,
@@ -52,6 +54,7 @@ export interface QuestionBankFilters {
   difficulty?: number | string | null;
   tag?: string;
   source?: string;
+  textbookId?: string;
   verified?: boolean | null;
   q?: string;
   limit?: number;

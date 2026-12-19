@@ -48,6 +48,7 @@ export const NoteTextbookRefSchema = z
     url: z.string(),
     section: z.string(),
     pages: z.string(),
+    questionCount: z.number().int().nonnegative().optional(),
   })
   .openapi('NoteTextbookRef');
 
@@ -85,6 +86,7 @@ export type Textbook = z.infer<typeof TextbookSchema>;
 
 export const TextbookWithLessonsSchema = TextbookSchema.extend({
   lessonCount: z.number().int().nonnegative(),
+  questionCount: z.number().int().nonnegative().optional(),
   lessons: z.array(TextbookLessonLinkSchema),
 }).openapi('TextbookWithLessons');
 

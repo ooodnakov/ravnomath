@@ -7,6 +7,7 @@ import {
   type HomeworkQuestion,
   type LeafQuestion,
 } from '../../lib.ts';
+import { TEXTBOOK_ID_RE } from '../../shared/contracts/textbooks.ts';
 import { runInTx, type SelfCheckValue } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
@@ -65,6 +66,7 @@ interface BankPracticeRow {
   topic: string | null;
   grade?: number | null;
   subject?: string | null;
+  textbook_id?: string | null;
   difficulty: number;
   question: DbRow;
 }
@@ -390,17 +392,44 @@ function selectPracticeRows(
   targetTopics: ReadonlyArray<string>,
   count: number,
   isDiagnostic: boolean,
-  options: { autoOnly?: boolean; targetGrade?: number | null } = {},
+  options: { autoOnly?: boolean; targetGrade?: number | null; targetTextbookId?: string | null } = {},
 ): BankPracticeRow[] {
   const autoOnly = Boolean(options.autoOnly);
   const targetGrade = typeof options.targetGrade === 'number' ? options.targetGrade : null;
+  const targetTextbookId =
+    typeof options.targetTextbookId === 'string' && options.targetTextbookId.trim()
+      ? options.targetTextbookId.trim().toLowerCase()
+      : null;
   const selectedIds = new Set<string>();
   const picked: BankPracticeRow[] = [];
+
+  if (targetTextbookId) {
+    const textbookPool = bankRows.filter(
+      (row) => typeof row.textbook_id === 'string' && row.textbook_id.trim().toLowerCase() === targetTextbookId,
+    );
+    if (textbookPool.length > 0) {
+      const tbPicked = selectPracticeRows(textbookPool, targetTopics, count, isDiagnostic, {
+        autoOnly,
+        targetGrade,
+      });
+      for (const row of tbPicked) {
+        if (!selectedIds.has(row.id)) {
+          selectedIds.add(row.id);
+          picked.push(row);
+        }
+      }
+      if (picked.length >= count) {
+        return picked.slice(0, count);
+      }
+    }
+  }
 
   if (isDiagnostic || targetTopics.length === 0) {
     const autoPool = bankRows.filter(isAutoGradable);
     const openPool = autoOnly ? [] : bankRows.filter((row) => !isAutoGradable(row));
-    picked.push(...pickRoundRobin(autoPool, count, selectedIds));
+    if (picked.length < count) {
+      picked.push(...pickRoundRobin(autoPool, count - picked.length, selectedIds));
+    }
     if (picked.length < count && openPool.length > 0) {
       picked.push(...pickRoundRobin(openPool, count - picked.length, selectedIds));
     }
@@ -445,9 +474,11 @@ function selectPracticeRows(
   }
 
   // Prioritize auto-gradable questions on target topics first for instant FSRS feedback
-  picked.push(
-    ...pickRoundRobin(exactMatches.filter(isAutoGradable), count, selectedIds, targetTopics),
-  );
+  if (picked.length < count) {
+    picked.push(
+      ...pickRoundRobin(exactMatches.filter(isAutoGradable), count - picked.length, selectedIds, targetTopics),
+    );
+  }
   if (picked.length < count) {
     picked.push(
       ...pickRoundRobin(softMatches.filter(isAutoGradable), count - picked.length, selectedIds, targetTopics),
@@ -511,6 +542,7 @@ export interface GeneratePracticeWorkoutInput {
   topics?: unknown;
   lessonId?: string;
   lessonTitle?: string;
+  textbookId?: string | null;
   grade?: number | null;
   autoOnly?: boolean;
   starterBankPath?: string;
@@ -544,6 +576,7 @@ export async function generatePracticeWorkoutForUser(
     topics: rawTopics,
     lessonId,
     lessonTitle,
+    textbookId: rawTextbookId = null,
     grade: targetGrade = null,
     autoOnly = false,
     starterBankPath,
@@ -607,12 +640,28 @@ export async function generatePracticeWorkoutForUser(
     }
   }
 
+  const targetTextbookId =
+    typeof rawTextbookId === 'string' && rawTextbookId.trim()
+      ? rawTextbookId.trim().toLowerCase()
+      : null;
+
   const bankById = new Map<string, BankPracticeRow>();
   const addCandidates = (rows: ReadonlyArray<BankPracticeRow>) => {
     for (const row of rows) {
       if (!bankById.has(row.id)) bankById.set(row.id, row);
     }
   };
+
+  if (targetTextbookId) {
+    const textbookRows = await sql<BankPracticeRow>`
+      SELECT id, topic, grade, subject, textbook_id, difficulty, question
+      FROM question_bank
+      WHERE LOWER(textbook_id) = ${targetTextbookId}
+      ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
+      LIMIT 300
+    `;
+    addCandidates(textbookRows);
+  }
 
   if (targetTopics.length > 0) {
     const lowerTargets = targetTopics.map((t) => t.toLowerCase());
@@ -627,7 +676,7 @@ export async function generatePracticeWorkoutForUser(
     ].map((token) => `%${token}%`);
 
     const exactRows = await sql<BankPracticeRow>`
-      SELECT id, topic, grade, subject, difficulty, question
+      SELECT id, topic, grade, subject, textbook_id, difficulty, question
       FROM question_bank
       WHERE LOWER(topic) = ANY(${lowerTargets}::text[])
       ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
@@ -637,7 +686,7 @@ export async function generatePracticeWorkoutForUser(
 
     if (bankById.size < count * 3 && keywordPatterns.length > 0) {
       const softRows = await sql<BankPracticeRow>`
-        SELECT id, topic, grade, subject, difficulty, question
+        SELECT id, topic, grade, subject, textbook_id, difficulty, question
         FROM question_bank
         WHERE LOWER(topic) LIKE ANY(${keywordPatterns}::text[])
         ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
@@ -649,7 +698,7 @@ export async function generatePracticeWorkoutForUser(
 
   if (targetGrade !== null && bankById.size < count * 3) {
     const gradeRows = await sql<BankPracticeRow>`
-      SELECT id, topic, grade, subject, difficulty, question
+      SELECT id, topic, grade, subject, textbook_id, difficulty, question
       FROM question_bank
       WHERE grade = ${targetGrade}
       ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
@@ -660,7 +709,7 @@ export async function generatePracticeWorkoutForUser(
 
   if (bankById.size < Math.max(count * 3, 20)) {
     const fallbackRows = await sql<BankPracticeRow>`
-      SELECT id, topic, grade, subject, difficulty, question
+      SELECT id, topic, grade, subject, textbook_id, difficulty, question
       FROM question_bank
       ORDER BY CASE WHEN COALESCE(question->>'type', '') <> 'open' THEN 0 ELSE 1 END ASC, difficulty ASC, id ASC
       LIMIT 500
@@ -676,6 +725,7 @@ export async function generatePracticeWorkoutForUser(
   const chosenRows = selectPracticeRows(bankRows, targetTopics, count, isDiagnostic, {
     autoOnly,
     targetGrade,
+    targetTextbookId,
   });
   if (!chosenRows.length) {
     return { ok: false, status: 404, error: 'Не удалось подобрать задания для тренировки' };
@@ -811,8 +861,20 @@ export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     let lessonId: string | undefined;
     let lessonTitle: string | undefined;
     let lessonGrade: number | null = null;
+    let textbookId: string | null = null;
     let resolvedTopics = body.topics;
     const autoOnly = Boolean(body.autoOnly);
+
+    if (body.textbookId !== undefined && body.textbookId !== null && body.textbookId !== '') {
+      if (typeof body.textbookId !== 'string') {
+        return c.json({ error: 'Некорректный идентификатор учебника' }, 400);
+      }
+      const cleanTb = body.textbookId.trim().toLowerCase();
+      if (cleanTb && !TEXTBOOK_ID_RE.test(cleanTb)) {
+        return c.json({ error: 'Некорректный идентификатор учебника' }, 400);
+      }
+      textbookId = cleanTb || null;
+    }
 
     if (typeof body.lessonId === 'string' && body.lessonId.trim()) {
       lessonId = body.lessonId.trim();
@@ -841,6 +903,7 @@ export function registerMasteryRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       topics: resolvedTopics,
       lessonId,
       lessonTitle,
+      textbookId,
       grade: lessonGrade,
       autoOnly: autoOnly || Boolean(lessonTitle),
       starterBankPath: deps.starterBankPath,

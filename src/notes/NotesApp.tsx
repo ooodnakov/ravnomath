@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ApiError, fetchNoteById, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
+import { plural } from '../format';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
@@ -158,6 +159,7 @@ export function NoteReader({
   const [progressError, setProgressError] = useState<string | null>(null);
   const [justCompleted, setJustCompleted] = useState(false);
   const [quizLoading, setQuizLoading] = useState(false);
+  const [quizTextbookId, setQuizTextbookId] = useState<string | null>(null);
   const [quizError, setQuizError] = useState<string | null>(null);
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
   const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
@@ -279,13 +281,15 @@ export function NoteReader({
     }
   };
 
-  const handleStartLessonQuiz = async () => {
+  const handleStartLessonQuiz = async (textbookId?: string) => {
     if (!isAuthenticated || !note || quizLoading) return;
     setQuizLoading(true);
+    setQuizTextbookId(textbookId ?? null);
     setQuizError(null);
     try {
       const res = await generatePractice({
         lessonId: note.id,
+        ...(textbookId ? { textbookId } : {}),
         count: 4,
         autoOnly: true,
       });
@@ -302,6 +306,7 @@ export function NoteReader({
       );
     } finally {
       setQuizLoading(false);
+      setQuizTextbookId(null);
     }
   };
 
@@ -659,16 +664,25 @@ export function NoteReader({
               </header>
               <ul className="note-sources__list">
                 {note.textbooks.map((source) => {
+                  const bankCount =
+                    typeof source.questionCount === 'number' && source.questionCount > 0
+                      ? source.questionCount
+                      : 0;
                   const metaParts = [
                     source.grade,
                     source.year ? `${source.year} г.` : '',
                     source.publisher,
+                    bankCount > 0
+                      ? `${bankCount} ${plural(bankCount, ['задача', 'задачи', 'задач'])} в банке`
+                      : '',
                   ].filter(Boolean);
                   const locationParts = [
                     source.section,
                     source.pages ? formatPagesLabel(source.pages) : '',
                   ].filter(Boolean);
                   const safeHref = isSafeHttpsUrl(source.url) ? source.url.trim() : '';
+                  const canPracticeTextbook = isAuthenticated && bankCount > 0;
+                  const loadingThisTextbook = quizLoading && quizTextbookId === source.textbookId;
 
                   return (
                     <li
@@ -696,16 +710,33 @@ export function NoteReader({
                           </p>
                         ) : null}
                       </div>
-                      {safeHref ? (
-                        <a
-                          href={safeHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="btn btn--quiet note-source__link"
-                        >
-                          <span>Источник</span>
-                          <ExternalLink size={15} aria-hidden="true" />
-                        </a>
+                      {canPracticeTextbook || safeHref ? (
+                        <div className="note-source__actions">
+                          {canPracticeTextbook ? (
+                            <button
+                              type="button"
+                              className="btn btn--quiet note-source__link"
+                              disabled={quizLoading}
+                              onClick={() => void handleStartLessonQuiz(source.textbookId)}
+                            >
+                              <ClipboardCheck size={15} aria-hidden="true" />
+                              <span>
+                                {loadingThisTextbook ? 'Подбираем…' : 'Задачи по учебнику'}
+                              </span>
+                            </button>
+                          ) : null}
+                          {safeHref ? (
+                            <a
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn--quiet note-source__link"
+                            >
+                              <span>Источник</span>
+                              <ExternalLink size={15} aria-hidden="true" />
+                            </a>
+                          ) : null}
+                        </div>
                       ) : null}
                     </li>
                   );
@@ -748,7 +779,11 @@ export function NoteReader({
                   onClick={() => void handleStartLessonQuiz()}
                 >
                   <ClipboardCheck size={16} aria-hidden="true" />
-                  <span>{quizLoading ? 'Подбираем задания…' : 'Мини-тест по теме'}</span>
+                  <span>
+                    {quizLoading && quizTextbookId === null
+                      ? 'Подбираем задания…'
+                      : 'Мини-тест по теме'}
+                  </span>
                 </button>
                 {completed ? (
                   <button

@@ -964,3 +964,12 @@ CREATE INDEX IF NOT EXISTS idx_whiteboards_student_updated
 CREATE INDEX IF NOT EXISTS idx_whiteboards_teacher_updated
   ON whiteboards (teacher_id, updated_at DESC)
   WHERE teacher_id IS NOT NULL;
+
+-- 0031_question_bank_textbook_link
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS textbook_id text;
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS section_ref text;
+ALTER TABLE question_bank ADD COLUMN IF NOT EXISTS exercise_number text;
+
+CREATE INDEX IF NOT EXISTS idx_question_bank_textbook_id
+  ON question_bank (textbook_id)
+  WHERE textbook_id IS NOT NULL AND textbook_id <> '';

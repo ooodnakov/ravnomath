@@ -27,7 +27,9 @@ import {
   QUESTION_TYPE_LABELS as ALL_QUESTION_TYPE_LABELS,
   defaultSubNumber,
 } from '../questions';
+import type { TextbookItem } from '../types';
 import { formatMathAnswerForDisplay } from './teacherFormat';
+import { formatTextbookSelectLabel } from './textbookFormat';
 import type { ExtendedQuestionType } from './teacherTypes';
 
 export {
@@ -47,6 +49,7 @@ export const QUESTION_TYPE_LABELS = ALL_QUESTION_TYPE_LABELS;
 export interface QuestionBankFormProps {
   uid: string;
   form: BankFormState;
+  textbooks?: TextbookItem[];
   error: string | null;
   saving: boolean;
   onChange: (updater: (prev: BankFormState) => BankFormState) => void;
@@ -57,6 +60,7 @@ export interface QuestionBankFormProps {
 export function QuestionBankForm({
   uid,
   form,
+  textbooks = [],
   error,
   saving,
   onChange,
@@ -65,6 +69,16 @@ export function QuestionBankForm({
 }: QuestionBankFormProps) {
   const parsedTagsPreview = form.tagsText.trim() ? parseTagsInput(form.tagsText) : null;
   const leafDraft = bankFormToLeafDraft(form);
+  const textbookOptions = [
+    { value: '', label: 'Без учебника' },
+    ...textbooks.map((tb) => ({
+      value: tb.id,
+      label: formatTextbookSelectLabel(tb),
+    })),
+    ...(form.textbookId && !textbooks.some((tb) => tb.id === form.textbookId)
+      ? [{ value: form.textbookId, label: form.textbookId }]
+      : []),
+  ];
 
   return (
     <form className="sheet teacher-panel-card teacher-form" onSubmit={onSubmit}>
@@ -244,6 +258,57 @@ export function QuestionBankForm({
               ))}
             </div>
           ) : null}
+        </div>
+      </div>
+
+      <div className="teacher-form-row">
+        <div className="field">
+          <label className="field__label" htmlFor={`${uid}-bank-textbook`}>
+            Учебник (необязательно)
+          </label>
+          <AppSelect
+            id={`${uid}-bank-textbook`}
+            className="teacher-select"
+            value={form.textbookId}
+            onValueChange={(nextValue) =>
+              onChange((prev) => ({ ...prev, textbookId: nextValue }))
+            }
+            options={textbookOptions}
+          />
+        </div>
+
+        <div className="field field--medium">
+          <label className="field__label" htmlFor={`${uid}-bank-section-ref`}>
+            Раздел или параграф
+          </label>
+          <input
+            id={`${uid}-bank-section-ref`}
+            className="input"
+            type="text"
+            autoComplete="off"
+            maxLength={200}
+            value={form.sectionRef}
+            placeholder="Например, Глава III, § 2"
+            onChange={(event) => onChange((prev) => ({ ...prev, sectionRef: event.target.value }))}
+          />
+        </div>
+
+        <div className="field field--narrow">
+          <label className="field__label" htmlFor={`${uid}-bank-exercise-num`}>
+            Номер задачи
+          </label>
+          <input
+            id={`${uid}-bank-exercise-num`}
+            className="input num"
+            type="text"
+            autoComplete="off"
+            maxLength={60}
+            value={form.exerciseNumber}
+            placeholder="245"
+            onChange={(event) =>
+              onChange((prev) => ({ ...prev, exerciseNumber: event.target.value }))
+            }
+          />
         </div>
       </div>
 

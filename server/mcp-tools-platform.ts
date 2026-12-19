@@ -601,15 +601,16 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
     {
       title: 'Банк заданий',
       description:
-        'Показывает задания из переиспользуемого банка с необязательными фильтрами по теме, классу, предмету, тегу, источнику, статусу проверки, сложности, поисковой строке и пагинации.',
+        'Показывает задания из переиспользуемого банка с необязательными фильтрами по теме, классу, предмету, учебнику, тегу, источнику, статусу проверки, сложности, поисковой строке и пагинации.',
       inputSchema: {
         topic: z.string().optional().describe('Фильтр по теме'),
         grade: z.number().int().min(5).max(11).optional().describe('Класс от 5 до 11'),
         subject: z.string().optional().describe('Фильтр по предмету'),
+        textbook_id: z.string().optional().describe('Фильтр по идентификатору учебника (например atanasyan-7-9)'),
         tag: z.string().optional().describe('Фильтр по тегу'),
         source: z.string().optional().describe('Фильтр по источнику'),
         verified: z.boolean().optional().describe('Фильтр по флагу проверки'),
-        q: z.string().optional().describe('Поиск по тексту условия, темы или подсказки'),
+        q: z.string().optional().describe('Поиск по тексту условия, темы, учебника или подсказки'),
         difficulty: z.number().int().min(1).max(5).optional().describe('Сложность от 1 до 5'),
         limit: z.number().int().min(1).max(200).optional().describe('Максимум заданий, по умолчанию 50'),
         offset: z.number().int().min(0).optional().describe('Смещение пагинации, по умолчанию 0'),
@@ -626,6 +627,9 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
             source: z.string(),
             fingerprint: z.string().nullable(),
             verified: z.boolean(),
+            textbook_id: z.string().nullable(),
+            section_ref: z.string().nullable(),
+            exercise_number: z.string().nullable(),
             question: z.record(z.string(), z.unknown()),
             created_by: z.string().nullable(),
             created_at: z.string(),
@@ -638,11 +642,12 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
       },
       annotations: annotations.read,
     },
-    async ({ topic, grade, subject, tag, source, verified, q, difficulty, limit, offset }) => {
+    async ({ topic, grade, subject, textbook_id, tag, source, verified, q, difficulty, limit, offset }) => {
       const result = await queryQuestionBank(sql, {
         topic,
         grade,
         subject,
+        textbookId: textbook_id,
         tag,
         source,
         verified,
@@ -664,6 +669,9 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
         source: item.source,
         fingerprint: item.fingerprint,
         verified: item.verified,
+        textbook_id: item.textbookId,
+        section_ref: item.sectionRef,
+        exercise_number: item.exerciseNumber,
         question:
           item.question && typeof item.question === 'object'
             ? (item.question as unknown as Record<string, unknown>)
@@ -675,7 +683,7 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
 
       const lines = items.map(
         (it) =>
-          `- [${it.topic || NO_TOPIC}, сложность ${it.difficulty}${it.grade ? `, ${it.grade} кл.` : ''}] (${it.id}): ${String(it.question.prompt || '').slice(0, 80)}`,
+          `- [${it.topic || NO_TOPIC}, сложность ${it.difficulty}${it.grade ? `, ${it.grade} кл.` : ''}${it.textbook_id ? `, ${it.textbook_id}${it.exercise_number ? ` № ${it.exercise_number}` : ''}` : ''}] (${it.id}): ${String(it.question.prompt || '').slice(0, 80)}`,
       );
       return okResult(
         items.length

@@ -9,6 +9,7 @@ import {
   jsonContent,
 } from './common.ts';
 import { AnswerValueSchema, QuestionVisualSchema } from './homework.ts';
+import { TEXTBOOK_ID_RE } from './textbooks.ts';
 
 export const BankQuestionTypeSchema = z
   .enum([
@@ -136,6 +137,18 @@ export const BankQuestionInputSchema = z
 
 export type BankQuestionInput = z.infer<typeof BankQuestionInputSchema>;
 
+export const BankItemTextbookSummarySchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    authors: z.string(),
+    grade: z.string(),
+    year: z.number().int().nullable(),
+  })
+  .openapi('BankItemTextbookSummary');
+
+export type BankItemTextbookSummary = z.infer<typeof BankItemTextbookSummarySchema>;
+
 export const QuestionBankItemSchema = z
   .object({
     id: z.string(),
@@ -147,6 +160,10 @@ export const QuestionBankItemSchema = z
     source: z.string(),
     fingerprint: z.string().nullable(),
     verified: z.boolean(),
+    textbookId: z.string().nullable(),
+    sectionRef: z.string().nullable(),
+    exerciseNumber: z.string().nullable(),
+    textbook: BankItemTextbookSummarySchema.nullable().optional(),
     question: BankQuestionSchema,
     createdBy: z.string().nullable(),
     createdAt: z.string(),
@@ -163,6 +180,7 @@ export const BankListQuerySchema = z.object({
   difficulty: z.string().optional().openapi({ param: { name: 'difficulty', in: 'query' } }),
   tag: z.string().optional().openapi({ param: { name: 'tag', in: 'query' } }),
   source: z.string().optional().openapi({ param: { name: 'source', in: 'query' } }),
+  textbookId: z.string().optional().openapi({ param: { name: 'textbookId', in: 'query' } }),
   verified: z.string().optional().openapi({ param: { name: 'verified', in: 'query' } }),
   q: z.string().optional().openapi({ param: { name: 'q', in: 'query' } }),
   limit: z.string().optional().openapi({ param: { name: 'limit', in: 'query' } }),
@@ -187,6 +205,25 @@ const BankMetadataInputFields = {
   source: z.string().max(60, 'Источник должен быть строкой до 60 символов').optional(),
   fingerprint: z.string().max(80, 'Отпечаток задания должен быть строкой до 80 символов').nullable().optional(),
   verified: z.boolean().optional(),
+  textbookId: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === '' || TEXTBOOK_ID_RE.test(v.toLowerCase()),
+      'Идентификатор учебника должен содержать строчные латинские буквы, цифры, дефис или подчёркивание',
+    )
+    .nullable()
+    .optional(),
+  sectionRef: z
+    .string()
+    .max(200, 'Раздел учебника должен быть строкой до 200 символов')
+    .nullable()
+    .optional(),
+  exerciseNumber: z
+    .string()
+    .max(60, 'Номер задачи должен быть строкой до 60 символов')
+    .nullable()
+    .optional(),
 };
 
 export const CreateBankItemBodySchema = z

@@ -6,6 +6,7 @@ export interface GeneratePracticeOptions {
   topics?: string[];
   count?: number;
   lessonId?: string;
+  textbookId?: string;
   autoOnly?: boolean;
   signal?: AbortSignal;
 }
@@ -31,6 +32,7 @@ export async function generatePractice(
     topics?: string[];
     count?: number;
     lessonId?: string;
+    textbookId?: string;
     autoOnly?: boolean;
   } = {};
   if (Array.isArray(options.topics) && options.topics.length > 0) {
@@ -41,6 +43,9 @@ export async function generatePractice(
   }
   if (typeof options.lessonId === 'string' && options.lessonId.trim()) {
     payload.lessonId = options.lessonId.trim();
+  }
+  if (typeof options.textbookId === 'string' && options.textbookId.trim()) {
+    payload.textbookId = options.textbookId.trim();
   }
   if (options.autoOnly) {
     payload.autoOnly = true;

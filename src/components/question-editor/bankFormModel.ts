@@ -49,6 +49,9 @@ export interface BankFormState {
   grade: string;
   subject: string;
   tagsText: string;
+  textbookId: string;
+  sectionRef: string;
+  exerciseNumber: string;
   verified: boolean;
   type: ExtendedQuestionType;
   prompt: string;
@@ -83,6 +86,9 @@ export function emptyBankForm(): BankFormState {
     grade: '',
     subject: '',
     tagsText: '',
+    textbookId: '',
+    sectionRef: '',
+    exerciseNumber: '',
     verified: false,
     type: 'choice',
     prompt: '',
@@ -214,6 +220,9 @@ export function bankFormFromItem(item: QuestionBankItem): BankFormState {
   form.grade = item.grade !== null && item.grade !== undefined ? String(item.grade) : '';
   form.subject = item.subject || '';
   form.tagsText = Array.isArray(item.tags) ? item.tags.join(', ') : '';
+  form.textbookId = item.textbookId || '';
+  form.sectionRef = item.sectionRef || '';
+  form.exerciseNumber = item.exerciseNumber || '';
   form.verified = Boolean(item.verified);
   form.prompt = q.prompt || '';
   form.hint = q.hint || '';
@@ -264,12 +273,25 @@ export function buildBankQuestionPayload(
   const tagsRes = parseTagsInput(bankForm.tagsText);
   if (!tagsRes.ok) return tagsRes;
 
+  const textbookId = bankForm.textbookId.trim().toLowerCase() || null;
+  const sectionRef = bankForm.sectionRef.trim() || null;
+  if (sectionRef && sectionRef.length > 200) {
+    return { ok: false, error: 'Раздел учебника должен быть не длиннее 200 символов.' };
+  }
+  const exerciseNumber = bankForm.exerciseNumber.trim() || null;
+  if (exerciseNumber && exerciseNumber.length > 60) {
+    return { ok: false, error: 'Номер задачи должен быть не длиннее 60 символов.' };
+  }
+
   const meta = {
     topic,
     difficulty: bankForm.difficulty,
     grade,
     subject,
     tags: tagsRes.tags,
+    textbookId,
+    sectionRef,
+    exerciseNumber,
     verified: bankForm.verified,
   };
 

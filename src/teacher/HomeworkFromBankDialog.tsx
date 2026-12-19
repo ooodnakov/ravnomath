@@ -4,6 +4,7 @@ import { Dialog } from '@base-ui/react/dialog';
 import {
   ArrowDown,
   ArrowUp,
+  BookMarked,
   Check,
   ListPlus,
   Plus,
@@ -11,19 +12,25 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { ApiError, publishHomework } from '../api';
+import { ApiError, fetchTeacherTextbooks, publishHomework } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
 import { DatePicker } from '../components/DatePicker';
 import { plural, questionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
 import type { HomeworkFormat } from '../questions';
+import type { TextbookItem } from '../types';
 import {
   BANK_GRADES,
   BANK_SUBJECT_SUGGESTIONS,
   DIFFICULTY_LABELS,
   QUESTION_TYPE_LABELS,
 } from './QuestionBankForm';
+import {
+  formatBankTextbookAttribution,
+  formatTextbookSelectLabel,
+  indexTextbooksById,
+} from './textbookFormat';
 import {
   createPlanItem,
   createTeacherAssignment,
@@ -249,6 +256,8 @@ export interface HomeworkFromBankDialogProps {
   initialItems?: QuestionBankItem[];
   /** Optional already-loaded bank items for initial topic suggestions. */
   bankItems?: QuestionBankItem[];
+  /** Optional already-loaded textbooks catalog for filtering and attribution display. */
+  textbooks?: TextbookItem[];
   /** Pre-selected target student (when opened from StudentAssignPanel). */
   targetStudentId?: string;
   /** Optional active study plan for targetStudentId. */
@@ -261,6 +270,7 @@ export function HomeworkFromBankDialog({
   onOpenChange,
   initialItems,
   bankItems: providedBankItems,
+  textbooks: providedTextbooks,
   targetStudentId,
   activePlan,
   onCreated,
@@ -287,10 +297,12 @@ export function HomeworkFromBankDialog({
   const [bankTopicFilter, setBankTopicFilter] = useState('');
   const [bankGradeFilter, setBankGradeFilter] = useState('');
   const [bankSubjectFilter, setBankSubjectFilter] = useState('');
+  const [bankTextbookFilter, setBankTextbookFilter] = useState('');
   const [bankDiffFilter, setBankDiffFilter] = useState('');
   const [bankTagFilter, setBankTagFilter] = useState('');
   const [debouncedBankTag, setDebouncedBankTag] = useState('');
   const [bankVerifiedOnly, setBankVerifiedOnly] = useState(false);
+  const [loadedTextbooks, setLoadedTextbooks] = useState<TextbookItem[]>([]);
 
   // Optional immediate assignment state
   const [students, setStudents] = useState<StudentSummary[]>([]);
@@ -346,6 +358,7 @@ export function HomeworkFromBankDialog({
     setBankTopicFilter('');
     setBankGradeFilter('');
     setBankSubjectFilter('');
+    setBankTextbookFilter('');
     setBankDiffFilter('');
     setBankTagFilter('');
     setDebouncedBankTag('');
@@ -399,11 +412,28 @@ export function HomeworkFromBankDialog({
     return () => controller.abort();
   }, [open]);
 
+  const textbooks = providedTextbooks ?? loadedTextbooks;
+  const textbooksById = useMemo(() => indexTextbooksById(textbooks), [textbooks]);
+
+  useEffect(() => {
+    if (!open || providedTextbooks !== undefined) return;
+    const controller = new AbortController();
+    fetchTeacherTextbooks(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setLoadedTextbooks(res.textbooks);
+      })
+      .catch(() => {
+        // Non-blocking: picker works without textbook dropdown if unavailable
+      });
+    return () => controller.abort();
+  }, [open, providedTextbooks]);
+
   const pickerQuery = useMemo(
     () => ({
       topic: bankTopicFilter || undefined,
       grade: bankGradeFilter || undefined,
       subject: bankSubjectFilter || undefined,
+      textbookId: bankTextbookFilter || undefined,
       difficulty: bankDiffFilter || undefined,
       tag: debouncedBankTag || undefined,
       verified: bankVerifiedOnly ? true : undefined,
@@ -413,6 +443,7 @@ export function HomeworkFromBankDialog({
       bankTopicFilter,
       bankGradeFilter,
       bankSubjectFilter,
+      bankTextbookFilter,
       bankDiffFilter,
       debouncedBankTag,
       bankVerifiedOnly,
@@ -519,6 +550,7 @@ export function HomeworkFromBankDialog({
       bankTopicFilter ||
       bankGradeFilter ||
       bankSubjectFilter ||
+      bankTextbookFilter ||
       bankDiffFilter ||
       bankTagFilter.trim() ||
       bankVerifiedOnly,
@@ -926,6 +958,7 @@ export function HomeworkFromBankDialog({
                       q.type === 'group' && Array.isArray(q.subquestions)
                         ? q.subquestions.length
                         : 0;
+                    const textbookLabel = formatBankTextbookAttribution(item, textbooksById);
                     return (
                       <li key={item.id} className="hw-builder__selected-row">
                         {createdHomeworkId === null ? (
@@ -961,6 +994,12 @@ export function HomeworkFromBankDialog({
                             {topic ? <span className="topic-tag">{topic}</span> : null}
                             {item.grade !== null ? (
                               <span className="teacher-pill num">{item.grade} кл.</span>
+                            ) : null}
+                            {textbookLabel ? (
+                              <span className="bank-textbook-badge num">
+                                <BookMarked size={12} aria-hidden="true" />
+                                <span>{textbookLabel}</span>
+                              </span>
                             ) : null}
                             {item.verified ? (
                               <span className="teacher-pill teacher-pill--verified">
@@ -1091,6 +1130,22 @@ export function HomeworkFromBankDialog({
                   </div>
 
                   <div className="hw-builder__picker-secondary">
+                    {textbooks.length > 0 ? (
+                      <AppSelect
+                        className="teacher-select hw-builder__picker-textbook"
+                        ariaLabel="Фильтр банка по учебнику"
+                        value={bankTextbookFilter}
+                        onValueChange={setBankTextbookFilter}
+                        options={[
+                          { value: '', label: 'Все учебники' },
+                          ...textbooks.map((tb) => ({
+                            value: tb.id,
+                            label: formatTextbookSelectLabel(tb),
+                          })),
+                        ]}
+                      />
+                    ) : null}
+
                     <input
                       className="input teacher-input-compact hw-builder__picker-tag"
                       type="text"
@@ -1119,6 +1174,7 @@ export function HomeworkFromBankDialog({
                           setBankTopicFilter('');
                           setBankGradeFilter('');
                           setBankSubjectFilter('');
+                          setBankTextbookFilter('');
                           setBankDiffFilter('');
                           setBankTagFilter('');
                           setBankVerifiedOnly(false);
@@ -1154,6 +1210,7 @@ export function HomeworkFromBankDialog({
                             q.type === 'group' && Array.isArray(q.subquestions)
                               ? q.subquestions.length
                               : 0;
+                          const textbookLabel = formatBankTextbookAttribution(item, textbooksById);
                           return (
                             <li key={item.id} className="hw-builder__picker-item">
                               <label
@@ -1186,6 +1243,12 @@ export function HomeworkFromBankDialog({
                                     ) : null}
                                     {item.subject ? (
                                       <span className="teacher-pill">{item.subject}</span>
+                                    ) : null}
+                                    {textbookLabel ? (
+                                      <span className="bank-textbook-badge num">
+                                        <BookMarked size={12} aria-hidden="true" />
+                                        <span>{textbookLabel}</span>
+                                      </span>
                                     ) : null}
                                     {item.verified ? (
                                       <span className="teacher-pill teacher-pill--verified">

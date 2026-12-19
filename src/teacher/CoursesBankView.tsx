@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
 import { Plus } from 'lucide-react';
-import { ApiError } from '../api';
+import { ApiError, fetchTeacherTextbooks } from '../api';
 import { showToast } from '../components/AppToaster';
+import type { TextbookItem } from '../types';
 import { CoursesPanel } from './CoursesPanel';
 import { HomeworkFromBankDialog } from './HomeworkFromBankDialog';
 import { BANK_SUBJECT_SUGGESTIONS, emptyBankForm } from './QuestionBankForm';
@@ -21,6 +22,7 @@ const EMPTY_BANK_FILTERS: BankPanelFilters = {
   topic: '',
   grade: '',
   subject: '',
+  textbookId: '',
   difficulty: '',
   tag: '',
   verifiedOnly: false,
@@ -49,6 +51,7 @@ export function CoursesBankView({
 
   const [bankItems, setBankItems] = useState<QuestionBankItem[]>([]);
   const [bankTotal, setBankTotal] = useState(0);
+  const [textbooks, setTextbooks] = useState<TextbookItem[]>([]);
   const [bankLoading, setBankLoading] = useState(true);
   const [bankLoadingMore, setBankLoadingMore] = useState(false);
   const [bankError, setBankError] = useState<string | null>(null);
@@ -85,6 +88,7 @@ export function CoursesBankView({
       topic: bankFilters.topic || undefined,
       grade: bankFilters.grade || undefined,
       subject: bankFilters.subject || undefined,
+      textbookId: bankFilters.textbookId || undefined,
       difficulty: bankFilters.difficulty || undefined,
       tag: debouncedTag || undefined,
       verified: bankFilters.verifiedOnly ? true : undefined,
@@ -94,12 +98,27 @@ export function CoursesBankView({
       bankFilters.topic,
       bankFilters.grade,
       bankFilters.subject,
+      bankFilters.textbookId,
       bankFilters.difficulty,
       bankFilters.verifiedOnly,
       debouncedTag,
       debouncedQuery,
     ],
   );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchTeacherTextbooks(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setTextbooks(res.textbooks);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: textbook filter stays hidden if catalog cannot be loaded
+      });
+    return () => controller.abort();
+  }, []);
 
   const loadBank = useCallback(
     async (signal?: AbortSignal) => {
@@ -316,6 +335,7 @@ export function CoursesBankView({
           onFiltersChange={setBankFilters}
           knownTopics={knownTopics}
           knownSubjects={knownSubjects}
+          textbooks={textbooks}
           showForm={showBankForm}
           bankForm={bankForm}
           bankFormError={bankFormError}
@@ -352,6 +372,7 @@ export function CoursesBankView({
         open={builderOpen}
         onOpenChange={setBuilderOpen}
         initialItems={selectedBankItems}
+        textbooks={textbooks}
         onCreated={() => {
           setSelectedBankItems([]);
           onHomeworkCreated?.();

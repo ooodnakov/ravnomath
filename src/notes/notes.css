@@ -1713,6 +1713,14 @@
   font-weight: 500;
 }
 
+.note-source__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .note-source__link {
   flex: none;
   min-height: 44px;

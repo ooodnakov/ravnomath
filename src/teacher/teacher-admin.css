@@ -774,6 +774,33 @@
   min-width: 140px;
 }
 
+.bank-textbook-filter-wrap {
+  flex: 0 1 280px;
+  min-width: 210px;
+}
+
+.bank-select--textbook {
+  width: 100%;
+}
+
+.bank-textbook-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.bank-textbook-badge svg {
+  flex: none;
+  color: var(--accent-ink);
+}
+
 .bank-filter-secondary {
   display: flex;
   flex-wrap: wrap;
@@ -1218,6 +1245,11 @@
   min-width: 140px;
 }
 
+.hw-builder__picker-textbook {
+  flex: 0 1 250px;
+  min-width: 190px;
+}
+
 .hw-builder__picker-list {
   display: flex;
   flex-direction: column;
@@ -1603,7 +1635,9 @@
 
   .hw-builder__picker-topic,
   .hw-builder__picker-compact,
+  .hw-builder__picker-textbook,
   .hw-builder__picker-tag,
+  .bank-textbook-filter-wrap,
   .bank-tag-input-wrap {
     width: 100%;
     min-width: 0;

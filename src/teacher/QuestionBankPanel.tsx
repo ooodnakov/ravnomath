@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Check, ListPlus, Pencil, Search, Trash2, X } from 'lucide-react';
+import { BookMarked, Check, ListPlus, Pencil, Search, Trash2, X } from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
@@ -21,7 +21,13 @@ import {
 } from './QuestionBankForm';
 import type { BankFormState } from './QuestionBankForm';
 import { createBankQuestion, updateBankQuestion } from './teacherApi';
+import type { TextbookItem } from '../types';
 import { formatMathAnswerForDisplay } from './teacherFormat';
+import {
+  formatBankTextbookAttribution,
+  formatTextbookSelectLabel,
+  indexTextbooksById,
+} from './textbookFormat';
 import type { QuestionBankItem, TeacherQuestion } from './teacherTypes';
 
 export interface BankPanelFilters {
@@ -29,6 +35,7 @@ export interface BankPanelFilters {
   topic: string;
   grade: string;
   subject: string;
+  textbookId: string;
   difficulty: string;
   tag: string;
   verifiedOnly: boolean;
@@ -45,6 +52,7 @@ export interface QuestionBankPanelProps {
   onFiltersChange: (updater: (prev: BankPanelFilters) => BankPanelFilters) => void;
   knownTopics: string[];
   knownSubjects: string[];
+  textbooks?: TextbookItem[];
   showForm: boolean;
   bankForm: BankFormState;
   bankFormError: string | null;
@@ -88,6 +96,7 @@ export function QuestionBankPanel({
   onFiltersChange,
   knownTopics,
   knownSubjects,
+  textbooks = [],
   showForm,
   bankForm,
   bankFormError,
@@ -114,11 +123,28 @@ export function QuestionBankPanel({
     return map;
   }, [selectedIds]);
 
+  const textbooksById = useMemo(() => indexTextbooksById(textbooks), [textbooks]);
+
+  const textbookFilterOptions = useMemo(() => {
+    const options = [
+      { value: '', label: 'Все учебники' },
+      ...textbooks.map((tb) => ({
+        value: tb.id,
+        label: formatTextbookSelectLabel(tb),
+      })),
+    ];
+    if (filters.textbookId && !textbooksById.has(filters.textbookId)) {
+      options.push({ value: filters.textbookId, label: filters.textbookId });
+    }
+    return options;
+  }, [textbooks, textbooksById, filters.textbookId]);
+
   const hasActiveFilters = Boolean(
     filters.q.trim() ||
       filters.topic ||
       filters.grade ||
       filters.subject ||
+      filters.textbookId ||
       filters.difficulty ||
       filters.tag.trim() ||
       filters.verifiedOnly,
@@ -161,6 +187,7 @@ export function QuestionBankPanel({
         <QuestionBankForm
           uid={uid}
           form={bankForm}
+          textbooks={textbooks}
           error={bankFormError}
           saving={savingBankItem}
           onChange={onBankFormChange}
@@ -273,6 +300,23 @@ export function QuestionBankPanel({
         </div>
 
         <div className="bank-filter-secondary">
+          {textbookFilterOptions.length > 1 ? (
+            <div className="bank-textbook-filter-wrap">
+              <label className="sr-only" htmlFor={`${uid}-bank-filter-textbook`}>
+                Фильтр по учебнику
+              </label>
+              <AppSelect
+                id={`${uid}-bank-filter-textbook`}
+                className="teacher-select bank-select--textbook"
+                value={filters.textbookId}
+                onValueChange={(nextValue) =>
+                  onFiltersChange((prev) => ({ ...prev, textbookId: nextValue }))
+                }
+                options={textbookFilterOptions}
+              />
+            </div>
+          ) : null}
+
           <div className="bank-tag-input-wrap">
             <label className="sr-only" htmlFor={`${uid}-bank-filter-tag`}>
               Фильтр по тегу
@@ -311,6 +355,7 @@ export function QuestionBankPanel({
                   topic: '',
                   grade: '',
                   subject: '',
+                  textbookId: '',
                   difficulty: '',
                   tag: '',
                   verifiedOnly: false,
@@ -386,6 +431,7 @@ export function QuestionBankPanel({
               const extraTagCount = Array.isArray(item.tags)
                 ? Math.max(0, item.tags.length - visibleTags.length)
                 : 0;
+              const textbookLabel = formatBankTextbookAttribution(item, textbooksById);
 
               return (
                 <li
@@ -422,6 +468,12 @@ export function QuestionBankPanel({
                         ) : null}
                         {item.subject ? (
                           <span className="teacher-pill">{item.subject}</span>
+                        ) : null}
+                        {textbookLabel ? (
+                          <span className="bank-textbook-badge num">
+                            <BookMarked size={13} aria-hidden="true" />
+                            <span>{textbookLabel}</span>
+                          </span>
                         ) : null}
                         {item.verified ? (
                           <span className="teacher-pill teacher-pill--verified">

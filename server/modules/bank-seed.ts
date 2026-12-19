@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { isQuestionGroup, validateHomework, type HomeworkQuestion } from '../../lib.ts';
+import { TEXTBOOK_ID_RE } from '../../shared/contracts/textbooks.ts';
 import { resolveStarterBankPath } from '../shared/content-paths.ts';
 import type { SqlClient } from '../types.ts';
 
@@ -14,6 +15,9 @@ export interface StarterBankItem {
   source?: string;
   fingerprint?: string | null;
   verified?: boolean;
+  textbookId?: string | null;
+  sectionRef?: string | null;
+  exerciseNumber?: string | null;
   question: HomeworkQuestion;
 }
 
@@ -121,6 +125,38 @@ function validateStarterItem(entry: unknown, index: number): StarterBankItem {
 
   const verified = Boolean(rec.verified);
 
+  let textbookId: string | null = null;
+  if (rec.textbookId !== undefined && rec.textbookId !== null) {
+    if (typeof rec.textbookId !== 'string') {
+      throw new Error(`Starter bank item ${id} has invalid textbookId`);
+    }
+    const trimmedTb = rec.textbookId.trim().toLowerCase();
+    if (trimmedTb) {
+      if (!TEXTBOOK_ID_RE.test(trimmedTb)) {
+        throw new Error(`Starter bank item ${id} has invalid textbookId: ${trimmedTb}`);
+      }
+      textbookId = trimmedTb;
+    }
+  }
+
+  let sectionRef: string | null = null;
+  if (rec.sectionRef !== undefined && rec.sectionRef !== null) {
+    if (typeof rec.sectionRef !== 'string' || rec.sectionRef.trim().length > 200) {
+      throw new Error(`Starter bank item ${id} has invalid sectionRef`);
+    }
+    const trimmedSec = rec.sectionRef.trim();
+    sectionRef = trimmedSec ? trimmedSec : null;
+  }
+
+  let exerciseNumber: string | null = null;
+  if (rec.exerciseNumber !== undefined && rec.exerciseNumber !== null) {
+    if (typeof rec.exerciseNumber !== 'string' || rec.exerciseNumber.trim().length > 60) {
+      throw new Error(`Starter bank item ${id} has invalid exerciseNumber`);
+    }
+    const trimmedEx = rec.exerciseNumber.trim();
+    exerciseNumber = trimmedEx ? trimmedEx : null;
+  }
+
   const rawQuestion = rec.question as Record<string, unknown>;
   const qId = typeof rawQuestion.id === 'string' && rawQuestion.id.trim() ? rawQuestion.id.trim() : id;
 
@@ -168,6 +204,9 @@ function validateStarterItem(entry: unknown, index: number): StarterBankItem {
     ...(source ? { source } : {}),
     ...(fingerprint ? { fingerprint } : {}),
     ...(verified ? { verified } : {}),
+    ...(textbookId ? { textbookId } : {}),
+    ...(sectionRef ? { sectionRef } : {}),
+    ...(exerciseNumber ? { exerciseNumber } : {}),
     question,
   };
 }
@@ -224,7 +263,7 @@ export async function seedStarterBankIfEmpty(
   for (const item of items) {
     const rows = await sql<{ id: string }>`
       INSERT INTO question_bank (
-        id, topic, difficulty, grade, subject, tags, source, fingerprint, verified, question, created_by
+        id, topic, difficulty, grade, subject, tags, source, fingerprint, verified, textbook_id, section_ref, exercise_number, question, created_by
       )
       VALUES (
         ${item.id},
@@ -236,6 +275,9 @@ export async function seedStarterBankIfEmpty(
         ${item.source ?? ''},
         ${item.fingerprint || null},
         ${Boolean(item.verified)},
+        ${item.textbookId || null},
+        ${item.sectionRef || null},
+        ${item.exerciseNumber || null},
         ${JSON.stringify(item.question)}::jsonb,
         ${ownerId}
       )

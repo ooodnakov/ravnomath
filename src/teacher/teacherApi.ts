@@ -767,6 +767,7 @@ export async function fetchQuestionBank(
   }
   if (filters?.tag?.trim()) query.tag = filters.tag.trim();
   if (filters?.source?.trim()) query.source = filters.source.trim();
+  if (filters?.textbookId?.trim()) query.textbookId = filters.textbookId.trim();
   if (typeof filters?.verified === 'boolean') {
     query.verified = filters.verified ? 'true' : 'false';
   }

@@ -89,7 +89,11 @@ function sanitizeSafeUrl(value: unknown): string {
   return /^https?:\/\//i.test(raw) ? raw : '';
 }
 
-function formatTextbookRow(row: DbRow, lessons: TextbookLessonLink[] = []): TextbookWithLessons {
+function formatTextbookRow(
+  row: DbRow,
+  lessons: TextbookLessonLink[] = [],
+  questionCount = 0,
+): TextbookWithLessons {
   return {
     id: String(row.id),
     title: String(row.title),
@@ -108,8 +112,38 @@ function formatTextbookRow(row: DbRow, lessons: TextbookLessonLink[] = []): Text
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at),
     lessonCount: lessons.length,
+    questionCount,
     lessons,
   };
+}
+
+async function getTextbookQuestionCountsMap(
+  sql: SqlClient,
+  textbookIds?: ReadonlyArray<string>,
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  if (textbookIds && textbookIds.length === 0) return counts;
+
+  const rows = textbookIds
+    ? await sql<{ textbook_id: string; cnt: number | string }>`
+        SELECT textbook_id, COUNT(*)::int AS cnt
+        FROM question_bank
+        WHERE textbook_id = ANY(${[...textbookIds]}::text[])
+        GROUP BY textbook_id
+      `
+    : await sql<{ textbook_id: string; cnt: number | string }>`
+        SELECT textbook_id, COUNT(*)::int AS cnt
+        FROM question_bank
+        WHERE textbook_id IS NOT NULL AND textbook_id <> ''
+        GROUP BY textbook_id
+      `;
+
+  for (const row of rows) {
+    const id = typeof row.textbook_id === 'string' ? row.textbook_id.trim() : '';
+    if (!id) continue;
+    counts.set(id, Number(row.cnt ?? 0));
+  }
+  return counts;
 }
 
 /**
@@ -244,11 +278,15 @@ export async function getNoteTextbooksMap(
     ORDER BY nt.sort_order ASC, t.sort_order ASC, t.title ASC, nt.section ASC
   `;
 
+  const textbookIds = [...new Set(rows.map((row) => String(row.textbook_id)))];
+  const questionCounts = await getTextbookQuestionCountsMap(sql, textbookIds);
+
   for (const row of rows) {
     const noteId = String(row.note_id);
+    const tbId = String(row.textbook_id);
     const list = result.get(noteId) ?? [];
     list.push({
-      textbookId: String(row.textbook_id),
+      textbookId: tbId,
       title: String(row.title),
       authors: typeof row.authors === 'string' ? row.authors : '',
       grade: typeof row.grade === 'string' ? row.grade : '',
@@ -263,6 +301,7 @@ export async function getNoteTextbooksMap(
       url: typeof row.url === 'string' ? row.url : '',
       section: typeof row.section === 'string' ? row.section : '',
       pages: typeof row.pages === 'string' ? row.pages : '',
+      questionCount: questionCounts.get(tbId) ?? 0,
     });
     result.set(noteId, list);
   }
@@ -389,7 +428,11 @@ export async function listTextbooksWithLessons(
     lessonsByTextbook.set(textbookId, list);
   }
 
-  return textbookRows.map((row) => formatTextbookRow(row, lessonsByTextbook.get(String(row.id)) ?? []));
+  const questionCounts = await getTextbookQuestionCountsMap(sql);
+  return textbookRows.map((row) => {
+    const id = String(row.id);
+    return formatTextbookRow(row, lessonsByTextbook.get(id) ?? [], questionCounts.get(id) ?? 0);
+  });
 }
 
 async function getTextbookWithLessons(
@@ -425,7 +468,8 @@ async function getTextbookWithLessons(
     pages: typeof row.pages === 'string' ? row.pages : '',
   }));
 
-  return formatTextbookRow(textbookRows[0], lessons);
+  const questionCounts = await getTextbookQuestionCountsMap(sql, [id]);
+  return formatTextbookRow(textbookRows[0], lessons, questionCounts.get(id) ?? 0);
 }
 
 async function resolveNewTextbookId(sql: SqlClient, title: string, grade: string): Promise<string> {
