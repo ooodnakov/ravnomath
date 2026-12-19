@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { resolveStarterBankPath } from '../../server/shared/content-paths.ts';
+import { resolveNotesDir, resolveStarterBankPath } from '../../server/shared/content-paths.ts';
+import { parseNoteMarkdown } from '../../src/math/frontmatter.ts';
 import { DEFAULT_CURRICULUM_PATH, loadCurriculum } from '../lessons/curriculum.ts';
 
 export interface CanonicalTopicEntry {
@@ -22,6 +23,7 @@ export interface TopicCatalog {
 export interface LoadTopicCatalogOptions {
   curriculumPath?: string;
   starterBankPath?: string | null;
+  notesDir?: string | null;
 }
 
 export interface TopicMappingInput {
@@ -92,13 +94,17 @@ const CONCEPT_BOOST_RULES: ReadonlyArray<{
   { pattern: /параметр\p{L}*\s+[a-zа-я]|при\s+каких\s+значениях\s+параметр/iu, topics: ['Задачи с параметром'], weight: 24 },
   { pattern: /вклад|кредит|аннуитет|дифференцированн\p{L}*\s+платеж|финансов/iu, topics: ['Прикладные и финансовые задачи'], weight: 20 },
   { pattern: /байес|условн\p{L}*\s+вероятност|полной\s+вероятност/iu, topics: ['Условная вероятность и формула Байеса'], weight: 22 },
-  { pattern: /бернулли|геометрическ\p{L}*\s+вероятност/iu, topics: ['Геометрическая вероятность и испытания Бернулли'], weight: 22 },
+  { pattern: /бернулли|геометрическ\p{L}*\s+вероятност|(?:симметричн\p{L}*\s+)?(?:монет\p{L}*|кубик\p{L}*|игральн\p{L}*\s+кост\p{L}*)\s+броса\p{L}*\s+(?:[2-9]|\d{2}|дважды|трижды|четырежды|несколько)|стрелок\s+(?:стреля|производ|в\s+тире)|выстрел\p{L}*\s+по\s+(?:одинаковым\s+)?мишен|наудачу\s+(?:выбира|броса|став)\p{L}*\s+точк/iu, topics: ['Геометрическая вероятность и испытания Бернулли'], weight: 110 },
   { pattern: /бином\p{L}*\s+ньютон|сочетан|перестановк|размещен|комбинаторик/iu, topics: ['Комбинаторика и бином Ньютона', 'Комбинаторика', 'Комбинаторика и вероятность'], weight: 16 },
   { pattern: /случайн\p{L}*\s+величин|математическ\p{L}*\s+ожидан|распределен/iu, topics: ['Случайные величины', 'Дискретные и непрерывные распределения'], weight: 20 },
   { pattern: /корреляц|регресс/iu, topics: ['Статистика, корреляция и регрессия'], weight: 22 },
   { pattern: /дисперс|стандартн\p{L}*\s+отклонен|рассеиван|размах/iu, topics: ['Рассеивание данных', 'Описательная статистика'], weight: 18 },
   { pattern: /медиан\p{L}*\s+(?:выборк|ряд|набор)|средн\p{L}*\s+арифметическ|мода\s+(?:выборк|ряд)|статистик/iu, topics: ['Описательная статистика', 'Элементы статистики'], weight: 16 },
-  { pattern: /граф|вершин\p{L}*\s+графа|ребр\p{L}*\s+графа|вероятност/iu, topics: ['Вероятность и графы', 'Комбинаторика и вероятность'], weight: 14 },
+  { pattern: /(?<![\p{L}\p{N}_])граф(?:а|е|у|ом|ов|ам|ах|ы)?(?![\p{L}\p{N}_])|вершин\p{L}*\s+графа|р[её]бр\p{L}*\s+графа|степен\p{L}*\s+вершин|эйлеров\p{L}*\s+пут|лемм\p{L}*\s+о\s+рукопожат|дерев\p{L}*\s+(?:в\s+теории\s+графов|графа)/iu, topics: ['Графы'], weight: 24 },
+  { pattern: /случайн\p{L}*\s+(?:событи|опыт)|относительн\p{L}*\s+частот|частот\p{L}*\s+событи|достоверн\p{L}*\s+и\s+невозможн|равновозможн\p{L}*\s+исход|классическ\p{L}*\s+(?:определен\p{L}*\s+)?вероятност/iu, topics: ['Случайные события и вероятность', 'Комбинаторика и вероятность'], weight: 20 },
+  { pattern: /вероятност/iu, topics: ['Случайные события и вероятность', 'Комбинаторика и вероятность'], weight: 12 },
+  { pattern: /анализ\s+геометрических\s+высказываний/iu, topics: ['Подготовка к ОГЭ: первая часть'], weight: 28 },
+  { pattern: /сложн\p{L}*\s+тригонометрическ\p{L}*\s+уравнен|тригонометрическ\p{L}*\s+уравнен\p{L}*,\s*(?:разложен|сводим|исследован)|новые\s+задания\s+банка\s+mathегэ/iu, topics: ['ЕГЭ Профиль: первая часть и №13'], weight: 26 },
   { pattern: /множеств|подмножеств|пересечен\p{L}*\s+множеств|объединен\p{L}*\s+множеств|диаграмм\p{L}*\s+эйлер/iu, topics: ['Множества и логика'], weight: 20 },
   { pattern: /пифагор|прямоугольн\p{L}*\s+треугольник|гипотенуз|катет/iu, topics: ['Тригонометрия прямоугольного треугольника', 'Треугольники', 'Площади фигур'], weight: 15 },
   { pattern: /подоб\p{L}*\s+треугольник|коэффициент\p{L}*\s+подоби|теорем\p{L}*\s+фалес/iu, topics: ['Подобие треугольников'], weight: 22 },
@@ -221,14 +227,79 @@ function tryLoadStarterBankTopics(starterBankPath?: string | null): string[] {
   return [];
 }
 
+interface NoteTopicMeta {
+  topic: string;
+  grade: number | null;
+  subject: string;
+  title: string;
+  summary: string;
+}
+
+function tryLoadNoteTopics(notesDir?: string | null): NoteTopicMeta[] {
+  if (notesDir === null) return [];
+  const candidates: string[] = [];
+  if (notesDir && notesDir.trim()) {
+    candidates.push(path.resolve(notesDir.trim()));
+  } else {
+    candidates.push(resolveNotesDir());
+    candidates.push(path.resolve('content', 'notes'));
+  }
+
+  let resolvedDir: string | null = null;
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      resolvedDir = candidate;
+      break;
+    }
+  }
+  if (!resolvedDir) return [];
+
+  const out: NoteTopicMeta[] = [];
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        try {
+          const raw = readFileSync(fullPath, 'utf8');
+          const parsed = parseNoteMarkdown(raw);
+          const topic = sanitizeTopicLabel(parsed.topic || '');
+          if (!topic) continue;
+          const gradeNum = typeof parsed.grade === 'number' ? parsed.grade : NaN;
+          out.push({
+            topic,
+            grade: Number.isInteger(gradeNum) && gradeNum >= 5 && gradeNum <= 11 ? gradeNum : null,
+            subject: (parsed.subject || '').trim(),
+            title: (parsed.title || '').trim(),
+            summary: (parsed.summary || '').trim(),
+          });
+        } catch {
+          // Ignore unreadable note
+        }
+      }
+    }
+  };
+  walk(resolvedDir);
+  return out;
+}
+
 /**
- * Loads canonical AnyMath topics from `scripts/lessons/curriculum-5-11.json`
- * plus optional `starter-bank.json` topics, indexing stems and metadata for fast mapping.
+ * Loads canonical AnyMath topics from `scripts/lessons/curriculum-5-11.json`,
+ * optional `content/notes/` lesson frontmatter, and optional `starter-bank.json`,
+ * indexing stems and metadata for fast mapping.
  */
 export function loadTopicCatalog(options: LoadTopicCatalogOptions = {}): TopicCatalog {
   const curriculumPath = path.resolve(options.curriculumPath || DEFAULT_CURRICULUM_PATH);
   const starterKey = options.starterBankPath === null ? 'none' : (options.starterBankPath || 'auto');
-  const cacheKey = `${curriculumPath}::${starterKey}`;
+  const notesKey = options.notesDir === null ? 'none' : (options.notesDir || 'auto');
+  const cacheKey = `${curriculumPath}::${starterKey}::${notesKey}`;
   const cached = catalogCache.get(cacheKey);
   if (cached) return cached;
 
@@ -275,6 +346,32 @@ export function loadTopicCatalog(options: LoadTopicCatalogOptions = {}): TopicCa
       const cleanKw = normalizeRussianText(kw);
       if (cleanKw) acc.keywords.add(cleanKw);
       addStems(acc.stems, kw, 2.4);
+    }
+  }
+
+  const UMBRELLA_EXAM_TOPICS = new Set([
+    'Подготовка к ОГЭ: первая часть',
+    'ЕГЭ Профиль: первая часть и №13',
+  ]);
+  for (const note of tryLoadNoteTopics(options.notesDir)) {
+    let acc = byTopic.get(note.topic);
+    if (!acc) {
+      acc = {
+        topic: note.topic,
+        grades: new Set<number>(),
+        subjects: new Set<string>(),
+        keywords: new Set<string>([normalizeRussianText(note.topic)]),
+        stems: new Map<string, number>(),
+        source: 'curriculum',
+      };
+      addStems(acc.stems, note.topic, 3.0);
+      byTopic.set(note.topic, acc);
+    }
+    if (note.grade !== null) acc.grades.add(note.grade);
+    if (note.subject) acc.subjects.add(note.subject);
+    if (!UMBRELLA_EXAM_TOPICS.has(note.topic)) {
+      if (note.title) addStems(acc.stems, note.title, 2.0);
+      if (note.summary) addStems(acc.stems, note.summary, 1.0);
     }
   }
 
@@ -435,6 +532,14 @@ export function mapToCanonicalTopic(
   let bestLexicalScore = 0;
 
   for (const entry of catalog.entries) {
+    // Strictly isolate umbrella exam tracks so non-OGE/non-EGE tasks never leak into them via generic stems ("первая", "часть")
+    if (entry.topic === 'Подготовка к ОГЭ: первая часть' && subjectBucket !== 'oge') {
+      continue;
+    }
+    if (entry.topic === 'ЕГЭ Профиль: первая часть и №13' && subjectBucket !== 'ege') {
+      continue;
+    }
+
     let lexicalScore = 0;
 
     // 1. Substring match between topic_hint and canonical topic
@@ -501,8 +606,22 @@ export function mapToCanonicalTopic(
         if (buckets.has('oge') && /огэ|план|участк|шины|листы|тариф|печк/iu.test(combinedRaw)) {
           totalScore += 14;
         }
+        if (
+          entry.topic === 'Подготовка к ОГЭ: первая часть' &&
+          /^(?:разные задачи|анализ геометрических высказываний|числа)$/iu.test(hintRaw)
+        ) {
+          totalScore += 28;
+        }
       } else if (subjectBucket === 'ege') {
         if (entry.grades.some((g) => g >= 10 && g <= 11)) totalScore += 5;
+        if (
+          entry.topic === 'ЕГЭ Профиль: первая часть и №13' &&
+          /сложн\p{L}*\s+тригонометрическ\p{L}*\s+уравнен|тригонометрическ\p{L}*\s+уравнен\p{L}*,\s*(?:разложен|сводим|исследован)|новые задания банка mathегэ/iu.test(
+            hintRaw,
+          )
+        ) {
+          totalScore += 24;
+        }
       }
     }
 

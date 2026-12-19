@@ -358,6 +358,49 @@ class TestExtractCandidates(unittest.TestCase):
         self.assertTrue(ec._has_unbalanced_dollars(r"Незакрытая $x = 1."))
         self.assertTrue(ec._has_unbalanced_dollars(r"Двойной слеш \\$ не закрыт"))
 
+    def test_text_layer_textbook_extraction_and_corruption_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "atanasyan-7-9.md"
+            filler = "\n".join(f"Текст теории {i}." for i in range(60))
+            p.write_text(
+                f"{filler}\n"
+                "Глава I\n"
+                "Глава I8\n"
+                "3 Проведите три прямые так, чтобы каждые две из них пере\u00ad\n"
+                "секались. Сколько получилось точек?\n"
+                "Глава VI\n"
+                "365 Найдите периметр параллелограмма со сторонами 4 см и 7 см.\n"
+                "366 Найдите площадь, если ответ равен половине стороны a.\n"
+                + "\n" * 160
+                + "Ответы и указания\n"
+                "7 класс\n"
+                "Глава I\n"
+                "3. Три точки или одна точка.\n"
+                "8 класс\n"
+                "Глава VI\n"
+                "365. 22 см. 366. a 2.\n"
+                "Предметный указатель\n",
+                encoding="utf-8",
+            )
+            spec = [s for s in ec.TEXT_LAYER_TEXTBOOK_SPECS if s.slug == "atanasyan-7-9"][0]
+            items = ec.extract_text_layer_textbook_file(p, spec)
+            by_num = {it["exercise_number"]: it for it in items}
+            self.assertIn("3", by_num)
+            self.assertEqual(by_num["3"]["grade"], 7)
+            self.assertIn("пересекались", by_num["3"]["prompt"])
+            self.assertFalse(by_num["3"]["has_dirty_ocr"])
+            self.assertIn("365", by_num)
+            self.assertEqual(by_num["365"]["grade"], 8)
+            self.assertEqual(by_num["365"]["topic_hint"], "Четырёхугольники")
+            self.assertFalse(by_num["365"]["has_dirty_ocr"])
+            # Broken PDF vertical fraction `a 2` (from a/2) must be flagged dirty!
+            self.assertIn("366", by_num)
+            self.assertTrue(by_num["366"]["has_dirty_ocr"])
+
+        self.assertTrue(ec._has_text_layer_math_corruption("Вычислите.", "4 2 3"))
+        self.assertTrue(ec._has_text_layer_math_corruption("Найдите значение.", "15 16"))
+        self.assertFalse(ec._has_text_layer_math_corruption("Сколько всего?", "11 520 см3"))
+
 
 class TestVerifySympy(unittest.TestCase):
     def test_number_classification_and_guards(self) -> None:

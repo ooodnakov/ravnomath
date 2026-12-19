@@ -10,6 +10,7 @@ import {
   normalizeCopyAndMath,
   parseLlmBatchJson,
   resolveLlmConfig,
+  sanitizeKatexMath,
   type FetchLike,
 } from '../scripts/bank/normalize.ts';
 import {
@@ -1220,5 +1221,89 @@ describe('bank CLI end-to-end smoke flow', () => {
 
     const statsCode = await runBankCli(['stats', validEnrichedPath, '--json']);
     expect(statsCode).toBe(0);
+  });
+});
+
+describe('sanitizeKatexMath and aligned topic routing regressions', () => {
+  test('repairs unambiguous stereometry subscripts, glued commands, cases typo, and unbalanced \\left|', () => {
+    expect(sanitizeKatexMath('ABCDA_{1B}_{1C}_{1D}_1')).toBe('ABCDA_1B_1C_1D_1');
+    expect(sanitizeKatexMath('\\angleABC + \\angleACB = 90^\\circ')).toBe('\\angle ABC + \\angle ACB = 90^\\circ');
+    expect(sanitizeKatexMath('\\begin{cases} x > 0 \\\\ y < 1 \\end{case}')).toBe(
+      '\\begin{cases} x > 0 \\\\ y < 1 \\end{cases}',
+    );
+    expect(sanitizeKatexMath('\\overlineabcd + \\mathcalE')).toBe('\\overline{abcd} + \\mathcal{E}');
+    expect(sanitizeKatexMath('111\\hm+1/9')).toBe('111+1/9');
+    expect(sanitizeKatexMath('\\left| \\log_{x} \\frac{x}{4} | \\le 1')).toBe('| \\log_{x} \\frac{x}{4} | \\le 1');
+    expect(sanitizeKatexMath('\\sqrt[4]\\frac{ax}{b^2} + x_\\sqrt{2}')).toBe('\\sqrt[4]{\\frac{ax}{b^2}} + x_{\\sqrt{2}}');
+
+    // Validated through the full KaTeX gate inside validateBankItem
+    const res = validateBankItem({
+      id: 'qb-katex-fix-1',
+      topic: 'Многогранники и сечения',
+      difficulty: 3,
+      question: {
+        id: 'qb-katex-fix-1',
+        type: 'number',
+        topic: 'Многогранники и сечения',
+        prompt: normalizeCopyAndMath('В кубе $ABCDA_{1B}_{1C}_{1D}_1$ найдите $\\angleABC$.'),
+        answer: 90,
+        hint: 'Используйте свойства граней куба.',
+      },
+    });
+    expect(res.ok).toBe(true);
+  });
+
+  test('routes probability, graphs, Bernoulli trials, and isolates umbrella OGE/EGE tracks', () => {
+    const opts = { starterBankPath: null };
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 7,
+          subject: 'Вероятность и статистика',
+          topic_hint: 'Графы',
+          prompt: 'Сколько рёбер в графе с 6 вершинами, если степень каждой вершины равна 3?',
+        },
+        opts,
+      ),
+    ).toBe('Графы');
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 7,
+          subject: 'Вероятность и статистика',
+          topic_hint: 'Случайные события и вероятность',
+          prompt: 'Определите относительную частоту выпадения орла в серии из 100 бросков.',
+        },
+        opts,
+      ),
+    ).toBe('Случайные события и вероятность');
+
+    expect(
+      mapToCanonicalTopic(
+        {
+          grade: 11,
+          subject: 'Подготовка к ЕГЭ',
+          exam: 'ege',
+          topic_hint: 'Теоремы о вероятностях событий',
+          prompt: 'Стрелок стреляет по пяти одинаковым мишеням. Вероятность поразить мишень каждым выстрелом равна 0,6.',
+        },
+        opts,
+      ),
+    ).toBe('Геометрическая вероятность и испытания Бернулли');
+
+    // Non-OGE grade 6 word problem containing "первый" and "часть" must NOT leak into OGE Part 1
+    const grade6Topic = mapToCanonicalTopic(
+      {
+        grade: 6,
+        subject: 'Математика',
+        exam: 'vpr6',
+        topic_hint: 'Разные задачи',
+        prompt: 'В первый день продали третью часть яблок, а во второй день — остальные 40 кг.',
+      },
+      opts,
+    );
+    expect(grade6Topic).not.toBe('Подготовка к ОГЭ: первая часть');
   });
 });

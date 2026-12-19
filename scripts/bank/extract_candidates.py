@@ -1,7 +1,10 @@
 """Extract structured math task candidates from all library sources into candidates.jsonl.
 
 Sources supported:
-  - textbooks: 10 GPU-OCR textbooks in `<lib>/01-uchebniki/*-gpu-ocr.md`
+  - textbooks: 10 GPU-OCR textbooks (`*-gpu-ocr.md`) + 3 clean native text-layer textbooks
+    (`merzlyak-5.md`, `vilenkin-6.md`, `atanasyan-7-9.md`) in `<lib>/01-uchebniki/`
+    (note: `pogorelov-7-9.md` and `alimov-10-11.md` have corrupted PDF font/ABBYY text layers
+    and are intentionally skipped until GPU-OCR'd)
   - sdamgia: `<lib>/sdamgia/<exam>/problems.jsonl` + legacy `<lib>/**/sdamgia-t*.md`
   - problems_ru: `<lib>/00-programma-i-karta-tem/problems-ru/problems.jsonl` + legacy `*.md`
   - ptlab: `<lib>/08-veroyatnost-i-statistika/ptlab-vertical/md/*.md`
@@ -1043,7 +1046,7 @@ def _extract_body_exercises(
                 if spec.num_style == "section_int":
                     in_section_exercises = False
                 sec_title = _clean_topic(m_sec.group(2))
-                if sec_title:
+                if sec_title and not re.match(r"^\d+\)", sec_title):
                     current_section = sec_title
                 continue
 
@@ -1153,7 +1156,7 @@ def _extract_body_exercises(
 
             # Stop collecting into current exercise when a theory / summary header appears
             if cur_ex is not None:
-                if re.match(r"^(?:#{1,3}\s|ПРИМЕР\s+\d|Теорема\s|Определение\s|Свойство\s+\d|Вопросы\s+для\s+повторения|Контрольные\s+вопросы)", line):
+                if re.match(r"^(?:#{1,3}\s|ПРИМЕР\s+\d|Теорема\s|Определение\s|Свойство\s+\d|Вопросы\s+для\s+повторения|Контрольные\s+вопросы|Упражнения\s+для\s+повторения|Задача\s+от\s+мудрой\s+совы|Задания\s+в\s+тестовой\s+форме|Итоги\s+главы|Дружим\s+с\s+компьютером)", line, re.I):
                     _flush_current()
                 elif len(cur_ex["lines"]) < 35:
                     cur_ex["lines"].append(line)
@@ -1312,8 +1315,378 @@ def _split_answer_hint(ans_text: str) -> tuple[str, str | None]:
     return ans_part, hint_part or None
 
 
+@dataclass(frozen=True)
+class TextLayerTextbookSpec:
+    filename: str
+    source_id: str
+    slug: str
+    grade: int
+    grades: tuple[int, ...]
+    subject: str
+    num_style: str  # "int" | "dotted" | "int_nodot"
+    default_difficulty: int = 2
+
+
+TEXT_LAYER_TEXTBOOK_SPECS: tuple[TextLayerTextbookSpec, ...] = (
+    TextLayerTextbookSpec(
+        filename="merzlyak-5.md",
+        source_id="merzlyak-5",
+        slug="merzlyak-5",
+        grade=5,
+        grades=(5,),
+        subject="Математика",
+        num_style="int",
+        default_difficulty=1,
+    ),
+    TextLayerTextbookSpec(
+        filename="vilenkin-6.md",
+        source_id="vilenkin-6",
+        slug="vilenkin-6",
+        grade=6,
+        grades=(6,),
+        subject="Математика",
+        num_style="dotted",
+        default_difficulty=2,
+    ),
+    TextLayerTextbookSpec(
+        filename="atanasyan-7-9.md",
+        source_id="atanasyan-7-9",
+        slug="atanasyan-7-9",
+        grade=7,
+        grades=(7, 8, 9),
+        subject="Геометрия",
+        num_style="int_nodot",
+        default_difficulty=2,
+    ),
+)
+
+_ATANASYAN_CHAPTER_META: dict[str, tuple[int, str]] = {
+    "I": (7, "Начальные геометрические сведения"),
+    "II": (7, "Треугольники"),
+    "III": (7, "Параллельные прямые"),
+    "IV": (7, "Соотношения в треугольнике"),
+    "V": (7, "Окружность и построения"),
+    "VI": (8, "Четырёхугольники"),
+    "VII": (8, "Площади фигур"),
+    "VIII": (8, "Подобие треугольников"),
+    "IX": (8, "Окружность"),
+    "X": (9, "Векторы"),
+    "XI": (9, "Метод координат"),
+    "XII": (9, "Соотношения в треугольнике"),
+    "XIII": (9, "Окружность и правильные многоугольники"),
+    "XIV": (9, "Движения плоскости"),
+    "XV": (9, "Подобие треугольников"),
+}
+
+
+_BROKEN_PDF_FRAC_RE = re.compile(
+    r"(?:^|[\s;(])"
+    r"(?:"
+    r"\d{1,2}\s+\d{1,2}\s+\d{1,2}(?=[\s;.,)]|$)"  # e.g. `4 2 3`, `1 3 7`, `72 1 40`
+    r"|\d{1,2}\s+\d{1,2}(?=\s*(?:[;.,)]|$|м2|м3|см2?|дм2?|мм2?|км|кг|г\b|т\b|л\b|ч\b|мин\b|га\b))"
+    r")"
+)
+_BROKEN_PDF_MISSING_NUM_RE = re.compile(
+    r"(?i)(?:\bравен\s+(?:см|мм|дм|м|км)\b|\bи\s+(?:см|мм|дм|м|км)\b|\?\s+\?\s+\?)"
+)
+_BROKEN_PDF_VAR_DENOM_RE = re.compile(r"(?:^|[\s(])[a-zA-Zа-яА-Я]\s+\d(?:\s|$|[.,;])")
+
+
+def _has_text_layer_math_corruption(prompt: str, answer: str) -> bool:
+    """Detect broken PDF text-layer fractions/radicals (lost fraction bar, vanished numbers)."""
+    combined = f"{prompt}\n{answer}"
+    if _BROKEN_PDF_MISSING_NUM_RE.search(combined):
+        return True
+    if _BROKEN_PDF_FRAC_RE.search(answer):
+        return True
+    # Check prompt for obvious broken fraction runs like `1 2 + 3 4` or `3 5 от`
+    if re.search(r"(?:^|[\s(])\d{1,2}\s+\d{1,2}\s*(?:[+\-·:=]|от\b|числа\b|части\b|частей\b)", prompt):
+        return True
+    if re.search(r"(?:^|[\s(])\d{1,2}\s+\d{1,2}\s+\d{1,2}(?=[\s.,;)]|$)", prompt):
+        return True
+    # Broken vertical fraction in geometry answer like `a 2` (from `a\n2` = a/2)
+    if re.fullmatch(r"\s*[a-zA-Z]\s+\d+\.?\s*", answer):
+        return True
+    # Broken isolated single-letter + digit denominator like `S = a 2` or `h = b 3`
+    if re.search(r"=\s*[a-zA-Z]\s+\d(?:\s|$|[.,;])", answer):
+        return True
+    return False
+
+
+def _preprocess_text_layer_book(
+    text: str,
+    spec: TextLayerTextbookSpec,
+) -> tuple[dict[int, str], int, dict[str, tuple[int, str]]]:
+    """Split a native PDF text-layer markdown file into `(virtual_pages, ans_page, chapter_overrides)`.
+
+    Virtual page 1 holds the cleaned body; virtual page 2 holds the cleaned answers section.
+    For multi-grade books like `atanasyan-7-9.md`, `chapter_overrides` maps each Roman chapter
+    numeral to `(grade, canonical_topic)`.
+    """
+    work = text.replace("\r\n", "\n").replace("\r", "\n").replace("\xa0", " ").replace("\t", " ")
+    # Remove soft hyphens (very common in LitRes/Prosveshchenie PDFs like Atanasyan 7-9)
+    work = re.sub(r"\u00ad\s*\n\s*", "", work)
+    work = work.replace("\u00ad", "")
+
+    if spec.slug == "vilenkin-6":
+        # PDF font maps degree symbol `°` to `Ë` in Vilenkin 6
+        work = re.sub(r"(\d)Ë", r"\1°", work)
+
+    lines = work.splitlines()
+    n_lines = len(lines)
+    body_start = 0
+    body_end = n_lines
+    ans_start = n_lines
+    ans_end = n_lines
+
+    if spec.slug == "merzlyak-5":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and re.match(r"^Глава\s+1\.", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.6) and re.match(
+                r"^Ответы\s+и\s+указания\s+к\s+упражнениям$", st, re.I
+            ):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:Ответы\s+к\s+заданиям\s+в\s+тестовой\s+форме|Алфавитно-предметный\s+указатель|Оглавление)",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "vilenkin-6":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > int(n_lines * 0.05) and re.match(r"^§\s*1\.", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.75) and re.match(r"^ОТВЕТЫ$", st):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^(?:ПРЕДМЕТНЫЙ\s+УКАЗАТЕЛЬ|ОГЛАВЛЕНИЕ)$",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+    elif spec.slug == "atanasyan-7-9":
+        for i, ln in enumerate(lines):
+            st = ln.strip()
+            if body_start == 0 and i > 50 and re.match(r"^Глава\s+I\b", st):
+                body_start = i
+            elif ans_start == n_lines and i > int(n_lines * 0.7) and re.match(
+                r"^Ответы\s+и\s+указания$", st, re.I
+            ):
+                body_end = i
+                ans_start = i + 1
+            elif ans_start < n_lines and i > ans_start and re.match(
+                r"^Предметный\s+указатель$",
+                st,
+                re.I,
+            ):
+                ans_end = i
+                break
+
+    body_lines_raw = lines[body_start:body_end]
+    ans_lines_raw = lines[ans_start:ans_end]
+
+    # Clean running headers / margin noise specific to each text-layer PDF
+    body_lines: list[str] = []
+    for ln in body_lines_raw:
+        st = ln.strip()
+        if spec.slug == "atanasyan-7-9":
+            # Running headers like `Глава I6`, `Глава II32`, `Глава XII288`
+            if re.match(r"^Глава\s+[IVX]+\d+\s*$", st):
+                continue
+            if re.match(r"^(?:Ответы\s*$|и\s+указания\s*$)", st, re.I):
+                continue
+            # Normalize bare `Глава IV` followed by chapter title on next line
+            m_ch = re.match(r"^Глава\s+([IVX]+)\s*\.?\s*(.*)$", st)
+            if m_ch and m_ch.group(1) in _ATANASYAN_CHAPTER_META:
+                rom = m_ch.group(1)
+                _, ch_title = _ATANASYAN_CHAPTER_META[rom]
+                body_lines.append(f"Глава {rom}. {ch_title}")
+                continue
+        elif spec.slug == "vilenkin-6":
+            # Running margin headers like `171. СРЕДНЕЕ АРИФМЕТИЧЕСКОЕ`, standalone margin refs `1.19`, lone `Л`
+            if re.match(r"^\d{1,3}\d\.\s+[А-ЯЁ\s]{6,}$", st):
+                continue
+            if re.match(r"^\d\.\d{1,3}$", st):
+                continue
+            if st in ("Л", "%"):
+                continue
+        elif spec.slug == "merzlyak-5":
+            # Skip computer appendix `Дружим с компьютером` headers and tag final review section cleanly
+            if re.match(r"^Упражнения\s+для\s+повторения\s+курса\s+математики", st, re.I):
+                body_lines.append("§ 39. Повторение курса математики 5 класса")
+                continue
+            if re.match(r"^Дружим\s+с\s+компьютером", st, re.I):
+                body_lines.append("Глава 5. Десятичные дроби")
+                continue
+            # Normalize spaced section numbers like `§  8 .  Вычитание`
+            st_norm = re.sub(r"^§\s+(\d+)\s+\.", r"§ \1.", st)
+            if st_norm != st:
+                body_lines.append(st_norm)
+                continue
+        body_lines.append(ln)
+
+    ans_lines: list[str] = []
+    for ln in ans_lines_raw:
+        st = ln.strip()
+        if spec.slug == "atanasyan-7-9":
+            if re.match(r"^(?:Ответы|и\s+указания|[789]\s+класс|Глава\s+[IVX]+|\d{3})$", st, re.I):
+                continue
+        elif spec.slug == "merzlyak-5":
+            # Fix spaced-out answer numbers like `3 3 .  408 цифр.` -> `33. 408 цифр.`
+            ln = re.sub(r"(?:^|(?<=\s))(\d)\s+(\d)\s+\.(?=\s)", r"\1\2.", ln)
+            ln = re.sub(r"(?:^|(?<=\s))(\d)\s+(\d)\s+(\d)\s+\.(?=\s)", r"\1\2\3.", ln)
+        elif spec.slug == "vilenkin-6":
+            if re.match(r"^§\s*\d+\.", st):
+                continue
+        ans_lines.append(ln)
+
+    # Rejoin hyphenated words across line breaks inside answers so `_parse_answer_section_standard` gets clean text
+    ans_text = "\n".join(ans_lines)
+    ans_text = re.sub(r"([а-яА-ЯёЁ])-\s*\n\s*([а-яА-ЯёЁ])", r"\1\2", ans_text)
+
+    body_text = "\n".join(body_lines)
+    chapter_overrides = _ATANASYAN_CHAPTER_META if spec.slug == "atanasyan-7-9" else {}
+    return {1: body_text, 2: ans_text}, 2, chapter_overrides
+
+
+def extract_text_layer_textbook_file(
+    path: Path,
+    spec: TextLayerTextbookSpec,
+) -> list[dict[str, Any]]:
+    """Extract clean joined `(exercise, answer)` candidates from a native PDF text-layer markdown file."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    pages, ans_page, chapter_overrides = _preprocess_text_layer_book(text, spec)
+    if not pages.get(2, "").strip():
+        return []
+
+    tb_spec = TextbookSpec(
+        filename=spec.filename,
+        source_id=spec.source_id,
+        slug=spec.slug,
+        grade=spec.grade,
+        grades=spec.grades,
+        subject=spec.subject,
+        num_style=spec.num_style,
+        body_pages=(1, 1),
+        answer_pages=(ans_page, ans_page),
+        default_difficulty=spec.default_difficulty,
+    )
+
+    answers = _parse_answer_section_standard(pages, tb_spec)
+    if not answers:
+        return []
+
+    exercises = _extract_body_exercises(pages, tb_spec, set(answers.keys()))
+    ex_by_key: dict[str, dict[str, Any]] = {}
+    for ex in exercises:
+        jk = ex["join_key"]
+        if jk in answers and jk not in ex_by_key:
+            ex_by_key[jk] = ex
+
+    # Build reverse map from chapter title -> grade for multi-grade textbooks (Atanasyan 7-9)
+    title_to_grade: dict[str, int] = {title: g for g, title in chapter_overrides.values()}
+
+    candidates: list[dict[str, Any]] = []
+    for jk, ex in ex_by_key.items():
+        ans_block, _ = answers[jk]
+        ex_text = ex["raw_text"]
+        ex_num_display = ex["num_raw"]
+        shared_prompt = ex.get("shared_prompt")
+        topic_hint = ex["topic"]
+        grade_for_ex = title_to_grade.get(topic_hint, spec.grade)
+        grades_for_ex = [grade_for_ex] if topic_hint in title_to_grade else list(spec.grades)
+
+        ex_parent, ex_subs = _split_subitems(ex_text, is_answer=False)
+        ans_parent, ans_subs = _split_subitems(ans_block, is_answer=True)
+
+        effective_parent = ex_parent
+        if shared_prompt and (not effective_parent or len(effective_parent) < 4):
+            effective_parent = shared_prompt
+        elif shared_prompt and not ex_subs:
+            ex_text = _compose_subitem_prompt(shared_prompt, ex_text)
+
+        common_labels = [lbl for lbl in ex_subs if lbl in ans_subs]
+        if common_labels:
+            for lbl in common_labels:
+                sub_prompt = _compose_subitem_prompt(effective_parent, ex_subs[lbl])
+                sub_ans = ans_subs[lbl]
+                if not sub_prompt or not sub_ans:
+                    continue
+                sub_ans_clean, sub_hint = _split_answer_hint(sub_ans)
+                if not sub_ans_clean:
+                    continue
+                dirty = detect_has_dirty_ocr(sub_prompt, sub_ans_clean) or _has_text_layer_math_corruption(
+                    sub_prompt, sub_ans_clean
+                )
+                cid = f"tb-{spec.slug}-{slugify_id(ex_num_display)}-{slugify_id(lbl)}"
+                ref = f"№ {ex_num_display} {lbl})"
+                candidates.append(
+                    make_candidate(
+                        candidate_id=cid,
+                        source="textbook_ocr",
+                        source_id=spec.source_id,
+                        source_ref=ref,
+                        url=None,
+                        grade=grade_for_ex,
+                        grades=grades_for_ex,
+                        subject=spec.subject,
+                        exam=None,
+                        topic_hint=topic_hint,
+                        difficulty_hint=spec.default_difficulty,
+                        exercise_number=ex_num_display,
+                        sub_label=lbl,
+                        parent_prompt=effective_parent or None,
+                        prompt=sub_prompt,
+                        raw_answer=sub_ans_clean,
+                        hint=sub_hint,
+                        has_dirty_ocr=dirty,
+                    )
+                )
+        else:
+            if ex_subs and ans_subs and not common_labels:
+                continue
+            whole_ans, whole_hint = _split_answer_hint(ans_block)
+            if not whole_ans or len(ex_text) < 10:
+                continue
+            dirty = detect_has_dirty_ocr(ex_text, whole_ans) or _has_text_layer_math_corruption(
+                ex_text, whole_ans
+            )
+            cid = f"tb-{spec.slug}-{slugify_id(ex_num_display)}"
+            ref = f"№ {ex_num_display}"
+            candidates.append(
+                make_candidate(
+                    candidate_id=cid,
+                    source="textbook_ocr",
+                    source_id=spec.source_id,
+                    source_ref=ref,
+                    url=None,
+                    grade=grade_for_ex,
+                    grades=grades_for_ex,
+                    subject=spec.subject,
+                    exam=None,
+                    topic_hint=topic_hint,
+                    difficulty_hint=spec.default_difficulty,
+                    exercise_number=ex_num_display,
+                    sub_label=None,
+                    parent_prompt=shared_prompt,
+                    prompt=ex_text,
+                    raw_answer=whole_ans,
+                    hint=whole_hint,
+                    has_dirty_ocr=dirty,
+                )
+            )
+    return candidates
+
+
 def extract_all_textbooks(library_dir: Path) -> list[dict[str, Any]]:
-    """Extract candidates from all 10 GPU-OCR textbooks in `<library_dir>/01-uchebniki`."""
+    """Extract candidates from all GPU-OCR and clean native text-layer textbooks in `<library_dir>/01-uchebniki`."""
     tb_dir = library_dir / "01-uchebniki"
     if not tb_dir.is_dir():
         return []
@@ -1327,6 +1700,11 @@ def extract_all_textbooks(library_dir: Path) -> list[dict[str, Any]]:
     for p in sorted(tb_dir.glob("*-gpu-ocr.md")):
         if p.name not in spec_map:
             out.extend(extract_textbook_file(p, None))
+    # Also extract clean native text-layer textbooks (Merzlyak 5, Vilenkin 6, Atanasyan 7-9)
+    for tl_spec in TEXT_LAYER_TEXTBOOK_SPECS:
+        p = tb_dir / tl_spec.filename
+        if p.is_file():
+            out.extend(extract_text_layer_textbook_file(p, tl_spec))
     return out
 
 

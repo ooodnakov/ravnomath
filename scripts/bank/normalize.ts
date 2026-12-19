@@ -228,6 +228,48 @@ function findNextUnescapedDollar(input: string, from: number): number {
 }
 
 /**
+ * Deterministically repairs unambiguous OCR/LaTeX syntax slips inside `$...$` / `$$...$$`
+ * math bodies without guessing on truncated or semantically ambiguous formulas.
+ */
+export function sanitizeKatexMath(rawMath: string): string {
+  let m = rawMath
+    .replace(/\\text\s*\{([^}]*)\}/g, (_all, txt: string) => `\\text{${txt.replace(/!/g, '.')}}`)
+    // `\begin{cases} ... \end{case}` typo -> `\end{cases}`
+    .replace(/\\begin\{case\}/g, '\\begin{cases}')
+    .replace(/\\end\{case\}/g, '\\end{cases}')
+    // Russian TeX line-break macro `\hm` (from problems.ru)
+    .replace(/\\hm(?=\s|[+\-=<>,.;:\\]|$)/g, '')
+    // Duplicate `\operatorname \operatorname{...}`
+    .replace(/\\operatorname\s+\\operatorname\b/g, '\\operatorname')
+    // Glued unambiguous geometry/math commands (`\angleABC`, `\overlineabcd`, `\mathcalE`)
+    .replace(/\\angle([A-Z]{2,4})\b/g, '\\angle $1')
+    .replace(/\\overline([a-zA-Z]{2,6})\b/g, '\\overline{$1}')
+    .replace(/\\mathcal([A-Z])\b/g, '\\mathcal{$1}')
+    // KaTeX requires braces around `\frac`/`\sqrt` argument of `\sqrt[n]` and around `\sqrt` subscript
+    .replace(/\\sqrt(\[[^\]]*\])\s*(\\d?t?frac\{[^{}]*\}\{[^{}]*\})/g, '\\sqrt$1{$2}')
+    .replace(/\\sqrt(\[[^\]]*\])\s*(\\sqrt(?:\[[^\]]*\])?\{[^{}]*\})/g, '\\sqrt$1{$2}')
+    .replace(/_\\sqrt(\[[^\]]*\])?\{([^{}]*)\}/g, '_{\\sqrt$1{$2}}');
+
+  // Repair stereometry vertex double-subscript chains (`ABCDA_{1B}_{1C}_{1D}_1` -> `ABCDA_1B_1C_1D_1`)
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = m.replace(/([A-Z])_\{(\d+)([A-Z]+)\}_/g, '$1_$2$3_');
+    if (next === m) break;
+    m = next;
+  }
+
+  // Repair `\left| ... |` where closing bar lacked `\right` (only when bars are balanced)
+  if (/\\left\|/.test(m) && !/\\right\|/.test(m)) {
+    const withoutLeft = m.replace(/\\left\|/g, '|');
+    const barCount = (withoutLeft.match(/(?<!\\)\|/g) || []).length;
+    if (barCount >= 2 && barCount % 2 === 0) {
+      m = withoutLeft;
+    }
+  }
+
+  return m.trim();
+}
+
+/**
  * Converts `\(...\)` -> `$...$` and `\[...\]` -> `$$...$$`, normalizes whitespace,
  * strips emoji, and replaces prose `!` outside math delimiters with `.` while keeping
  * valid factorials like `$5!$` and escaped `\$` intact.
@@ -271,10 +313,7 @@ export function normalizeCopyAndMath(raw: string): string {
         pos = hit + 1;
       }
       if (end !== -1) {
-        const mathBody = s
-          .slice(start, end)
-          .replace(/\\text\s*\{([^}]*)\}/g, (_m, txt: string) => `\\text{${txt.replace(/!/g, '.')}}`)
-          .trim();
+        const mathBody = sanitizeKatexMath(s.slice(start, end));
         if (mathBody) {
           parts.push(`${delim}${mathBody}${delim}`);
         }
