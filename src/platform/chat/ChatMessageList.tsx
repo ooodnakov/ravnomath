@@ -10,6 +10,7 @@ export interface ChatMessageListProps {
   activeTargetKey: string | null;
   editingMsgId: string | null;
   currentUserId: string;
+  mode?: 'student' | 'teacher';
   messages: ChatMessage[];
   messagesStatus: 'idle' | 'loading' | 'error' | 'ready';
   messagesError: string;
@@ -32,6 +33,7 @@ export function ChatMessageList({
   activeTargetKey,
   editingMsgId,
   currentUserId,
+  mode,
   messages,
   messagesStatus,
   messagesError,
@@ -250,6 +252,7 @@ export function ChatMessageList({
                   key={msg.id}
                   msg={msg}
                   isOwn={isOwn}
+                  mode={mode}
                   showSenderName={showSenderName}
                   showDateSep={showDateSep}
                   isLatestReadOwn={isOwn && msg.id === latestReadOwnMessageId}

@@ -565,6 +565,19 @@ function normalizeMentionCandidate(raw: unknown): ChatMentionCandidate | null {
   };
 }
 
+export function normalizeMentionCandidatesResponse(data: unknown): ChatMentionCandidate[] {
+  if (Array.isArray(data)) {
+    return data
+      .map(normalizeMentionCandidate)
+      .filter((item): item is ChatMentionCandidate => item !== null);
+  }
+  const r = asRecord(data);
+  const raw = asArray(r.people ?? r.candidates ?? r.items ?? r.users);
+  return raw
+    .map(normalizeMentionCandidate)
+    .filter((item): item is ChatMentionCandidate => item !== null);
+}
+
 export async function fetchChatThreads(signal?: AbortSignal): Promise<ChatThreadsResponse> {
   const data = await chatJson<{
     threads?: unknown[];
@@ -863,14 +876,12 @@ export async function fetchMentionCandidates(
 
   const query = search.toString();
   const data = await chatJson<{
+    people?: unknown[];
     candidates?: unknown[];
     items?: unknown[];
     users?: unknown[];
   }>(`/api/chat/mention-candidates${query ? `?${query}` : ''}`, { signal });
-  const raw = asArray(data.candidates ?? data.items ?? data.users);
-  return raw
-    .map(normalizeMentionCandidate)
-    .filter((item): item is ChatMentionCandidate => item !== null);
+  return normalizeMentionCandidatesResponse(data);
 }
 
 export async function searchChatMessages(

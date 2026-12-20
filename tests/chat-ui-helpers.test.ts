@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
   normalizeContextRef,
+  normalizeMentionCandidatesResponse,
   normalizeMessage,
   normalizeMentions,
 } from '../src/platform/chatApi.ts';
@@ -26,6 +27,7 @@ import {
   insertMathSnippet,
   loadChatDrafts,
   parseChatSearchParams,
+  resolveContextRefUrl,
   resolvePaginationCursor,
   saveChatDraft,
   splitTextWithMentions,
@@ -455,5 +457,81 @@ describe('pagination cursor, group formatting, reactions, and normalizers', () =
 
     const unreadEvt = parseChatWsEvent({ type: 'chat:unread', unreadTotal: 4 });
     expect(unreadEvt).toEqual({ type: 'chat:unread', unreadTotal: 4 });
+  });
+
+  test('normalizes mention-candidates { people: [...] } payload from server', () => {
+    const parsed = normalizeMentionCandidatesResponse({
+      people: [
+        {
+          id: 'u-1',
+          fullName: 'Анна Смирнова',
+          role: 'student',
+          grade: '10 класс',
+          inCurrentChat: true,
+        },
+        {
+          userId: 'u-2',
+          fullName: 'Иван Петров',
+          role: 'student',
+          grade: '9 класс',
+          inCurrentChat: false,
+        },
+      ],
+    });
+    expect(parsed).toEqual([
+      {
+        id: 'u-1',
+        fullName: 'Анна Смирнова',
+        role: 'student',
+        grade: '10 класс',
+        inCurrentChat: true,
+      },
+      {
+        id: 'u-2',
+        fullName: 'Иван Петров',
+        role: 'student',
+        grade: '9 класс',
+        inCurrentChat: false,
+      },
+    ]);
+  });
+
+  test('resolves cross-role whiteboard and submission contextRef URLs by viewer mode', () => {
+    const teacherBoardRef: ChatContextRef = {
+      type: 'whiteboard',
+      id: 'wb-42',
+      title: 'Доска',
+      url: '/teacher/boards/wb-42',
+    };
+    expect(resolveContextRefUrl(teacherBoardRef, 'student')).toBe('/boards/wb-42');
+    expect(resolveContextRefUrl(teacherBoardRef, 'teacher')).toBe('/teacher/boards/wb-42');
+
+    const studentBoardRef: ChatContextRef = {
+      type: 'whiteboard',
+      id: 'wb-42',
+      title: 'Доска',
+      url: '/boards/wb-42',
+    };
+    expect(resolveContextRefUrl(studentBoardRef, 'teacher')).toBe('/teacher/boards/wb-42');
+    expect(resolveContextRefUrl(studentBoardRef, 'student')).toBe('/boards/wb-42');
+
+    const submissionRef: ChatContextRef = {
+      type: 'submission',
+      id: 'sub-9',
+      title: 'ДЗ 1',
+      url: '/submission/sub-9',
+    };
+    expect(resolveContextRefUrl(submissionRef, 'teacher')).toBe('/teacher/submissions/sub-9');
+    expect(resolveContextRefUrl(submissionRef, 'student')).toBe('/submission/sub-9');
+
+    const lessonRef: ChatContextRef = {
+      type: 'lesson',
+      id: 'l-1',
+      slug: 'vectors',
+      title: 'Векторы',
+      url: '/notes/vectors',
+    };
+    expect(resolveContextRefUrl(lessonRef, 'teacher')).toBe('/notes/vectors');
+    expect(resolveContextRefUrl(lessonRef, 'student')).toBe('/notes/vectors');
   });
 });

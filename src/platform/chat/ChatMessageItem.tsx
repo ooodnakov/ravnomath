@@ -93,6 +93,7 @@ function MessageBody({ body, mentions }: { body: string; mentions: readonly Chat
 export interface ChatMessageItemProps {
   msg: ChatMessage;
   isOwn: boolean;
+  mode?: 'student' | 'teacher';
   showSenderName?: boolean;
   showDateSep: boolean;
   isLatestReadOwn: boolean;
@@ -123,6 +124,7 @@ export interface ChatMessageItemProps {
 export function ChatMessageItem({
   msg,
   isOwn,
+  mode,
   showSenderName = false,
   showDateSep,
   isLatestReadOwn,
@@ -211,6 +213,7 @@ export function ChatMessageItem({
                     <ChatContextCard
                       contextRef={msg.contextRef}
                       variant="message"
+                      mode={mode}
                       onNavigate={onNavigate}
                     />
                   </div>

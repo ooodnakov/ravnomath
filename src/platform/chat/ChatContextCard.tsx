@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { isPlainLeftClick } from '../../navigation';
 import type { ChatContextRef, ChatContextRefType } from '../chatApi';
+import { resolveContextRefUrl } from './chatFormat';
 
 const TYPE_LABELS: Record<ChatContextRefType, string> = {
   lesson: 'Урок',
@@ -78,6 +79,7 @@ export function formatContextRefMeta(ref: ChatContextRef): string {
 export interface ChatContextCardProps {
   contextRef: ChatContextRef;
   variant?: 'message' | 'composer';
+  mode?: 'student' | 'teacher';
   onNavigate?: (to: string) => void;
   onRemove?: () => void;
 }
@@ -85,16 +87,18 @@ export interface ChatContextCardProps {
 export function ChatContextCard({
   contextRef,
   variant = 'message',
+  mode,
   onNavigate,
   onRemove,
 }: ChatContextCardProps) {
   const meta = formatContextRefMeta(contextRef);
+  const resolvedUrl = resolveContextRefUrl(contextRef, mode);
 
   const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!onNavigate || !isPlainLeftClick(event)) return;
-    if (/^https?:\/\//i.test(contextRef.url)) return;
+    if (/^https?:\/\//i.test(resolvedUrl)) return;
     event.preventDefault();
-    onNavigate(contextRef.url);
+    onNavigate(resolvedUrl);
   };
 
   if (variant === 'composer') {
@@ -121,7 +125,7 @@ export function ChatContextCard({
 
   return (
     <a
-      href={contextRef.url}
+      href={resolvedUrl}
       className="chat-context-card chat-context-card--message"
       onClick={handleLinkClick}
     >
