@@ -14,6 +14,7 @@ import {
 } from '../navigation';
 import { fetchChatUnread } from '../platform/chatApi';
 import { parseChatSearchParams } from '../platform/chat/chatFormat';
+import { openWhiteboardForChat } from '../whiteboard/whiteboardApi';
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, Note } from '../types';
 import { ReviewQueueView } from './ReviewQueueView';
@@ -438,6 +439,29 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       }
     },
     [onNavigate],
+  );
+
+  const handleOpenWhiteboardFromChat = useCallback(
+    async (target: { peerId?: string; groupId?: string; title?: string }) => {
+      try {
+        const { board } = await openWhiteboardForChat(target);
+        if (board) {
+          navigateLocal(`/teacher/boards/${encodeURIComponent(board.id)}`);
+          return;
+        }
+        if (target.peerId) {
+          navigateLocal(`/teacher/boards?studentId=${encodeURIComponent(target.peerId)}`);
+        } else {
+          navigateLocal('/teacher/boards');
+        }
+      } catch (err) {
+        showToast({
+          title: err instanceof ApiError ? err.message : 'Не получилось открыть доску.',
+          type: 'error',
+        });
+      }
+    },
+    [navigateLocal],
   );
 
   const loadCoreData = useCallback(async (force = false) => {
@@ -962,6 +986,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 mode="teacher"
                 onUnreadChange={setUnreadMessages}
                 onNavigate={navigateLocal}
+                onOpenWhiteboard={handleOpenWhiteboardFromChat}
               />
             </Suspense>
           </Tabs.Panel>
@@ -973,7 +998,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   key={`teacher-board-${route.boardId}`}
                   boardId={route.boardId}
                   standalone
+                  currentUser={user}
+                  mode="teacher"
                   onBack={() => navigateLocal('/teacher/boards')}
+                  onNavigate={navigateLocal}
+                  onUnreadChange={setUnreadMessages}
                   onDeleted={() => navigateLocal('/teacher/boards')}
                 />
               ) : (

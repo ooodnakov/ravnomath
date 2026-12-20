@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import {
   CaptureUpdateAction,
   Excalidraw,
   MainMenu,
+  exportToBlob,
   reconcileElements,
 } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
@@ -21,11 +22,14 @@ import type {
   OrderedExcalidrawElement,
 } from '@excalidraw/excalidraw/element/types';
 import type { RemoteExcalidrawElement } from '@excalidraw/excalidraw/data/reconcile';
-import { ArrowLeft, Check, Crosshair, Pencil, Sigma, Users } from 'lucide-react';
+import { ArrowLeft, Camera, Check, Crosshair, MessageSquare, Pencil, Sigma, Users, X } from 'lucide-react';
 import { showToast } from '../components/AppToaster';
 import { ApiError, isAbortError } from '../http';
+import type { ChatCurrentUser } from '../platform/DirectChatView';
+import { fetchChatUnread } from '../platform/chatApi';
 import { FormulaInsertDialog } from './FormulaInsertDialog';
 import type { FormulaInsertResult } from './FormulaInsertDialog';
+import { WhiteboardSnapshotDialog } from './WhiteboardSnapshotDialog';
 import {
   FORMULA_COLORS,
   createCartesianAxesElements,
@@ -41,12 +45,20 @@ import {
 import type { WhiteboardDetail, WhiteboardPeer, WhiteboardScenePayload } from './whiteboardApi';
 import './whiteboard.css';
 
+const DirectChatView = lazy(() =>
+  import('../platform/DirectChatView').then((m) => ({ default: m.DirectChatView })),
+);
+
 export interface WhiteboardCanvasProps {
   boardId: string;
   standalone?: boolean;
+  currentUser?: ChatCurrentUser | null;
+  mode?: 'student' | 'teacher';
   onBack?: () => void;
+  onNavigate?: (to: string) => void;
   onTitleChange?: (boardId: string, title: string) => void;
   onDeleted?: (boardId: string) => void;
+  onUnreadChange?: (total: number) => void;
 }
 
 type ConnectionState = 'connecting' | 'live' | 'offline';
@@ -111,9 +123,13 @@ function toBinaryFilesMap(
 export function WhiteboardCanvas({
   boardId,
   standalone = false,
+  currentUser = null,
+  mode,
   onBack,
+  onNavigate,
   onTitleChange,
   onDeleted,
+  onUnreadChange,
 }: WhiteboardCanvasProps) {
   const [board, setBoard] = useState<WhiteboardDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -129,6 +145,12 @@ export function WhiteboardCanvas({
 
   const [formulaDialogOpen, setFormulaDialogOpen] = useState(false);
   const [editingFormulaEl, setEditingFormulaEl] = useState<ExcalidrawImageElement | null>(null);
+
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatUnread, setChatUnread] = useState(0);
+  const [exportingSnapshot, setExportingSnapshot] = useState(false);
+  const [snapshotBlob, setSnapshotBlob] = useState<Blob | null>(null);
+  const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
 
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -146,9 +168,64 @@ export function WhiteboardCanvas({
   const heartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const onTitleChangeRef = useRef(onTitleChange);
   const onDeletedRef = useRef(onDeleted);
+  const onUnreadChangeRef = useRef(onUnreadChange);
 
   onTitleChangeRef.current = onTitleChange;
   onDeletedRef.current = onDeleted;
+  onUnreadChangeRef.current = onUnreadChange;
+
+  const effectiveMode: 'student' | 'teacher' =
+    mode ?? (currentUser?.role === 'teacher' || currentUser?.role === 'admin' ? 'teacher' : 'student');
+
+  const handleChatUnreadChange = useCallback((total: number) => {
+    setChatUnread(total);
+    onUnreadChangeRef.current?.(total);
+  }, []);
+
+  // Poll unread chat count while drawer is closed and document is visible
+  useEffect(() => {
+    if (!currentUser || chatOpen) return;
+
+    let cancelled = false;
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      fetchChatUnread()
+        .then((res) => {
+          if (cancelled) return;
+          setChatUnread(res.unreadTotal);
+          onUnreadChangeRef.current?.(res.unreadTotal);
+        })
+        .catch(() => {
+          // Ignore transient network errors while polling unread badge.
+        });
+    };
+
+    poll();
+    const interval = window.setInterval(poll, 25_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') poll();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [currentUser, chatOpen]);
+
+  // Close chat drawer on Escape when no modal dialog is open above it
+  useEffect(() => {
+    if (!chatOpen || formulaDialogOpen || snapshotDialogOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      setChatOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [chatOpen, formulaDialogOpen, snapshotDialogOpen]);
 
   // Watch AnyMath theme attribute on <html>
   useEffect(() => {
@@ -170,6 +247,8 @@ export function WhiteboardCanvas({
     setError(null);
     setBoard(null);
     setPeers([]);
+    setSnapshotDialogOpen(false);
+    setSnapshotBlob(null);
     peersMapRef.current.clear();
     sentVersionsRef.current.clear();
     sentFileIdsRef.current.clear();
@@ -682,8 +761,46 @@ export function WhiteboardCanvas({
     };
   }, [board?.id]);
 
+  const handleOpenSnapshot = useCallback(async () => {
+    const api = apiRef.current;
+    if (!api || !board || exportingSnapshot) return;
+
+    const elements = api.getSceneElements().filter((el) => !el.isDeleted);
+    if (elements.length === 0) {
+      showToast({ title: 'На доске пока нет элементов для снимка.', type: 'info' });
+      return;
+    }
+
+    setExportingSnapshot(true);
+    try {
+      const appState = api.getAppState();
+      const files = api.getFiles();
+      const blob = await exportToBlob({
+        elements,
+        appState: {
+          ...appState,
+          exportBackground: true,
+          exportWithDarkMode: theme === 'dark',
+        },
+        files,
+        mimeType: 'image/png',
+        exportPadding: 20,
+        maxWidthOrHeight: 2400,
+      });
+      setSnapshotBlob(blob);
+      setSnapshotDialogOpen(true);
+    } catch {
+      showToast({ title: 'Не получилось подготовить снимок доски.', type: 'error' });
+    } finally {
+      setExportingSnapshot(false);
+    }
+  }, [board, exportingSnapshot, theme]);
+
   const sharedLabel = useMemo(() => {
     if (!board) return '';
+    if (board.groupId) {
+      return board.groupName ? `Группа «${board.groupName}»` : 'Доска группы';
+    }
     if (board.isShared) {
       if (board.studentName && board.teacherName) {
         return `${board.teacherName} и ${board.studentName}`;
@@ -692,6 +809,46 @@ export function WhiteboardCanvas({
     }
     return 'Личная доска';
   }, [board]);
+
+  const inferredChatTarget = useMemo(() => {
+    if (!board) {
+      return { peerId: null as string | null, groupId: null as string | null, label: '' };
+    }
+    if (board.groupId) {
+      return {
+        peerId: null,
+        groupId: board.groupId,
+        label: board.groupName ? `Группа «${board.groupName}»` : 'Чат группы',
+      };
+    }
+    if (effectiveMode === 'teacher') {
+      if (board.studentId) {
+        return {
+          peerId: board.studentId,
+          groupId: null,
+          label: board.studentName || 'Ученик',
+        };
+      }
+    } else {
+      const teacherId =
+        board.teacherId || (board.ownerId !== currentUser?.id ? board.ownerId : null);
+      if (teacherId && teacherId !== currentUser?.id) {
+        return {
+          peerId: teacherId,
+          groupId: null,
+          label: board.teacherName || board.ownerName || 'Преподаватель',
+        };
+      }
+    }
+    return { peerId: null, groupId: null, label: '' };
+  }, [board, currentUser?.id, effectiveMode]);
+
+  const boardUrl = useMemo(() => {
+    if (!board) return '/boards';
+    return effectiveMode === 'teacher'
+      ? `/teacher/boards/${encodeURIComponent(board.id)}`
+      : `/boards/${encodeURIComponent(board.id)}`;
+  }, [board, effectiveMode]);
 
   const editingFormulaData = editingFormulaEl?.customData as FormulaCustomData | undefined;
 
@@ -858,57 +1015,156 @@ export function WhiteboardCanvas({
             <Sigma size={16} aria-hidden="true" />
             <span className="whiteboard-bar__action-label">Формула</span>
           </button>
+
+          {currentUser ? (
+            <>
+              <button
+                type="button"
+                className="btn btn--secondary whiteboard-bar__action"
+                onClick={() => void handleOpenSnapshot()}
+                disabled={exportingSnapshot}
+                title="Отправить снимок доски в чат"
+                aria-label="Снимок в чат"
+              >
+                <Camera size={16} aria-hidden="true" />
+                <span className="whiteboard-bar__action-label">
+                  {exportingSnapshot ? 'Снимок…' : 'Снимок в чат'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn--secondary whiteboard-bar__action whiteboard-bar__chat-btn${
+                  chatOpen ? ' is-active' : ''
+                }`}
+                onClick={() => setChatOpen((prev) => !prev)}
+                aria-expanded={chatOpen}
+                aria-controls="whiteboard-chat-drawer"
+                title={chatOpen ? 'Скрыть чат' : 'Открыть чат'}
+              >
+                <MessageSquare size={16} aria-hidden="true" />
+                <span className="whiteboard-bar__action-label">Чат</span>
+                {chatUnread > 0 ? (
+                  <span
+                    className="whiteboard-bar__unread-badge num"
+                    aria-label={`Непрочитанных сообщений: ${chatUnread}`}
+                  >
+                    {chatUnread > 99 ? '99+' : chatUnread}
+                  </span>
+                ) : null}
+              </button>
+            </>
+          ) : null}
         </div>
       </div>
 
-      <div className="whiteboard-canvas-stage">
-        <Excalidraw
-          key={board.id}
-          excalidrawAPI={(api) => {
-            apiRef.current = api;
-            if (peersMapRef.current.size > 0) {
-              api.updateScene({
-                collaborators: buildCollaboratorsMap(peersMapRef.current),
-                captureUpdate: CaptureUpdateAction.NEVER,
-              });
-            }
-          }}
-          initialData={initialData}
-          theme={theme}
-          langCode="ru-RU"
-          isCollaborating={connectionState === 'live'}
-          onChange={handleSceneChange}
-          onPointerUpdate={handlePointerUpdate}
-          UIOptions={{
-            canvasActions: {
-              loadScene: true,
-              saveToActiveFile: false,
-              export: { saveFileToDisk: true },
-              saveAsImage: true,
-              clearCanvas: true,
-              changeViewBackgroundColor: true,
-              toggleTheme: false,
-            },
-          }}
-        >
-          <MainMenu>
-            <MainMenu.DefaultItems.LoadScene />
-            <MainMenu.DefaultItems.SaveAsImage />
-            <MainMenu.DefaultItems.Export />
-            <MainMenu.Separator />
-            <MainMenu.Item onSelect={handleOpenFormulaDialog}>
-              Вставить формулу LaTeX
-            </MainMenu.Item>
-            <MainMenu.Item onSelect={handleInsertAxes}>
-              Добавить оси координат XY
-            </MainMenu.Item>
-            <MainMenu.Separator />
-            <MainMenu.DefaultItems.ToggleTheme />
-            <MainMenu.DefaultItems.ChangeCanvasBackground />
-            <MainMenu.DefaultItems.ClearCanvas />
-            <MainMenu.DefaultItems.Help />
-          </MainMenu>
-        </Excalidraw>
+      <div className="whiteboard-stage-wrap">
+        <div className="whiteboard-canvas-stage">
+          <Excalidraw
+            key={board.id}
+            excalidrawAPI={(api) => {
+              apiRef.current = api;
+              if (peersMapRef.current.size > 0) {
+                api.updateScene({
+                  collaborators: buildCollaboratorsMap(peersMapRef.current),
+                  captureUpdate: CaptureUpdateAction.NEVER,
+                });
+              }
+            }}
+            initialData={initialData}
+            theme={theme}
+            langCode="ru-RU"
+            isCollaborating={connectionState === 'live'}
+            onChange={handleSceneChange}
+            onPointerUpdate={handlePointerUpdate}
+            UIOptions={{
+              canvasActions: {
+                loadScene: true,
+                saveToActiveFile: false,
+                export: { saveFileToDisk: true },
+                saveAsImage: true,
+                clearCanvas: true,
+                changeViewBackgroundColor: true,
+                toggleTheme: false,
+              },
+            }}
+          >
+            <MainMenu>
+              <MainMenu.DefaultItems.LoadScene />
+              <MainMenu.DefaultItems.SaveAsImage />
+              <MainMenu.DefaultItems.Export />
+              <MainMenu.Separator />
+              <MainMenu.Item onSelect={handleOpenFormulaDialog}>
+                Вставить формулу LaTeX
+              </MainMenu.Item>
+              <MainMenu.Item onSelect={handleInsertAxes}>
+                Добавить оси координат XY
+              </MainMenu.Item>
+              {currentUser ? (
+                <MainMenu.Item onSelect={() => void handleOpenSnapshot()}>
+                  Отправить снимок в чат
+                </MainMenu.Item>
+              ) : null}
+              <MainMenu.Separator />
+              <MainMenu.DefaultItems.ToggleTheme />
+              <MainMenu.DefaultItems.ChangeCanvasBackground />
+              <MainMenu.DefaultItems.ClearCanvas />
+              <MainMenu.DefaultItems.Help />
+            </MainMenu>
+          </Excalidraw>
+        </div>
+
+        {currentUser && chatOpen ? (
+          <aside
+            id="whiteboard-chat-drawer"
+            className="whiteboard-chat-drawer"
+            aria-label="Чат доски"
+          >
+            <div className="whiteboard-chat-drawer__head">
+              <div className="whiteboard-chat-drawer__title-row">
+                <MessageSquare size={16} aria-hidden="true" />
+                <span className="whiteboard-chat-drawer__title">
+                  {inferredChatTarget.label ? `Чат · ${inferredChatTarget.label}` : 'Чат'}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn--quiet whiteboard-chat-drawer__close"
+                onClick={() => setChatOpen(false)}
+                aria-label="Закрыть чат"
+                title="Закрыть чат"
+              >
+                <X size={17} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="whiteboard-chat-drawer__body">
+              <Suspense
+                fallback={
+                  <div className="whiteboard-chat-drawer__loading" role="status" aria-live="polite">
+                    Загружаем чат…
+                  </div>
+                }
+              >
+                <DirectChatView
+                  embedded
+                  currentUser={currentUser}
+                  mode={effectiveMode}
+                  initialPeerId={inferredChatTarget.peerId}
+                  initialGroupId={inferredChatTarget.groupId}
+                  onUnreadChange={handleChatUnreadChange}
+                  onNavigate={
+                    onNavigate
+                      ? (to) => {
+                          setChatOpen(false);
+                          onNavigate(to);
+                        }
+                      : undefined
+                  }
+                />
+              </Suspense>
+            </div>
+          </aside>
+        ) : null}
       </div>
 
       <FormulaInsertDialog
@@ -923,6 +1179,21 @@ export function WhiteboardCanvas({
         isEditing={Boolean(editingFormulaEl)}
         onSubmit={handleInsertFormula}
       />
+
+      {currentUser ? (
+        <WhiteboardSnapshotDialog
+          open={snapshotDialogOpen}
+          onOpenChange={(open) => {
+            setSnapshotDialogOpen(open);
+            if (!open) setSnapshotBlob(null);
+          }}
+          boardId={board.id}
+          boardTitle={board.title}
+          boardUrl={boardUrl}
+          blob={snapshotBlob}
+          defaultTarget={inferredChatTarget}
+        />
+      ) : null}
     </div>
   );
 }

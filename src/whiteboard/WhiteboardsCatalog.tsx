@@ -105,7 +105,8 @@ export function WhiteboardsCatalog({
       (board) =>
         board.title.toLowerCase().includes(q) ||
         (board.studentName ?? '').toLowerCase().includes(q) ||
-        (board.teacherName ?? '').toLowerCase().includes(q),
+        (board.teacherName ?? '').toLowerCase().includes(q) ||
+        (board.groupName ?? '').toLowerCase().includes(q),
     );
   }, [boards, query]);
 
@@ -265,13 +266,17 @@ export function WhiteboardsCatalog({
                   >
                     <Users size={12} aria-hidden="true" />
                     <span>
-                      {board.isShared
-                        ? mode === 'teacher'
-                          ? board.studentName || 'Общая с учеником'
-                          : board.teacherName
-                            ? `С ${board.teacherName}`
-                            : 'Общая с преподавателем'
-                        : 'Личная'}
+                      {board.groupId
+                        ? board.groupName
+                          ? `Группа «${board.groupName}»`
+                          : 'Доска группы'
+                        : board.isShared
+                          ? mode === 'teacher'
+                            ? board.studentName || 'Общая с учеником'
+                            : board.teacherName
+                              ? `С ${board.teacherName}`
+                              : 'Общая с преподавателем'
+                          : 'Личная'}
                     </span>
                   </span>
 
