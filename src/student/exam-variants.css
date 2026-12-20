@@ -300,12 +300,14 @@
   flex-wrap: wrap;
 }
 
-.exam-gen__submit {
+.exam-gen__submit,
+.exam-gen__chat {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   min-height: 44px;
+  text-decoration: none;
 }
 
 .exam-gen__guest {
@@ -355,7 +357,8 @@
   }
 
   .exam-gen__actions,
-  .exam-gen__submit {
+  .exam-gen__submit,
+  .exam-gen__chat {
     width: 100%;
   }
 }

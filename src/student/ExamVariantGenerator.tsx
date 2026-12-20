@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Award, Clock, FileCheck2, Layers, LogIn, Play } from 'lucide-react';
+import { Award, Clock, FileCheck2, Layers, LogIn, MessageSquare, Play } from 'lucide-react';
 import { plural } from '../format';
 import { isPlainLeftClick, navigate } from '../navigation';
+import { buildChatLink } from '../platform/chat/chatFormat';
 import {
   ApiError,
   fetchExamCatalog,
@@ -330,6 +331,33 @@ export function ExamVariantGenerator({
               )}
 
               <div className="exam-gen__actions">
+                {(() => {
+                  const examChatHref = buildChatLink({
+                    basePath: '/messages',
+                    contextRef: {
+                      type: 'exam_variant',
+                      id: `${activeTrack.exam}:${activeModeSpec.mode}`,
+                      examType: activeTrack.shortTitle,
+                      title: `${activeTrack.title} · ${activeModeSpec.label}`,
+                      url: `/?exam=${encodeURIComponent(activeTrack.exam)}`,
+                    },
+                  });
+                  return (
+                    <a
+                      href={examChatHref}
+                      className="btn btn--secondary exam-gen__chat"
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        event.preventDefault();
+                        if (onNavigate) onNavigate(examChatHref);
+                        else navigate(examChatHref);
+                      }}
+                    >
+                      <MessageSquare size={16} aria-hidden="true" />
+                      <span>Обсудить в чате</span>
+                    </a>
+                  );
+                })()}
                 <button
                   type="button"
                   className="btn exam-gen__submit"

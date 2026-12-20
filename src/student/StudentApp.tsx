@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ArrowLeft, Camera, ChevronDown, LogIn } from 'lucide-react';
+import { ArrowLeft, Camera, ChevronDown, LogIn, MessageSquare } from 'lucide-react';
 import { Collapsible } from '@base-ui/react/collapsible';
 import { Progress } from '@base-ui/react/progress';
 import { ApiError, fetchHomeworks, submitHomework } from '../api';
@@ -21,6 +21,8 @@ import {
 } from '../questions';
 import { SolutionUploader } from '../platform/SolutionUploader';
 import { renderTypedAnswer } from '../platform/SubmissionReviewView';
+import type { ChatContextRef } from '../platform/chatApi';
+import { buildChatLink } from '../platform/chat/chatFormat';
 import { fetchDraftAttachments } from '../platform/mediaApi';
 import { reportPracticeQuestionFeedback } from '../platform/practiceApi';
 import { fetchAuthMe, saveAssignmentDraft, submitAssignment } from '../platform/studentApi';
@@ -125,6 +127,13 @@ interface ListState {
   homeworks: Homework[];
   message: string;
 }
+
+const EXAM_KIND_LABELS: Record<string, string> = {
+  oge: 'ОГЭ',
+  ege_base: 'ЕГЭ база',
+  ege_prof: 'ЕГЭ профиль',
+  vpr: 'ВПР',
+};
 
 function submissionStatusLabel(status: SubmissionStatus): string {
   switch (status) {
@@ -317,6 +326,7 @@ export function ExerciseSheet({
   } | null>(null);
   const [offTopicIds, setOffTopicIds] = useState<Set<string>>(() => new Set());
   const [offTopicBusyId, setOffTopicBusyId] = useState<string | null>(null);
+  const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
 
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
   const lastSerializedRef = useRef<string | null>(
@@ -337,6 +347,79 @@ export function ExerciseSheet({
     () => flattenQuestions(homework.questions),
     [homework.questions],
   );
+
+  const activeQuestionMeta = useMemo(() => {
+    if (!activeQuestionId) return null;
+    let leafIdx = 0;
+    for (let i = 0; i < homework.questions.length; i += 1) {
+      const item = homework.questions[i];
+      const topNumber = item.number?.trim() || String(i + 1);
+      if (isQuestionGroup(item)) {
+        for (let j = 0; j < item.subquestions.length; j += 1) {
+          const sub = item.subquestions[j];
+          if (sub.id === activeQuestionId) {
+            const subNumber = sub.number?.trim() || defaultSubNumber(j);
+            return {
+              index: leafIdx,
+              label: formatFullQuestionNumber(topNumber, subNumber),
+            };
+          }
+          leafIdx += 1;
+        }
+      } else {
+        if (item.id === activeQuestionId) {
+          return { index: leafIdx, label: topNumber };
+        }
+        leafIdx += 1;
+      }
+    }
+    return null;
+  }, [activeQuestionId, homework.questions]);
+
+  const discussChatHref = useMemo(() => {
+    if (!signedIn) return null;
+    const hwRecord = homework as PlatformHomework & { examMeta?: { exam?: string } };
+    const rawExam =
+      typeof hwRecord.examMeta?.exam === 'string' ? hwRecord.examMeta.exam.trim() : '';
+    const isExamVariant = Boolean(rawExam) || homework.id.startsWith('prac-exam-');
+    const targetUrl = assignmentId
+      ? `/assignment/${encodeURIComponent(assignmentId)}`
+      : `/homework/${encodeURIComponent(homework.id)}`;
+
+    let contextRef: ChatContextRef;
+    if (isExamVariant) {
+      const examLabel = (rawExam && EXAM_KIND_LABELS[rawExam]) || rawExam || undefined;
+      const parsedTaskNum = activeQuestionMeta
+        ? Number.parseInt(activeQuestionMeta.label, 10)
+        : NaN;
+      contextRef = {
+        type: 'exam_variant',
+        id: assignmentId || homework.id,
+        ...(examLabel ? { examType: examLabel } : {}),
+        title: homework.title,
+        ...(Number.isFinite(parsedTaskNum) && parsedTaskNum >= 0
+          ? { taskNumber: parsedTaskNum }
+          : {}),
+        url: targetUrl,
+      };
+    } else {
+      contextRef = {
+        type: 'assignment',
+        id: assignmentId || homework.id,
+        homeworkId: homework.id,
+        title: homework.title,
+        ...(activeQuestionMeta
+          ? {
+              questionIndex: activeQuestionMeta.index,
+              questionLabel: activeQuestionMeta.label,
+            }
+          : {}),
+        url: targetUrl,
+      };
+    }
+
+    return buildChatLink({ basePath: '/messages', contextRef });
+  }, [signedIn, homework, assignmentId, activeQuestionMeta]);
 
   const isPracticeHomework = homework.id.startsWith('prac-');
   const effectiveGradingMode = assignment?.gradingMode ?? (homework as Homework).gradingMode;
@@ -598,6 +681,7 @@ export function ExerciseSheet({
 
   const handleAnswerChange = (questionId: string, value: string) => {
     userEditedRef.current = true;
+    setActiveQuestionId(questionId);
     setDraft((current) => {
       const answers = { ...current.answers };
       if (value === '') {
@@ -617,6 +701,7 @@ export function ExerciseSheet({
     raw: string,
   ) => {
     userEditedRef.current = true;
+    setActiveQuestionId(questionId);
     const value = raw.replace(/\//g, '');
     setDraft((current) => {
       const [numerator, denominator] = splitFraction(current.answers[questionId] ?? '');
@@ -648,6 +733,7 @@ export function ExerciseSheet({
 
   const handleHintOpen = (questionId: string) => {
     userEditedRef.current = true;
+    setActiveQuestionId(questionId);
     setDraft((current) => {
       const hintsOpened = current.hintsOpened.includes(questionId)
         ? current.hintsOpened
@@ -1109,6 +1195,21 @@ export function ExerciseSheet({
                 ? 'Тест · автопроверка'
                 : HOMEWORK_FORMAT_LABELS[homeworkFormat]}
             </span>
+            {discussChatHref ? (
+              <a
+                href={discussChatHref}
+                className="btn btn--secondary student-chat-link"
+                onClick={(event) => {
+                  if (!isPlainLeftClick(event)) return;
+                  event.preventDefault();
+                  if (onNavigate) onNavigate(discussChatHref);
+                  else navigate(discussChatHref);
+                }}
+              >
+                <MessageSquare size={16} aria-hidden="true" />
+                <span>Обсудить в чате</span>
+              </a>
+            ) : null}
           </div>
           {homework.description ? (
             <p className="student-desc">

@@ -1,12 +1,28 @@
 import { useCallback, useEffect, useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AlertDialog } from '@base-ui/react/alert-dialog';
-import { Check, Pencil, Plus, Send, Trash2, UserPlus, Users, X } from 'lucide-react';
+import {
+  Check,
+  Megaphone,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Send,
+  Trash2,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
 import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
 import { DatePicker } from '../components/DatePicker';
 import { plural, questionCountLabel } from '../format';
+import { isPlainLeftClick, navigate } from '../navigation';
+import { sendGroupBroadcast } from '../platform/chatApi';
+import { ChatGroupBroadcastModal } from '../platform/chat/ChatGroupBroadcastModal';
+import { buildChatLink } from '../platform/chat/chatFormat';
+import '../platform/chat.css';
 import { countGradableQuestions } from '../questions';
 import type { Homework } from '../types';
 import {
@@ -32,9 +48,15 @@ export interface GroupsPanelProps {
   students: StudentSummary[];
   onGoToInvites: () => void;
   onAssigned?: () => void;
+  onNavigate?: (path: string) => void;
 }
 
-export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanelProps) {
+export function GroupsPanel({
+  students,
+  onGoToInvites,
+  onAssigned,
+  onNavigate,
+}: GroupsPanelProps) {
   const uid = useId();
 
   const [groups, setGroups] = useState<StudentGroup[]>([]);
@@ -68,6 +90,7 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
 
   const [pendingDelete, setPendingDelete] = useState<StudentGroup | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [broadcastGroup, setBroadcastGroup] = useState<StudentGroup | null>(null);
 
   const loadData = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -500,6 +523,37 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
                     </div>
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                      <a
+                        href={buildChatLink({ basePath: '/teacher/messages', groupId: group.id })}
+                        className="btn btn--secondary teacher-btn-sm"
+                        onClick={(event) => {
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
+                          const target = buildChatLink({
+                            basePath: '/teacher/messages',
+                            groupId: group.id,
+                          });
+                          if (onNavigate) onNavigate(target);
+                          else navigate(target);
+                        }}
+                      >
+                        <MessageSquare size={15} aria-hidden="true" />
+                        <span>Чат группы</span>
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn--secondary teacher-btn-sm"
+                        disabled={group.members.length === 0}
+                        title={
+                          group.members.length === 0
+                            ? 'Добавьте учеников в группу, чтобы отправить рассылку'
+                            : undefined
+                        }
+                        onClick={() => setBroadcastGroup(group)}
+                      >
+                        <Megaphone size={15} aria-hidden="true" />
+                        <span>Рассылка в личку</span>
+                      </button>
                       <button
                         type="button"
                         className={isAssignOpen ? 'btn teacher-btn-sm' : 'btn btn--secondary teacher-btn-sm'}
@@ -735,6 +789,16 @@ export function GroupsPanel({ students, onGoToInvites, onAssigned }: GroupsPanel
           })}
         </div>
       )}
+
+      {broadcastGroup ? (
+        <ChatGroupBroadcastModal
+          groupId={broadcastGroup.id}
+          groupName={broadcastGroup.title}
+          memberCount={broadcastGroup.members.length}
+          onClose={() => setBroadcastGroup(null)}
+          onSendBroadcast={sendGroupBroadcast}
+        />
+      ) : null}
 
       <AlertDialog.Root
         open={pendingDelete !== null}

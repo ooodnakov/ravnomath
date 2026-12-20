@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  MessageSquare,
   Paperclip,
   RefreshCw,
   ScanText,
@@ -12,6 +13,8 @@ import {
 import { ApiError } from '../api';
 import { showToast } from '../components/AppToaster';
 import { formatDateTime, plural } from '../format';
+import { isPlainLeftClick, navigate } from '../navigation';
+import { buildChatLink } from '../platform/chat/chatFormat';
 import type { OcrHighlightBox } from './AnnotatorSvgLayer';
 import { PhotoAnnotator } from './PhotoAnnotator';
 import type { PhotoFocusRequest } from './PhotoAnnotator';
@@ -103,6 +106,7 @@ export function SplitReviewWorkbench({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, QuestionGradeDraft>>({});
   const [summaryComment, setSummaryComment] = useState('');
+  const [sendToChat, setSendToChat] = useState(false);
   const [savingQuestionId, setSavingQuestionId] = useState<string | null>(null);
   const [lastSavedId, setLastSavedId] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState<'reviewed' | 'needs_revision' | null>(null);
@@ -159,6 +163,7 @@ export function SplitReviewWorkbench({
         setDetail(data);
         setDrafts(buildInitialDrafts(data));
         setSummaryComment(data.summaryComment ?? '');
+        setSendToChat(false);
         setSelectedIndex(0);
         setLastSavedId(null);
         setWholeWorkExpanded(true);
@@ -369,10 +374,15 @@ export function SplitReviewWorkbench({
           if (!flushedAny) break;
         }
 
-        const updated = await finalizeSubmissionReview(targetSubmissionId, {
-          status,
-          summaryComment: summaryComment.trim(),
-        });
+        const shouldSendToChat = sendToChat && Boolean(curDetail.studentId);
+        const { submission: updated, chatSent } = await finalizeSubmissionReview(
+          targetSubmissionId,
+          {
+            status,
+            summaryComment: summaryComment.trim(),
+            sendToChat: shouldSendToChat,
+          },
+        );
 
         if (
           activeSubmissionIdRef.current !== targetSubmissionId ||
@@ -420,6 +430,11 @@ export function SplitReviewWorkbench({
             status === 'reviewed'
               ? 'Проверка завершена'
               : 'Работа возвращена на доработку',
+          description: shouldSendToChat
+            ? chatSent
+              ? 'Разбор отправлен ученику в чат.'
+              : 'Проверка сохранена, но отправить сообщение в чат не получилось.'
+            : undefined,
           type: 'success',
           timeout: 4000,
         });
@@ -445,7 +460,7 @@ export function SplitReviewWorkbench({
         }
       }
     },
-    [finalizing, summaryComment, persistQuestion, onFinalized],
+    [finalizing, summaryComment, sendToChat, persistQuestion, onFinalized],
   );
 
   useEffect(() => {
@@ -1035,6 +1050,23 @@ export function SplitReviewWorkbench({
       </section>
     ) : null;
 
+  const discussChatHref = detail.studentId
+    ? buildChatLink({
+        basePath: '/teacher/messages',
+        peerId: detail.studentId,
+        contextRef: {
+          type: 'submission',
+          id: detail.id,
+          ...(detail.assignmentId ? { assignmentId: detail.assignmentId } : {}),
+          title: detail.homeworkTitle,
+          status: detail.status,
+          score: computedTotals.score,
+          maxScore: computedTotals.max,
+          url: `/submission/${encodeURIComponent(detail.id)}`,
+        },
+      })
+    : null;
+
   return (
     <div className="split-review">
       <header className="split-review__topbar sheet">
@@ -1097,6 +1129,21 @@ export function SplitReviewWorkbench({
           <span className="split-review__score num">
             {computedTotals.score} / {computedTotals.max} б.
           </span>
+
+          {discussChatHref ? (
+            <a
+              href={discussChatHref}
+              className="btn btn--secondary teacher-btn-sm"
+              onClick={(event) => {
+                if (!isPlainLeftClick(event)) return;
+                event.preventDefault();
+                navigate(discussChatHref);
+              }}
+            >
+              <MessageSquare size={15} aria-hidden="true" />
+              <span>Обсудить в чате</span>
+            </a>
+          ) : null}
 
           <button
             type="button"
@@ -1208,12 +1255,15 @@ export function SplitReviewWorkbench({
               savingQuestionId={savingQuestionId}
               lastSavedId={lastSavedId}
               summaryComment={summaryComment}
+              canSendToChat={Boolean(detail.studentId)}
+              sendToChat={sendToChat}
               computedTotals={computedTotals}
               finalizing={finalizing}
               onVerdictPick={handleVerdictPick}
               onUpdateDraft={updateCurrentDraft}
               onSaveQuestion={(q) => void persistQuestion(q, true)}
               onSummaryChange={setSummaryComment}
+              onSendToChatChange={setSendToChat}
               onFinalize={(status) => void handleFinalize(status)}
             />
           </div>
@@ -1245,12 +1295,15 @@ export function SplitReviewWorkbench({
               savingQuestionId={savingQuestionId}
               lastSavedId={lastSavedId}
               summaryComment={summaryComment}
+              canSendToChat={Boolean(detail.studentId)}
+              sendToChat={sendToChat}
               computedTotals={computedTotals}
               finalizing={finalizing}
               onVerdictPick={handleVerdictPick}
               onUpdateDraft={updateCurrentDraft}
               onSaveQuestion={(q) => void persistQuestion(q, true)}
               onSummaryChange={setSummaryComment}
+              onSendToChatChange={setSendToChat}
               onFinalize={(status) => void handleFinalize(status)}
             />
           </div>

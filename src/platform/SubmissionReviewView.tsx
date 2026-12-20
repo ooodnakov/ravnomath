@@ -4,6 +4,7 @@ import {
   Check,
   FileText,
   Flag,
+  MessageSquare,
   RotateCcw,
   X,
   ZoomIn,
@@ -15,12 +16,14 @@ import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
+import { isPlainLeftClick, navigate } from '../navigation';
 import {
   defaultSubNumber,
   flattenQuestions,
   isQuestionGroup,
 } from '../questions';
 import type { AnswerValue } from '../types';
+import { buildChatLink } from './chat/chatFormat';
 import { reportPracticeQuestionFeedback } from './practiceApi';
 import { formatFileSize, isImageMime } from './SolutionUploader';
 import { fetchSubmissionDetail } from './studentApi';
@@ -486,6 +489,23 @@ export function SubmissionReviewView({
 
   const HeadingTag = isSecondaryPane ? 'h2' : 'h1';
 
+  const discussChatHref = useMemo(() => {
+    if (!submission) return null;
+    return buildChatLink({
+      basePath: '/messages',
+      contextRef: {
+        type: 'submission',
+        id: submission.id,
+        ...(submission.assignmentId ? { assignmentId: submission.assignmentId } : {}),
+        title: submission.homeworkTitle,
+        status: submission.status,
+        score: submission.manualScore ?? submission.autoScore ?? null,
+        maxScore: submission.maxScore,
+        url: `/submission/${encodeURIComponent(submission.id)}`,
+      },
+    });
+  }, [submission]);
+
   const handleReviseClick = () => {
     if (!submission || !submission.assignmentId || !onRevise) return;
     const revisionQuestionIds: string[] = [];
@@ -593,6 +613,23 @@ export function SubmissionReviewView({
                 <p className="meta">
                   Правильные ответы и подробный разбор скрыты настройками преподавателя.
                 </p>
+              ) : null}
+
+              {discussChatHref ? (
+                <div className="review-head__actions">
+                  <a
+                    href={discussChatHref}
+                    className="btn btn--secondary review-chat-link"
+                    onClick={(event) => {
+                      if (!isPlainLeftClick(event)) return;
+                      event.preventDefault();
+                      navigate(discussChatHref);
+                    }}
+                  >
+                    <MessageSquare size={16} aria-hidden="true" />
+                    <span>Обсудить в чате</span>
+                  </a>
+                </div>
               ) : null}
 
               {submission.status === 'needs_revision' &&

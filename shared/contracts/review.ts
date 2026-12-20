@@ -331,6 +331,12 @@ export const FinalizeSubmissionBodySchema = z
       .trim()
       .max(4000, 'Итоговый комментарий не должен превышать 4000 символов')
       .optional(),
+    sendToChat: z.boolean().optional(),
+    chatNote: z
+      .string({ error: 'Сообщение для чата должно быть строкой' })
+      .trim()
+      .max(4000, 'Сообщение для чата не должно превышать 4000 символов')
+      .optional(),
   })
   .openapi('FinalizeSubmissionBody');
 
@@ -422,6 +428,15 @@ export const DetailedSubmissionResponseSchema = z
   .openapi('DetailedSubmissionResponse');
 
 export type DetailedSubmissionResponse = z.infer<typeof DetailedSubmissionResponseSchema>;
+
+export const FinalizeSubmissionResponseSchema = z
+  .object({
+    submission: DetailedSubmissionSchema,
+    chatSent: z.boolean(),
+  })
+  .openapi('FinalizeSubmissionResponse');
+
+export type FinalizeSubmissionResponse = z.infer<typeof FinalizeSubmissionResponseSchema>;
 
 export const DeleteSubmissionResponseSchema = z
   .object({
@@ -525,7 +540,7 @@ export const finalizeSubmissionRoute = createRoute({
     body: jsonBody(FinalizeSubmissionBodySchema, 'Итоговый статус и комментарий проверки'),
   },
   responses: {
-    200: jsonContent(DetailedSubmissionResponseSchema, 'Проверка завершена'),
+    200: jsonContent(FinalizeSubmissionResponseSchema, 'Проверка завершена'),
     ...CommonErrorResponses,
   },
 });

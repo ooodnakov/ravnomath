@@ -320,8 +320,10 @@ export async function finalizeSubmissionReview(
   payload: {
     status: 'reviewed' | 'needs_revision';
     summaryComment?: string;
+    sendToChat?: boolean;
+    chatNote?: string;
   },
-): Promise<TeacherSubmissionDetail> {
+): Promise<{ submission: TeacherSubmissionDetail; chatSent: boolean }> {
   const data = await unwrapRpc(
     reviewRpc.api.teacher.submissions[':id'].finalize.$post({
       param: { id: encodeURIComponent(submissionId) },
@@ -329,7 +331,10 @@ export async function finalizeSubmissionReview(
     }),
     { authContext: 'session' },
   );
-  return normalizeSubmissionDetail(data.submission);
+  return {
+    submission: normalizeSubmissionDetail(data.submission),
+    chatSent: Boolean(data.chatSent),
+  };
 }
 
 export async function createAttachmentAnnotation(

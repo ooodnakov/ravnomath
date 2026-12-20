@@ -10,8 +10,17 @@ import type {
   SubmissionStatus,
 } from '../../shared/contracts/review.ts';
 import { runInTx } from '../shared/http.ts';
-import type { DbRow, JobQueue, SqlClient, StorageProvider } from '../types.ts';
+import type {
+  AppLogger,
+  AuthUser,
+  DbRow,
+  JobQueue,
+  Mailer,
+  SqlClient,
+  StorageProvider,
+} from '../types.ts';
 import { writeAuditLog } from './auth.ts';
+import { sendChatMessageService, type ChatContextRef, type ChatHub } from './chat.ts';
 import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
 import { formatAttachment } from './media.ts';
 import { createNotification } from './notifications.ts';
@@ -57,6 +66,7 @@ type FinalizeTxResult =
       error?: undefined;
       sub: DbRow;
       hwTitle: string;
+      resolvedSummary: string;
       manualScore: number;
       maxScore: number;
       shouldNotify: boolean;
@@ -586,23 +596,66 @@ async function finalizeSubmissionTx(
       }
     }
 
-    return { sub: lockedSub, hwTitle, manualScore, maxScore, shouldNotify };
+    return { sub: lockedSub, hwTitle, resolvedSummary, manualScore, maxScore, shouldNotify };
+}
+
+function buildReviewChatBody(args: {
+  status: 'reviewed' | 'needs_revision';
+  hwTitle: string;
+  manualScore: number;
+  maxScore: number;
+  summaryComment: string;
+  chatNote?: string;
+}): string {
+  const customNote = typeof args.chatNote === 'string' ? args.chatNote.trim() : '';
+  if (customNote) {
+    return customNote.slice(0, 4000);
+  }
+  const header =
+    args.status === 'reviewed'
+      ? `Проверка работы завершена: «${args.hwTitle}» (${args.manualScore} из ${args.maxScore} б.)`
+      : `Работа возвращена на доработку: «${args.hwTitle}»`;
+  const summary = args.summaryComment.trim();
+  const combined = summary ? `${header}\n\n${summary}` : header;
+  return combined.slice(0, 4000);
 }
 
 async function finalizeAfterCommit(args: {
   sql: SqlClient;
   storage: StorageProvider;
   jobs?: JobQueue | null;
+  mailer?: Mailer | null;
+  appUrl?: string;
+  logger?: AppLogger | null;
+  chatHub?: ChatHub | null;
   submissionId: string;
   status: 'reviewed' | 'needs_revision';
   actorId: string | null;
+  actor?: AuthUser | null;
+  sendToChat?: boolean;
+  chatNote?: string;
   finResult: FinalizeTxSuccess;
 }): Promise<
   | { error: string; code: 403 | 404; submission?: undefined }
-  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number }
+  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number; chatSent: boolean }
 > {
-  const { sql, storage, jobs = null, submissionId, status, actorId, finResult } = args;
-  const { sub: finSub, hwTitle, manualScore, maxScore, shouldNotify } = finResult;
+  const {
+    sql,
+    storage,
+    jobs = null,
+    mailer = null,
+    appUrl = '',
+    logger = null,
+    chatHub = null,
+    submissionId,
+    status,
+    actorId,
+    actor = null,
+    sendToChat = false,
+    chatNote,
+    finResult,
+  } = args;
+  const { sub: finSub, hwTitle, resolvedSummary, manualScore, maxScore, shouldNotify } = finResult;
   if (finSub.student_id && shouldNotify) {
     const notifKind = status === 'reviewed' ? 'submission_reviewed' : 'submission_needs_revision';
     const notifTitle = status === 'reviewed' ? 'Работа проверена' : 'Работа возвращена на доработку';
@@ -630,33 +683,115 @@ async function finalizeAfterCommit(args: {
     });
   }
 
+  let chatSent = false;
+  if (sendToChat && finSub.student_id) {
+    if (!actor) {
+      logger?.warn('review.finalize.chat_no_actor', {
+        submissionId,
+        studentId: String(finSub.student_id),
+      });
+    } else {
+      const submissionUrl = `/submission/${encodeURIComponent(submissionId)}`;
+      const contextRef: ChatContextRef = {
+        type: 'submission',
+        id: submissionId,
+        ...(finSub.assignment_id ? { assignmentId: String(finSub.assignment_id) } : {}),
+        title: hwTitle,
+        status,
+        score: manualScore,
+        maxScore,
+        url: submissionUrl,
+      };
+      const chatBody = buildReviewChatBody({
+        status,
+        hwTitle,
+        manualScore,
+        maxScore,
+        summaryComment: resolvedSummary,
+        chatNote,
+      });
+
+      try {
+        const chatResult = await sendChatMessageService(
+          { sql, storage, jobs, mailer, appUrl, logger, chatHub },
+          {
+            user: actor,
+            peerId: String(finSub.student_id),
+            body: chatBody,
+            contextRef,
+            source: 'review',
+          },
+        );
+        if (chatResult.ok) {
+          chatSent = true;
+        } else {
+          logger?.warn('review.finalize.chat_rejected', {
+            submissionId,
+            studentId: String(finSub.student_id),
+            status: chatResult.status,
+            error: chatResult.error,
+          });
+        }
+      } catch (err) {
+        logger?.error('review.finalize.chat_failed', {
+          submissionId,
+          studentId: String(finSub.student_id),
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }
+
   await writeAuditLog(sql, {
     actorId,
     action: 'submission.finalize',
     entityType: 'submission',
     entityId: submissionId,
-    meta: { status, manualScore, maxScore },
+    meta: { status, manualScore, maxScore, chatSent },
   });
 
   const loaded = await loadDetailedSubmission({ sql, storage, submissionId });
   if (!loaded) return { error: 'Работа не найдена', code: 404 };
-  return { submission: loaded.submission, manualScore, maxScore };
+  return { submission: loaded.submission, manualScore, maxScore, chatSent };
 }
 
 export async function finalizeSubmission(args: {
   sql: SqlClient;
   storage: StorageProvider;
   jobs?: JobQueue | null;
+  mailer?: Mailer | null;
+  appUrl?: string;
+  logger?: AppLogger | null;
+  chatHub?: ChatHub | null;
   submissionId: string;
   status: 'reviewed' | 'needs_revision';
   summaryComment?: string;
+  sendToChat?: boolean;
+  chatNote?: string;
   actorId: string | null;
+  actor?: AuthUser | null;
   canAccess: (txSql: SqlClient, subRow: DbRow) => Promise<boolean>;
 }): Promise<
   | { error: string; code: 403 | 404; submission?: undefined }
-  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number }
+  | { error?: undefined; submission: DetailedSubmission; manualScore: number; maxScore: number; chatSent: boolean }
 > {
-  const { sql, storage, jobs = null, submissionId, status, summaryComment, actorId, canAccess } = args;
+  const {
+    sql,
+    storage,
+    jobs = null,
+    mailer = null,
+    appUrl = '',
+    logger = null,
+    chatHub = null,
+    submissionId,
+    status,
+    summaryComment,
+    sendToChat = false,
+    chatNote,
+    actorId,
+    actor = null,
+    canAccess,
+  } = args;
 
   const finResult = await runInTx<FinalizeTxResult>(sql, (txSql) =>
     finalizeSubmissionTx(txSql, { submissionId, status, summaryComment, canAccess }),
@@ -669,9 +804,16 @@ export async function finalizeSubmission(args: {
     sql,
     storage,
     jobs,
+    mailer,
+    appUrl,
+    logger,
+    chatHub,
     submissionId,
     status,
     actorId,
+    actor,
+    sendToChat,
+    chatNote,
     finResult,
   });
 }

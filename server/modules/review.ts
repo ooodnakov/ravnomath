@@ -65,7 +65,7 @@ async function canAccessSubmissionRow(
 }
 
 export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
-  const { sql, storage, jobs, auth } = deps;
+  const { sql, storage, jobs, mailer, logger, chatHub, appUrl, auth } = deps;
   const { requireRole } = auth;
   const staffOnly = requireRole('teacher', 'admin');
 
@@ -348,22 +348,34 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       if (rawSummary !== undefined && rawSummary.length > 4000) {
         return c.json({ error: 'Итоговый комментарий не должен превышать 4000 символов' }, 400);
       }
+      const sendToChat = Boolean(body.sendToChat);
+      const rawChatNote = typeof body.chatNote === 'string' ? body.chatNote.trim() : undefined;
+      if (rawChatNote !== undefined && rawChatNote.length > 4000) {
+        return c.json({ error: 'Сообщение для чата не должно превышать 4000 символов' }, 400);
+      }
 
       const result = await finalizeSubmission({
         sql,
         storage,
         jobs,
+        mailer,
+        appUrl,
+        logger: c.get('logger') || logger,
+        chatHub,
         submissionId,
         status,
         summaryComment: rawSummary,
+        sendToChat,
+        chatNote: rawChatNote,
         actorId: user?.id || null,
+        actor: user,
         canAccess: (txSql, subRow) => canAccessSubmissionRow(txSql, user, subRow, isAdminSecret),
       });
       if (result.error !== undefined) {
         return c.json({ error: result.error }, result.code);
       }
 
-      return c.json({ submission: result.submission }, 200);
+      return c.json({ submission: result.submission, chatSent: result.chatSent }, 200);
     })
     // -------------------------------------------------------------------------
     // POST /api/attachments/:id/annotations
