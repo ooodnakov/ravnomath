@@ -6,6 +6,7 @@ import {
 import { writeAuditLog } from '../auth.ts';
 import { formatMasteryRow, generatePracticeWorkoutForUser } from '../mastery.ts';
 import { getNoteTextbooksMap } from '../textbooks.ts';
+import { getTelegramUnreadChatCount } from './chat.ts';
 import {
   buildSafeUrlButton,
   escapeHtml,
@@ -74,7 +75,7 @@ export async function buildStudentMenuScreen({
   notice = '',
 }: StudentScreenCtx & { notice?: string }): Promise<TelegramScreen> {
   const userId = String(user.id);
-  const [openAssignRows, masteryRows, activeTarget] = await Promise.all([
+  const [openAssignRows, masteryRows, activeTarget, unreadChatCount] = await Promise.all([
     sql<{ cnt: number | string }>`
       SELECT COUNT(*)::int AS cnt
       FROM assignments
@@ -88,6 +89,7 @@ export async function buildStudentMenuScreen({
       WHERE user_id = ${userId}
     `,
     resolveUploadTarget(sql, userId, baseUrl),
+    getTelegramUnreadChatCount(sql, user),
   ]);
 
   const openCount = Number(openAssignRows[0]?.cnt || 0);
@@ -105,6 +107,9 @@ export async function buildStudentMenuScreen({
   lines.push(greeting, '');
   lines.push(`Открытые задания: <b>${openCount}</b>`);
   lines.push(`Темы для повторения: <b>${dueCount}</b>`);
+  if (unreadChatCount > 0) {
+    lines.push(`Непрочитанные сообщения: <b>${unreadChatCount}</b>`);
+  }
   if (activeTarget) {
     lines.push(
       `Текущая работа для фото: <b>«${escapeHtml(truncateText(activeTarget.title, 60))}»</b>`,
@@ -113,11 +118,12 @@ export async function buildStudentMenuScreen({
   lines.push(
     '',
     'Отправьте фото или PDF тетради в этот чат — файл прикрепится к выбранной работе.',
-    'Команды: /plan, /due, /practice, /upload, /grades, /lessons, /ask, /settings',
+    'Команды: /plan, /due, /practice, /upload, /grades, /lessons, /messages, /ask, /settings',
     '',
     formatInlineUrl('Открыть кабинет', `${baseUrl}/plan`),
   );
 
+  const messagesLabel = unreadChatCount > 0 ? `Сообщения (${unreadChatCount})` : 'Сообщения';
   const keyboard: InlineKeyboard = [
     [
       { text: 'План и задания', callback_data: 'cb:plan' },
@@ -131,10 +137,11 @@ export async function buildStudentMenuScreen({
       { text: 'Оценки и проверка', callback_data: 'cb:grades' },
       { text: 'Уроки', callback_data: 'cb:lessons' },
     ],
-    buildActionRow(
+    [
+      { text: messagesLabel, callback_data: 'chat:menu' },
       { text: 'Настройки', callback_data: 'cb:settings' },
-      buildSafeUrlButton('Открыть кабинет', `${baseUrl}/plan`),
-    ),
+    ],
+    buildActionRow(buildSafeUrlButton('Открыть кабинет', `${baseUrl}/plan`)),
   ].filter((row) => row.length > 0);
 
   return {

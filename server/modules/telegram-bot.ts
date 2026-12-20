@@ -28,6 +28,15 @@ import {
   type TelegramMessage,
 } from './telegram/api.ts';
 import {
+  buildChatCancelScreen,
+  buildTelegramChatMenuScreen,
+  buildTelegramChatOpenScreen,
+  clearPendingChatReplyState,
+  startPendingChatReply,
+  tryHandleTelegramChatInboundMessage,
+  type TelegramInboundChatMessage,
+} from './telegram/chat.ts';
+import {
   buildActionRow,
   formatInlineUrl,
   menuFooterRow,
@@ -74,6 +83,7 @@ export const DEFAULT_BOT_COMMANDS: BotCommand[] = [
   { command: 'upload', description: 'Выбрать работу для фото' },
   { command: 'grades', description: 'Оценки и проверка' },
   { command: 'lessons', description: 'Каталог уроков' },
+  { command: 'messages', description: 'Сообщения и диалоги' },
   { command: 'ask', description: 'Вопрос по математике' },
   { command: 'settings', description: 'Настройки и напоминания' },
   { command: 'help', description: 'Справка по командам' },
@@ -381,7 +391,7 @@ export function createTelegramBot({
 
   async function findLinkedUser(telegramId: string): Promise<DbRow | null> {
     const rows = await sql`
-      SELECT id, full_name, role, active, telegram_id, telegram_username,
+      SELECT id, email, full_name, role, active, telegram_id, telegram_username,
              telegram_reminders, timezone, grammatical_gender
       FROM users
       WHERE telegram_id = ${telegramId}
@@ -859,6 +869,110 @@ export function createTelegramBot({
       return { screen: await buildTeacherOcrScreen({ sql, baseUrl, user }) };
     }),
   );
+  async function runChatReplyCallback(
+    ctx: Context,
+    target: { peerId?: string; groupId?: string },
+  ): Promise<void> {
+    const cbId = ctx.callbackQuery?.id ? String(ctx.callbackQuery.id).trim() : '';
+    const chatId = String(ctx.chat!.id).trim();
+    const telegramId = String(ctx.from!.id).trim();
+    const sourceMessageId =
+      typeof ctx.callbackQuery?.message?.message_id === 'number'
+        ? ctx.callbackQuery.message.message_id
+        : null;
+    const api = apiFor(ctx);
+    let answered = false;
+
+    try {
+      const user = await findLinkedUser(telegramId);
+      if (!user) {
+        if (cbId) {
+          await api.answerCallbackQuery(cbId, 'Аккаунт не привязан');
+          answered = true;
+        }
+        await sendScreen(ctx, chatId, unlinkedMessageScreen());
+        return;
+      }
+
+      const started = await startPendingChatReply({
+        sql,
+        user,
+        chatId,
+        sourceMessageId,
+        peerId: target.peerId ?? null,
+        groupId: target.groupId ?? null,
+      });
+      if (!started.ok) {
+        if (cbId) {
+          await api.answerCallbackQuery(cbId, started.error);
+          answered = true;
+        }
+        await api.sendMessage(chatId, escapeHtml(started.error), [
+          [{ text: 'Сообщения', callback_data: 'chat:menu' }],
+          menuFooterRow('Главное меню'),
+        ]);
+        return;
+      }
+
+      if (cbId) {
+        await api.answerCallbackQuery(cbId, started.toast);
+        answered = true;
+      }
+      await sendScreen(ctx, chatId, started.promptScreen);
+    } finally {
+      if (cbId && !answered) {
+        await api.answerCallbackQuery(cbId);
+      }
+    }
+  }
+
+  bot.callbackQuery('chat:menu', (ctx) =>
+    runCallbackAction(ctx, async (user) => ({
+      screen: await buildTelegramChatMenuScreen({
+        sql,
+        baseUrl,
+        user,
+        chatHub: deps.chatHub ?? null,
+      }),
+    })),
+  );
+  bot.callbackQuery(/^chat:open:(.+)$/, (ctx) =>
+    runCallbackAction(ctx, async (user) =>
+      buildTelegramChatOpenScreen({
+        sql,
+        baseUrl,
+        user,
+        peerId: String(ctx.match?.[1] ?? ''),
+        chatHub: deps.chatHub ?? null,
+      }),
+    ),
+  );
+  bot.callbackQuery(/^chat:openg:(.+)$/, (ctx) =>
+    runCallbackAction(ctx, async (user) =>
+      buildTelegramChatOpenScreen({
+        sql,
+        baseUrl,
+        user,
+        groupId: String(ctx.match?.[1] ?? ''),
+        chatHub: deps.chatHub ?? null,
+      }),
+    ),
+  );
+  bot.callbackQuery(/^chat:reply:(.+)$/, (ctx) =>
+    runChatReplyCallback(ctx, { peerId: String(ctx.match?.[1] ?? '') }),
+  );
+  bot.callbackQuery(/^chat:replyg:(.+)$/, (ctx) =>
+    runChatReplyCallback(ctx, { groupId: String(ctx.match?.[1] ?? '') }),
+  );
+  bot.callbackQuery('chat:cancel', (ctx) =>
+    runCallbackAction(ctx, async (user) => {
+      const cleared = await clearPendingChatReplyState(sql, String(user.id));
+      return {
+        notice: cleared ? 'Ответ отменён' : 'Нет активного ответа',
+        screen: buildChatCancelScreen(cleared),
+      };
+    }),
+  );
   bot.on('callback_query', (ctx) =>
     runCallbackAction(ctx, async (user) => ({ screen: await buildRoleMenuScreen(user) })),
   );
@@ -941,26 +1055,28 @@ export function createTelegramBot({
     await sendScreen(ctx, chatId, screen);
   });
 
-  // 7. Photo & PDF media upload
-  bot.on(['message:photo', 'message:document'], async (ctx) => {
-    const user = linkedUserByUpdate.get(ctx.update)!;
-    const chatId = String(ctx.chat!.id).trim();
-    await handleMediaUpload({
-      sql,
-      storage,
-      logger,
-      api: apiFor(ctx),
-      baseUrl,
-      chatId,
-      user,
-      message: ctx.message as unknown as TelegramMessage,
-    });
-  });
-
-  // 8. Commands
+  // 7. Commands (must run before chat-reply text routing so /cancel, /messages, /menu always work)
   bot.filter(matchPrivateCommand(['start', 'menu', 'help']), async (ctx) => {
     const user = linkedUserByUpdate.get(ctx.update)!;
     await sendScreen(ctx, String(ctx.chat!.id).trim(), await buildRoleMenuScreen(user));
+  });
+  bot.filter(matchPrivateCommand('messages'), async (ctx) => {
+    const user = linkedUserByUpdate.get(ctx.update)!;
+    await sendScreen(
+      ctx,
+      String(ctx.chat!.id).trim(),
+      await buildTelegramChatMenuScreen({
+        sql,
+        baseUrl,
+        user,
+        chatHub: deps.chatHub ?? null,
+      }),
+    );
+  });
+  bot.filter(matchPrivateCommand('cancel'), async (ctx) => {
+    const user = linkedUserByUpdate.get(ctx.update)!;
+    const cleared = await clearPendingChatReplyState(sql, String(user.id));
+    await sendScreen(ctx, String(ctx.chat!.id).trim(), buildChatCancelScreen(cleared));
   });
   bot.filter(matchPrivateCommand('plan'), async (ctx) => {
     const user = linkedUserByUpdate.get(ctx.update)!;
@@ -1114,12 +1230,44 @@ export function createTelegramBot({
     await sendScreen(ctx, String(ctx.chat!.id).trim(), screen);
   });
 
-  // 9. Fallback for any other private message
+  // 8. Chat reply routing (native reply_to_message lookup first, then active chat_reply state)
+  bot.on('message', async (ctx, next) => {
+    const user = linkedUserByUpdate.get(ctx.update)!;
+    const chatId = String(ctx.chat!.id).trim();
+    const handled = await tryHandleTelegramChatInboundMessage({
+      deps,
+      api: apiFor(ctx),
+      baseUrl,
+      chatId,
+      user,
+      message: ctx.message as unknown as TelegramInboundChatMessage,
+    });
+    if (handled) return;
+    await next();
+  });
+
+  // 9. Photo & PDF media upload to active homework/assignment draft
+  bot.on(['message:photo', 'message:document'], async (ctx) => {
+    const user = linkedUserByUpdate.get(ctx.update)!;
+    const chatId = String(ctx.chat!.id).trim();
+    await handleMediaUpload({
+      sql,
+      storage,
+      logger,
+      api: apiFor(ctx),
+      baseUrl,
+      chatId,
+      user,
+      message: ctx.message as unknown as TelegramMessage,
+    });
+  });
+
+  // 10. Fallback for any other private message
   bot.on('message', async (ctx) => {
     const user = linkedUserByUpdate.get(ctx.update)!;
     const hintCommands = isStaffRole(user.role)
-      ? '/queue, /students, /ocr, /lessons, /settings'
-      : '/plan, /due, /practice, /upload, /grades, /lessons, /ask, /settings';
+      ? '/queue, /students, /ocr, /lessons, /messages, /settings'
+      : '/plan, /due, /practice, /upload, /grades, /lessons, /messages, /ask, /settings';
     await apiFor(ctx).sendMessage(
       String(ctx.chat!.id).trim(),
       `Используйте команды ${hintCommands}, либо отправьте фото или PDF тетради — файл прикрепится к выбранной работе. Справка: /help`,

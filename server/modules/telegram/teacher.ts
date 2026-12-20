@@ -1,6 +1,7 @@
 import type { DbRow, SqlClient } from '../../types.ts';
 import { loadOcrWorkersRegistry, OCR_QUEUE } from '../ocr.ts';
 import { buildSafeUrlButton, escapeHtml, type InlineKeyboard } from './api.ts';
+import { getTelegramUnreadChatCount } from './chat.ts';
 import {
   buildActionRow,
   formatInlineUrl,
@@ -40,7 +41,7 @@ export async function buildTeacherMenuScreen({
   const teacherId = String(user.id);
   const isAdmin = isAdminUser(user);
 
-  const [queueCountRows, studentCountRows, ocrCountRows] = await Promise.all([
+  const [queueCountRows, studentCountRows, ocrCountRows, unreadChatCount] = await Promise.all([
     isAdmin
       ? sql<{ cnt: number | string }>`
           SELECT COUNT(*)::int AS cnt
@@ -73,6 +74,7 @@ export async function buildTeacherMenuScreen({
       WHERE queue = ${OCR_QUEUE}
         AND status IN ('pending', 'running')
     `,
+    getTelegramUnreadChatCount(sql, user),
   ]);
 
   const queueCount = Number(queueCountRows[0]?.cnt || 0);
@@ -86,12 +88,14 @@ export async function buildTeacherMenuScreen({
     `Работ в очереди проверки: <b>${queueCount}</b>`,
     `Активных учеников: <b>${studentCount}</b>`,
     `Задач OCR в очереди: <b>${ocrCount}</b>`,
+    ...(unreadChatCount > 0 ? [`Непрочитанные сообщения: <b>${unreadChatCount}</b>`] : []),
     '',
-    'Команды: /queue, /students, /ocr, /lessons, /settings',
+    'Команды: /queue, /students, /ocr, /lessons, /messages, /settings',
     '',
     formatInlineUrl('Кабинет преподавателя', `${baseUrl}/teacher`),
   ];
 
+  const messagesLabel = unreadChatCount > 0 ? `Сообщения (${unreadChatCount})` : 'Сообщения';
   const keyboard: InlineKeyboard = [
     [
       { text: 'Очередь проверки', callback_data: 'cb:t_queue' },
@@ -101,10 +105,11 @@ export async function buildTeacherMenuScreen({
       { text: 'Статус OCR', callback_data: 'cb:t_ocr' },
       { text: 'Уроки', callback_data: 'cb:lessons' },
     ],
-    buildActionRow(
+    [
+      { text: messagesLabel, callback_data: 'chat:menu' },
       { text: 'Настройки', callback_data: 'cb:settings' },
-      buildSafeUrlButton('Кабинет преподавателя', `${baseUrl}/teacher`),
-    ),
+    ],
+    buildActionRow(buildSafeUrlButton('Кабинет преподавателя', `${baseUrl}/teacher`)),
   ].filter((row) => row.length > 0);
 
   return { text: lines.join('\n'), keyboard };
