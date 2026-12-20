@@ -665,6 +665,23 @@ export interface BuildChatLinkOptions {
   contextRef?: ChatContextRef | null;
 }
 
+export function resolveContextRefUrl(
+  contextRef: ChatContextRef,
+  mode?: 'student' | 'teacher',
+): string {
+  if (!mode) return contextRef.url;
+  const encodedId = encodeURIComponent(contextRef.id);
+  if (contextRef.type === 'whiteboard') {
+    return mode === 'teacher' ? `/teacher/boards/${encodedId}` : `/boards/${encodedId}`;
+  }
+  if (contextRef.type === 'submission') {
+    return mode === 'teacher'
+      ? `/teacher/submissions/${encodedId}`
+      : `/submission/${encodedId}`;
+  }
+  return contextRef.url;
+}
+
 export function buildChatLink({
   basePath,
   peerId,

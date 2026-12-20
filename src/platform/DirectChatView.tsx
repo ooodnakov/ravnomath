@@ -459,6 +459,7 @@ export function DirectChatView({
                 activeTargetKey={session.activeTargetKey}
                 editingMsgId={session.editingMsg?.id ?? null}
                 currentUserId={currentUser.id}
+                mode={mode}
                 messages={session.messages}
                 messagesStatus={session.messagesStatus}
                 messagesError={session.messagesError}
