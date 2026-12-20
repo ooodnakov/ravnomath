@@ -3,7 +3,7 @@ import { Check, Minus, Plus, RotateCcw } from 'lucide-react';
 import { diagramColor } from '../diagramColors';
 import { placeExploreLabels } from '../diagram-svg/exploreLabelPlacement.ts';
 import { SvgMathLabel } from '../diagram-svg/SvgMathLabel';
-import { formatMathLabelForKaTeX } from '../diagram-svg/svgMathFormat.ts';
+import { formatMathLabelForKaTeX, formatSvgMathPlainText } from '../diagram-svg/svgMathFormat.ts';
 import {
   clampSliderValue,
   computeExploreTicks,
@@ -403,11 +403,12 @@ export function ExploreBlockView({
   ]);
 
   const isComplete = solved || (spec.goal ? goalReached : interacted);
+  const plainTitle = spec.title ? formatSvgMathPlainText(spec.title) : '';
 
   return (
     <section
       className={isComplete ? 'ix-card ix-card--solved' : 'ix-card'}
-      aria-label={spec.title || KIND_LABELS.explore}
+      aria-label={plainTitle || KIND_LABELS.explore}
     >
       <div className="ix-card__head">
         <div className="ix-card__title-group">
@@ -441,9 +442,9 @@ export function ExploreBlockView({
               className="ix-explore-svg"
               viewBox={`0 0 ${PLOT_WIDTH} ${PLOT_HEIGHT}`}
               role="img"
-              aria-label={spec.title || 'Интерактивный график'}
+              aria-label={plainTitle || 'Интерактивный график'}
             >
-              <title>{spec.title || 'Интерактивный график'}</title>
+              <title>{plainTitle || 'Интерактивный график'}</title>
               <defs>
                 <clipPath id={clipId}>
                   <rect x={PLOT_PAD_LEFT} y={PLOT_PAD_TOP} width={innerW} height={innerH} />

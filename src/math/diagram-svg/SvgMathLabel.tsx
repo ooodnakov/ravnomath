@@ -57,6 +57,9 @@ export function SvgMathLabel({
         }
       : {};
 
+const COMBINING_MATH_RE = /[\u20D7\u0304\u0302]/;
+const MATH_COMBINING_FONT_FAMILY = "'Cambria Math', 'STIX Two Math', 'DejaVu Sans', 'Segoe UI Symbol', serif";
+
   // Single plain run: render directly inside <text> without extra <tspan> wrapper
   if (
     runs.length === 1 &&
@@ -65,6 +68,7 @@ export function SvgMathLabel({
     !runs[0].bold &&
     !runs[0].overline
   ) {
+    const needsMathFont = COMBINING_MATH_RE.test(runs[0].text);
     return (
       <text
         x={x}
@@ -73,6 +77,7 @@ export function SvgMathLabel({
         fontSize={fontSize}
         fontWeight={fontWeight}
         fontStyle={fontStyle}
+        fontFamily={needsMathFont ? MATH_COMBINING_FONT_FAMILY : undefined}
         fill={fill}
         className={resolvedClass}
         style={style}
@@ -112,6 +117,7 @@ export function SvgMathLabel({
         currentOffset = targetOffset;
         const hasDy = Math.abs(dy) > 1e-6;
 
+        const needsMathFont = COMBINING_MATH_RE.test(run.text);
         return (
           <tspan
             key={idx}
@@ -119,6 +125,7 @@ export function SvgMathLabel({
             fontSize={run.script ? scriptFontSize : undefined}
             fontStyle={run.italic ? 'italic' : undefined}
             fontWeight={run.bold ? 700 : undefined}
+            fontFamily={needsMathFont ? MATH_COMBINING_FONT_FAMILY : undefined}
             textDecoration={run.overline ? 'overline' : undefined}
           >
             {run.text}

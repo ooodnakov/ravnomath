@@ -233,8 +233,29 @@ describe('SvgMathLabel & ExploreBlockView SSR rendering and collision avoidance'
       ),
     );
     expect(htmlVec).toContain('τ\u20D7');
+    expect(htmlVec).toContain('Cambria Math');
     expect(htmlVec).not.toContain('$');
     expect(htmlVec).not.toContain('\\vec');
+
+    // aria-label strips raw $...$ math delimiters
+    const modPathAria = ['..', 'src', 'math', 'MathInteractive.tsx'].join('/');
+    const { MathInteractive: MIAria } = (await import(modPathAria)) as {
+      MathInteractive: React.ComponentType<{ kind: 'explore'; source: string }>;
+    };
+    const ariaHtml = renderToStaticMarkup(
+      React.createElement(MIAria, {
+        kind: 'explore',
+        source: JSON.stringify({
+          title: 'Биномиальное распределение: влияние параметров $n$ и $p$',
+          x: [0, 5],
+          y: [0, 5],
+          sliders: [{ name: 'a', label: '$n$', min: 1, max: 5, step: 1, default: 3 }],
+          fns: [{ fn: 'a', label: '$y = a$' }],
+        }),
+      }),
+    );
+    expect(ariaHtml).toContain('aria-label="Биномиальное распределение: влияние параметров n и p"');
+    expect(ariaHtml).not.toContain('aria-label="Биномиальное распределение: влияние параметров $n$ и $p$"');
   });
 
   test('ExploreBlockView fixes 11-algebra/03 screenshot bugs: clean math labels, KaTeX legend, and zero overlaps', async () => {
