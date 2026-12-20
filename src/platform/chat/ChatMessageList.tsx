@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { MessageSquare } from 'lucide-react';
 import type { ChatAttachment, ChatMessage, ChatReactionKey } from '../chatApi';
@@ -7,7 +7,7 @@ import { ChatMessageItem } from './ChatMessageItem';
 
 export interface ChatMessageListProps {
   timelineRef: RefObject<HTMLDivElement | null>;
-  selectedPeerId: string | null;
+  activeTargetKey: string | null;
   editingMsgId: string | null;
   currentUserId: string;
   messages: ChatMessage[];
@@ -16,6 +16,7 @@ export interface ChatMessageListProps {
   hasMore: boolean;
   loadingOlder: boolean;
   latestReadOwnMessageId: string | null;
+  jumpToMessageRequest?: { id: string; nonce: number } | null;
   onRetry: () => void;
   onLoadOlder: () => Promise<void> | void;
   onToggleReaction: (messageId: string, reaction: ChatReactionKey) => Promise<void> | void;
@@ -23,11 +24,12 @@ export interface ChatMessageListProps {
   onStartEdit: (msg: ChatMessage) => void;
   onReply: (msg: ChatMessage) => void;
   onOpenLightbox: (images: ChatAttachment[], index: number, trigger: HTMLElement) => void;
+  onNavigate?: (to: string) => void;
 }
 
 export function ChatMessageList({
   timelineRef,
-  selectedPeerId,
+  activeTargetKey,
   editingMsgId,
   currentUserId,
   messages,
@@ -36,6 +38,7 @@ export function ChatMessageList({
   hasMore,
   loadingOlder,
   latestReadOwnMessageId,
+  jumpToMessageRequest,
   onRetry,
   onLoadOlder,
   onToggleReaction,
@@ -43,6 +46,7 @@ export function ChatMessageList({
   onStartEdit,
   onReply,
   onOpenLightbox,
+  onNavigate,
 }: ChatMessageListProps) {
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState<string | null>(null);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
@@ -77,7 +81,7 @@ export function ChatMessageList({
     setReactionPickerMsgId(null);
     setConfirmDeleteMsgId(null);
     setOpenActionsMsgId(null);
-  }, [selectedPeerId, editingMsgId]);
+  }, [activeTargetKey, editingMsgId]);
 
   // Dismiss action bar, reaction picker, and delete confirmation on Escape or outside pointerdown.
   useEffect(() => {
@@ -149,7 +153,7 @@ export function ChatMessageList({
     }
   };
 
-  const scrollToMessage = (messageId: string) => {
+  const scrollToMessage = useCallback((messageId: string) => {
     const el = messageElRefs.current[messageId];
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -161,7 +165,12 @@ export function ChatMessageList({
       highlightTimeoutRef.current = null;
       setHighlightedMsgId((prev) => (prev === messageId ? null : prev));
     }, 1600);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!jumpToMessageRequest) return;
+    scrollToMessage(jumpToMessageRequest.id);
+  }, [jumpToMessageRequest, scrollToMessage]);
 
   return (
     <div
@@ -212,8 +221,8 @@ export function ChatMessageList({
               </span>
               <p className="chat-timeline__empty-title">Напишите первое сообщение</p>
               <p className="chat-timeline__empty-text">
-                Здесь можно обсудить урок, прикрепить фото тетради или PDF и написать формулы в
-                $...$.
+                Здесь можно обсудить урок, прикрепить фото тетради или PDF, сослаться на задание
+                через / и написать формулы в $...$.
               </p>
             </div>
           ) : (
@@ -227,6 +236,10 @@ export function ChatMessageList({
                 (!prevDate ||
                   Number.isNaN(prevDate.getTime()) ||
                   localDayKey(currDate) !== localDayKey(prevDate));
+              const showSenderName =
+                Boolean(msg.groupId) &&
+                !isOwn &&
+                (showDateSep || !prevMsg || prevMsg.senderId !== msg.senderId);
               const pickerOpen = reactionPickerMsgId === msg.id;
               const deleteConfirmOpen = confirmDeleteMsgId === msg.id;
               const actionsOpen =
@@ -237,6 +250,7 @@ export function ChatMessageList({
                   key={msg.id}
                   msg={msg}
                   isOwn={isOwn}
+                  showSenderName={showSenderName}
                   showDateSep={showDateSep}
                   isLatestReadOwn={isOwn && msg.id === latestReadOwnMessageId}
                   pickerOpen={pickerOpen}
@@ -252,6 +266,7 @@ export function ChatMessageList({
                     dismissMenus();
                     onOpenLightbox(images, imgIdx, trigger);
                   }}
+                  onNavigate={onNavigate}
                   onToggleActions={() => {
                     if (actionsOpen) {
                       dismissMenus();

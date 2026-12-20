@@ -9,13 +9,13 @@ import {
 import type { PendingFileItem } from './chatFormat';
 
 interface UseChatAttachmentsOptions {
-  selectedPeerId: string | null;
+  activeTargetKey: string | null;
   isEditing: boolean;
   onError: (message: string) => void;
 }
 
 export function useChatAttachments({
-  selectedPeerId,
+  activeTargetKey,
   isEditing,
   onError,
 }: UseChatAttachmentsOptions) {
@@ -98,7 +98,7 @@ export function useChatAttachments({
   }, []);
 
   const handleStageDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (isEditing || !selectedPeerId) return;
+    if (isEditing || !activeTargetKey) return;
     if (Array.from(event.dataTransfer.types).includes('Files')) {
       event.preventDefault();
       if (!isDraggingFiles) setIsDraggingFiles(true);
@@ -114,7 +114,7 @@ export function useChatAttachments({
   const handleStageDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDraggingFiles(false);
-    if (isEditing || !selectedPeerId) return;
+    if (isEditing || !activeTargetKey) return;
     const files = Array.from(event.dataTransfer.files);
     if (files.length > 0) {
       addFilesToPending(files);

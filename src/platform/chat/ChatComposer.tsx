@@ -1,25 +1,55 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, RefObject } from 'react';
-import { Check, FileText, Paperclip, Pencil, Reply, SendHorizontal, Sigma, X } from 'lucide-react';
-import { MathText } from '../../math/MathText';
-import type { ChatMessage } from '../chatApi';
 import {
+  Check,
+  FileText,
+  Paperclip,
+  Pencil,
+  Reply,
+  SendHorizontal,
+  Sigma,
+  X,
+} from 'lucide-react';
+import { MathText } from '../../math/MathText';
+import type {
+  ChatContextRef,
+  ChatMention,
+  ChatMentionCandidate,
+  ChatMessage,
+} from '../chatApi';
+import { ChatComposerPopover } from './ChatComposerPopover';
+import type { ComposerPopoverItem } from './ChatComposerPopover';
+import { ChatContextCard } from './ChatContextCard';
+import {
+  CHAT_MATH_SNIPPETS,
   MAX_PENDING_FILES,
+  applyTriggerReplacement,
   collapseSnippet,
+  detectComposerTrigger,
   formatBytes,
   hasMathFormula,
+  insertMathSnippet,
 } from './chatFormat';
-import type { PendingFileItem } from './chatFormat';
+import type {
+  ChatQuickTemplate,
+  ComposerTrigger,
+  MathSnippetSpec,
+  PendingFileItem,
+} from './chatFormat';
 
 export interface ChatComposerProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
+  activeTargetKey: string | null;
   selectedPeerId: string | null;
+  selectedGroupId: string | null;
   mobilePane: 'list' | 'thread';
   isMobile: boolean;
+  isStaff: boolean;
   currentUserId: string;
   messages: ChatMessage[];
   draft: string;
   pendingFiles: PendingFileItem[];
+  pendingContextRef: ChatContextRef | null;
   editingMsg: ChatMessage | null;
   replyingTo: ChatMessage | null;
   sending: boolean;
@@ -27,6 +57,9 @@ export interface ChatComposerProps {
   onDraftChange: (value: string, clearError?: boolean) => void;
   onAddFiles: (files: File[]) => void;
   onRemovePendingFile: (id: string) => void;
+  onSetContextRef: (ref: ChatContextRef | null) => void;
+  onAddMention: (mention: ChatMention) => void;
+  onSwitchToPeer: (peerId: string) => void;
   onClearEditing: () => void;
   onCancelEditOrReply: () => void;
   onCancelReply: () => void;
@@ -36,13 +69,17 @@ export interface ChatComposerProps {
 
 export function ChatComposer({
   textareaRef,
+  activeTargetKey,
   selectedPeerId,
+  selectedGroupId,
   mobilePane,
   isMobile,
+  isStaff,
   currentUserId,
   messages,
   draft,
   pendingFiles,
+  pendingContextRef,
   editingMsg,
   replyingTo,
   sending,
@@ -50,6 +87,9 @@ export function ChatComposer({
   onDraftChange,
   onAddFiles,
   onRemovePendingFile,
+  onSetContextRef,
+  onAddMention,
+  onSwitchToPeer,
   onClearEditing,
   onCancelEditOrReply,
   onCancelReply,
@@ -57,6 +97,11 @@ export function ChatComposer({
   onSend,
 }: ChatComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [mathBarOpen, setMathBarOpen] = useState(false);
+  const [cursorPos, setCursorPos] = useState<number>(draft.length);
+  const [popoverDismissedFor, setPopoverDismissedFor] = useState<string | null>(null);
+  const [popoverActiveIndex, setPopoverActiveIndex] = useState(0);
+  const [popoverItems, setPopoverItems] = useState<ComposerPopoverItem[]>([]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -66,7 +111,91 @@ export function ChatComposer({
     const nextHeight = Math.min(Math.max(scrollHeight, 44), 144);
     el.style.height = `${nextHeight}px`;
     el.style.overflowY = scrollHeight > 144 ? 'auto' : 'hidden';
-  }, [draft, selectedPeerId, mobilePane, textareaRef]);
+  }, [draft, activeTargetKey, mobilePane, textareaRef]);
+
+  // Reset popover state when switching conversations or entering edit mode.
+  useEffect(() => {
+    setPopoverDismissedFor(null);
+    setPopoverActiveIndex(0);
+    setPopoverItems([]);
+  }, [activeTargetKey, editingMsg?.id]);
+
+  const rawTrigger: ComposerTrigger | null = editingMsg
+    ? null
+    : detectComposerTrigger(draft, cursorPos);
+  const triggerKey = rawTrigger
+    ? `${rawTrigger.kind}:${rawTrigger.start}:${rawTrigger.query}`
+    : null;
+  const activeTrigger =
+    rawTrigger && triggerKey !== popoverDismissedFor ? rawTrigger : null;
+
+  useEffect(() => {
+    setPopoverActiveIndex(0);
+  }, [triggerKey]);
+
+  const syncCursorFromInput = () => {
+    const el = textareaRef.current;
+    if (el) {
+      setCursorPos(el.selectionStart ?? draft.length);
+    }
+  };
+
+  const applyDraftWithCursor = useCallback(
+    (nextText: string, nextCursor: number) => {
+      onDraftChange(nextText, true);
+      setCursorPos(nextCursor);
+      setPopoverDismissedFor(null);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCursor, nextCursor);
+        }
+      });
+    },
+    [onDraftChange, textareaRef],
+  );
+
+  const handleSelectMention = useCallback(
+    (candidate: ChatMentionCandidate) => {
+      if (!activeTrigger || activeTrigger.kind !== 'mention') return;
+      const { text, cursor } = applyTriggerReplacement(
+        draft,
+        activeTrigger,
+        `@${candidate.fullName} `,
+      );
+      onAddMention({ userId: candidate.id, fullName: candidate.fullName });
+      applyDraftWithCursor(text, cursor);
+    },
+    [activeTrigger, applyDraftWithCursor, draft, onAddMention],
+  );
+
+  const handleSelectEntity = useCallback(
+    (contextRef: ChatContextRef) => {
+      if (!activeTrigger || activeTrigger.kind !== 'slash') return;
+      const { text, cursor } = applyTriggerReplacement(draft, activeTrigger, '');
+      onSetContextRef(contextRef);
+      applyDraftWithCursor(text, cursor);
+    },
+    [activeTrigger, applyDraftWithCursor, draft, onSetContextRef],
+  );
+
+  const handleSelectTemplate = useCallback(
+    (template: ChatQuickTemplate) => {
+      if (!activeTrigger || activeTrigger.kind !== 'slash') return;
+      const { text, cursor } = applyTriggerReplacement(draft, activeTrigger, template.text);
+      applyDraftWithCursor(text, cursor);
+    },
+    [activeTrigger, applyDraftWithCursor, draft],
+  );
+
+  const handleSwitchPeerFromMention = useCallback(
+    (peerId: string) => {
+      setPopoverDismissedFor(triggerKey);
+      onSwitchToPeer(peerId);
+    },
+    [onSwitchToPeer, triggerKey],
+  );
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files ? Array.from(event.target.files) : [];
@@ -95,23 +224,12 @@ export function ChatComposer({
     }
   };
 
-  const handleInsertFormula = () => {
+  const handleInsertSnippet = (snippet: MathSnippetSpec) => {
     const el = textareaRef.current;
-    if (!el) {
-      onDraftChange(`${draft}$ $`);
-      return;
-    }
-    const start = el.selectionStart ?? draft.length;
-    const end = el.selectionEnd ?? draft.length;
-    const selected = draft.slice(start, end);
-    const wrapped = selected ? `$${selected}$` : '$$';
-    const next = `${draft.slice(0, start)}${wrapped}${draft.slice(end)}`;
-    onDraftChange(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const cursorPos = selected ? start + wrapped.length : start + 1;
-      el.setSelectionRange(cursorPos, cursorPos);
-    });
+    const start = el?.selectionStart ?? draft.length;
+    const end = el?.selectionEnd ?? draft.length;
+    const { text, cursor } = insertMathSnippet(draft, start, end, snippet);
+    applyDraftWithCursor(text, cursor);
   };
 
   const handleComposerSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -120,6 +238,43 @@ export function ChatComposer({
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (activeTrigger) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setPopoverDismissedFor(triggerKey);
+        return;
+      }
+      if (event.key === 'ArrowDown' && popoverItems.length > 0) {
+        event.preventDefault();
+        setPopoverActiveIndex((prev) => (prev + 1) % popoverItems.length);
+        return;
+      }
+      if (event.key === 'ArrowUp' && popoverItems.length > 0) {
+        event.preventDefault();
+        setPopoverActiveIndex((prev) => (prev - 1 + popoverItems.length) % popoverItems.length);
+        return;
+      }
+      if (
+        (event.key === 'Enter' || event.key === 'Tab') &&
+        !event.shiftKey &&
+        !event.nativeEvent.isComposing &&
+        popoverItems.length > 0
+      ) {
+        const chosen = popoverItems[popoverActiveIndex] ?? popoverItems[0];
+        if (chosen) {
+          event.preventDefault();
+          if (chosen.kind === 'mention') {
+            handleSelectMention(chosen.candidate);
+          } else if (chosen.kind === 'entity') {
+            handleSelectEntity(chosen.entity.contextRef);
+          } else {
+            handleSelectTemplate(chosen.template);
+          }
+          return;
+        }
+      }
+    }
+
     if (event.key === 'Escape' && (editingMsg || replyingTo)) {
       event.preventDefault();
       onCancelEditOrReply();
@@ -158,10 +313,27 @@ export function ChatComposer({
   const showMathPreview = hasMathFormula(draft);
   const canSubmit = editingMsg
     ? Boolean(draft.trim()) || editingMsg.attachments.length > 0
-    : Boolean(draft.trim()) || pendingFiles.length > 0;
+    : Boolean(draft.trim()) || pendingFiles.length > 0 || Boolean(pendingContextRef);
 
   return (
     <form className="chat-composer" onSubmit={handleComposerSubmit}>
+      {activeTrigger ? (
+        <ChatComposerPopover
+          trigger={activeTrigger}
+          peerId={selectedPeerId}
+          groupId={selectedGroupId}
+          isStaff={isStaff}
+          activeIndex={popoverActiveIndex}
+          onActiveIndexChange={setPopoverActiveIndex}
+          onItemsChange={setPopoverItems}
+          onSelectMention={handleSelectMention}
+          onSwitchToPeer={handleSwitchPeerFromMention}
+          onSelectEntity={handleSelectEntity}
+          onSelectTemplate={handleSelectTemplate}
+          onClose={() => setPopoverDismissedFor(triggerKey)}
+        />
+      ) : null}
+
       {sendError ? (
         <div className="notice notice--error chat-composer__error" role="alert">
           {sendError}
@@ -228,6 +400,14 @@ export function ChatComposer({
         </div>
       ) : null}
 
+      {!editingMsg && pendingContextRef ? (
+        <ChatContextCard
+          contextRef={pendingContextRef}
+          variant="composer"
+          onRemove={() => onSetContextRef(null)}
+        />
+      ) : null}
+
       {pendingFiles.length > 0 ? (
         <div className="chat-composer__pending" aria-label="Прикреплённые файлы">
           {pendingFiles.map((item) => (
@@ -264,6 +444,24 @@ export function ChatComposer({
         </div>
       ) : null}
 
+      {mathBarOpen ? (
+        <div className="chat-math-bar" role="toolbar" aria-label="Быстрые формулы">
+          {CHAT_MATH_SNIPPETS.map((snippet) => (
+            <button
+              key={snippet.id}
+              type="button"
+              className="chat-math-bar__btn"
+              title={snippet.title}
+              aria-label={snippet.title}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleInsertSnippet(snippet)}
+            >
+              <span className="chat-math-bar__visual">{snippet.label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {showMathPreview ? (
         <div className="chat-composer__math-preview" aria-live="polite">
           <span className="chat-composer__math-preview-label">Предпросмотр формулы</span>
@@ -295,10 +493,12 @@ export function ChatComposer({
         <button
           type="button"
           className="chat-composer__tool-btn"
+          data-active={mathBarOpen || undefined}
+          aria-expanded={mathBarOpen}
           disabled={sending}
-          title="Вставить формулу $...$"
-          aria-label="Вставить формулу"
-          onClick={handleInsertFormula}
+          title="Панель формул LaTeX"
+          aria-label="Панель формул LaTeX"
+          onClick={() => setMathBarOpen((prev) => !prev)}
         >
           <Sigma size={17} aria-hidden="true" />
         </button>
@@ -317,11 +517,18 @@ export function ChatComposer({
                 : 'Измените сообщение…'
               : isMobile
                 ? 'Сообщение…'
-                : 'Напишите сообщение…'
+                : 'Напишите сообщение… (@ — упомянуть, / — прикрепить урок или задание)'
           }
           value={draft}
           readOnly={sending}
-          onChange={(event) => onDraftChange(event.target.value, true)}
+          onChange={(event) => {
+            onDraftChange(event.target.value, true);
+            setCursorPos(event.target.selectionStart ?? event.target.value.length);
+            setPopoverDismissedFor(null);
+          }}
+          onClick={syncCursorFromInput}
+          onKeyUp={syncCursorFromInput}
+          onSelect={syncCursorFromInput}
           onPaste={handleComposerPaste}
           onKeyDown={handleComposerKeyDown}
         />
@@ -349,7 +556,8 @@ export function ChatComposer({
       </div>
 
       <p className="chat-composer__hint">
-        Формулы в <code>$...$</code> · фото JPEG/PNG/WebP и PDF (можно вставить Ctrl+V)
+        Формулы в <code>$...$</code> · <code>@</code> упоминание · <code>/</code> урок, задание или
+        доска
         <span className="chat-composer__hint-keys">
           {' '}
           · Enter — отправить, ↑ — редактировать последнее

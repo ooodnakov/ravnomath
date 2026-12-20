@@ -1,52 +1,81 @@
 import { useMemo, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { Search, Users, X } from 'lucide-react';
 import { MathText } from '../../math/MathText';
-import type { ChatThread } from '../chatApi';
+import type { ChatGroupThread, ChatThread } from '../chatApi';
 import {
+  buildUnifiedThreads,
+  formatGroupSubtitle,
   formatPeerSubtitle,
   formatThreadTime,
   getInitials,
+  groupThreadSnippetText,
+  sameChatTarget,
   threadSnippetText,
 } from './chatFormat';
+import type { ChatTarget } from './chatFormat';
+
+type ThreadFilterTab = 'all' | 'dm' | 'group';
 
 export interface ChatThreadListProps {
   threads: ChatThread[];
+  groupThreads: ChatGroupThread[];
   threadsStatus: 'loading' | 'error' | 'ready';
   threadsError: string;
   unreadTotal: number;
-  selectedPeerId: string | null;
+  activeTarget: ChatTarget | null;
   currentUserId: string;
   mode: 'student' | 'teacher';
-  onSelectThread: (peerId: string) => void;
+  onSelectTarget: (target: ChatTarget) => void;
   onRetry: () => void;
 }
 
 export function ChatThreadList({
   threads,
+  groupThreads,
   threadsStatus,
   threadsError,
   unreadTotal,
-  selectedPeerId,
+  activeTarget,
   currentUserId,
   mode,
-  onSelectThread,
+  onSelectTarget,
   onRetry,
 }: ChatThreadListProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterTab, setFilterTab] = useState<ThreadFilterTab>('all');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredThreads = useMemo(() => {
-    if (!normalizedQuery) return threads;
-    return threads.filter(
-      (item) =>
-        item.peerName.toLowerCase().includes(normalizedQuery) ||
-        item.peerGrade.toLowerCase().includes(normalizedQuery) ||
-        (item.lastMessageBody ?? '').toLowerCase().includes(normalizedQuery),
-    );
-  }, [threads, normalizedQuery]);
+  const totalCount = threads.length + groupThreads.length;
+  const hasGroups = groupThreads.length > 0;
+  const effectiveTab: ThreadFilterTab = hasGroups ? filterTab : 'all';
 
-  const showSearch = threads.length > 4;
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const unifiedItems = useMemo(() => {
+    const all = buildUnifiedThreads(
+      effectiveTab === 'group' ? [] : threads,
+      effectiveTab === 'dm' ? [] : groupThreads,
+    );
+    if (!normalizedQuery) return all;
+    return all.filter((item) => {
+      if (item.kind === 'dm') {
+        const t = item.thread;
+        return (
+          t.peerName.toLowerCase().includes(normalizedQuery) ||
+          t.peerGrade.toLowerCase().includes(normalizedQuery) ||
+          (t.lastMessageBody ?? '').toLowerCase().includes(normalizedQuery)
+        );
+      }
+      const g = item.group;
+      return (
+        g.groupName.toLowerCase().includes(normalizedQuery) ||
+        g.teacherName.toLowerCase().includes(normalizedQuery) ||
+        (g.lastMessageBody ?? '').toLowerCase().includes(normalizedQuery) ||
+        (g.lastMessageSenderName ?? '').toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [threads, groupThreads, effectiveTab, normalizedQuery]);
+
+  const showSearch = totalCount >= 3;
 
   return (
     <aside className="chat-sidebar" aria-label="Список диалогов">
@@ -56,10 +85,37 @@ export function ChatThreadList({
           <span className="chat-sidebar__unread-summary num">
             Непрочитанных: {unreadTotal > 99 ? '99+' : unreadTotal}
           </span>
-        ) : threadsStatus === 'ready' && threads.length > 0 ? (
-          <span className="meta num">{threads.length}</span>
+        ) : threadsStatus === 'ready' && totalCount > 0 ? (
+          <span className="meta num">{totalCount}</span>
         ) : null}
       </div>
+
+      {hasGroups ? (
+        <div className="chat-sidebar__tabs" role="tablist" aria-label="Фильтр диалогов">
+          {(
+            [
+              { id: 'all', label: 'Все' },
+              { id: 'dm', label: 'Личные' },
+              { id: 'group', label: 'Группы' },
+            ] as const
+          ).map((tab) => {
+            const active = effectiveTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className="chat-sidebar__tab"
+                data-active={active || undefined}
+                onClick={() => setFilterTab(tab.id)}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       {showSearch ? (
         <div className="chat-sidebar__search">
@@ -103,14 +159,16 @@ export function ChatThreadList({
               Повторить
             </button>
           </div>
-        ) : filteredThreads.length === 0 ? (
+        ) : unifiedItems.length === 0 ? (
           <div className="chat-sidebar__state" role="status">
             <p className="meta">
               {normalizedQuery
                 ? 'По этому запросу диалоги не нашлись.'
-                : mode === 'student'
-                  ? 'Пока нет привязанного преподавателя.'
-                  : 'Пока нет диалогов.'}
+                : effectiveTab === 'group'
+                  ? 'Групповых чатов пока нет.'
+                  : mode === 'student'
+                    ? 'Пока нет привязанного преподавателя.'
+                    : 'Пока нет диалогов.'}
             </p>
             {normalizedQuery ? (
               <button
@@ -127,21 +185,93 @@ export function ChatThreadList({
           </div>
         ) : (
           <ul className="chat-thread-list">
-            {filteredThreads.map((thread) => {
-              const isActive = selectedPeerId === thread.peerId;
+            {unifiedItems.map((item) => {
+              if (item.kind === 'group') {
+                const { group } = item;
+                const target: ChatTarget = { scope: 'group', id: group.groupId };
+                const isActive = sameChatTarget(activeTarget, target);
+                const snippet = groupThreadSnippetText(group);
+                const isOwnLast = group.lastMessageSenderId === currentUserId;
+                const senderPrefix = isOwnLast
+                  ? 'Вы: '
+                  : group.lastMessageSenderName
+                    ? `${group.lastMessageSenderName}: `
+                    : '';
+                const subtitle = formatGroupSubtitle(group.memberCount);
+                const shortTime = formatThreadTime(group.lastMessageAt);
+
+                return (
+                  <li key={item.key}>
+                    <button
+                      type="button"
+                      className="chat-thread-item"
+                      data-active={isActive || undefined}
+                      aria-current={isActive ? 'true' : undefined}
+                      onClick={() => onSelectTarget(target)}
+                    >
+                      <span
+                        className={`chat-avatar chat-avatar--group${
+                          isActive ? ' chat-avatar--active' : ''
+                        }`}
+                        aria-hidden="true"
+                      >
+                        <Users size={18} />
+                      </span>
+
+                      <span className="chat-thread-item__body">
+                        <span className="chat-thread-item__top">
+                          <span className="chat-thread-item__name">{group.groupName}</span>
+                          {shortTime ? (
+                            <span className="chat-thread-item__time num">{shortTime}</span>
+                          ) : null}
+                        </span>
+                        <span className="chat-thread-item__sub">{subtitle}</span>
+                        <span className="chat-thread-item__bottom">
+                          <span
+                            className={`chat-thread-item__snippet${
+                              !snippet ? ' chat-thread-item__snippet--empty' : ''
+                            }`}
+                          >
+                            {snippet ? (
+                              <>
+                                {senderPrefix}
+                                <MathText text={snippet} />
+                              </>
+                            ) : (
+                              'Сообщений пока нет'
+                            )}
+                          </span>
+                          {group.unreadCount > 0 ? (
+                            <span
+                              className="chat-unread-badge num"
+                              aria-label={`Непрочитанных: ${group.unreadCount}`}
+                            >
+                              {group.unreadCount > 99 ? '99+' : group.unreadCount}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              }
+
+              const { thread } = item;
+              const target: ChatTarget = { scope: 'dm', id: thread.peerId };
+              const isActive = sameChatTarget(activeTarget, target);
               const snippet = threadSnippetText(thread);
               const isOwnLast = thread.lastMessageSenderId === currentUserId;
               const subtitle = formatPeerSubtitle(thread.peerRole, thread.peerGrade);
               const shortTime = formatThreadTime(thread.lastMessageAt);
 
               return (
-                <li key={thread.peerId}>
+                <li key={item.key}>
                   <button
                     type="button"
                     className="chat-thread-item"
                     data-active={isActive || undefined}
                     aria-current={isActive ? 'true' : undefined}
-                    onClick={() => onSelectThread(thread.peerId)}
+                    onClick={() => onSelectTarget(target)}
                   >
                     <span
                       className={`chat-avatar${isActive ? ' chat-avatar--active' : ''}`}
