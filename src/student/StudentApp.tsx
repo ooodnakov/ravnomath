@@ -42,6 +42,7 @@ import type {
   QuestionResult,
   SelfCheck,
 } from '../types';
+import { ExamVariantGenerator } from './ExamVariantGenerator';
 import { HomeworkCatalog } from './HomeworkCatalog';
 import { QuestionCard } from './QuestionCard';
 import {
@@ -63,6 +64,8 @@ import type { Draft } from './draftStorage';
 import './student.css';
 
 export { DRAFT_CHANGE_EVENT, hasHomeworkDraft } from './draftStorage';
+export { ExamVariantGenerator } from './ExamVariantGenerator';
+export type { ExamVariantGeneratorProps } from './ExamVariantGenerator';
 export { HomeworkCatalog } from './HomeworkCatalog';
 export type { HomeworkCatalogProps } from './HomeworkCatalog';
 export { QuestionCard } from './QuestionCard';
@@ -1520,13 +1523,26 @@ export function StudentApp() {
 
   if (!active) {
     return (
-      <HomeworkCatalog
-        status={state.status}
-        homeworks={state.homeworks}
-        error={state.message}
-        onRetry={() => setReloadToken((token) => token + 1)}
-        onOpen={setActive}
-      />
+      <div className="student-app">
+        <AppHeader activeSection="homeworks" />
+        <main className="page page-enter">
+          <div className="wrap">
+            <ExamVariantGenerator
+              onOpenAssignment={(assignmentId) =>
+                navigate(`/assignment/${encodeURIComponent(assignmentId)}`)
+              }
+            />
+          </div>
+          <HomeworkCatalog
+            status={state.status}
+            homeworks={state.homeworks}
+            error={state.message}
+            onRetry={() => setReloadToken((token) => token + 1)}
+            onOpen={setActive}
+            embedded
+          />
+        </main>
+      </div>
     );
   }
 

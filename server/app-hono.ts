@@ -21,6 +21,7 @@ import { registerLegacyRoutes, seedInitialContent } from './modules/legacy.ts';
 import { registerMediaRoutes } from './modules/media.ts';
 import { registerReviewRoutes } from './modules/review.ts';
 import { registerMasteryRoutes } from './modules/mastery.ts';
+import { registerExamVariantRoutes } from './modules/exam-variants.ts';
 import { registerNotificationRoutes } from './modules/notifications.ts';
 import { MAX_CHAT_TOTAL_UPLOAD_BYTES, registerChatRoutes } from './modules/chat.ts';
 import { registerBankRoutes } from './modules/bank.ts';
@@ -361,6 +362,7 @@ export function createApp({
   registerMediaRoutes(app, deps);
   registerReviewRoutes(app, deps);
   registerMasteryRoutes(app, deps);
+  registerExamVariantRoutes(app, deps);
   registerNotificationRoutes(app, deps);
   registerChatRoutes(app, deps);
   registerAnalyticsRoutes(app, deps);
