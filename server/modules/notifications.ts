@@ -11,6 +11,7 @@ import type {
 } from '../types.ts';
 import { readJsonBody } from '../shared/http.ts';
 import { buildNotificationEmail } from '../shared/mailer.ts';
+import { getChatHubForSql, type ChatHub } from './chat/ws.ts';
 import { normalizeNotificationPrefs, notificationCategoryForKind } from './push.ts';
 
 const DEFAULT_APP_URL = 'http://localhost:8095';
@@ -57,6 +58,10 @@ export interface CreateNotificationInput {
   link?: string;
   payload?: Record<string, unknown>;
   enqueueTelegram?: boolean;
+  webPushTag?: string;
+  telegramDelaySec?: number;
+  skipPushAndTelegram?: boolean;
+  chatHub?: ChatHub | null;
 }
 
 const notificationContextBySql = new WeakMap<SqlClient, NotificationDispatchContext>();
@@ -71,6 +76,9 @@ function notificationCtaLabel(kind: string): string {
   }
   if (kind === 'plan_updated') return 'Открыть учебный план';
   if (kind === 'student_joined') return 'Открыть учеников';
+  if (kind === 'chat_message' || kind === 'group_chat_message' || kind === 'group_broadcast') {
+    return 'Открыть диалог';
+  }
   return 'Открыть в кабинете';
 }
 
@@ -108,6 +116,10 @@ export async function createNotification({
   link = '',
   payload = {},
   enqueueTelegram = false,
+  webPushTag = undefined,
+  telegramDelaySec = undefined,
+  skipPushAndTelegram = false,
+  chatHub = null,
 }: CreateNotificationInput): Promise<FormattedNotification | null> {
   if (!userId || !kind || !title) return null;
   const id = randomUUID();
@@ -161,7 +173,29 @@ export async function createNotification({
         let jobsEnqueued = 0;
         let shouldKick = false;
 
-        if (recipient.has_push_subscriptions) {
+        const resolvedHub = chatHub ?? getChatHubForSql(sql);
+        let suppressChatDelivery = Boolean(skipPushAndTelegram);
+        if (
+          !suppressChatDelivery &&
+          resolvedHub &&
+          (kind === 'chat_message' || kind === 'group_chat_message' || kind === 'group_broadcast')
+        ) {
+          const payloadGroupId =
+            kind === 'group_chat_message' && typeof payload?.groupId === 'string'
+              ? payload.groupId.trim()
+              : '';
+          const payloadPeerId = typeof payload?.peerId === 'string' ? payload.peerId.trim() : '';
+          if (payloadGroupId) {
+            suppressChatDelivery = resolvedHub.isUserViewingConversation(userId, 'group', payloadGroupId);
+          } else if (payloadPeerId) {
+            suppressChatDelivery = resolvedHub.isUserViewingConversation(userId, 'dm', payloadPeerId);
+          }
+        }
+
+        const resolvedPushTag =
+          typeof webPushTag === 'string' && webPushTag.trim() ? webPushTag.trim() : kind;
+
+        if (!suppressChatDelivery && recipient.has_push_subscriptions) {
           await jobs
             .enqueueJob({
               queue: 'web_push',
@@ -173,7 +207,7 @@ export async function createNotification({
                 body,
                 link,
                 url: link || '/',
-                tag: kind,
+                tag: resolvedPushTag,
               },
             })
             .then(() => {
@@ -190,13 +224,20 @@ export async function createNotification({
         const hasTelegramId =
           typeof recipient.telegram_id === 'string' && recipient.telegram_id.trim().length > 0;
         const allowTelegram =
+          !suppressChatDelivery &&
           enqueueTelegram &&
           hasTelegramId &&
           !(category === 'reminders' && recipient.telegram_reminders === false);
         if (allowTelegram) {
+          const resolvedDelaySec =
+            typeof telegramDelaySec === 'number' && Number.isFinite(telegramDelaySec) && telegramDelaySec > 0
+              ? telegramDelaySec
+              : 0;
+          const runAt = resolvedDelaySec > 0 ? new Date(Date.now() + resolvedDelaySec * 1000) : null;
           await jobs
             .enqueueJob({
               queue: 'telegram_notify',
+              runAt,
               payload: {
                 userId,
                 notificationId: id,
@@ -210,7 +251,9 @@ export async function createNotification({
               },
             })
             .then(() => {
-              jobsEnqueued += 1;
+              if (resolvedDelaySec === 0) {
+                jobsEnqueued += 1;
+              }
             })
             .catch(() => {
               // Notification delivery via job queue must not break primary flow

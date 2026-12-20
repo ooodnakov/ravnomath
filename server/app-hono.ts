@@ -23,7 +23,12 @@ import { registerReviewRoutes } from './modules/review.ts';
 import { registerMasteryRoutes } from './modules/mastery.ts';
 import { registerExamVariantRoutes } from './modules/exam-variants.ts';
 import { registerNotificationRoutes } from './modules/notifications.ts';
-import { MAX_CHAT_TOTAL_UPLOAD_BYTES, registerChatRoutes } from './modules/chat.ts';
+import {
+  createChatHub,
+  MAX_CHAT_TOTAL_UPLOAD_BYTES,
+  registerChatRoutes,
+  setChatHubForSql,
+} from './modules/chat.ts';
 import { registerBankRoutes } from './modules/bank.ts';
 import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
 import { registerOAuthRoutes } from './modules/oauth.ts';
@@ -163,8 +168,11 @@ export function createApp({
       from: smtpFrom,
       logger,
     });
+  const chatHub = createChatHub({ sql, logger });
+  setChatHubForSql(sql, chatHub);
   const resolvedJobs =
-    jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl });
+    jobs ||
+    createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl, chatHub });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
   const whiteboardHub = createWhiteboardHub({ sql, logger });
 
@@ -223,6 +231,7 @@ export function createApp({
     isDev,
     auth,
     whiteboardHub,
+    chatHub,
     checkAccess,
     runMigrations,
     ensureInitialized,
@@ -230,6 +239,7 @@ export function createApp({
 
   app.deps = deps;
   app.whiteboardHub = whiteboardHub;
+  app.chatHub = chatHub;
   app.ensureInitialized = ensureInitialized;
   app.registerModule = (registerFn: AppModuleRegisterFn) => registerModule(app, registerFn, deps);
 
@@ -285,7 +295,7 @@ export function createApp({
     }
     if (
       method === 'POST' &&
-      p === '/api/chat/messages' &&
+      (p === '/api/chat/messages' || /^\/api\/chat\/groups\/[^/]+\/broadcast$/.test(p)) &&
       /^multipart\/form-data(?:\s*;|$)/.test(contentType)
     ) {
       return chatUploadBodyLimit(c, next);

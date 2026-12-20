@@ -2442,6 +2442,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
       'list_my_submissions',
       'mark_chat_read',
       'save_my_lesson_note',
+      'search_chat_messages',
       'send_chat_message',
       'submit_my_assignment',
       'toggle_chat_reaction',
@@ -2626,7 +2627,7 @@ test('Universal personal MCP tokens (/api/me/mcp-tokens) and strict student-scop
     assert.equal(teacherTokRes.json.role, 'teacher');
     const teacherTools = await env.mcpCall(teacherTokRes.json.token, 'tools/list', {});
     assert.equal(teacherTools.status, 200);
-    assert.equal((teacherTools.json?.result?.tools || []).length, 42);
+    assert.equal((teacherTools.json?.result?.tools || []).length, 43);
   } finally {
     await env.cleanup();
   }

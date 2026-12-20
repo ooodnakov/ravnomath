@@ -409,6 +409,7 @@ test('notification prefs normalization and category mapping helpers cover all ki
     reminders: true,
     submissions: true,
     students: true,
+    messages: true,
   });
   assert.equal(notificationCategoryForKind('submission_reviewed'), 'review');
   assert.equal(notificationCategoryForKind('submission_needs_revision'), 'review');
@@ -422,6 +423,9 @@ test('notification prefs normalization and category mapping helpers cover all ki
   assert.equal(notificationCategoryForKind('submission_submitted'), 'submissions');
   assert.equal(notificationCategoryForKind('submission_resubmitted'), 'submissions');
   assert.equal(notificationCategoryForKind('student_joined'), 'students');
+  assert.equal(notificationCategoryForKind('chat_message'), 'messages');
+  assert.equal(notificationCategoryForKind('group_chat_message'), 'messages');
+  assert.equal(notificationCategoryForKind('group_broadcast'), 'messages');
 });
 
 test('Push API: VAPID persistence, subscription validation/RBAC/pruning, test push with 410 cleanup, and category prefs', async () => {

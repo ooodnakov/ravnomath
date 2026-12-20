@@ -16,7 +16,8 @@ export type NotificationCategory =
   | 'assignments'
   | 'reminders'
   | 'submissions'
-  | 'students';
+  | 'students'
+  | 'messages';
 
 export type NotificationPrefs = Record<NotificationCategory, boolean>;
 
@@ -34,6 +35,7 @@ export const DEFAULT_NOTIFICATION_PREFS: Readonly<NotificationPrefs> = Object.fr
   reminders: true,
   submissions: true,
   students: true,
+  messages: true,
 });
 
 const PREF_KEYS = Object.keys(DEFAULT_NOTIFICATION_PREFS) as NotificationCategory[];
@@ -53,6 +55,9 @@ const KIND_TO_CATEGORY: Readonly<Record<string, NotificationCategory>> = Object.
   submission_submitted: 'submissions',
   submission_resubmitted: 'submissions',
   student_joined: 'students',
+  chat_message: 'messages',
+  group_chat_message: 'messages',
+  group_broadcast: 'messages',
 });
 
 function isPrefKey(key: string): key is NotificationCategory {

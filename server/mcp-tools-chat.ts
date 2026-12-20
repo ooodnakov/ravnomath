@@ -3,20 +3,29 @@ import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
-  aggregateReactions,
   CHAT_REACTION_KEYS,
-  generateMessageId,
-  getUnreadTotal,
+  editChatMessageTx,
+  emitChatReactionToParticipants,
+  getChatHubForSql,
   hydrateMessages,
+  listGroupThreads,
+  listMessagesPage,
   listThreads,
-  parseIsoTimestamp,
+  markChatReadService,
+  parseChatCursor,
   resolveChatPair,
+  resolveGroupChatAccess,
   resolveMessageAccess,
+  searchChatMessages,
+  sendChatMessageService,
+  softDeleteChatMessageTx,
+  toggleChatReactionTx,
+  type PreparedChatAttachment,
 } from './modules/chat.ts';
 import { detectAllowedMedia } from './modules/media.ts';
-import { deleteStorageKeys, runInTx } from './shared/http.ts';
+import { deleteStorageKeys } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
-import type { AuthUser, DbRow } from './types.ts';
+import type { AuthUser } from './types.ts';
 
 const MAX_BODY_LENGTH = 4000;
 const MAX_PHOTOS_PER_MESSAGE = 4;
@@ -89,24 +98,29 @@ async function resolveMcpChatUser(ctx: McpToolContext): Promise<AuthUser | null>
 }
 
 export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): void {
-  const { sql, storage, okResult, errResult, annotations } = ctx;
+  const { sql, storage, jobs, okResult, errResult, annotations } = ctx;
 
   server.registerTool(
     'list_chat_threads',
     {
       title: 'Диалоги в чате',
       description:
-        'Возвращает список доступных личных диалогов между учеником и преподавателем, количество непрочитанных и последнее сообщение.',
+        'Возвращает список доступных личных и групповых диалогов, количество непрочитанных и последнее сообщение.',
       annotations: annotations.read,
     },
     async () => {
       const user = await resolveMcpChatUser(ctx);
       if (!user) return errResult('Пользователь чата не найден.');
-      const threads = await listThreads(sql, user);
-      const unreadTotal = threads.reduce((sum, t) => sum + t.unreadCount, 0);
+      const [threads, groupThreads] = await Promise.all([
+        listThreads(sql, user),
+        listGroupThreads(sql, user),
+      ]);
+      const unreadTotal =
+        threads.reduce((sum, t) => sum + t.unreadCount, 0) +
+        groupThreads.reduce((sum, g) => sum + g.unreadCount, 0);
       return okResult(
-        `Диалогов: ${threads.length}, непрочитанных сообщений: ${unreadTotal}.`,
-        { threads, unreadTotal },
+        `Диалогов: ${threads.length}, групп: ${groupThreads.length}, непрочитанных сообщений: ${unreadTotal}.`,
+        { threads, groupThreads, unreadTotal },
       );
     },
   );
@@ -116,61 +130,68 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
     {
       title: 'Сообщения диалога',
       description:
-        'Читает историю сообщений с выбранным собеседником (включая вложения, ответы, пометки редактирования и реакции).',
+        'Читает историю сообщений с выбранным собеседником (peer_id) или в групповом чате (group_id), включая вложения, ответы, ссылки на материалы, упоминания, пометки редактирования и реакции.',
       inputSchema: {
-        peer_id: z.string().min(1).describe('ID собеседника'),
-        before: z.string().optional().describe('ISO-время для подгрузки более ранних сообщений'),
+        peer_id: z.string().min(1).optional().describe('ID собеседника (для личного диалога)'),
+        group_id: z.string().min(1).optional().describe('ID группы (для группового чата)'),
+        before: z
+          .string()
+          .optional()
+          .describe('Курсор nextCursor или ISO-время для подгрузки более ранних сообщений'),
         limit: z.number().int().min(1).max(100).optional().describe('Количество сообщений (1–100)'),
       },
       annotations: annotations.read,
     },
-    async ({ peer_id, before, limit }) => {
+    async ({ peer_id, group_id, before, limit }) => {
       const user = await resolveMcpChatUser(ctx);
       if (!user) return errResult('Пользователь чата не найден.');
 
-      const pair = await resolveChatPair(sql, user, peer_id.trim());
-      if (!pair.ok) return errResult(pair.error);
+      const peerId = peer_id?.trim() || '';
+      const groupId = group_id?.trim() || '';
+      if ((!peerId && !groupId) || (peerId && groupId)) {
+        return errResult('Укажите либо peer_id, либо group_id.');
+      }
 
       const pageLimit = Math.min(100, Math.max(1, limit ?? 50));
-      const fetchLimit = pageLimit + 1;
-      const beforeIso = parseIsoTimestamp(before);
+      const cursor = parseChatCursor(before);
 
-      const rows = beforeIso
-        ? await sql`
-            SELECT
-              cm.id, cm.teacher_id, cm.student_id, cm.sender_id,
-              u.full_name AS sender_name, u.role AS sender_role,
-              cm.body, cm.reply_to_id, cm.edited_at, cm.deleted_at, cm.read_at, cm.created_at
-            FROM chat_messages cm
-            JOIN users u ON u.id = cm.sender_id
-            WHERE cm.teacher_id = ${pair.teacherId}
-              AND cm.student_id = ${pair.studentId}
-              AND cm.created_at < ${beforeIso}::timestamptz
-            ORDER BY cm.created_at DESC, cm.id DESC
-            LIMIT ${fetchLimit}
-          `
-        : await sql`
-            SELECT
-              cm.id, cm.teacher_id, cm.student_id, cm.sender_id,
-              u.full_name AS sender_name, u.role AS sender_role,
-              cm.body, cm.reply_to_id, cm.edited_at, cm.deleted_at, cm.read_at, cm.created_at
-            FROM chat_messages cm
-            JOIN users u ON u.id = cm.sender_id
-            WHERE cm.teacher_id = ${pair.teacherId}
-              AND cm.student_id = ${pair.studentId}
-            ORDER BY cm.created_at DESC, cm.id DESC
-            LIMIT ${fetchLimit}
-          `;
+      if (groupId) {
+        const access = await resolveGroupChatAccess(sql, user, groupId);
+        if (!access.ok) return errResult(access.error);
 
-      const hasMore = rows.length > pageLimit;
-      const pageRows = hasMore ? rows.slice(0, pageLimit) : rows;
-      pageRows.reverse();
+        const { messages, hasMore, nextCursor } = await listMessagesPage({
+          sql,
+          groupId: access.group.id,
+          currentUserId: user.id,
+          limit: pageLimit,
+          cursor,
+        });
+        return okResult(`Загружено сообщений: ${messages.length}.`, {
+          peer: null,
+          group: access.group,
+          messages,
+          hasMore,
+          nextCursor,
+        });
+      }
 
-      const messages = await hydrateMessages(sql, pageRows, user.id);
+      const pair = await resolveChatPair(sql, user, peerId);
+      if (!pair.ok) return errResult(pair.error);
+
+      const { messages, hasMore, nextCursor } = await listMessagesPage({
+        sql,
+        teacherId: pair.teacherId,
+        studentId: pair.studentId,
+        currentUserId: user.id,
+        limit: pageLimit,
+        cursor,
+      });
       return okResult(`Загружено сообщений: ${messages.length}.`, {
         peer: pair.peer,
+        group: null,
         messages,
         hasMore,
+        nextCursor,
       });
     },
   );
@@ -180,10 +201,11 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
     {
       title: 'Отправить сообщение в чат',
       description:
-        'Отправляет сообщение в личный чат с собеседником. Поддерживает формулы KaTeX в $...$, ответ на существующее сообщение (reply_to_id) и вложения: до четырёх фотографий JPEG, PNG или WebP либо PDF, каждое до 8 МБ в base64, всего до 16 МБ. Формат вложения проверяется по байтам файла.',
+        'Отправляет сообщение в личный (peer_id) или групповой (group_id) чат. Поддерживает формулы KaTeX в $...$, ответ на существующее сообщение (reply_to_id) и вложения: до четырёх фотографий JPEG, PNG или WebP либо PDF, каждое до 8 МБ в base64, всего до 16 МБ. Допускается отправка одних вложений без текста.',
       inputSchema: {
-        peer_id: z.string().min(1).describe('ID собеседника'),
-        body: z.string().min(1).max(MAX_BODY_LENGTH).describe('Текст сообщения'),
+        peer_id: z.string().min(1).optional().describe('ID собеседника (для личного диалога)'),
+        group_id: z.string().min(1).optional().describe('ID группы (для группового чата)'),
+        body: z.string().max(MAX_BODY_LENGTH).optional().describe('Текст сообщения (можно опустить, если есть вложения)'),
         reply_to_id: z.string().optional().describe('ID сообщения для ответа'),
         photos: z
           .array(
@@ -202,43 +224,37 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
       },
       annotations: annotations.write,
     },
-    async ({ peer_id, body, reply_to_id, photos }) => {
+    async ({ peer_id, group_id, body, reply_to_id, photos }) => {
       const user = await resolveMcpChatUser(ctx);
       if (!user) return errResult('Пользователь чата не найден.');
 
-      const trimmedBody = body.trim();
-      if (trimmedBody.length < 1 || trimmedBody.length > MAX_BODY_LENGTH) {
+      const peerId = peer_id?.trim() || '';
+      const groupId = group_id?.trim() || '';
+      if ((!peerId && !groupId) || (peerId && groupId)) {
+        return errResult('Укажите либо peer_id, либо group_id.');
+      }
+
+      const trimmedBody = typeof body === 'string' ? body.trim() : '';
+      const photoInputs = photos ?? [];
+
+      if (trimmedBody.length > MAX_BODY_LENGTH) {
+        return errResult('Текст сообщения должен содержать от 1 до 4000 символов.');
+      }
+      if (photoInputs.length === 0 && trimmedBody.length < 1) {
         return errResult('Текст сообщения должен содержать от 1 до 4000 символов.');
       }
 
-      const pair = await resolveChatPair(sql, user, peer_id.trim());
-      if (!pair.ok) return errResult(pair.error);
-      const teacherId = pair.teacherId;
-      const studentId = pair.studentId;
-
-      const cleanReply = reply_to_id?.trim() || null;
-      if (cleanReply) {
-        const target = await sql`
-          SELECT id FROM chat_messages
-          WHERE id = ${cleanReply}
-            AND teacher_id = ${teacherId}
-            AND student_id = ${studentId}
-          LIMIT 1
-        `;
-        if (!target.length) {
-          return errResult('Сообщение для ответа не найдено в этом диалоге.');
-        }
+      let scopeSegment = '';
+      if (groupId) {
+        const access = await resolveGroupChatAccess(sql, user, groupId);
+        if (!access.ok) return errResult(access.error);
+        scopeSegment = `group_${access.group.id}`;
+      } else {
+        const pair = await resolveChatPair(sql, user, peerId);
+        if (!pair.ok) return errResult(pair.error);
+        scopeSegment = `${pair.teacherId}_${pair.studentId}`;
       }
 
-      const photoInputs = photos ?? [];
-      interface PreparedChatAttachment {
-        id: string;
-        storageKey: string;
-        originalName: string;
-        mimeType: string;
-        sizeBytes: number;
-        sortOrder: number;
-      }
       const preparedAttachments: PreparedChatAttachment[] = [];
       const uploadedKeys: string[] = [];
 
@@ -248,7 +264,7 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
           return errResult(`К одному сообщению можно прикрепить не более ${MAX_PHOTOS_PER_MESSAGE} файлов.`);
         }
 
-        const safePairSeg = `${teacherId}_${studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const safeSeg = scopeSegment.replace(/[^a-zA-Z0-9_-]/g, '_');
         let uploadError: string | null = null;
         let totalBytes = 0;
         try {
@@ -275,7 +291,7 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
               break;
             }
             const attId = randomUUID();
-            const storageKey = `chat/${safePairSeg}/${attId}.${detected.ext}`;
+            const storageKey = `chat/${safeSeg}/${attId}.${detected.ext}`;
             uploadedKeys.push(storageKey);
             await storage.put(storageKey, buffer, { contentType: detected.mimeType });
             preparedAttachments.push({
@@ -297,51 +313,36 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         }
       }
 
-      const id = generateMessageId();
-      let insertedRows: DbRow[];
       try {
-        insertedRows = await runInTx(sql, async (txSql) => {
-          const rows = await txSql`
-            INSERT INTO chat_messages (id, teacher_id, student_id, sender_id, body, reply_to_id)
-            VALUES (${id}, ${teacherId}, ${studentId}, ${user.id}, ${trimmedBody}, ${cleanReply})
-            RETURNING
-              id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-          `;
-          for (const att of preparedAttachments) {
-            await txSql`
-              INSERT INTO chat_attachments (
-                id, message_id, uploader_id, storage_key, original_name, mime_type, size_bytes, sort_order
-              )
-              VALUES (
-                ${att.id},
-                ${id},
-                ${user.id},
-                ${att.storageKey},
-                ${att.originalName},
-                ${att.mimeType},
-                ${att.sizeBytes},
-                ${att.sortOrder}
-              )
-            `;
-          }
-          return rows;
+        const result = await sendChatMessageService(
+          {
+            sql,
+            storage,
+            jobs,
+            chatHub: getChatHubForSql(sql),
+          },
+          {
+            user,
+            peerId: peerId || null,
+            groupId: groupId || null,
+            body: trimmedBody,
+            replyToId: reply_to_id?.trim() || null,
+            attachments: preparedAttachments,
+            uploadedKeysToCleanupOnError: uploadedKeys,
+            source: 'mcp',
+          },
+        );
+        if (!result.ok) {
+          await deleteStorageKeys(storage, uploadedKeys);
+          return errResult(result.error);
+        }
+        return okResult(`Сообщение отправлено (id: ${result.message.id}).`, {
+          message: result.message,
         });
       } catch {
         await deleteStorageKeys(storage, uploadedKeys);
         return errResult('Не удалось сохранить сообщение.');
       }
-
-      if (!insertedRows.length) {
-        await deleteStorageKeys(storage, uploadedKeys);
-        return errResult('Не удалось сохранить сообщение.');
-      }
-
-      const [message] = await hydrateMessages(
-        sql,
-        [{ ...insertedRows[0], sender_name: user.full_name, sender_role: user.role }],
-        user.id,
-      );
-      return okResult(`Сообщение отправлено (id: ${message.id}).`, { message });
     },
   );
 
@@ -350,7 +351,7 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
     {
       title: 'Вложение из чата',
       description:
-        'Возвращает вложение сообщения чата по id: изображения JPEG, PNG или WebP до 8 МБ передаются как image-блок, PDF и слишком большие файлы доступны по ссылке. Доступно участникам диалога.',
+        'Возвращает вложение сообщения чата по id: изображения JPEG, PNG или WebP до 8 МБ передаются как image-блок, PDF и слишком большие файлы доступны по ссылке. Доступно участникам личного или группового диалога.',
       inputSchema: {
         attachment_id: z.string().min(1).describe('ID вложения из message.attachments'),
       },
@@ -384,6 +385,7 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
           ca.size_bytes,
           cm.teacher_id,
           cm.student_id,
+          cm.group_id,
           cm.sender_id,
           cm.deleted_at
         FROM chat_attachments ca
@@ -396,15 +398,20 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
       }
 
       const row = rows[0];
-      const teacherId = String(row.teacher_id);
-      const studentId = String(row.student_id);
-      const senderId = String(row.sender_id);
-
-      let allowed = user.id === senderId || user.id === teacherId || user.id === studentId;
-      if (allowed && (user.id === teacherId || user.id === studentId)) {
-        const peerId = user.id === teacherId ? studentId : teacherId;
-        const pair = await resolveChatPair(sql, user, peerId);
-        if (!pair.ok) allowed = false;
+      let allowed = false;
+      if (row.group_id) {
+        const groupAccess = await resolveGroupChatAccess(sql, user, String(row.group_id));
+        allowed = groupAccess.ok;
+      } else {
+        const teacherId = String(row.teacher_id);
+        const studentId = String(row.student_id);
+        const senderId = String(row.sender_id);
+        allowed = user.id === senderId || user.id === teacherId || user.id === studentId;
+        if (allowed && (user.id === teacherId || user.id === studentId)) {
+          const peerId = user.id === teacherId ? studentId : teacherId;
+          const pair = await resolveChatPair(sql, user, peerId);
+          if (!pair.ok) allowed = false;
+        }
       }
       if (!allowed) return errResult('Нет доступа к файлу.');
 
@@ -503,37 +510,12 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         return errResult('Нельзя редактировать удалённое сообщение.');
       }
 
-      const trimmed = body.trim();
-      const txResult = await runInTx(sql, async (txSql) => {
-        const locked = await txSql`
-          SELECT id, deleted_at
-          FROM chat_messages
-          WHERE id = ${id} AND sender_id = ${user.id}
-          FOR UPDATE
-        `;
-        if (!locked.length || locked[0].deleted_at) {
-          return { ok: false as const, error: 'Нельзя редактировать удалённое сообщение.' };
-        }
-        const attRows = await txSql`
-          SELECT COUNT(*)::int AS cnt FROM chat_attachments WHERE message_id = ${id}
-        `;
-        if (Number(attRows[0]?.cnt || 0) === 0 && trimmed.length < 1) {
-          return { ok: false as const, error: 'Текст сообщения не может быть пустым.' };
-        }
-        const updated = await txSql`
-          UPDATE chat_messages
-          SET body = ${trimmed}, edited_at = now()
-          WHERE id = ${id}
-            AND sender_id = ${user.id}
-            AND deleted_at IS NULL
-          RETURNING
-            id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-        `;
-        if (!updated.length) {
-          return { ok: false as const, error: 'Нельзя редактировать удалённое сообщение.' };
-        }
-        return { ok: true as const, row: updated[0] };
-      });
+      const trimmedBody = body.trim();
+      if (trimmedBody.length > MAX_BODY_LENGTH) {
+        return errResult('Текст сообщения должен содержать не более 4000 символов.');
+      }
+
+      const txResult = await editChatMessageTx({ sql, id, senderId: user.id, trimmedBody });
       if (!txResult.ok) return errResult(txResult.error);
 
       const [message] = await hydrateMessages(
@@ -541,6 +523,16 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         [{ ...txResult.row, sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
         user.id,
       );
+
+      getChatHubForSql(sql)?.emitToUsers(access.participantIds, {
+        type: 'chat:edited',
+        scope: message.groupId ? 'group' : 'dm',
+        groupId: message.groupId,
+        teacherId: message.teacherId,
+        studentId: message.studentId,
+        message,
+      });
+
       return okResult('Сообщение отредактировано.', { message });
     },
   );
@@ -570,42 +562,7 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         return okResult('Сообщение удалено.', { message });
       }
 
-      const txResult = await runInTx(sql, async (txSql) => {
-        const locked = await txSql`
-          SELECT
-            id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-          FROM chat_messages
-          WHERE id = ${id} AND sender_id = ${user.id}
-          FOR UPDATE
-        `;
-        if (!locked.length) {
-          return { missing: true as const };
-        }
-        if (locked[0].deleted_at) {
-          return { missing: false as const, row: locked[0], storageKeys: [] as string[] };
-        }
-
-        const atts = await txSql<{ storage_key: string }>`
-          SELECT storage_key FROM chat_attachments WHERE message_id = ${id}
-        `;
-        await txSql`DELETE FROM chat_attachments WHERE message_id = ${id}`;
-        await txSql`DELETE FROM chat_reactions WHERE message_id = ${id}`;
-        const updated = await txSql`
-          UPDATE chat_messages
-          SET body = '', deleted_at = now(), edited_at = NULL
-          WHERE id = ${id}
-            AND sender_id = ${user.id}
-            AND deleted_at IS NULL
-          RETURNING
-            id, teacher_id, student_id, sender_id, body, reply_to_id, edited_at, deleted_at, read_at, created_at
-        `;
-        return {
-          missing: false as const,
-          row: updated[0] ?? locked[0],
-          storageKeys: atts.map((att) => String(att.storage_key || '')).filter(Boolean),
-        };
-      });
-
+      const txResult = await softDeleteChatMessageTx({ sql, id, senderId: user.id });
       if (txResult.missing) {
         return errResult('Сообщение не найдено.');
       }
@@ -617,6 +574,17 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         [{ ...txResult.row, sender_name: access.row.sender_name, sender_role: access.row.sender_role }],
         user.id,
       );
+
+      getChatHubForSql(sql)?.emitToUsers(access.participantIds, {
+        type: 'chat:deleted',
+        scope: message.groupId ? 'group' : 'dm',
+        groupId: message.groupId,
+        teacherId: message.teacherId,
+        studentId: message.studentId,
+        messageId: message.id,
+        message,
+      });
+
       return okResult('Сообщение удалено.', { message });
     },
   );
@@ -643,46 +611,22 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         return errResult('Нельзя поставить реакцию на удалённое сообщение.');
       }
 
-      const txResult = await runInTx(sql, async (txSql) => {
-        const locked = await txSql`
-          SELECT id, deleted_at
-          FROM chat_messages
-          WHERE id = ${id}
-          FOR UPDATE
-        `;
-        if (!locked.length) {
-          return { ok: false as const, error: 'Сообщение не найдено.' };
-        }
-        if (locked[0].deleted_at) {
-          return { ok: false as const, error: 'Нельзя поставить реакцию на удалённое сообщение.' };
-        }
-
-        const removed = await txSql`
-          DELETE FROM chat_reactions
-          WHERE message_id = ${id} AND user_id = ${user.id} AND reaction = ${reaction}
-          RETURNING reaction
-        `;
-        if (removed.length === 0) {
-          await txSql`
-            INSERT INTO chat_reactions (message_id, user_id, reaction)
-            SELECT cm.id, ${user.id}::text, ${reaction}::text
-            FROM chat_messages cm
-            WHERE cm.id = ${id} AND cm.deleted_at IS NULL
-            ON CONFLICT (message_id, user_id, reaction) DO NOTHING
-          `;
-        }
-
-        const rows = await txSql`
-          SELECT message_id, user_id, reaction FROM chat_reactions WHERE message_id = ${id}
-        `;
-        return { ok: true as const, removed: removed.length > 0, rows };
-      });
+      const txResult = await toggleChatReactionTx({ sql, id, userId: user.id, reaction });
       if (!txResult.ok) return errResult(txResult.error);
 
-      const reactions = aggregateReactions(txResult.rows, user.id).get(id) ?? [];
+      emitChatReactionToParticipants(getChatHubForSql(sql), {
+        messageId: id,
+        groupId: access.groupId,
+        teacherId: access.row.teacher_id ? String(access.row.teacher_id) : null,
+        studentId: access.row.student_id ? String(access.row.student_id) : null,
+        actorUserId: user.id,
+        participantIds: access.participantIds,
+        reactionRows: txResult.reactionRows,
+      });
+
       return okResult(txResult.removed ? 'Реакция снята.' : 'Реакция добавлена.', {
         messageId: id,
-        reactions,
+        reactions: txResult.reactions,
       });
     },
   );
@@ -691,34 +635,63 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
     'mark_chat_read',
     {
       title: 'Отметить диалог прочитанным',
-      description: 'Помечает все входящие непрочитанные сообщения от собеседника как прочитанные.',
+      description: 'Помечает все входящие непрочитанные сообщения от собеседника или в группе как прочитанные.',
       inputSchema: {
-        peer_id: z.string().min(1).describe('ID собеседника'),
+        peer_id: z.string().min(1).optional().describe('ID собеседника (для личного диалога)'),
+        group_id: z.string().min(1).optional().describe('ID группы (для группового чата)'),
       },
       annotations: annotations.write,
     },
-    async ({ peer_id }) => {
+    async ({ peer_id, group_id }) => {
       const user = await resolveMcpChatUser(ctx);
       if (!user) return errResult('Пользователь чата не найден.');
 
-      const pair = await resolveChatPair(sql, user, peer_id.trim());
-      if (!pair.ok) return errResult(pair.error);
+      const result = await markChatReadService({
+        sql,
+        user,
+        peerId: peer_id?.trim() || null,
+        groupId: group_id?.trim() || null,
+        chatHub: getChatHubForSql(sql),
+      });
+      if (!result.ok) return errResult(result.error);
 
-      const updated = await sql`
-        UPDATE chat_messages
-        SET read_at = now()
-        WHERE teacher_id = ${pair.teacherId}
-          AND student_id = ${pair.studentId}
-          AND sender_id <> ${user.id}
-          AND read_at IS NULL
-          AND deleted_at IS NULL
-        RETURNING id
-      `;
-      const unreadTotal = await getUnreadTotal(sql, user);
       return okResult(
-        `Отмечено прочитанными: ${updated.length}, осталось непрочитанных: ${unreadTotal}.`,
-        { markedCount: updated.length, unreadTotal },
+        `Отмечено прочитанными: ${result.markedCount}, осталось непрочитанных: ${result.unreadTotal}.`,
+        { markedCount: result.markedCount, unreadTotal: result.unreadTotal },
       );
+    },
+  );
+
+  server.registerTool(
+    'search_chat_messages',
+    {
+      title: 'Поиск сообщений в чате',
+      description:
+        'Ищет сообщения по тексту или заголовку прикреплённого материала в доступных личных и групповых диалогах.',
+      inputSchema: {
+        query: z.string().min(1).max(200).describe('Поисковый запрос'),
+        peer_id: z.string().min(1).optional().describe('Ограничить поиск личным диалогом'),
+        group_id: z.string().min(1).optional().describe('Ограничить поиск групповым чатом'),
+        limit: z.number().int().min(1).max(50).optional().describe('Максимум результатов (1–50)'),
+      },
+      annotations: annotations.read,
+    },
+    async ({ query, peer_id, group_id, limit }) => {
+      const user = await resolveMcpChatUser(ctx);
+      if (!user) return errResult('Пользователь чата не найден.');
+
+      const result = await searchChatMessages(sql, user, {
+        q: query,
+        peerId: peer_id,
+        groupId: group_id,
+        limit,
+      });
+      if (!result.ok) return errResult(result.error);
+
+      return okResult(`Найдено сообщений: ${result.messages.length}.`, {
+        messages: result.messages,
+        count: result.messages.length,
+      });
     },
   );
 }

@@ -1,5 +1,6 @@
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Context, Hono, MiddlewareHandler } from 'hono';
+import type { ChatHub } from './modules/chat/ws.ts';
 import type { WhiteboardHub } from './modules/whiteboards-ws.ts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -309,6 +310,7 @@ export interface AppDeps {
   telegramLoginClientSecret?: string;
   telegramBot?: TelegramBotController;
   whiteboardHub?: WhiteboardHub;
+  chatHub?: ChatHub;
   appUrl?: string;
   fetchImpl: FetchLike;
   telegramOidcTokenUrl?: string;
@@ -328,6 +330,7 @@ export type AnyMathApp = OpenAPIHono<AppEnv> & {
   deps: AppDeps;
   telegramBot: TelegramBotController;
   whiteboardHub: WhiteboardHub;
+  chatHub: ChatHub;
   ensureInitialized: () => Promise<void>;
   registerModule: (registerFn: AppModuleRegisterFn) => AnyMathApp;
 };

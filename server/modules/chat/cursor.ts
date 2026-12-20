@@ -165,21 +165,25 @@ export function parseChatCursor(
   }
 }
 
+export interface ValidatedChatUpload {
+  buffer: Buffer;
+  originalName: string;
+  mimeType: string;
+  ext: string;
+  sizeBytes: number;
+  sortOrder: number;
+}
+
+export type ValidateChatUploadsResult =
+  | { ok: true; files: ValidatedChatUpload[] }
+  | { ok: false; status: ContentfulStatusCode; error: string };
+
 /**
- * Validates size budgets & media magic bytes for chat uploads and stores them in object storage,
- * rolling back any already-uploaded keys on failure.
+ * Validates size budgets & media magic bytes for chat uploads without writing to object storage yet.
  */
-export async function validateAndStoreChatUploads({
-  storage,
-  uploadedFiles,
-  teacherId,
-  studentId,
-}: {
-  storage: StorageProvider;
-  uploadedFiles: ReadonlyArray<UploadedFileLike>;
-  teacherId: string;
-  studentId: string;
-}): Promise<StoreChatUploadsResult> {
+export async function validateChatUploads(
+  uploadedFiles: ReadonlyArray<UploadedFileLike>,
+): Promise<ValidateChatUploadsResult> {
   let declaredTotalBytes = 0;
   for (const file of uploadedFiles) {
     if (typeof file.size === 'number') {
@@ -193,54 +197,75 @@ export async function validateAndStoreChatUploads({
     }
   }
 
-  const preparedFiles: PreparedChatAttachment[] = [];
-  const uploadedKeys: string[] = [];
-  const safePairSeg = `${teacherId}_${studentId}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const validated: ValidatedChatUpload[] = [];
   let totalAttachmentBytes = 0;
 
+  for (let i = 0; i < uploadedFiles.length; i += 1) {
+    const file = uploadedFiles[i];
+    const remainingBudget = MAX_CHAT_TOTAL_UPLOAD_BYTES - totalAttachmentBytes;
+    if (remainingBudget <= 0) {
+      return { ok: false, status: 413, error: 'Общий размер вложений не должен превышать 20 МБ' };
+    }
+    const perFileCap = Math.min(MAX_UPLOAD_BYTES, remainingBudget);
+    const read = await readFileBounded(file, perFileCap);
+    if (read.tooLarge) {
+      const hitTotalLimit = remainingBudget < MAX_UPLOAD_BYTES;
+      return {
+        ok: false,
+        status: 413,
+        error: hitTotalLimit
+          ? 'Общий размер вложений не должен превышать 20 МБ'
+          : 'Размер файла не должен превышать 15 МБ',
+      };
+    }
+    const buffer = read.buffer;
+    if (buffer.length === 0) {
+      return { ok: false, status: 400, error: 'Файл пустой' };
+    }
+    totalAttachmentBytes += buffer.length;
+    const detected = detectAllowedMedia(buffer);
+    if (!detected) {
+      return { ok: false, status: 400, error: 'Допускаются только файлы JPEG, PNG, WebP или PDF' };
+    }
+    validated.push({
+      buffer,
+      originalName: sanitizeUploadFilename(file.name, detected.ext, 'attachment'),
+      mimeType: detected.mimeType,
+      ext: detected.ext,
+      sizeBytes: buffer.length,
+      sortOrder: i,
+    });
+  }
+
+  return { ok: true, files: validated };
+}
+
+export async function storeValidatedChatUploads({
+  storage,
+  validatedFiles,
+  scopeSegment,
+}: {
+  storage: StorageProvider;
+  validatedFiles: ReadonlyArray<ValidatedChatUpload>;
+  scopeSegment: string;
+}): Promise<StoreChatUploadsResult> {
+  const preparedFiles: PreparedChatAttachment[] = [];
+  const uploadedKeys: string[] = [];
+  const safeSeg = scopeSegment.replace(/[^a-zA-Z0-9_-]/g, '_');
+
   try {
-    for (let i = 0; i < uploadedFiles.length; i += 1) {
-      const file = uploadedFiles[i];
-      const remainingBudget = MAX_CHAT_TOTAL_UPLOAD_BYTES - totalAttachmentBytes;
-      if (remainingBudget <= 0) {
-        await deleteStorageKeys(storage, uploadedKeys);
-        return { ok: false, status: 413, error: 'Общий размер вложений не должен превышать 20 МБ' };
-      }
-      const perFileCap = Math.min(MAX_UPLOAD_BYTES, remainingBudget);
-      const read = await readFileBounded(file, perFileCap);
-      if (read.tooLarge) {
-        await deleteStorageKeys(storage, uploadedKeys);
-        const hitTotalLimit = remainingBudget < MAX_UPLOAD_BYTES;
-        return {
-          ok: false,
-          status: 413,
-          error: hitTotalLimit
-            ? 'Общий размер вложений не должен превышать 20 МБ'
-            : 'Размер файла не должен превышать 15 МБ',
-        };
-      }
-      const buffer = read.buffer;
-      if (buffer.length === 0) {
-        await deleteStorageKeys(storage, uploadedKeys);
-        return { ok: false, status: 400, error: 'Файл пустой' };
-      }
-      totalAttachmentBytes += buffer.length;
-      const detected = detectAllowedMedia(buffer);
-      if (!detected) {
-        await deleteStorageKeys(storage, uploadedKeys);
-        return { ok: false, status: 400, error: 'Допускаются только файлы JPEG, PNG, WebP или PDF' };
-      }
+    for (const file of validatedFiles) {
       const attId = randomUUID();
-      const storageKey = `chat/${safePairSeg}/${attId}.${detected.ext}`;
-      await storage.put(storageKey, buffer, { contentType: detected.mimeType });
+      const storageKey = `chat/${safeSeg}/${attId}.${file.ext}`;
+      await storage.put(storageKey, file.buffer, { contentType: file.mimeType });
       uploadedKeys.push(storageKey);
       preparedFiles.push({
         id: attId,
         storageKey,
-        originalName: sanitizeUploadFilename(file.name, detected.ext, 'attachment'),
-        mimeType: detected.mimeType,
-        sizeBytes: buffer.length,
-        sortOrder: i,
+        originalName: file.originalName,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+        sortOrder: file.sortOrder,
       });
     }
   } catch (err) {
@@ -249,4 +274,31 @@ export async function validateAndStoreChatUploads({
   }
 
   return { ok: true, files: preparedFiles, uploadedKeys };
+}
+
+/**
+ * Validates size budgets & media magic bytes for chat uploads and stores them in object storage,
+ * rolling back any already-uploaded keys on failure.
+ */
+export async function validateAndStoreChatUploads({
+  storage,
+  uploadedFiles,
+  teacherId,
+  studentId,
+  groupId,
+}: {
+  storage: StorageProvider;
+  uploadedFiles: ReadonlyArray<UploadedFileLike>;
+  teacherId?: string | null;
+  studentId?: string | null;
+  groupId?: string | null;
+}): Promise<StoreChatUploadsResult> {
+  const validated = await validateChatUploads(uploadedFiles);
+  if (!validated.ok) return validated;
+  const scopeSegment = groupId ? `group_${groupId}` : `${teacherId || 't'}_${studentId || 's'}`;
+  return storeValidatedChatUploads({
+    storage,
+    validatedFiles: validated.files,
+    scopeSegment,
+  });
 }

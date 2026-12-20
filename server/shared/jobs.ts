@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { buildSafeUrlButton, escapeHtml } from '../modules/telegram/api.ts';
+import { getChatHubForSql, type ChatHub } from '../modules/chat/ws.ts';
+import { buildSafeUrlButton, escapeHtml, type InlineKeyboardButton } from '../modules/telegram/api.ts';
 import { ensureVapidConfig, sendWebPushNotification } from './web-push.ts';
 import type {
   AppLogger,
@@ -24,6 +25,7 @@ export interface CreateJobQueueOptions {
   mailer?: Mailer | null;
   appUrl?: string;
   fetchImpl?: FetchLike;
+  chatHub?: ChatHub | null;
 }
 
 export function createJobQueue({
@@ -33,6 +35,7 @@ export function createJobQueue({
   mailer = null,
   appUrl = process.env.APP_URL || '',
   fetchImpl = globalThis.fetch,
+  chatHub = null,
 }: CreateJobQueueOptions): JobQueue {
   async function enqueueJob({
     queue,
@@ -253,12 +256,85 @@ export function createJobQueue({
 
   async function handleTelegramNotify(payload: DbRow): Promise<void> {
     if (!telegramBotToken) return;
+    const kind = typeof payload?.kind === 'string' ? payload.kind.trim() : '';
+    const isChatNotify =
+      kind === 'chat_message' || kind === 'group_chat_message' || kind === 'group_broadcast';
+    const recipientUserId = typeof payload?.userId === 'string' ? payload.userId.trim() : '';
+    const messageId = typeof payload?.messageId === 'string' ? payload.messageId.trim() : '';
+
+    let resolvedGroupId: string | null =
+      kind === 'group_chat_message' && typeof payload?.groupId === 'string' && payload.groupId.trim()
+        ? payload.groupId.trim()
+        : null;
+    let resolvedPeerId: string | null =
+      !resolvedGroupId && typeof payload?.peerId === 'string' && payload.peerId.trim()
+        ? payload.peerId.trim()
+        : null;
+
+    if (isChatNotify && messageId) {
+      const msgRows = await sql<{
+        id: string;
+        teacher_id: string | null;
+        student_id: string | null;
+        group_id: string | null;
+        sender_id: string;
+        read_at: string | Date | null;
+        deleted_at: string | Date | null;
+        created_at: string | Date;
+      }>`
+        SELECT id, teacher_id, student_id, group_id, sender_id, read_at, deleted_at, created_at
+        FROM chat_messages
+        WHERE id = ${messageId}
+        LIMIT 1
+      `;
+      if (!msgRows.length || msgRows[0].deleted_at) {
+        return;
+      }
+      const msg = msgRows[0];
+      if (!msg.group_id && msg.read_at) {
+        return;
+      }
+      if (msg.group_id) {
+        resolvedGroupId = String(msg.group_id);
+        resolvedPeerId = null;
+        if (recipientUserId) {
+          const readRows = await sql<{ last_read_at: string | Date }>`
+            SELECT last_read_at
+            FROM chat_group_reads
+            WHERE group_id = ${resolvedGroupId} AND user_id = ${recipientUserId}
+            LIMIT 1
+          `;
+          if (readRows.length > 0) {
+            const lastReadMs = new Date(readRows[0].last_read_at).getTime();
+            const createdMs = new Date(msg.created_at).getTime();
+            if (Number.isFinite(lastReadMs) && Number.isFinite(createdMs) && lastReadMs >= createdMs) {
+              return;
+            }
+          }
+        }
+      } else if (!resolvedPeerId) {
+        resolvedPeerId = String(msg.sender_id);
+      }
+
+      const hub = chatHub ?? getChatHubForSql(sql);
+      if (hub && recipientUserId) {
+        const viewing = resolvedGroupId
+          ? hub.isUserViewingConversation(recipientUserId, 'group', resolvedGroupId)
+          : resolvedPeerId
+            ? hub.isUserViewingConversation(recipientUserId, 'dm', resolvedPeerId)
+            : false;
+        if (viewing) {
+          return;
+        }
+      }
+    }
+
     let chatId: string | null = payload?.telegramId || null;
-    if (!chatId && payload?.userId) {
+    if (!chatId && recipientUserId) {
       const rows = await sql<{ telegram_id: string | null; active: boolean }>`
         SELECT telegram_id, active
         FROM users
-        WHERE id = ${payload.userId}
+        WHERE id = ${recipientUserId}
         LIMIT 1
       `;
       if (!rows.length || rows[0].active === false) return;
@@ -291,6 +367,21 @@ export function createJobQueue({
       parts.push(escapeHtml(url));
     }
 
+    const inlineRow: InlineKeyboardButton[] = [];
+    if (isChatNotify) {
+      const callbackData = resolvedGroupId
+        ? `chat:replyg:${resolvedGroupId}`
+        : resolvedPeerId
+          ? `chat:reply:${resolvedPeerId}`
+          : '';
+      if (callbackData && Buffer.byteLength(callbackData, 'utf8') <= 64) {
+        inlineRow.push({ text: 'Ответить', callback_data: callbackData });
+      }
+    }
+    if (urlButton) {
+      inlineRow.push(urlButton);
+    }
+
     const text = parts.join('\n\n') || 'Уведомление от Математика';
     const response = await fetchImpl(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
       method: 'POST',
@@ -300,16 +391,54 @@ export function createJobQueue({
         text,
         parse_mode: 'HTML',
         disable_web_page_preview: true,
-        ...(urlButton ? { reply_markup: { inline_keyboard: [[urlButton]] } } : {}),
+        ...(inlineRow.length > 0 ? { reply_markup: { inline_keyboard: [inlineRow] } } : {}),
       }),
       signal: AbortSignal.timeout(10_000),
     });
     if (response.status === 403) {
-      logger?.warn?.('telegram_notify_blocked', { userId: payload?.userId || null });
+      logger?.warn?.('telegram_notify_blocked', { userId: recipientUserId || null });
       return;
     }
     if (!response.ok) {
       throw new Error(`Telegram API ${response.status}`);
+    }
+
+    if (isChatNotify && recipientUserId) {
+      try {
+        const resJson = (await response.json().catch(() => null)) as {
+          ok?: unknown;
+          result?: { message_id?: unknown };
+        } | null;
+        const tgMsgId =
+          resJson?.ok && typeof resJson?.result?.message_id === 'number' && Number.isFinite(resJson.result.message_id)
+            ? Math.trunc(resJson.result.message_id)
+            : null;
+        if (tgMsgId !== null) {
+          await sql`
+            INSERT INTO telegram_chat_message_links (
+              telegram_chat_id,
+              telegram_message_id,
+              user_id,
+              peer_id,
+              group_id,
+              chat_message_id
+            )
+            VALUES (
+              ${String(chatId)},
+              ${tgMsgId},
+              ${recipientUserId},
+              ${resolvedGroupId ? null : resolvedPeerId},
+              ${resolvedGroupId},
+              ${messageId || null}
+            )
+            ON CONFLICT (telegram_chat_id, telegram_message_id) DO NOTHING
+          `;
+        }
+      } catch (err: unknown) {
+        logger?.warn?.('telegram_chat_link_insert_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { createApp } from './app-hono.ts';
 import { createPool, createSql } from './db.ts';
 import { seedStarterBankIfEmpty } from './modules/bank-seed.ts';
+import { authorizeChatWsRequest, matchChatWsPath, type ChatConnectionMeta, type ChatWsUser } from './modules/chat.ts';
 import { createMediaStorageCleanupHandler, MEDIA_STORAGE_CLEANUP_QUEUE } from './modules/media.ts';
 import { enqueueDueReminders } from './modules/reminders.ts';
 import { authorizeWhiteboardWsRequest, matchWhiteboardWsPath } from './modules/whiteboards.ts';
@@ -290,6 +291,7 @@ async function bootstrapMain(): Promise<void> {
       }
       await app.telegramBot.stopPolling().catch(() => {});
       await app.whiteboardHub.closeAll().catch(() => {});
+      await app.chatHub.closeAll().catch(() => {});
       try {
         await stopServer();
       } finally {
@@ -312,20 +314,52 @@ async function bootstrapMain(): Promise<void> {
       if (shuttingDown) return;
 
       if (typeof globalThis.Bun !== 'undefined') {
-        interface BunWsData {
-          boardId: string;
-          user: WhiteboardPeerUser;
-          scene: WhiteboardSceneData;
-          version: number;
-          meta?: WhiteboardConnectionMeta;
-        }
+        type BunWsData =
+          | {
+              kind: 'whiteboard';
+              boardId: string;
+              user: WhiteboardPeerUser;
+              scene: WhiteboardSceneData;
+              version: number;
+              meta?: WhiteboardConnectionMeta;
+            }
+          | {
+              kind: 'chat';
+              user: ChatWsUser;
+              meta?: ChatConnectionMeta;
+            };
         const server = globalThis.Bun.serve<BunWsData>({
           port,
           hostname: host,
           fetch: async (request, bunServer) => {
             const url = new URL(request.url);
+            const isWsUpgrade = request.headers.get('upgrade')?.toLowerCase() === 'websocket';
+            if (isWsUpgrade && matchChatWsPath(url.pathname)) {
+              await app.ensureInitialized();
+              const authResult = await authorizeChatWsRequest(sql, request.headers.get('cookie'));
+              if (!authResult.ok) {
+                return new Response(JSON.stringify({ error: authResult.error }), {
+                  status: authResult.status,
+                  headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                });
+              }
+              const upgraded = bunServer.upgrade(request, {
+                data: {
+                  kind: 'chat',
+                  user: {
+                    id: authResult.user.id,
+                    fullName: authResult.user.full_name,
+                    role: authResult.user.role,
+                  },
+                },
+              });
+              if (upgraded) {
+                return undefined as unknown as Response;
+              }
+              return new Response('WebSocket upgrade failed', { status: 400 });
+            }
             const wsBoardId = matchWhiteboardWsPath(url.pathname);
-            if (wsBoardId && request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+            if (wsBoardId && isWsUpgrade) {
               await app.ensureInitialized();
               const authResult = await authorizeWhiteboardWsRequest(
                 sql,
@@ -340,6 +374,7 @@ async function bootstrapMain(): Promise<void> {
               }
               const upgraded = bunServer.upgrade(request, {
                 data: {
+                  kind: 'whiteboard',
                   boardId: wsBoardId,
                   user: {
                     id: authResult.user.id,
@@ -360,6 +395,13 @@ async function bootstrapMain(): Promise<void> {
           websocket: {
             maxPayloadLength: 4 * 1024 * 1024,
             open(ws) {
+              if (ws.data.kind === 'chat') {
+                ws.data.meta = app.chatHub.join(ws.data.user, {
+                  send: (data) => ws.send(data),
+                  close: (code, reason) => ws.close(code, reason),
+                });
+                return;
+              }
               ws.data.meta = app.whiteboardHub.join(
                 ws.data.boardId,
                 {
@@ -378,13 +420,21 @@ async function bootstrapMain(): Promise<void> {
                   : message instanceof Uint8Array
                     ? message
                     : new Uint8Array(message as ArrayBufferLike);
+              if (ws.data.kind === 'chat') {
+                app.chatHub.handleMessage(ws.data.meta, payload);
+                return;
+              }
               app.whiteboardHub.handleMessage(ws.data.meta, payload);
             },
             close(ws) {
-              if (ws.data.meta) {
-                app.whiteboardHub.leave(ws.data.meta);
+              if (!ws.data.meta) return;
+              if (ws.data.kind === 'chat') {
+                app.chatHub.leave(ws.data.meta);
                 ws.data.meta = undefined;
+                return;
               }
+              app.whiteboardHub.leave(ws.data.meta);
+              ws.data.meta = undefined;
             },
           },
         });
