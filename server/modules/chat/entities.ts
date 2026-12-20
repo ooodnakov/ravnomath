@@ -600,6 +600,13 @@ async function fetchWhiteboards(
                 WHERE ts.teacher_id = ${user.id} AND ts.student_id = w.student_id
               )
             )
+            OR (
+              w.id LIKE 'group-%'
+              AND EXISTS (
+                SELECT 1 FROM student_groups g
+                WHERE w.id = 'group-' || g.id AND g.teacher_id = ${user.id}
+              )
+            )
           )
           AND (
             w.title ILIKE ${pattern} ESCAPE '\'
@@ -621,6 +628,13 @@ async function fetchWhiteboards(
                 WHERE ts.teacher_id = ${user.id} AND ts.student_id = w.student_id
               )
             )
+            OR (
+              w.id LIKE 'group-%'
+              AND EXISTS (
+                SELECT 1 FROM student_groups g
+                WHERE w.id = 'group-' || g.id AND g.teacher_id = ${user.id}
+              )
+            )
           ORDER BY (w.student_id = ${contextStudentId}) DESC NULLS LAST, w.updated_at DESC, w.id DESC
           LIMIT ${limit}
         `;
@@ -629,7 +643,17 @@ async function fetchWhiteboards(
       ? await sql`
           SELECT w.id, w.title, w.student_id, NULL::text AS student_name
           FROM whiteboards w
-          WHERE (w.owner_id = ${user.id} OR w.student_id = ${user.id})
+          WHERE (
+            w.owner_id = ${user.id}
+            OR w.student_id = ${user.id}
+            OR (
+              w.id LIKE 'group-%'
+              AND EXISTS (
+                SELECT 1 FROM student_group_members sgm
+                WHERE w.id = 'group-' || sgm.group_id AND sgm.student_id = ${user.id}
+              )
+            )
+          )
             AND w.title ILIKE ${pattern} ESCAPE '\'
           ORDER BY w.updated_at DESC, w.id DESC
           LIMIT ${limit}
@@ -637,7 +661,15 @@ async function fetchWhiteboards(
       : await sql`
           SELECT w.id, w.title, w.student_id, NULL::text AS student_name
           FROM whiteboards w
-          WHERE w.owner_id = ${user.id} OR w.student_id = ${user.id}
+          WHERE w.owner_id = ${user.id}
+            OR w.student_id = ${user.id}
+            OR (
+              w.id LIKE 'group-%'
+              AND EXISTS (
+                SELECT 1 FROM student_group_members sgm
+                WHERE w.id = 'group-' || sgm.group_id AND sgm.student_id = ${user.id}
+              )
+            )
           ORDER BY w.updated_at DESC, w.id DESC
           LIMIT ${limit}
         `;
