@@ -58,20 +58,23 @@
 - Формулы LaTeX записываются между `$...$` или `$$...$$`; внутри JSON обратный слэш удваивается (`\\frac{2}{4}`).
 - Для ввода выражений у ученика есть экранная клавиатура `MathKeypad` с предпросмотром формулы в KaTeX.
 
-## Стартовый банк и CLI-скрипты
+## Банк заданий, варианты ОГЭ/ЕГЭ и CLI-скрипты
 
-Если подключён внешний файл стартового банка (`content/bank/starter-bank.json`, либо путь из `STARTER_BANK_PATH` / `CONTENT_DIR`) и таблица `question_bank` пуста, платформа автоматически загружает задания из него при запуске. При отсутствии файла сервер стартует без ошибок.
+Банк заданий (`question_bank`) масштабирован до 32 000+ задач по программе 5–11 классов и экзаменационной подготовке. Каждая задача может хранить векторную SVG-схему (`question.visual`) и метаданные привязки к учебнику (`textbookId`, `sectionRef`, `exerciseNumber`), связывающие упражнения с параграфами и уроками. На базе банка работает генератор экзаменационных вариантов ОГЭ и ЕГЭ в формате ФИПИ.
+
+Если подключён внешний файл стартового банка (`content/bank/starter-bank.json`, либо путь из `STARTER_BANK_PATH` / `CONTENT_DIR`) и таблица `question_bank` пуста, платформа автоматически загружает задания из него при запуске. Для массового пополнения и обновления банка используется `scripts/bank/import.ts` (и серверный скрипт `./deploy/import-bank.sh` для production). При отсутствии файла сервер стартует без ошибок.
 
 Консольные утилиты используют переменные окружения `TUTOR_SECRET` и `SITE_URL` (по умолчанию `http://localhost:5173`):
 
 ```sh
-bun scripts/tutor.ts results           # сводка по попыткам и темам
-bun scripts/tutor.ts homework          # список опубликованных работ
-bun scripts/tutor.ts publish file.json # публикация работы из JSON
-bun scripts/sync-notes.ts              # синхронизация уроков из content/notes/ (или NOTES_DIR)
-bun scripts/seed-bank.ts               # загрузка стартового банка заданий
-bun scripts/import-library.ts          # импорт задач из локальной library/ в банк
-bun scripts/s3-smoke.ts                # проверка S3 или локального хранилища
+bun scripts/tutor.ts results             # сводка по попыткам и темам
+bun scripts/tutor.ts homework            # список опубликованных работ
+bun scripts/tutor.ts publish file.json   # публикация работы из JSON
+bun scripts/sync-notes.ts                # синхронизация уроков из content/notes/ (или NOTES_DIR)
+bun scripts/seed-bank.ts                 # загрузка стартового банка заданий
+bun scripts/bank/import.ts --upsert ...  # пакетный импорт/обновление банка заданий в PostgreSQL или PGlite
+./deploy/import-bank.sh valid-bank.json  # импорт банка в production-контейнер (локально или по SSH)
+bun scripts/s3-smoke.ts                  # проверка S3 или локального хранилища
 ```
 
 ::: warning Локальная папка `library/`

@@ -237,6 +237,7 @@ S3_ARCHIVE_TMP=""
 VERIFY_TMP_DIR=""
 VERIFY_DB=""
 ALERT_SENT=0
+ALERTS_ARMED=1
 
 send_telegram_alert() {
   local message="$1"
@@ -272,21 +273,35 @@ cleanup() {
   cleanup_verify_db
 }
 
-on_error() {
-  local exit_code="$?"
-  echo "[backup] ERROR during step '${CURRENT_STEP}' (exit ${exit_code})." >&2
-  cleanup
-  if [ "$ALERT_SENT" -eq 0 ]; then
+notify_failure() {
+  local exit_code="$1"
+  if [ "$ALERTS_ARMED" -eq 1 ] && [ "$ALERT_SENT" -eq 0 ]; then
     ALERT_SENT=1
     local ts
     ts="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
     send_telegram_alert "AnyMath backup failed on ${HOST_LABEL} at step '${CURRENT_STEP}' (exit ${exit_code}) at ${ts}."
   fi
+}
+
+on_error() {
+  local exit_code="$?"
+  echo "[backup] ERROR during step '${CURRENT_STEP}' (exit ${exit_code})." >&2
+  cleanup
+  notify_failure "$exit_code"
   exit "$exit_code"
 }
 
+on_exit() {
+  local exit_code="$?"
+  cleanup
+  if [ "$exit_code" -ne 0 ] && [ "$ALERT_SENT" -eq 0 ]; then
+    echo "[backup] ERROR during step '${CURRENT_STEP}' (exit ${exit_code})." >&2
+    notify_failure "$exit_code"
+  fi
+}
+
 trap on_error ERR
-trap cleanup EXIT
+trap on_exit EXIT
 
 mkdir -p "$BACKUP_DIR"
 

@@ -16,8 +16,9 @@ cp .env.example .env
 | --- | --- |
 | `./deploy/setup.sh` | Первичная настройка роли и базы `anymath` в PostgreSQL, генерация `.env`, сборка и запуск контейнера |
 | `./deploy/update.sh` | Обновление из `origin/main`, пересборка образа, перезапуск и ожидание `/api/health` (до 30 с) |
-| `./deploy/backup.sh` | Дамп PostgreSQL, архив локальных загрузок или зеркало S3 (`BACKUP_S3=1`), опциональная проверка восстановления (`--verify` / `--verify-only`), ротация и алерты в Telegram |
+| `./deploy/backup.sh` | Дамп PostgreSQL, архив локальных загрузок или снимок S3 (автоматически при заданных `S3_*` / `S3_RCLONE_SOURCE`), опциональная проверка восстановления (`--verify` / `--verify-only`), ротация и алерты в Telegram |
 | `./deploy/health-check.sh` | Cron-проверка `/api/health` и опционального лендинга с дедупликацией алертов в Telegram |
+| `./deploy/import-bank.sh` | Импорт валидированного JSON-банка заданий в работающий контейнер (`--upsert` по умолчанию), локально на сервере или по SSH с gzip-потоком и выводом сводки по БД |
 
 После первого запуска создайте первого администратора через `POST /api/auth/bootstrap-admin` с заголовком `Authorization: Bearer <ADMIN_SECRET>` (эндпоинт работает только пока в базе нет ни одного администратора).
 
@@ -39,6 +40,23 @@ cp .env.example .env
 - **Web Push:** `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (если не заданы, пара ключей генерируется автоматически и сохраняется в таблице `app_settings`).
 - **Внешний GPU OCR-воркер:** `OCR_WORKER_SECRET` (≥ 32 символов). Инструкция по запуску pull-воркера на ПК с GPU находится в [`scripts/ocr-worker/README.md`](../scripts/ocr-worker/README.md).
 - **Внешний каталог контента:** опциональные `CONTENT_HOST_DIR` (по умолчанию `./content`, монтируется в контейнер как `/app/content:ro`), `CONTENT_DIR`, `NOTES_DIR`, `STARTER_BANK_PATH`, `INITIAL_HOMEWORK_PATH`. Если в `CONTENT_HOST_DIR` клонирован отдельный git-репозиторий с уроками и заданиями, `./deploy/update.sh` автоматически обновляет его через `git pull --ff-only`.
+
+## Импорт банка заданий в production
+
+Скрипт `./deploy/import-bank.sh` загружает валидированный файл банка (`valid-bank.json` или `.json.gz`) в работающий контейнер `APP_CONTAINER` (по умолчанию `anymath`), выполняет `bun scripts/bank/import.ts --in /tmp/... --upsert`, гарантированно удаляет временные файлы через `trap` и выводит актуальные счётчики таблицы `question_bank`:
+
+```sh
+# Локально на сервере
+./deploy/import-bank.sh /path/to/valid-bank.json
+
+# Удалённо с рабочей машины по SSH (с gzip-сжатием потока)
+./deploy/import-bank.sh --remote user@server --remote-dir /path/to/anymath /path/to/valid-bank.json
+
+# Проверка без записи в БД и фильтрация
+./deploy/import-bank.sh --remote user@server --dry-run --grades 5-11 /path/to/valid-bank.json
+```
+
+Параметры хоста и контейнера можно передавать как флагами (`--remote`, `--remote-dir`, `--container`), так и переменными окружения (`REMOTE_HOST`, `REMOTE_DIR`, `APP_CONTAINER`).
 
 ## Обратный прокси и контейнер
 

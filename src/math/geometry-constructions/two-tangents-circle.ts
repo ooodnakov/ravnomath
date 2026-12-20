@@ -73,56 +73,18 @@ export default {
     board.create('segment', [p, a], { strokeColor: colors.accent, strokeWidth: 2.5, highlight: false });
     board.create('segment', [p, b], { strokeColor: colors.accent, strokeWidth: 2.5, highlight: false });
 
-    const addRightAngle = (sign: 1 | -1) => {
-      const sqSize = 0.24;
-      const p1 = board.create('point', [
-        () => {
-          const [ax] = tangentPoint(p.X(), sign);
-          return ax - (ax / RADIUS) * sqSize;
-        },
-        () => {
-          const [, ay] = tangentPoint(p.X(), sign);
-          return ay - (ay / RADIUS) * sqSize;
-        },
-      ], hidden);
-      const p2 = board.create('point', [
-        () => {
-          const [ax, ay] = tangentPoint(p.X(), sign);
-          const dx = p.X() - ax;
-          const dy = -ay;
-          const len = Math.hypot(dx, dy);
-          return ax - (ax / RADIUS) * sqSize + (dx / len) * sqSize;
-        },
-        () => {
-          const [ax, ay] = tangentPoint(p.X(), sign);
-          const dx = p.X() - ax;
-          const dy = -ay;
-          const len = Math.hypot(dx, dy);
-          return ay - (ay / RADIUS) * sqSize + (dy / len) * sqSize;
-        },
-      ], hidden);
-      const p3 = board.create('point', [
-        () => {
-          const [ax, ay] = tangentPoint(p.X(), sign);
-          const dx = p.X() - ax;
-          const dy = -ay;
-          const len = Math.hypot(dx, dy);
-          return ax + (dx / len) * sqSize;
-        },
-        () => {
-          const [ax, ay] = tangentPoint(p.X(), sign);
-          const dx = p.X() - ax;
-          const dy = -ay;
-          const len = Math.hypot(dx, dy);
-          return ay + (dy / len) * sqSize;
-        },
-      ], hidden);
-      board.create('segment', [p1, p2], { strokeColor: colors.muted, strokeWidth: 1, highlight: false });
-      board.create('segment', [p2, p3], { strokeColor: colors.muted, strokeWidth: 1, highlight: false });
-    };
-
-    addRightAngle(1);
-    addRightAngle(-1);
+    for (const contact of [a, b]) {
+      board.create('nonreflexangle', [o, contact, p], {
+        type: 'square',
+        orthoType: 'square',
+        radius: 0.24,
+        withLabel: false,
+        fillOpacity: 0,
+        strokeColor: colors.muted,
+        strokeWidth: 1.2,
+        highlight: false,
+      });
+    }
 
     p.on('drag', () => {
       const clamped = Math.max(MIN_D, Math.min(MAX_D, p.X()));

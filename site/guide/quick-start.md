@@ -37,7 +37,7 @@ bun run dev
 | `bun run dev` | Vite + Hono API на встроенном PGlite (`http://localhost:5173`) |
 | `bun run start` | Production-сервер `bun server/app.ts` на порту `8095` |
 | `bun run typecheck` | Проверка типов фронтенда (`tsconfig.json`) и сервера/скриптов (`tsconfig.server.json`) |
-| `bun run test` | Запуск всех 11 тестовых наборов (`tests/*.test.ts`) на общем снимке PGlite |
+| `bun run test` | Запуск всех тестовых наборов (`tests/*.test.ts`) на общем снимке PGlite |
 | `bun run build` | `typecheck` + сборка клиентского бандла Vite в `dist/` |
 | `bun run check` | Полная кроссплатформенная проверка: `typecheck` + `test` + `build` |
 | `bun run mcp:smoke` | Smoke-тест MCP-эндпоинта (передайте `BASE=...` против запущенного сервера) |

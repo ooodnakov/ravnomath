@@ -59,6 +59,15 @@ TELEGRAM_BOT_TOKEN="${TELEGRAM_BOT_TOKEN:-}"
 ALERT_TELEGRAM_CHAT_ID="${ALERT_TELEGRAM_CHAT_ID:-}"
 HOST_LABEL="${HOST_LABEL:-$(hostname -s 2>/dev/null || echo anymath)}"
 
+if ! [[ "$CHECK_TIMEOUT" =~ ^[0-9]+([.][0-9]+)?$ ]] || [ "$CHECK_TIMEOUT" = "0" ]; then
+  echo "[health-check] CHECK_TIMEOUT must be a positive number (got: '${CHECK_TIMEOUT}')." >&2
+  exit 2
+fi
+if ! command -v curl >/dev/null 2>&1; then
+  echo "[health-check] curl is required but not installed." >&2
+  exit 1
+fi
+
 NOW_UTC="$(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -94,15 +103,19 @@ write_state() {
   local state_dir
   state_dir="$(dirname "$STATE_FILE")"
   mkdir -p "$state_dir"
-  local state_tmp="${STATE_FILE}.tmp.$$"
-  {
+  local state_tmp
+  state_tmp="$(mktemp "${state_dir}/.anymath-health-state.XXXXXX")"
+  if ! {
     printf 'STATUS=%s\n' "$status"
     printf 'SINCE=%s\n' "$since"
     printf 'UPDATED=%s\n' "$NOW_UTC"
     if [ -n "$reason" ]; then
       printf 'REASON=%s\n' "$reason"
     fi
-  } > "$state_tmp"
+  } > "$state_tmp"; then
+    rm -f "$state_tmp"
+    return 1
+  fi
   mv "$state_tmp" "$STATE_FILE"
 }
 

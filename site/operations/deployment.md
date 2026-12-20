@@ -18,8 +18,26 @@ cp .env.example .env
 | --- | --- |
 | `./deploy/setup.sh` | Первичная настройка роли и базы `anymath` в PostgreSQL, генерация `.env`, сборка и запуск контейнера |
 | `./deploy/update.sh` | Обновление из `origin/main`, пересборка образа, перезапуск контейнера и ожидание `/api/health` (до 30 с) |
-| `./deploy/backup.sh` | Дамп PostgreSQL, архив локальных загрузок или зеркало S3 (`BACKUP_S3=1`), опциональная проверка восстановления (`--verify` / `--verify-only`), ротация и алерты в Telegram |
+| `./deploy/backup.sh` | Дамп PostgreSQL, архив локальных загрузок или снимок S3 (автоматически при заданных `S3_*` / `S3_RCLONE_SOURCE`), опциональная проверка восстановления (`--verify` / `--verify-only`), ротация и алерты в Telegram |
 | `./deploy/health-check.sh` | Cron-проверка `/api/health` и опционального лендинга с дедупликацией алертов в Telegram |
+| `./deploy/import-bank.sh` | Импорт валидированного JSON-банка заданий в работающий контейнер (`--upsert` по умолчанию), локально на сервере или удалённо по SSH с gzip-сжатием |
+
+## Импорт банка заданий
+
+Для загрузки или обновления банка заданий (32 000+ задач) в production-контейнере предусмотрен скрипт `./deploy/import-bank.sh`. Он копирует файл во временный путь внутри контейнера `APP_CONTAINER` (по умолчанию `anymath`), запускает `bun scripts/bank/import.ts --in /tmp/... --upsert`, удаляет временные файлы через `trap` и печатает актуальные счётчики таблицы `question_bank`:
+
+```sh
+# Локально на сервере
+./deploy/import-bank.sh /path/to/valid-bank.json
+
+# Удалённо по SSH (gzip-поток)
+./deploy/import-bank.sh --remote user@server --remote-dir /path/to/anymath /path/to/valid-bank.json
+
+# Пробный прогон без записи в БД
+./deploy/import-bank.sh --remote user@server --dry-run /path/to/valid-bank.json
+```
+
+Параметры можно задавать флагами (`--remote`, `--remote-dir`, `--container`, `--no-upsert`, `--grades`, `--source`) или через переменные окружения `REMOTE_HOST`, `REMOTE_DIR`, `APP_CONTAINER`.
 
 ## Контейнер и обратный прокси
 

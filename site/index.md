@@ -4,7 +4,7 @@ layout: home
 hero:
   name: RavnoMath
   text: Платформа для занятий и домашних работ по математике.
-  tagline: Уроки в Markdown и KaTeX с векторными чертежами, алгебраическая автопроверка без eval, фото тетради с локальным GPU OCR, интервальное повторение FSRS и MCP для ИИ-ассистентов.
+  tagline: 322 урока в Markdown и KaTeX с векторными чертежами и математическими подписями, банк на 32 000+ заданий с привязкой к учебникам, генератор вариантов ОГЭ/ЕГЭ, алгебраическая автопроверка без eval, фото тетради с GPU OCR, FSRS и MCP.
   actions:
     - theme: brand
       text: Быстрый старт
@@ -17,12 +17,12 @@ hero:
       link: https://github.com/ooodnakov/ravnomath
 
 features:
-  - title: Уроки в Markdown, KaTeX и SVG
-    details: Уроки в Markdown с формулами KaTeX, графиками функций (plot) и чертежами (geometry), синхронизацией из внешнего каталога, личными заметками по выделенному тексту, учебным планом, режимом «Рядом» и пробным уроком /try.
+  - title: 322 урока в Markdown, KaTeX и SVG
+    details: Программа 5–11 классов в центрированной читалке с настраиваемой шириной колонки, графиками и чертежами с математическими подписями SVG, 75 интерактивными построениями, связью с параграфами учебников, личными заметками, режимом «Рядом» и пробным уроком /try.
     link: /content/lessons
     linkText: Формат уроков
-  - title: Автопроверка и фото тетради
-    details: Типы choice, number, fraction, алгебраический expression без eval, open и вложенные group/subquestions, загрузка фото или PDF (Ctrl+V, QR с телефона, Telegram) и асинхронный GPU OCR.
+  - title: Банк 32 000+ заданий, ОГЭ/ЕГЭ и фото тетради
+    details: Типы choice, number, fraction, expression без eval, open и group/subquestions, привязка к учебникам и SVG-схемы к задачам, генератор экзаменационных вариантов по спецификации ФИПИ, загрузка фото или PDF и асинхронный GPU OCR.
     link: /content/homework-json
     linkText: Формат заданий
   - title: Кабинет преподавателя и FSRS
