@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError } from '../../api';
 import {
   deleteChatMessage,
@@ -6,43 +6,77 @@ import {
   fetchChatMessages,
   fetchChatThreads,
   sendChatMessage,
+  sendGroupBroadcast,
   toggleChatReaction,
 } from '../chatApi';
-import type { ChatMessage, ChatPeer, ChatReactionKey, ChatThread } from '../chatApi';
+import type {
+  ChatContextRef,
+  ChatGroupInfo,
+  ChatGroupThread,
+  ChatMention,
+  ChatMessage,
+  ChatPeer,
+  ChatReactionKey,
+  ChatThread,
+} from '../chatApi';
 import {
   MESSAGES_PAGE_LIMIT,
   applyOptimisticReaction,
+  chatTargetKey,
+  filterActiveMentions,
+  loadChatDrafts,
   mergeMessages,
+  resolvePaginationCursor,
+  sameChatTarget,
+  saveChatDraft,
+  updateGroupThreadsAfterSend,
   updateThreadsAfterSend,
 } from './chatFormat';
-import type { ChatCurrentUser, ChatHeaderPeer } from './chatFormat';
+import type { ChatCurrentUser, ChatHeaderPeer, ChatTarget } from './chatFormat';
 import { useChatAttachments } from './useChatAttachments';
 import { useChatSync } from './useChatSync';
-import type { PendingScrollAction } from './useChatSync';
+import type { PendingScrollAction, TypingUserEntry } from './useChatSync';
 
 interface UseChatSessionOptions {
   currentUser: ChatCurrentUser | null;
   initialPeerId: string | null;
+  initialGroupId?: string | null;
+  initialContextRef?: ChatContextRef | null;
   isMobile: boolean;
   onUnreadChange?: (total: number) => void;
+}
+
+function resolveInitialTarget(
+  initialPeerId: string | null | undefined,
+  initialGroupId: string | null | undefined,
+): ChatTarget | null {
+  const cleanGroup = initialGroupId?.trim() || null;
+  if (cleanGroup) return { scope: 'group', id: cleanGroup };
+  const cleanPeer = initialPeerId?.trim() || null;
+  if (cleanPeer) return { scope: 'dm', id: cleanPeer };
+  return null;
 }
 
 export function useChatSession({
   currentUser,
   initialPeerId,
+  initialGroupId = null,
+  initialContextRef = null,
   isMobile,
   onUnreadChange,
 }: UseChatSessionOptions) {
-  const cleanInitialPeerId = initialPeerId?.trim() || null;
+  const initialTarget = resolveInitialTarget(initialPeerId, initialGroupId);
+  const initialDrafts = useMemo(() => loadChatDrafts(), []);
 
   const [threadsStatus, setThreadsStatus] = useState<'loading' | 'error' | 'ready'>('loading');
   const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [groupThreads, setGroupThreads] = useState<ChatGroupThread[]>([]);
   const [threadsError, setThreadsError] = useState('');
   const [unreadTotal, setUnreadTotal] = useState(0);
 
-  const [selectedPeerId, setSelectedPeerId] = useState<string | null>(cleanInitialPeerId);
+  const [activeTarget, setActiveTarget] = useState<ChatTarget | null>(initialTarget);
   const [mobilePane, setMobilePane] = useState<'list' | 'thread'>(
-    cleanInitialPeerId ? 'thread' : 'list',
+    initialTarget ? 'thread' : 'list',
   );
 
   const [messagesStatus, setMessagesStatus] = useState<'idle' | 'loading' | 'error' | 'ready'>(
@@ -50,15 +84,24 @@ export function useChatSession({
   );
   const [messagesError, setMessagesError] = useState('');
   const [activePeer, setActivePeer] = useState<ChatPeer | null>(null);
+  const [activeGroup, setActiveGroup] = useState<ChatGroupInfo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() =>
+    initialTarget ? initialDrafts[chatTargetKey(initialTarget)] ?? '' : '',
+  );
+  const [pendingContextRef, setPendingContextRef] = useState<ChatContextRef | null>(
+    initialContextRef,
+  );
+  const [pendingMentions, setPendingMentions] = useState<ChatMention[]>([]);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
   const [editingMsg, setEditingMsg] = useState<ChatMessage | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
+  const [typingByKey, setTypingByKey] = useState<Record<string, TypingUserEntry[]>>({});
   const [reloadThreadsToken, setReloadThreadsToken] = useState(0);
   const [reloadMessagesToken, setReloadMessagesToken] = useState(0);
 
@@ -68,14 +111,17 @@ export function useChatSession({
   const onUnreadChangeRef = useRef(onUnreadChange);
   onUnreadChangeRef.current = onUnreadChange;
 
-  const selectedPeerIdRef = useRef(selectedPeerId);
-  selectedPeerIdRef.current = selectedPeerId;
+  const activeTargetRef = useRef<ChatTarget | null>(activeTarget);
+  activeTargetRef.current = activeTarget;
 
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
+
+  const groupThreadsRef = useRef(groupThreads);
+  groupThreadsRef.current = groupThreads;
 
   const isMountedRef = useRef(true);
 
@@ -88,8 +134,12 @@ export function useChatSession({
   const currentUserIdRef = useRef(currentUser?.id ?? null);
   currentUserIdRef.current = currentUser?.id ?? null;
 
-  const draftsByPeerRef = useRef<Record<string, string>>({});
+  const draftsByKeyRef = useRef<Record<string, string>>({ ...initialDrafts });
   const pendingScrollActionRef = useRef<PendingScrollAction>(null);
+
+  const activeTargetKey = activeTarget ? chatTargetKey(activeTarget) : null;
+  const selectedPeerId = activeTarget?.scope === 'dm' ? activeTarget.id : null;
+  const selectedGroupId = activeTarget?.scope === 'group' ? activeTarget.id : null;
 
   const {
     pendingFiles,
@@ -101,7 +151,7 @@ export function useChatSession({
     handleStageDragLeave,
     handleStageDrop,
   } = useChatAttachments({
-    selectedPeerId,
+    activeTargetKey,
     isEditing: Boolean(editingMsg),
     onError: setSendError,
   });
@@ -113,59 +163,103 @@ export function useChatSession({
     };
   }, []);
 
-  // Sync external initialPeerId changes.
+  const persistDraftForKey = useCallback((key: string, value: string) => {
+    if (value.length > 0) {
+      draftsByKeyRef.current[key] = value;
+    } else {
+      delete draftsByKeyRef.current[key];
+    }
+    draftsByKeyRef.current = saveChatDraft(key, value);
+  }, []);
+
+  // Sync external initialPeerId / initialGroupId changes.
+  const externalTargetScope = initialTarget?.scope ?? null;
+  const externalTargetId = initialTarget?.id ?? null;
   useEffect(() => {
-    if (!cleanInitialPeerId) return;
-    if (selectedPeerIdRef.current !== cleanInitialPeerId) {
-      if (selectedPeerIdRef.current) {
-        draftsByPeerRef.current[selectedPeerIdRef.current] = draftRef.current;
+    if (!externalTargetScope || !externalTargetId) return;
+    const nextTarget: ChatTarget = { scope: externalTargetScope, id: externalTargetId };
+    if (!sameChatTarget(activeTargetRef.current, nextTarget)) {
+      if (activeTargetRef.current) {
+        persistDraftForKey(chatTargetKey(activeTargetRef.current), draftRef.current);
       }
-      setSelectedPeerId(cleanInitialPeerId);
-      setDraft(draftsByPeerRef.current[cleanInitialPeerId] ?? '');
+      setActiveTarget(nextTarget);
+      setDraft(draftsByKeyRef.current[chatTargetKey(nextTarget)] ?? '');
       setSendError('');
       setReplyingTo(null);
       setEditingMsg(null);
+      setPendingMentions([]);
       clearPendingFiles();
     }
     setMobilePane('thread');
-  }, [cleanInitialPeerId, clearPendingFiles]);
+  }, [externalTargetScope, externalTargetId, clearPendingFiles, persistDraftForKey]);
 
-  useChatSync({
+  // Sync external initialContextRef when navigated into chat with context query params.
+  const initialCtxSerialized = initialContextRef ? JSON.stringify(initialContextRef) : '';
+  useEffect(() => {
+    if (!initialContextRef) return;
+    setPendingContextRef(initialContextRef);
+  }, [initialCtxSerialized]);
+
+  const { wsConnected, sendTyping, refreshThreadsLight } = useChatSync({
     currentUser,
-    selectedPeerId,
+    activeTarget,
     isMobile,
     mobilePane,
     threads,
+    groupThreads,
     threadsStatus,
     messages,
     reloadThreadsToken,
     reloadMessagesToken,
     timelineRef,
-    selectedPeerIdRef,
+    activeTargetRef,
     currentUserIdRef,
     isMobileRef,
     mobilePaneRef,
     onUnreadChangeRef,
     pendingScrollActionRef,
     setThreads,
+    setGroupThreads,
     setThreadsStatus,
     setThreadsError,
     setUnreadTotal,
-    setSelectedPeerId,
+    setActiveTarget,
     setMobilePane,
     setMessages,
     setMessagesStatus,
     setMessagesError,
     setActivePeer,
+    setActiveGroup,
     setHasMore,
+    setNextCursor,
+    setTypingByKey,
   });
+
+  // Load saved draft when activeTarget auto-selects on first mount.
+  const prevTargetKeyRef = useRef<string | null>(activeTargetKey);
+  useEffect(() => {
+    if (prevTargetKeyRef.current === activeTargetKey) return;
+    prevTargetKeyRef.current = activeTargetKey;
+    if (activeTargetKey && !editingMsg) {
+      setDraft(draftsByKeyRef.current[activeTargetKey] ?? '');
+    }
+  }, [activeTargetKey, editingMsg]);
 
   const selectedThread = useMemo(
     () => (selectedPeerId ? threads.find((item) => item.peerId === selectedPeerId) ?? null : null),
     [threads, selectedPeerId],
   );
 
+  const selectedGroupThread = useMemo(
+    () =>
+      selectedGroupId
+        ? groupThreads.find((item) => item.groupId === selectedGroupId) ?? null
+        : null,
+    [groupThreads, selectedGroupId],
+  );
+
   const headerPeer = useMemo<ChatHeaderPeer | null>(() => {
+    if (activeTarget?.scope !== 'dm') return null;
     if (activePeer && activePeer.id) {
       return { name: activePeer.fullName, role: activePeer.role, grade: activePeer.grade };
     }
@@ -177,10 +271,43 @@ export function useChatSession({
       };
     }
     return null;
-  }, [activePeer, selectedThread]);
+  }, [activeTarget?.scope, activePeer, selectedThread]);
+
+  const headerGroup = useMemo(() => {
+    if (activeTarget?.scope !== 'group') return null;
+    if (activeGroup && activeGroup.id) {
+      return {
+        id: activeGroup.id,
+        name: activeGroup.name,
+        teacherId: activeGroup.teacherId,
+        teacherName: activeGroup.teacherName,
+        memberCount:
+          selectedGroupThread?.memberCount ??
+          activeGroup.members.filter((m) => m.role === 'student').length,
+        members: activeGroup.members,
+      };
+    }
+    if (selectedGroupThread) {
+      return {
+        id: selectedGroupThread.groupId,
+        name: selectedGroupThread.groupName,
+        teacherId: selectedGroupThread.teacherId,
+        teacherName: selectedGroupThread.teacherName,
+        memberCount: selectedGroupThread.memberCount,
+        members: selectedGroupThread.members,
+      };
+    }
+    return null;
+  }, [activeTarget?.scope, activeGroup, selectedGroupThread]);
+
+  const typingUsers = useMemo(() => {
+    if (!activeTargetKey) return [];
+    const now = Date.now();
+    return (typingByKey[activeTargetKey] ?? []).filter((entry) => entry.expiresAt > now);
+  }, [typingByKey, activeTargetKey]);
 
   const latestReadOwnMessageId = useMemo(() => {
-    if (!currentUser) return null;
+    if (!currentUser || activeTarget?.scope === 'group') return null;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i];
       if (msg.senderId === currentUser.id && msg.readAt && !msg.deletedAt) {
@@ -188,35 +315,63 @@ export function useChatSession({
       }
     }
     return null;
-  }, [messages, currentUser]);
+  }, [messages, currentUser, activeTarget?.scope]);
 
-  const updateDraft = (nextVal: string, clearError = false) => {
-    setDraft(nextVal);
-    if (selectedPeerId && !editingMsg) {
-      draftsByPeerRef.current[selectedPeerId] = nextVal;
-    }
-    if (clearError && sendError) setSendError('');
-  };
+  const updateDraft = useCallback(
+    (nextVal: string, clearError = false) => {
+      setDraft(nextVal);
+      if (activeTargetRef.current && !editingMsg) {
+        persistDraftForKey(chatTargetKey(activeTargetRef.current), nextVal);
+        if (nextVal.trim().length > 0) {
+          sendTyping(activeTargetRef.current);
+        }
+      }
+      if (clearError && sendError) setSendError('');
+    },
+    [editingMsg, persistDraftForKey, sendError, sendTyping],
+  );
 
-  const handleSelectThread = (peerId: string) => {
-    if (selectedPeerId && selectedPeerId !== peerId && !editingMsg) {
-      draftsByPeerRef.current[selectedPeerId] = draft;
-    }
-    if (selectedPeerId !== peerId) {
-      setSelectedPeerId(peerId);
-      setDraft(draftsByPeerRef.current[peerId] ?? '');
-      setSendError('');
-      setReplyingTo(null);
-      setEditingMsg(null);
-      clearPendingFiles();
-    }
-    setMobilePane('thread');
-  };
+  const addPendingMention = useCallback((mention: ChatMention) => {
+    setPendingMentions((prev) => {
+      if (prev.some((m) => m.userId === mention.userId)) return prev;
+      return [...prev, mention];
+    });
+  }, []);
+
+  const handleSelectTarget = useCallback(
+    (target: ChatTarget) => {
+      const current = activeTargetRef.current;
+      if (current && !sameChatTarget(current, target) && !editingMsg) {
+        persistDraftForKey(chatTargetKey(current), draftRef.current);
+      }
+      if (!sameChatTarget(current, target)) {
+        setActiveTarget(target);
+        setDraft(draftsByKeyRef.current[chatTargetKey(target)] ?? '');
+        setSendError('');
+        setReplyingTo(null);
+        setEditingMsg(null);
+        setPendingMentions([]);
+        setPendingContextRef(null);
+        clearPendingFiles();
+      }
+      setMobilePane('thread');
+    },
+    [clearPendingFiles, editingMsg, persistDraftForKey],
+  );
+
+  const handleSelectThread = useCallback(
+    (peerId: string) => {
+      handleSelectTarget({ scope: 'dm', id: peerId });
+    },
+    [handleSelectTarget],
+  );
 
   const handleLoadOlder = async () => {
-    if (!selectedPeerId || loadingOlder || !hasMore || messages.length === 0) return;
-    const oldest = messages[0];
-    const targetPeerId = selectedPeerId;
+    if (!activeTarget || loadingOlder || !hasMore || messages.length === 0) return;
+    const beforeCursor = resolvePaginationCursor(nextCursor, messages);
+    if (!beforeCursor) return;
+
+    const targetSnapshot: ChatTarget = { ...activeTarget };
     const timelineEl = timelineRef.current;
     const prevScrollHeight = timelineEl?.scrollHeight ?? 0;
     const prevScrollTop = timelineEl?.scrollTop ?? 0;
@@ -224,11 +379,13 @@ export function useChatSession({
     setLoadingOlder(true);
     try {
       const res = await fetchChatMessages({
-        peerId: targetPeerId,
-        before: oldest.createdAt,
+        ...(targetSnapshot.scope === 'group'
+          ? { groupId: targetSnapshot.id }
+          : { peerId: targetSnapshot.id }),
+        before: beforeCursor,
         limit: MESSAGES_PAGE_LIMIT,
       });
-      if (selectedPeerIdRef.current !== targetPeerId) return;
+      if (!sameChatTarget(activeTargetRef.current, targetSnapshot)) return;
       pendingScrollActionRef.current = {
         kind: 'preserve',
         prevScrollHeight,
@@ -236,8 +393,9 @@ export function useChatSession({
       };
       setMessages((prev) => mergeMessages(prev, res.messages));
       setHasMore(res.hasMore);
+      setNextCursor(res.nextCursor);
     } catch (err: unknown) {
-      if (selectedPeerIdRef.current !== targetPeerId) return;
+      if (!sameChatTarget(activeTargetRef.current, targetSnapshot)) return;
       setMessagesError(
         err instanceof ApiError
           ? err.message
@@ -250,8 +408,8 @@ export function useChatSession({
 
   const startEditMessage = (msg: ChatMessage) => {
     if (msg.deletedAt) return;
-    if (selectedPeerId && !editingMsg) {
-      draftsByPeerRef.current[selectedPeerId] = draft;
+    if (activeTarget && !editingMsg) {
+      persistDraftForKey(chatTargetKey(activeTarget), draft);
     }
     setReplyingTo(null);
     clearPendingFiles();
@@ -276,21 +434,34 @@ export function useChatSession({
   const cancelEditOrReply = () => {
     if (editingMsg) {
       setEditingMsg(null);
-      setDraft(selectedPeerId ? draftsByPeerRef.current[selectedPeerId] ?? '' : '');
+      setDraft(activeTarget ? draftsByKeyRef.current[chatTargetKey(activeTarget)] ?? '' : '');
     }
     setReplyingTo(null);
     setSendError('');
   };
 
   const handleToggleReaction = async (messageId: string, reaction: ChatReactionKey) => {
-    setMessages((prev) => applyOptimisticReaction(prev, messageId, reaction));
+    let previousReactions: ChatMessage['reactions'] | null = null;
+    setMessages((prev) => {
+      const target = prev.find((m) => m.id === messageId);
+      if (target) previousReactions = target.reactions;
+      return applyOptimisticReaction(prev, messageId, reaction);
+    });
     try {
       const res = await toggleChatReaction(messageId, reaction);
       setMessages((prev) =>
         prev.map((msg) => (msg.id === messageId ? { ...msg, reactions: res.reactions } : msg)),
       );
-    } catch {
-      // Next poll or manual retry will reconcile.
+    } catch (err: unknown) {
+      if (previousReactions !== null) {
+        const snapshot = previousReactions;
+        setMessages((prev) =>
+          prev.map((msg) => (msg.id === messageId ? { ...msg, reactions: snapshot } : msg)),
+        );
+      }
+      setSendError(
+        err instanceof ApiError ? err.message : 'Не получилось обновить реакцию.',
+      );
     }
   };
 
@@ -300,14 +471,7 @@ export function useChatSession({
       setMessages((prev) => prev.map((item) => (item.id === msg.id ? res.message : item)));
       if (editingMsg?.id === msg.id) cancelEditOrReply();
       if (replyingTo?.id === msg.id) setReplyingTo(null);
-      void fetchChatThreads()
-        .then((fresh) => {
-          if (!isMountedRef.current) return;
-          setThreads(fresh.threads);
-          setUnreadTotal(fresh.unreadTotal);
-          onUnreadChangeRef.current?.(fresh.unreadTotal);
-        })
-        .catch(() => {});
+      refreshThreadsLight();
     } catch (err: unknown) {
       setSendError(
         err instanceof ApiError ? err.message : 'Не получилось удалить сообщение.',
@@ -316,7 +480,7 @@ export function useChatSession({
   };
 
   const handleSend = async () => {
-    if (!currentUser || !selectedPeerId || sending) return;
+    if (!currentUser || !activeTarget || sending) return;
     const body = draft.trim();
 
     if (editingMsg) {
@@ -331,13 +495,25 @@ export function useChatSession({
         setMessages((prev) =>
           prev.map((item) => (item.id === editingMsg.id ? res.message : item)),
         );
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.lastMessageId === res.message.id ? { ...t, lastMessageBody: res.message.body } : t,
-          ),
-        );
+        if (res.message.groupId) {
+          setGroupThreads((prev) =>
+            prev.map((g) =>
+              g.lastMessageId === res.message.id
+                ? { ...g, lastMessageBody: res.message.body }
+                : g,
+            ),
+          );
+        } else {
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.lastMessageId === res.message.id
+                ? { ...t, lastMessageBody: res.message.body }
+                : t,
+            ),
+          );
+        }
         setEditingMsg(null);
-        setDraft(draftsByPeerRef.current[selectedPeerId] ?? '');
+        setDraft(draftsByKeyRef.current[chatTargetKey(activeTarget)] ?? '');
       } catch (err: unknown) {
         setSendError(
           err instanceof ApiError ? err.message : 'Не получилось сохранить изменения.',
@@ -348,45 +524,68 @@ export function useChatSession({
       return;
     }
 
-    if (!body && pendingFiles.length === 0) return;
+    if (!body && pendingFiles.length === 0 && !pendingContextRef) return;
 
-    const targetPeerId = selectedPeerId;
+    const targetSnapshot: ChatTarget = { ...activeTarget };
+    const targetKey = chatTargetKey(targetSnapshot);
     const filesToSend = pendingFiles.map((item) => item.file);
     const replyToId = replyingTo?.id ?? null;
+    const contextRefToSend = pendingContextRef;
+    const mentionsToSend = filterActiveMentions(body, pendingMentions);
 
     setSending(true);
     setSendError('');
 
     try {
-      const res = await sendChatMessage(targetPeerId, body, {
+      const res = await sendChatMessage({
+        ...(targetSnapshot.scope === 'group'
+          ? { groupId: targetSnapshot.id }
+          : { peerId: targetSnapshot.id }),
+        body,
         files: filesToSend,
         replyToId,
+        contextRef: contextRefToSend,
+        mentions: mentionsToSend,
       });
       const sent = res.message;
 
-      if (selectedPeerIdRef.current === targetPeerId) {
+      if (sameChatTarget(activeTargetRef.current, targetSnapshot)) {
         pendingScrollActionRef.current = { kind: 'bottom' };
         setMessages((prev) => mergeMessages(prev, [sent]));
         setDraft('');
-        draftsByPeerRef.current[targetPeerId] = '';
+        persistDraftForKey(targetKey, '');
         setReplyingTo(null);
+        setPendingContextRef(null);
+        setPendingMentions([]);
         clearPendingFiles();
       } else {
-        draftsByPeerRef.current[targetPeerId] = '';
+        persistDraftForKey(targetKey, '');
       }
 
-      const threadExists = threadsRef.current.some((item) => item.peerId === targetPeerId);
-      if (!threadExists) {
-        void fetchChatThreads()
-          .then((fresh) => {
-            if (!isMountedRef.current) return;
-            setThreads(fresh.threads);
-            setUnreadTotal(fresh.unreadTotal);
-            onUnreadChangeRef.current?.(fresh.unreadTotal);
-          })
-          .catch(() => {});
+      if (targetSnapshot.scope === 'group') {
+        const groupExists = groupThreadsRef.current.some(
+          (item) => item.groupId === targetSnapshot.id,
+        );
+        if (!groupExists) {
+          refreshThreadsLight();
+        } else {
+          setGroupThreads((prev) => updateGroupThreadsAfterSend(prev, targetSnapshot.id, sent));
+        }
       } else {
-        setThreads((prev) => updateThreadsAfterSend(prev, targetPeerId, sent));
+        const threadExists = threadsRef.current.some((item) => item.peerId === targetSnapshot.id);
+        if (!threadExists) {
+          void fetchChatThreads()
+            .then((fresh) => {
+              if (!isMountedRef.current) return;
+              setThreads(fresh.threads);
+              setGroupThreads(fresh.groupThreads);
+              setUnreadTotal(fresh.unreadTotal);
+              onUnreadChangeRef.current?.(fresh.unreadTotal);
+            })
+            .catch(() => {});
+        } else {
+          setThreads((prev) => updateThreadsAfterSend(prev, targetSnapshot.id, sent));
+        }
       }
 
       requestAnimationFrame(() => {
@@ -403,24 +602,48 @@ export function useChatSession({
     }
   };
 
+  const handleSendGroupBroadcast = useCallback(
+    async (
+      groupId: string,
+      payload: { body: string; files?: File[]; contextRef?: ChatContextRef | null },
+    ) => {
+      const res = await sendGroupBroadcast(groupId, payload);
+      refreshThreadsLight();
+      return res;
+    },
+    [refreshThreadsLight],
+  );
+
   return {
     threadsStatus,
     threads,
+    groupThreads,
     threadsError,
     unreadTotal,
+    activeTarget,
+    activeTargetKey,
     selectedPeerId,
+    selectedGroupId,
     mobilePane,
     setMobilePane,
     messagesStatus,
     messagesError,
     headerPeer,
+    headerGroup,
+    typingUsers,
+    wsConnected,
     messages,
     hasMore,
+    nextCursor,
     loadingOlder,
     latestReadOwnMessageId,
     draft,
     updateDraft,
     pendingFiles,
+    pendingContextRef,
+    setPendingContextRef,
+    pendingMentions,
+    addPendingMention,
     isDraggingFiles,
     replyingTo,
     setReplyingTo,
@@ -437,6 +660,7 @@ export function useChatSession({
     handleStageDragOver,
     handleStageDragLeave,
     handleStageDrop,
+    handleSelectTarget,
     handleSelectThread,
     handleLoadOlder,
     startEditMessage,
@@ -445,5 +669,6 @@ export function useChatSession({
     handleToggleReaction,
     handleDeleteMessage,
     handleSend,
+    handleSendGroupBroadcast,
   };
 }

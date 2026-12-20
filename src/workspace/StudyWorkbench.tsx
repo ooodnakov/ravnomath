@@ -23,6 +23,7 @@ import { flattenQuestions } from '../questions';
 import { NotesCatalog, groupNotesByTopic } from '../notes/LessonsCatalog';
 import { StudyPlanView } from '../platform/StudyPlanView';
 import { fetchChatUnread } from '../platform/chatApi';
+import { parseChatSearchParams } from '../platform/chat/chatFormat';
 import {
   GUEST_GENDER_CHANGE_EVENT,
   GUEST_GENDER_STORAGE_KEY,
@@ -344,15 +345,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     }
   }, [search]);
 
-  const chatPeerFromSearch = useMemo(() => {
-    if (!search) return null;
-    try {
-      const value = new URLSearchParams(search).get('peer');
-      return value && value.trim() ? value.trim() : null;
-    } catch {
-      return null;
-    }
-  }, [search]);
+  const chatParamsFromSearch = useMemo(
+    () => parseChatSearchParams(search),
+    [search],
+  );
 
   // Listen to guest gender preference updates (same-tab event & cross-tab storage)
   useEffect(() => {
@@ -1422,7 +1418,9 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       return (
         <DirectChatView
           currentUser={user}
-          initialPeerId={chatPeerFromSearch}
+          initialPeerId={chatParamsFromSearch.peerId}
+          initialGroupId={chatParamsFromSearch.groupId}
+          initialContextRef={chatParamsFromSearch.contextRef}
           mode="student"
           onUnreadChange={setUnreadMessages}
           onNavigate={navigateWorkbench}

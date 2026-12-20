@@ -6,16 +6,19 @@ export interface NotificationPrefs {
   review: boolean;
   assignments: boolean;
   reminders: boolean;
+  messages: boolean;
   submissions: boolean;
   students: boolean;
 }
 
 export type NotificationPrefKey = keyof NotificationPrefs;
+export type NotificationCategory = NotificationPrefKey;
 
 export const DEFAULT_NOTIFICATION_PREFS: Readonly<NotificationPrefs> = {
   review: true,
   assignments: true,
   reminders: true,
+  messages: true,
   submissions: true,
   students: true,
 };
@@ -76,6 +79,7 @@ function normalizePrefs(raw: unknown): NotificationPrefs {
     review: asBoolean(rec.review, DEFAULT_NOTIFICATION_PREFS.review),
     assignments: asBoolean(rec.assignments, DEFAULT_NOTIFICATION_PREFS.assignments),
     reminders: asBoolean(rec.reminders, DEFAULT_NOTIFICATION_PREFS.reminders),
+    messages: asBoolean(rec.messages, DEFAULT_NOTIFICATION_PREFS.messages),
     submissions: asBoolean(rec.submissions, DEFAULT_NOTIFICATION_PREFS.submissions),
     students: asBoolean(rec.students, DEFAULT_NOTIFICATION_PREFS.students),
   };

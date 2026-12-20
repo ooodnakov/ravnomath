@@ -42,6 +42,11 @@ const NOTIFICATION_CATEGORIES: ReadonlyArray<CategoryItem> = [
     description: 'За 24 часа до срока сдачи задания и еженедельное повторение тем.',
   },
   {
+    key: 'messages',
+    title: 'Сообщения',
+    description: 'Новые сообщения в личных диалогах и группах.',
+  },
+  {
     key: 'submissions',
     title: 'Сданные работы учеников',
     description: 'Когда ученик отправил работу на проверку или повторную проверку.',

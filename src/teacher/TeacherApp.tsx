@@ -13,6 +13,7 @@ import {
   navigate as defaultNavigate,
 } from '../navigation';
 import { fetchChatUnread } from '../platform/chatApi';
+import { parseChatSearchParams } from '../platform/chat/chatFormat';
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, Note } from '../types';
 import { ReviewQueueView } from './ReviewQueueView';
@@ -371,15 +372,10 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       setLoc({ pathname: '/teacher', search: '' });
     }
   }, [isAdmin, loc.pathname]);
-  const chatPeerId = useMemo(() => {
-    if (!loc.search) return null;
-    try {
-      const value = new URLSearchParams(loc.search).get('peer');
-      return value && value.trim() ? value.trim() : null;
-    } catch {
-      return null;
-    }
-  }, [loc.search]);
+  const chatSearchParams = useMemo(
+    () => parseChatSearchParams(loc.search),
+    [loc.search],
+  );
 
   const boardStudentIdFilter = useMemo(() => {
     if (!loc.search) return undefined;
@@ -960,7 +956,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             <Suspense fallback={SECTION_FALLBACK}>
               <DirectChatView
                 currentUser={user}
-                initialPeerId={chatPeerId}
+                initialPeerId={chatSearchParams.peerId}
+                initialGroupId={chatSearchParams.groupId}
+                initialContextRef={chatSearchParams.contextRef}
                 mode="teacher"
                 onUnreadChange={setUnreadMessages}
                 onNavigate={navigateLocal}

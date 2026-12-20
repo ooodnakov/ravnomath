@@ -17,15 +17,18 @@ import {
   ThumbsUp,
   Trash2,
 } from 'lucide-react';
-import { MathText } from '../../math/MathText';
+import { MathFormula, MathText } from '../../math/MathText';
+import { splitMath } from '../../math/parse';
 import { CHAT_REACTION_KEYS } from '../chatApi';
-import type { ChatAttachment, ChatMessage, ChatReactionKey } from '../chatApi';
+import type { ChatAttachment, ChatMention, ChatMessage, ChatReactionKey } from '../chatApi';
+import { ChatContextCard } from './ChatContextCard';
 import {
   REACTION_LABELS,
   collapseSnippet,
   formatBytes,
   formatDateSeparator,
   formatShortTime,
+  splitTextWithMentions,
 } from './chatFormat';
 
 function renderReactionIcon(key: ChatReactionKey, size = 14) {
@@ -45,9 +48,52 @@ function renderReactionIcon(key: ChatReactionKey, size = 14) {
   }
 }
 
+function MessageBody({ body, mentions }: { body: string; mentions: readonly ChatMention[] }) {
+  if (mentions.length === 0) {
+    return <MathText text={body} />;
+  }
+  const parts = splitMath(body);
+  const mathParts = parts.filter((part) => part.type === 'math');
+  const onlyMath =
+    mathParts.length === 1 &&
+    parts.every((part) => part.type === 'math' || part.value.trim() === '');
+
+  return (
+    <span>
+      {parts.map((part, idx) => {
+        if (part.type === 'math') {
+          return (
+            <MathFormula
+              key={idx}
+              value={part.value}
+              display={part.display}
+              displayStyle={onlyMath}
+            />
+          );
+        }
+        const segments = splitTextWithMentions(part.value, mentions);
+        return (
+          <Fragment key={idx}>
+            {segments.map((seg, segIdx) =>
+              seg.type === 'mention' ? (
+                <span key={segIdx} className="chat-mention">
+                  {seg.value}
+                </span>
+              ) : (
+                <Fragment key={segIdx}>{seg.value}</Fragment>
+              ),
+            )}
+          </Fragment>
+        );
+      })}
+    </span>
+  );
+}
+
 export interface ChatMessageItemProps {
   msg: ChatMessage;
   isOwn: boolean;
+  showSenderName?: boolean;
   showDateSep: boolean;
   isLatestReadOwn: boolean;
   pickerOpen: boolean;
@@ -62,6 +108,7 @@ export interface ChatMessageItemProps {
     index: number,
     trigger: HTMLElement,
   ) => void;
+  onNavigate?: (to: string) => void;
   onToggleActions: () => void;
   onToggleReactionPicker: () => void;
   onToggleReaction: (reaction: ChatReactionKey) => void;
@@ -76,6 +123,7 @@ export interface ChatMessageItemProps {
 export function ChatMessageItem({
   msg,
   isOwn,
+  showSenderName = false,
   showDateSep,
   isLatestReadOwn,
   pickerOpen,
@@ -86,6 +134,7 @@ export function ChatMessageItem({
   setArticleRef,
   onScrollToMessage,
   onOpenLightbox,
+  onNavigate,
   onToggleActions,
   onToggleReactionPicker,
   onToggleReaction,
@@ -97,6 +146,7 @@ export function ChatMessageItem({
   onCancelDelete,
 }: ChatMessageItemProps) {
   const isDeleted = Boolean(msg.deletedAt);
+  const isGroupMessage = Boolean(msg.groupId);
   const imageAtts = msg.attachments.filter((a) => a.mimeType.startsWith('image/'));
   const fileAtts = msg.attachments.filter((a) => !a.mimeType.startsWith('image/'));
 
@@ -118,6 +168,10 @@ export function ChatMessageItem({
           actionsOpen ? ' chat-msg--actions-open' : ''
         }${isHighlighted ? ' chat-msg--highlight' : ''}`}
       >
+        {showSenderName && !isOwn && msg.senderName ? (
+          <span className="chat-msg__sender">{msg.senderName}</span>
+        ) : null}
+
         <div className="chat-msg__row">
           <div className={`chat-bubble${isDeleted ? ' chat-bubble--deleted' : ''}`}>
             {isDeleted ? (
@@ -150,6 +204,16 @@ export function ChatMessageItem({
                       )}
                     </span>
                   </button>
+                ) : null}
+
+                {msg.contextRef ? (
+                  <div className="chat-bubble__context">
+                    <ChatContextCard
+                      contextRef={msg.contextRef}
+                      variant="message"
+                      onNavigate={onNavigate}
+                    />
+                  </div>
                 ) : null}
 
                 {imageAtts.length > 0 || fileAtts.length > 0 ? (
@@ -210,7 +274,7 @@ export function ChatMessageItem({
 
                 {msg.body ? (
                   <div className="chat-bubble__body">
-                    <MathText text={msg.body} />
+                    <MessageBody body={msg.body} mentions={msg.mentions} />
                   </div>
                 ) : null}
               </>
@@ -229,7 +293,7 @@ export function ChatMessageItem({
                 {formatShortTime(msg.createdAt)}
               </time>
               {isOwn && !isDeleted ? (
-                msg.readAt ? (
+                !isGroupMessage && msg.readAt ? (
                   <span
                     className="chat-bubble__status chat-bubble__status--read"
                     title="Прочитано"
