@@ -125,17 +125,14 @@ export function ChatGroupBroadcastModal({
   return (
     <div
       className="chat-modal-backdrop"
-      role="presentation"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={titleId}
       onClick={(event) => {
         if (event.target === event.currentTarget && !sending) onClose();
       }}
     >
-      <div
-        className="sheet chat-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
+      <div className="sheet chat-modal">
         <div className="chat-modal__head">
           <div className="chat-modal__head-info">
             <h2 id={titleId} className="chat-modal__title">
