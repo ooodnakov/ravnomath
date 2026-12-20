@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   ExternalLink,
   List,
+  MessageSquare,
   NotebookPen,
   Target,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
+import { buildChatLink } from '../platform/chat/chatFormat';
 import { fetchTextbookSections, generatePractice } from '../platform/practiceApi';
 import type { TextbookSectionSummary } from '../platform/practiceApi';
 import type { UserRole } from '../platform/sharedTypes';
@@ -1007,6 +1009,33 @@ export function NoteReader({
                     </span>
                   </button>
                 ) : null}
+                {effectiveAuth ? (() => {
+                  const lessonChatHref = buildChatLink({
+                    basePath: isStaff ? '/teacher/messages' : '/messages',
+                    contextRef: {
+                      type: 'lesson',
+                      id: note.id,
+                      slug: note.id,
+                      title: note.title,
+                      ...(noteTopicText ? { topic: noteTopicText } : {}),
+                      url: `/notes/${encodeURIComponent(note.id)}`,
+                    },
+                  });
+                  return (
+                    <a
+                      href={lessonChatHref}
+                      className="note-jump-notes-btn note-chat-link"
+                      onClick={(event) => {
+                        if (!isPlainLeftClick(event)) return;
+                        event.preventDefault();
+                        navigate(lessonChatHref);
+                      }}
+                    >
+                      <MessageSquare size={16} aria-hidden="true" />
+                      <span>Обсудить в чате</span>
+                    </a>
+                  );
+                })() : null}
                 {isStudent && masteryTopics !== null ? (
                   <span
                     className={`note-mastery-chip num ${masteryToneClass}`}

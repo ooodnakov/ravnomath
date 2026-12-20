@@ -1485,6 +1485,17 @@
   gap: 4px 14px;
 }
 
+.review-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.review-chat-link {
+  text-decoration: none;
+}
+
 .review-score-strip {
   display: inline-flex;
   align-items: baseline;

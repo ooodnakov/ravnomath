@@ -1229,6 +1229,10 @@ body.note-resizing {
   transform: scale(0.98);
 }
 
+.note-chat-link {
+  text-decoration: none;
+}
+
 .note-practice-btn {
   display: inline-flex;
   align-items: center;

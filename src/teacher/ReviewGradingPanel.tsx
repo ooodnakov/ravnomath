@@ -95,12 +95,15 @@ export interface ReviewGradingPanelProps {
   savingQuestionId: string | null;
   lastSavedId: string | null;
   summaryComment: string;
+  canSendToChat?: boolean;
+  sendToChat: boolean;
   computedTotals: { score: number; max: number };
   finalizing: 'reviewed' | 'needs_revision' | null;
   onVerdictPick: (verdict: ReviewVerdict) => void;
   onUpdateDraft: (patch: Partial<QuestionGradeDraft>) => void;
   onSaveQuestion: (question: TeacherQuestion) => void;
   onSummaryChange: (value: string) => void;
+  onSendToChatChange: (checked: boolean) => void;
   onFinalize: (status: 'reviewed' | 'needs_revision') => void;
 }
 
@@ -115,12 +118,15 @@ export function ReviewGradingPanel({
   savingQuestionId,
   lastSavedId,
   summaryComment,
+  canSendToChat = false,
+  sendToChat,
   computedTotals,
   finalizing,
   onVerdictPick,
   onUpdateDraft,
   onSaveQuestion,
   onSummaryChange,
+  onSendToChatChange,
   onFinalize,
 }: ReviewGradingPanelProps) {
   return (
@@ -284,6 +290,18 @@ export function ReviewGradingPanel({
             </div>
           ) : null}
         </div>
+
+        {canSendToChat ? (
+          <label className="teacher-checkbox">
+            <input
+              type="checkbox"
+              checked={sendToChat}
+              disabled={finalizing !== null}
+              onChange={(event) => onSendToChatChange(event.target.checked)}
+            />
+            <span>Отправить разбор в чат ученику</span>
+          </label>
+        ) : null}
 
         <div className="split-finalize-bar">
           <div className="split-finalize-bar__total">

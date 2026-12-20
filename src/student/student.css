@@ -1848,6 +1848,17 @@
   gap: 8px 12px;
 }
 
+.student-chat-link {
+  margin-left: auto;
+  text-decoration: none;
+}
+
+@media (max-width: 640px) {
+  .student-chat-link {
+    margin-left: 0;
+  }
+}
+
 .hw-format-tag {
   display: inline-flex;
   align-items: center;
