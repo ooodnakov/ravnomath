@@ -32,6 +32,8 @@ export interface WhiteboardSummary {
   teacherName: string | null;
   studentId: string | null;
   studentName: string | null;
+  groupId: string | null;
+  groupName: string | null;
   isShared: boolean;
   version: number;
   elementCount: number;
@@ -134,4 +136,23 @@ export async function deleteWhiteboard(boardId: string): Promise<void> {
     method: 'DELETE',
     defaultError: 'Не получилось удалить доску.',
   });
+}
+
+export async function openWhiteboardForChat(input: {
+  peerId?: string;
+  groupId?: string;
+  title?: string;
+}): Promise<{ board: WhiteboardDetail | null; created: boolean }> {
+  const data = await httpJson<{ board: WhiteboardDetail | null; created?: boolean }>(
+    '/api/whiteboards/for-chat',
+    {
+      method: 'POST',
+      body: input,
+      defaultError: 'Не получилось открыть доску для диалога.',
+    },
+  );
+  return {
+    board: data.board ?? null,
+    created: Boolean(data.created),
+  };
 }

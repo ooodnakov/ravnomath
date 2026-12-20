@@ -15,6 +15,7 @@ import type {
 } from 'react';
 import { ArrowLeftRight, X } from 'lucide-react';
 import { ApiError, fetchHomeworks, fetchNoteById, fetchNotes } from '../api';
+import { showToast } from '../components/AppToaster';
 import { shouldAutoOpenOnboarding } from '../components/onboardingStorage';
 import type { OnboardingScope } from '../components/onboardingStorage';
 import { isPlainLeftClick, navigate } from '../navigation';
@@ -45,7 +46,7 @@ import type {
 import { HomeworkCatalog } from '../student/HomeworkCatalog';
 import { DRAFT_CHANGE_EVENT, hasHomeworkDraft } from '../student/draftStorage';
 import type { GrammaticalGender, Homework, Note } from '../types';
-import { fetchWhiteboards } from '../whiteboard/whiteboardApi';
+import { fetchWhiteboards, openWhiteboardForChat } from '../whiteboard/whiteboardApi';
 import type { WhiteboardSummary } from '../whiteboard/whiteboardApi';
 import { MobileBottomNav, MOBILE_BOTTOM_NAV_QUERY } from './MobileBottomNav';
 import { QuickSwitcherDialog } from './QuickSwitcherDialog';
@@ -983,6 +984,31 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
     [navigateWorkbench],
   );
 
+  const handleOpenWhiteboardFromChat = useCallback(
+    async (target: { peerId?: string; groupId?: string; title?: string }) => {
+      try {
+        const { board } = await openWhiteboardForChat(target);
+        if (board) {
+          setBoardsState((prev) => {
+            const exists = prev.items.some((item) => item.id === board.id);
+            return exists
+              ? prev
+              : { ...prev, status: 'ready', items: [board, ...prev.items] };
+          });
+          openItem('board', board.id, { keep: true });
+          return;
+        }
+        navigateWorkbench('/boards');
+      } catch (err) {
+        showToast({
+          title: err instanceof ApiError ? err.message : 'Не получилось открыть доску.',
+          type: 'error',
+        });
+      }
+    },
+    [navigateWorkbench, openItem],
+  );
+
   const openAssignmentSmart = useCallback(
     (assignment: StudentAssignment, options?: { keep?: boolean }) => {
       if (
@@ -1424,6 +1450,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           mode="student"
           onUnreadChange={setUnreadMessages}
           onNavigate={navigateWorkbench}
+          onOpenWhiteboard={handleOpenWhiteboardFromChat}
         />
       );
     }
@@ -1487,7 +1514,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         <WhiteboardCanvas
           key={`primary-board-${route.id}`}
           boardId={route.id}
+          currentUser={user}
+          mode="student"
           onBack={() => navigateWorkbench('/boards')}
+          onNavigate={navigateWorkbench}
+          onUnreadChange={setUnreadMessages}
           onTitleChange={(id, nextTitle) => {
             setBoardsState((prev) => ({
               ...prev,
@@ -1717,6 +1748,10 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
         <WhiteboardCanvas
           key={`secondary-board-${splitItem.id}`}
           boardId={splitItem.id}
+          currentUser={user}
+          mode="student"
+          onNavigate={navigateWorkbench}
+          onUnreadChange={setUnreadMessages}
           onTitleChange={(id, nextTitle) => {
             setBoardsState((prev) => ({
               ...prev,

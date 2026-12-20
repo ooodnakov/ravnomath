@@ -12,6 +12,13 @@ import {
 
 export const MAX_WHITEBOARD_SCENE_BYTES = 6 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 140;
+const GROUP_BOARD_PREFIX = 'group-';
+
+export function extractGroupIdFromBoardId(boardId: string | null | undefined): string | null {
+  if (!boardId || !boardId.startsWith(GROUP_BOARD_PREFIX)) return null;
+  const groupId = boardId.slice(GROUP_BOARD_PREFIX.length).trim();
+  return groupId || null;
+}
 
 export interface WhiteboardRow extends DbRow {
   id: string;
@@ -19,6 +26,8 @@ export interface WhiteboardRow extends DbRow {
   owner_id: string;
   teacher_id: string | null;
   student_id: string | null;
+  group_id?: string | null;
+  group_name?: string | null;
   scene_data?: unknown;
   version: number;
   updated_by: string | null;
@@ -39,6 +48,8 @@ export interface WhiteboardSummary {
   teacherName: string | null;
   studentId: string | null;
   studentName: string | null;
+  groupId: string | null;
+  groupName: string | null;
   isShared: boolean;
   version: number;
   elementCount: number;
@@ -83,6 +94,9 @@ function formatSummary(row: WhiteboardRow, hub?: WhiteboardHub): WhiteboardSumma
       : row.scene_data !== undefined
         ? countActiveElements(parseSceneFromRow(row.scene_data))
         : 0;
+  const inferredGroupId = row.group_id
+    ? String(row.group_id)
+    : extractGroupIdFromBoardId(String(row.id));
   return {
     id: String(row.id),
     title: String(row.title || 'Новая доска'),
@@ -92,7 +106,9 @@ function formatSummary(row: WhiteboardRow, hub?: WhiteboardHub): WhiteboardSumma
     teacherName: row.teacher_name ? String(row.teacher_name) : null,
     studentId: row.student_id ? String(row.student_id) : null,
     studentName: row.student_name ? String(row.student_name) : null,
-    isShared: Boolean(row.teacher_id && row.student_id),
+    groupId: inferredGroupId,
+    groupName: row.group_name ? String(row.group_name) : null,
+    isShared: Boolean((row.teacher_id && row.student_id) || inferredGroupId),
     version: Number(row.version) || 1,
     elementCount,
     activeCount: hub ? hub.getActiveCount(String(row.id)) : 0,
@@ -104,13 +120,36 @@ function formatSummary(row: WhiteboardRow, hub?: WhiteboardHub): WhiteboardSumma
 export async function canAccessWhiteboard(
   sql: SqlClient,
   actor: AuthUser | null | undefined,
-  board: Pick<WhiteboardRow, 'owner_id' | 'teacher_id' | 'student_id'>,
+  board: Pick<WhiteboardRow, 'id' | 'owner_id' | 'teacher_id' | 'student_id'>,
   isAdminSecret = false,
 ): Promise<boolean> {
   if (isAdminSecret || actor?.role === 'admin') return true;
   if (!actor) return false;
   if (board.owner_id === actor.id) return true;
   if (board.student_id && board.student_id === actor.id) return true;
+
+  const groupId = extractGroupIdFromBoardId(board.id);
+  if (groupId) {
+    if (actor.role === 'teacher') {
+      if (board.teacher_id && board.teacher_id === actor.id) return true;
+      const ownGroup = await sql`
+        SELECT 1 FROM student_groups
+        WHERE id = ${groupId} AND teacher_id = ${actor.id}
+        LIMIT 1
+      `;
+      return ownGroup.length > 0;
+    }
+    if (actor.role === 'student') {
+      const member = await sql`
+        SELECT 1 FROM student_group_members
+        WHERE group_id = ${groupId} AND student_id = ${actor.id}
+        LIMIT 1
+      `;
+      return member.length > 0;
+    }
+    return false;
+  }
+
   if (actor.role === 'teacher') {
     if (board.teacher_id && board.teacher_id === actor.id) return true;
     if (board.student_id) {
@@ -223,6 +262,8 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
                    ou.full_name AS owner_name,
                    tu.full_name AS teacher_name,
                    su.full_name AS student_name,
+                   sg.id AS group_id,
+                   sg.title AS group_name,
                    COALESCE(
                      (SELECT COUNT(*)::int FROM jsonb_array_elements(COALESCE(w.scene_data->'elements', '[]'::jsonb)) el
                       WHERE COALESCE((el->>'isDeleted')::boolean, false) = false),
@@ -232,6 +273,7 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
             LEFT JOIN users ou ON ou.id = w.owner_id
             LEFT JOIN users tu ON tu.id = w.teacher_id
             LEFT JOIN users su ON su.id = w.student_id
+            LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
             WHERE w.student_id = ${studentIdFilter}
             ORDER BY w.updated_at DESC
             LIMIT 200
@@ -242,6 +284,8 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
                    ou.full_name AS owner_name,
                    tu.full_name AS teacher_name,
                    su.full_name AS student_name,
+                   sg.id AS group_id,
+                   sg.title AS group_name,
                    COALESCE(
                      (SELECT COUNT(*)::int FROM jsonb_array_elements(COALESCE(w.scene_data->'elements', '[]'::jsonb)) el
                       WHERE COALESCE((el->>'isDeleted')::boolean, false) = false),
@@ -251,6 +295,7 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
             LEFT JOIN users ou ON ou.id = w.owner_id
             LEFT JOIN users tu ON tu.id = w.teacher_id
             LEFT JOIN users su ON su.id = w.student_id
+            LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
             ORDER BY w.updated_at DESC
             LIMIT 200
           `;
@@ -262,6 +307,8 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
                    ou.full_name AS owner_name,
                    tu.full_name AS teacher_name,
                    su.full_name AS student_name,
+                   sg.id AS group_id,
+                   sg.title AS group_name,
                    COALESCE(
                      (SELECT COUNT(*)::int FROM jsonb_array_elements(COALESCE(w.scene_data->'elements', '[]'::jsonb)) el
                       WHERE COALESCE((el->>'isDeleted')::boolean, false) = false),
@@ -271,6 +318,7 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
             LEFT JOIN users ou ON ou.id = w.owner_id
             LEFT JOIN users tu ON tu.id = w.teacher_id
             LEFT JOIN users su ON su.id = w.student_id
+            LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
             WHERE w.student_id = ${studentIdFilter}
               AND (
                 w.owner_id = ${actor.id}
@@ -289,6 +337,8 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
                    ou.full_name AS owner_name,
                    tu.full_name AS teacher_name,
                    su.full_name AS student_name,
+                   sg.id AS group_id,
+                   sg.title AS group_name,
                    COALESCE(
                      (SELECT COUNT(*)::int FROM jsonb_array_elements(COALESCE(w.scene_data->'elements', '[]'::jsonb)) el
                       WHERE COALESCE((el->>'isDeleted')::boolean, false) = false),
@@ -298,8 +348,10 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
             LEFT JOIN users ou ON ou.id = w.owner_id
             LEFT JOIN users tu ON tu.id = w.teacher_id
             LEFT JOIN users su ON su.id = w.student_id
+            LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
             WHERE w.owner_id = ${actor.id}
                OR w.teacher_id = ${actor.id}
+               OR sg.teacher_id = ${actor.id}
                OR EXISTS (
                  SELECT 1 FROM teacher_students ts
                  WHERE ts.teacher_id = ${actor.id} AND ts.student_id = w.student_id
@@ -314,6 +366,8 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
                ou.full_name AS owner_name,
                tu.full_name AS teacher_name,
                su.full_name AS student_name,
+               sg.id AS group_id,
+               sg.title AS group_name,
                COALESCE(
                  (SELECT COUNT(*)::int FROM jsonb_array_elements(COALESCE(w.scene_data->'elements', '[]'::jsonb)) el
                   WHERE COALESCE((el->>'isDeleted')::boolean, false) = false),
@@ -323,7 +377,16 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
         LEFT JOIN users ou ON ou.id = w.owner_id
         LEFT JOIN users tu ON tu.id = w.teacher_id
         LEFT JOIN users su ON su.id = w.student_id
-        WHERE w.owner_id = ${actor.id} OR w.student_id = ${actor.id}
+        LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
+        WHERE w.owner_id = ${actor.id}
+           OR w.student_id = ${actor.id}
+           OR (
+             sg.id IS NOT NULL
+             AND EXISTS (
+               SELECT 1 FROM student_group_members sgm
+               WHERE sgm.group_id = sg.id AND sgm.student_id = ${actor.id}
+             )
+           )
         ORDER BY w.updated_at DESC
         LIMIT 200
       `;
@@ -428,11 +491,14 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
              w.created_at, w.updated_at,
              ou.full_name AS owner_name,
              tu.full_name AS teacher_name,
-             su.full_name AS student_name
+             su.full_name AS student_name,
+             sg.id AS group_id,
+             sg.title AS group_name
       FROM whiteboards w
       LEFT JOIN users ou ON ou.id = w.owner_id
       LEFT JOIN users tu ON tu.id = w.teacher_id
       LEFT JOIN users su ON su.id = w.student_id
+      LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
       WHERE w.id = ${id}
       LIMIT 1
     `;
@@ -449,6 +515,279 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     );
   });
 
+  // POST /api/whiteboards/for-chat
+  app.post('/api/whiteboards/for-chat', requireUser, createLimiter, async (c) => {
+    const actor = c.get('user')!;
+    const isAdminSecret = Boolean(c.get('isAdminSecret'));
+    const body = await readJsonBody(c);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return c.json({ error: 'Ожидается JSON-объект' }, 400);
+    }
+
+    const peerId = typeof body.peerId === 'string' && body.peerId.trim() ? body.peerId.trim() : null;
+    const groupId =
+      typeof body.groupId === 'string' && body.groupId.trim() ? body.groupId.trim() : null;
+
+    if ((!peerId && !groupId) || (peerId && groupId)) {
+      return c.json({ error: 'Укажите либо peerId, либо groupId' }, 400);
+    }
+
+    const loadBoardDetailRow = async (targetBoardId: string): Promise<WhiteboardRow | undefined> => {
+      const found = await sql<WhiteboardRow>`
+        SELECT w.id, w.title, w.owner_id, w.teacher_id, w.student_id, w.scene_data, w.version, w.updated_by,
+               w.created_at, w.updated_at,
+               ou.full_name AS owner_name,
+               tu.full_name AS teacher_name,
+               su.full_name AS student_name,
+               sg.id AS group_id,
+               sg.title AS group_name
+        FROM whiteboards w
+        LEFT JOIN users ou ON ou.id = w.owner_id
+        LEFT JOIN users tu ON tu.id = w.teacher_id
+        LEFT JOIN users su ON su.id = w.student_id
+        LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
+        WHERE w.id = ${targetBoardId}
+        LIMIT 1
+      `;
+      return found[0];
+    };
+
+    if (groupId) {
+      const groupRows = await sql<{ id: string; title: string; teacher_id: string }>`
+        SELECT id, title, teacher_id
+        FROM student_groups
+        WHERE id = ${groupId}
+        LIMIT 1
+      `;
+      const group = groupRows[0];
+      if (!group) {
+        return c.json({ error: 'Группа не найдена' }, 404);
+      }
+
+      if (actor.role === 'teacher' && !isAdminSecret) {
+        if (String(group.teacher_id) !== actor.id) {
+          return c.json({ error: 'Нет доступа к этой группе' }, 403);
+        }
+      } else if (actor.role === 'student' && !isAdminSecret) {
+        const memberRows = await sql`
+          SELECT 1
+          FROM student_group_members
+          WHERE group_id = ${groupId} AND student_id = ${actor.id}
+          LIMIT 1
+        `;
+        if (memberRows.length === 0) {
+          return c.json({ error: 'Нет доступа к этой группе' }, 403);
+        }
+      } else if (actor.role !== 'admin' && !isAdminSecret) {
+        return c.json({ error: 'Нет доступа к этой группе' }, 403);
+      }
+
+      const groupBoardId = `${GROUP_BOARD_PREFIX}${groupId}`;
+      const existing = await loadBoardDetailRow(groupBoardId);
+      if (existing) {
+        return c.json({
+          board: {
+            ...formatSummary(existing, whiteboardHub),
+            sceneData: parseSceneFromRow(existing.scene_data),
+          },
+          created: false,
+        });
+      }
+
+      if (actor.role === 'student' && !isAdminSecret) {
+        return c.json({ board: null, created: false });
+      }
+
+      const title = normalizeTitle(body.title, `Доска группы «${String(group.title)}»`);
+      const initialScene = sanitizeSceneData(undefined);
+      await sql`
+        INSERT INTO whiteboards (id, title, owner_id, teacher_id, student_id, scene_data, version, updated_by)
+        VALUES (
+          ${groupBoardId},
+          ${title},
+          ${actor.id},
+          ${String(group.teacher_id)},
+          ${null},
+          ${JSON.stringify(initialScene)}::jsonb,
+          1,
+          ${actor.id}
+        )
+        ON CONFLICT (id) DO NOTHING
+      `;
+
+      const createdRow = await loadBoardDetailRow(groupBoardId);
+      if (!createdRow) {
+        return c.json({ error: 'Не получилось создать доску группы' }, 500);
+      }
+      return c.json(
+        {
+          board: {
+            ...formatSummary(createdRow, whiteboardHub),
+            sceneData: parseSceneFromRow(createdRow.scene_data),
+          },
+          created: true,
+        },
+        201,
+      );
+    }
+
+    // DM peerId branch
+    const targetPeerId = peerId!;
+    if (actor.role === 'student' && !isAdminSecret) {
+      const linked = await sql<{ id: string; full_name: string }>`
+        SELECT u.id, u.full_name
+        FROM teacher_students ts
+        JOIN users u ON u.id = ts.teacher_id
+        WHERE ts.teacher_id = ${targetPeerId} AND ts.student_id = ${actor.id} AND u.active = true
+        LIMIT 1
+      `;
+      if (linked.length === 0) {
+        return c.json({ error: 'Нет доступа к этому преподавателю' }, 403);
+      }
+
+      const existingRows = await sql<WhiteboardRow>`
+        SELECT w.id, w.title, w.owner_id, w.teacher_id, w.student_id, w.scene_data, w.version, w.updated_by,
+               w.created_at, w.updated_at,
+               ou.full_name AS owner_name,
+               tu.full_name AS teacher_name,
+               su.full_name AS student_name,
+               sg.id AS group_id,
+               sg.title AS group_name
+        FROM whiteboards w
+        LEFT JOIN users ou ON ou.id = w.owner_id
+        LEFT JOIN users tu ON tu.id = w.teacher_id
+        LEFT JOIN users su ON su.id = w.student_id
+        LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
+        WHERE w.teacher_id = ${targetPeerId}
+          AND w.student_id = ${actor.id}
+          AND w.id NOT LIKE 'group-%'
+        ORDER BY w.updated_at DESC, w.id DESC
+        LIMIT 1
+      `;
+      const existing = existingRows[0];
+      if (!existing) {
+        return c.json({ board: null, created: false });
+      }
+      return c.json({
+        board: {
+          ...formatSummary(existing, whiteboardHub),
+          sceneData: parseSceneFromRow(existing.scene_data),
+        },
+        created: false,
+      });
+    }
+
+    // Teacher or admin opening shared board with a student peer
+    const targetUsers = await sql<{ id: string; full_name: string; role: string; active: boolean }>`
+      SELECT id, full_name, role, active
+      FROM users
+      WHERE id = ${targetPeerId}
+      LIMIT 1
+    `;
+    const targetUser = targetUsers[0];
+    if (!targetUser) {
+      return c.json({ error: 'Пользователь не найден' }, 404);
+    }
+
+    if (targetUser.role !== 'student') {
+      return c.json({ error: 'Общую доску можно открыть только с учеником' }, 403);
+    }
+
+    const canSee = await canAccessStudent(sql, actor, targetPeerId, { isAdminSecret });
+    if (!canSee) {
+      return c.json({ error: 'Нет доступа к этому ученику' }, 403);
+    }
+
+    const existingRows =
+      actor.role === 'admin' || isAdminSecret
+        ? await sql<WhiteboardRow>`
+            SELECT w.id, w.title, w.owner_id, w.teacher_id, w.student_id, w.scene_data, w.version, w.updated_by,
+                   w.created_at, w.updated_at,
+                   ou.full_name AS owner_name,
+                   tu.full_name AS teacher_name,
+                   su.full_name AS student_name,
+                   sg.id AS group_id,
+                   sg.title AS group_name
+            FROM whiteboards w
+            LEFT JOIN users ou ON ou.id = w.owner_id
+            LEFT JOIN users tu ON tu.id = w.teacher_id
+            LEFT JOIN users su ON su.id = w.student_id
+            LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
+            WHERE w.student_id = ${targetPeerId}
+              AND w.teacher_id IS NOT NULL
+              AND w.id NOT LIKE 'group-%'
+            ORDER BY w.updated_at DESC, w.id DESC
+            LIMIT 1
+          `
+        : await sql<WhiteboardRow>`
+            SELECT w.id, w.title, w.owner_id, w.teacher_id, w.student_id, w.scene_data, w.version, w.updated_by,
+                   w.created_at, w.updated_at,
+                   ou.full_name AS owner_name,
+                   tu.full_name AS teacher_name,
+                   su.full_name AS student_name,
+                   sg.id AS group_id,
+                   sg.title AS group_name
+            FROM whiteboards w
+            LEFT JOIN users ou ON ou.id = w.owner_id
+            LEFT JOIN users tu ON tu.id = w.teacher_id
+            LEFT JOIN users su ON su.id = w.student_id
+            LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
+            WHERE w.student_id = ${targetPeerId}
+              AND w.teacher_id = ${actor.id}
+              AND w.id NOT LIKE 'group-%'
+            ORDER BY w.updated_at DESC, w.id DESC
+            LIMIT 1
+          `;
+
+    const existing = existingRows[0];
+    if (existing) {
+      return c.json({
+        board: {
+          ...formatSummary(existing, whiteboardHub),
+          sceneData: parseSceneFromRow(existing.scene_data),
+        },
+        created: false,
+      });
+    }
+
+    const newBoardId = randomUUID();
+    const fallbackTitle = targetUser.full_name
+      ? `Доска · ${String(targetUser.full_name)}`
+      : 'Общая доска';
+    const title = normalizeTitle(body.title, fallbackTitle);
+    const initialScene = sanitizeSceneData(undefined);
+
+    await sql`
+      INSERT INTO whiteboards (id, title, owner_id, teacher_id, student_id, scene_data, version, updated_by)
+      VALUES (
+        ${newBoardId},
+        ${title},
+        ${actor.id},
+        ${actor.id},
+        ${targetPeerId},
+        ${JSON.stringify(initialScene)}::jsonb,
+        1,
+        ${actor.id}
+      )
+    `;
+
+    const createdRow = await loadBoardDetailRow(newBoardId);
+    if (!createdRow) {
+      return c.json({ error: 'Не получилось создать общую доску' }, 500);
+    }
+
+    return c.json(
+      {
+        board: {
+          ...formatSummary(createdRow, whiteboardHub),
+          sceneData: parseSceneFromRow(createdRow.scene_data),
+        },
+        created: true,
+      },
+      201,
+    );
+  });
+
   // GET /api/whiteboards/:id
   app.get('/api/whiteboards/:id', requireUser, async (c) => {
     const actor = c.get('user')!;
@@ -460,11 +799,14 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
              w.created_at, w.updated_at,
              ou.full_name AS owner_name,
              tu.full_name AS teacher_name,
-             su.full_name AS student_name
+             su.full_name AS student_name,
+             sg.id AS group_id,
+             sg.title AS group_name
       FROM whiteboards w
       LEFT JOIN users ou ON ou.id = w.owner_id
       LEFT JOIN users tu ON tu.id = w.teacher_id
       LEFT JOIN users su ON su.id = w.student_id
+      LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
       WHERE w.id = ${boardId}
       LIMIT 1
     `;
@@ -532,11 +874,14 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
              w.created_at, w.updated_at,
              ou.full_name AS owner_name,
              tu.full_name AS teacher_name,
-             su.full_name AS student_name
+             su.full_name AS student_name,
+             sg.id AS group_id,
+             sg.title AS group_name
       FROM whiteboards w
       LEFT JOIN users ou ON ou.id = w.owner_id
       LEFT JOIN users tu ON tu.id = w.teacher_id
       LEFT JOIN users su ON su.id = w.student_id
+      LEFT JOIN student_groups sg ON w.id = 'group-' || sg.id
       WHERE w.id = ${boardId}
       LIMIT 1
     `;
