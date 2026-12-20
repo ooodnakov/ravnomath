@@ -706,20 +706,20 @@ test('WebSocket hub handles auth, ping/pong, RBAC typing, and emits edited/delet
     assert.equal(typingEvents.length, 1);
     assert.equal(typingEvents[0].userId, u.student1.id);
 
-    // Send, edit, react, read, delete emit corresponding WS events
+    // Send, react, edit, read, delete emit corresponding WS events
     const sent = await req('POST', '/api/chat/messages', {
       cookie: u.teacherA.cookie,
       body: { peerId: u.student1.id, body: 'Исходный текст' },
     });
     const msgId = sent.json.message.id as string;
 
-    await req('PATCH', `/api/chat/messages/${encodeURIComponent(msgId)}`, {
-      cookie: u.teacherA.cookie,
-      body: { body: 'Обновлённый текст' },
-    });
     await req('POST', `/api/chat/messages/${encodeURIComponent(msgId)}/reactions`, {
       cookie: u.student1.cookie,
       body: { reaction: 'like' },
+    });
+    await req('PATCH', `/api/chat/messages/${encodeURIComponent(msgId)}`, {
+      cookie: u.teacherA.cookie,
+      body: { body: 'Обновлённый текст' },
     });
     await req('POST', '/api/chat/read', {
       cookie: u.student1.cookie,
@@ -729,7 +729,16 @@ test('WebSocket hub handles auth, ping/pong, RBAC typing, and emits edited/delet
       cookie: u.teacherA.cookie,
     });
 
-    assert.ok(s1Sock.events.some((e) => e.type === 'chat:edited'));
+    const s1EditedEv = s1Sock.events.find((e) => e.type === 'chat:edited') as {
+      message: { reactions: Array<{ reaction: string; reactedByMe: boolean }> };
+    };
+    const tEditedEv = tSock.events.find((e) => e.type === 'chat:edited') as {
+      message: { reactions: Array<{ reaction: string; reactedByMe: boolean }> };
+    };
+    assert.ok(s1EditedEv);
+    assert.ok(tEditedEv);
+    assert.equal(s1EditedEv.message.reactions[0].reactedByMe, true);
+    assert.equal(tEditedEv.message.reactions[0].reactedByMe, false);
     assert.ok(s1Sock.events.some((e) => e.type === 'chat:deleted'));
     assert.ok(tSock.events.some((e) => e.type === 'chat:read'));
 
@@ -793,8 +802,13 @@ test('composer-entities, mention-candidates, and chat search enforce strict RBAC
       INSERT INTO whiteboards (id, title, owner_id, teacher_id, student_id)
       VALUES ('wb-s1', 'Разбор параболы', ${u.teacherA.id}, ${u.teacherA.id}, ${u.student1.id})
     `;
+    const groupBoardId = `group-${u.groupId}`;
+    await sql`
+      INSERT INTO whiteboards (id, title, owner_id, teacher_id, student_id)
+      VALUES (${groupBoardId}, 'Общая доска 8А', ${u.teacherA.id}, ${u.teacherA.id}, NULL)
+    `;
 
-    // Student1 sees all 4 entity types
+    // Student1 sees all 4 entity types including group whiteboard
     const s1Entities = await req('GET', '/api/chat/composer-entities?type=all&limit=20', {
       cookie: u.student1.cookie,
     });
@@ -805,15 +819,23 @@ test('composer-entities, mention-candidates, and chat search enforce strict RBAC
     assert.ok(types.has('exam_variant'));
     assert.ok(types.has('whiteboard'));
 
-    // Student2 does NOT see student1's assignment, exam variant, or whiteboard
+    // Student2 sees shared group whiteboard, NOT student1's private assignment/exam/whiteboard
     const s2Entities = await req('GET', '/api/chat/composer-entities?type=all&limit=20', {
       cookie: u.student2.cookie,
     });
     const s2Ids = new Set((s2Entities.json.items as Array<{ id: string }>).map((i) => i.id));
     assert.ok(s2Ids.has('lesson-quad'));
+    assert.ok(s2Ids.has(groupBoardId));
     assert.equal(s2Ids.has('asgn-s1'), false);
     assert.equal(s2Ids.has('exam-s1'), false);
     assert.equal(s2Ids.has('wb-s1'), false);
+
+    // Student3 (not in group) does NOT see group whiteboard
+    const s3Boards = await req('GET', '/api/chat/composer-entities?type=whiteboard&limit=20', {
+      cookie: u.student3.cookie,
+    });
+    const s3BoardIds = new Set((s3Boards.json.items as Array<{ id: string }>).map((i) => i.id));
+    assert.equal(s3BoardIds.has(groupBoardId), false);
 
     // Mention candidates in group chat mark group members inCurrentChat: true
     const candidates = await req(

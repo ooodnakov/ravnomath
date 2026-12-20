@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   CHAT_REACTION_KEYS,
   editChatMessageTx,
+  emitChatEditedToParticipants,
   emitChatReactionToParticipants,
   getChatHubForSql,
   hydrateMessages,
@@ -524,13 +525,9 @@ export function registerChatMcpTools(server: McpServer, ctx: McpToolContext): vo
         user.id,
       );
 
-      getChatHubForSql(sql)?.emitToUsers(access.participantIds, {
-        type: 'chat:edited',
-        scope: message.groupId ? 'group' : 'dm',
-        groupId: message.groupId,
-        teacherId: message.teacherId,
-        studentId: message.studentId,
+      await emitChatEditedToParticipants(sql, getChatHubForSql(sql), {
         message,
+        participantIds: access.participantIds,
       });
 
       return okResult('Сообщение отредактировано.', { message });

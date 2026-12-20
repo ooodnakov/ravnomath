@@ -21,6 +21,7 @@ export {
   buildNotificationBody,
   CHAT_REACTION_KEYS,
   editChatMessageTx,
+  emitChatEditedToParticipants,
   emitChatReactionToParticipants,
   getUnreadTotal,
   hydrateMessages,

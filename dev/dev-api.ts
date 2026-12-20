@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { createApp } from '../server/app-hono.ts';
 import { createPgliteSql } from '../server/db.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
+import { authorizeChatWsRequest, matchChatWsPath } from '../server/modules/chat.ts';
 import { syncTextbooks } from '../server/modules/textbooks.ts';
 import { authorizeWhiteboardWsRequest, matchWhiteboardWsPath } from '../server/modules/whiteboards.ts';
 import {
@@ -268,6 +269,57 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
 
       server.httpServer?.on('upgrade', (req: IncomingMessage, socket: Socket, head: Buffer) => {
         const pathname = new URL(req.url || '/', 'http://local').pathname;
+        if (matchChatWsPath(pathname)) {
+          void (async () => {
+            try {
+              const { sql, app } = await ensure();
+              await app.ensureInitialized();
+              const authResult = await authorizeChatWsRequest(sql, req.headers.cookie);
+              if (!authResult.ok) {
+                socket.write(`HTTP/1.1 ${authResult.status} Unauthorized\r\nConnection: close\r\n\r\n`);
+                socket.destroy();
+                return;
+              }
+              wss.handleUpgrade(req, socket, head, (ws) => {
+                const meta = app.chatHub.join(
+                  {
+                    id: authResult.user.id,
+                    fullName: authResult.user.full_name,
+                    role: authResult.user.role,
+                  },
+                  {
+                    send: (data) => {
+                      if (ws.readyState === ws.OPEN) ws.send(data);
+                    },
+                    close: (code, reason) => ws.close(code, reason),
+                  },
+                );
+                ws.on('message', (data) => {
+                  const payload =
+                    typeof data === 'string'
+                      ? data
+                      : Buffer.isBuffer(data)
+                        ? new Uint8Array(data)
+                        : Array.isArray(data)
+                          ? new Uint8Array(Buffer.concat(data))
+                          : new Uint8Array(data);
+                  app.chatHub.handleMessage(meta, payload);
+                });
+                ws.on('close', () => {
+                  app.chatHub.leave(meta);
+                });
+                ws.on('error', () => {
+                  app.chatHub.leave(meta);
+                });
+              });
+            } catch (error) {
+              console.error('[dev-api] chat ws error:', error);
+              socket.destroy();
+            }
+          })();
+          return;
+        }
+
         const wsBoardId = matchWhiteboardWsPath(pathname);
         if (!wsBoardId) return;
 
@@ -330,7 +382,9 @@ export function devApiPlugin(env: Record<string, string | undefined>): Plugin {
         contentSync.dispose();
         wss.close();
         if (ready) {
-          void ready.then(({ app }) => app.whiteboardHub.closeAll()).catch(() => {});
+          void ready
+            .then(({ app }) => Promise.all([app.whiteboardHub.closeAll(), app.chatHub.closeAll()]))
+            .catch(() => {});
         }
       });
 

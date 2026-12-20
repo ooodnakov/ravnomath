@@ -2396,6 +2396,51 @@ export async function toggleChatReactionTx({
   };
 }
 
+export async function emitChatEditedToParticipants(
+  sql: SqlClient,
+  hub: ChatHub | null | undefined,
+  {
+    message,
+    participantIds,
+  }: {
+    message: ChatMessage;
+    participantIds: ReadonlyArray<string>;
+  },
+): Promise<void> {
+  if (!hub || participantIds.length === 0) return;
+  const scope = message.groupId ? 'group' : 'dm';
+  const uniqueUsers = Array.from(new Set(participantIds));
+  if (message.reactions.length === 0) {
+    hub.emitToUsers(uniqueUsers, {
+      type: 'chat:edited',
+      scope,
+      groupId: message.groupId,
+      teacherId: message.teacherId,
+      studentId: message.studentId,
+      message,
+    });
+    return;
+  }
+  const reactionRows = await sql`
+    SELECT message_id, user_id, reaction
+    FROM chat_reactions
+    WHERE message_id = ${message.id}
+  `;
+  for (const uid of uniqueUsers) {
+    hub.emitToUsers([uid], {
+      type: 'chat:edited',
+      scope,
+      groupId: message.groupId,
+      teacherId: message.teacherId,
+      studentId: message.studentId,
+      message: {
+        ...message,
+        reactions: aggregateReactions(reactionRows, uid).get(message.id) ?? [],
+      },
+    });
+  }
+}
+
 export function emitChatReactionToParticipants(
   hub: ChatHub | null | undefined,
   {

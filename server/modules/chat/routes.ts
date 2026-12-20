@@ -24,6 +24,7 @@ import {
 import {
   CHAT_REACTION_SET,
   editChatMessageTx,
+  emitChatEditedToParticipants,
   emitChatReactionToParticipants,
   getUnreadTotal,
   hydrateMessages,
@@ -501,13 +502,9 @@ export function registerChatRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     );
 
     const hub = deps.chatHub ?? getChatHubForSql(sql);
-    hub?.emitToUsers(access.participantIds, {
-      type: 'chat:edited',
-      scope: message.groupId ? 'group' : 'dm',
-      groupId: message.groupId,
-      teacherId: message.teacherId,
-      studentId: message.studentId,
+    await emitChatEditedToParticipants(sql, hub, {
       message,
+      participantIds: access.participantIds,
     });
 
     return c.json({ ok: true as const, message }, 200);
