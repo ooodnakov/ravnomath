@@ -26,11 +26,13 @@ export default defineConfig(({ mode }) => {
                 name: 'jsxgraph-vendor',
                 test: /[\\/]node_modules[\\/]jsxgraph[\\/]/,
                 priority: 15,
+                includeDependenciesRecursively: false,
               },
               {
                 name: 'excalidraw-vendor',
                 test: /[\\/]node_modules[\\/]@excalidraw[\\/]/,
                 priority: 14,
+                includeDependenciesRecursively: false,
               },
               {
                 name: 'lucide-vendor',

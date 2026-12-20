@@ -9,7 +9,9 @@ import {
   ChevronRight,
   ClipboardCheck,
   ExternalLink,
+  List,
   NotebookPen,
+  Target,
 } from 'lucide-react';
 import { ApiError, fetchNoteById, fetchNotes } from '../api';
 import { AppHeader } from '../components/AppHeader';
@@ -18,8 +20,16 @@ import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
-import { generatePractice } from '../platform/practiceApi';
-import { fetchLessonProgress, updateLessonProgress } from '../platform/studentApi';
+import { fetchTextbookSections, generatePractice } from '../platform/practiceApi';
+import type { TextbookSectionSummary } from '../platform/practiceApi';
+import type { UserRole } from '../platform/sharedTypes';
+import {
+  fetchAuthMe,
+  fetchLessonProgress,
+  fetchMyMastery,
+  updateLessonProgress,
+} from '../platform/studentApi';
+import type { TopicMastery } from '../platform/studentTypes';
 import type { Note } from '../types';
 import {
   cleanChapterTitle,
@@ -120,6 +130,51 @@ function formatPagesLabel(raw: string): string {
   return `с. ${trimmed}`;
 }
 
+function normalizeSectionMatchKey(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function isSameSectionRef(lessonSection: string, bankSectionRef: string): boolean {
+  const a = normalizeSectionMatchKey(lessonSection);
+  const b = normalizeSectionMatchKey(bankSectionRef);
+  if (!a || !b) return false;
+  return a === b || a.includes(b) || b.includes(a);
+}
+
+function matchLessonMastery(
+  topics: ReadonlyArray<TopicMastery>,
+  note: Note,
+  cleanedChapter: string,
+): TopicMastery | null {
+  if (!topics.length) return null;
+  const candidates = [note.topic, cleanedChapter, note.title]
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  if (!candidates.length) return null;
+
+  for (const cand of candidates) {
+    const exact = topics.find((item) => item.topic.trim().toLowerCase() === cand);
+    if (exact) return exact;
+  }
+
+  for (const cand of candidates) {
+    if (cand.length < 4) continue;
+    const soft = topics.find((item) => {
+      const t = item.topic.trim().toLowerCase();
+      return t.length >= 4 && (t.includes(cand) || cand.includes(t));
+    });
+    if (soft) return soft;
+  }
+
+  return null;
+}
+
+interface TextbookSectionsState {
+  status: 'loading' | 'ready' | 'error';
+  sections: TextbookSectionSummary[];
+  error?: string;
+}
+
 export function findNextNote(notes: Note[], current: Note): NextNoteSuggestion | null {
   return findNextCurriculumNote(notes, current);
 }
@@ -172,8 +227,14 @@ export function NoteReader({
   const [progressError, setProgressError] = useState<string | null>(null);
   const [justCompleted, setJustCompleted] = useState(false);
   const [quizLoading, setQuizLoading] = useState(false);
-  const [quizTextbookId, setQuizTextbookId] = useState<string | null>(null);
+  const [quizTarget, setQuizTarget] = useState<string | null>(null);
   const [quizError, setQuizError] = useState<string | null>(null);
+  const [resolvedRole, setResolvedRole] = useState<UserRole | null>(null);
+  const [masteryTopics, setMasteryTopics] = useState<TopicMastery[] | null>(null);
+  const [expandedTextbooks, setExpandedTextbooks] = useState<Record<string, boolean>>({});
+  const [sectionsByTextbook, setSectionsByTextbook] = useState<
+    Record<string, TextbookSectionsState>
+  >({});
   const [personalNotesCount, setPersonalNotesCount] = useState(0);
   const [notesDrawerOpen, setNotesDrawerOpen] = useState(false);
   const isNarrowViewport = useCompactToc();
@@ -212,7 +273,46 @@ export function NoteReader({
     setPersonalNotesCount(0);
     setNotesDrawerOpen(false);
     setTocExpanded(false);
+    setExpandedTextbooks({});
   }, [note?.id]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchAuthMe(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setResolvedRole(res.user?.role ?? null);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setResolvedRole(null);
+        }
+      });
+    return () => controller.abort();
+  }, [isAuthenticated]);
+
+  const effectiveAuth = isAuthenticated || resolvedRole !== null;
+  const isStudent = resolvedRole === 'student';
+  const isStaff = resolvedRole === 'teacher' || resolvedRole === 'admin';
+
+  useEffect(() => {
+    if (!isStudent) {
+      setMasteryTopics(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetchMyMastery(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setMasteryTopics(res.topics);
+        }
+      })
+      .catch(() => {
+        // Non-blocking mastery lookup.
+      });
+    return () => controller.abort();
+  }, [isStudent, note?.id]);
 
   useIsomorphicLayoutEffect(() => {
     const el = containerRef.current;
@@ -336,7 +436,7 @@ export function NoteReader({
   }, [status, note?.id, headings, headingIdPrefix]);
 
   useEffect(() => {
-    if (!isAuthenticated || !note) return;
+    if (!effectiveAuth || !note) return;
     const controller = new AbortController();
     fetchLessonProgress(note.id, controller.signal)
       .then((progress) => {
@@ -348,10 +448,10 @@ export function NoteReader({
         // Non-blocking progress lookup.
       });
     return () => controller.abort();
-  }, [isAuthenticated, note?.id]);
+  }, [effectiveAuth, note?.id]);
 
   const handleToggleCompleted = async () => {
-    if (!isAuthenticated || !note || progressSaving) return;
+    if (!effectiveAuth || !note || progressSaving) return;
     const nextStatus = completed ? 'reading' : 'completed';
     setProgressSaving(true);
     setProgressError(null);
@@ -376,10 +476,26 @@ export function NoteReader({
     }
   };
 
+  const primaryTextbookId = useMemo(() => {
+    const list = note?.textbooks ?? [];
+    const withQuestions = list.find(
+      (tb) => typeof tb.questionCount === 'number' && tb.questionCount > 0,
+    );
+    return withQuestions?.textbookId ?? list[0]?.textbookId ?? undefined;
+  }, [note?.textbooks]);
+
+  const openGeneratedPractice = (assignmentId: string) => {
+    if (onOpenAssignment) {
+      onOpenAssignment(assignmentId);
+    } else {
+      navigate(`/assignment/${encodeURIComponent(assignmentId)}`);
+    }
+  };
+
   const handleStartLessonQuiz = async (textbookId?: string) => {
-    if (!isAuthenticated || !note || quizLoading) return;
+    if (!effectiveAuth || !note || quizLoading) return;
     setQuizLoading(true);
-    setQuizTextbookId(textbookId ?? null);
+    setQuizTarget(textbookId ? `tb:${textbookId}` : 'lesson');
     setQuizError(null);
     try {
       const res = await generatePractice({
@@ -388,11 +504,7 @@ export function NoteReader({
         count: 4,
         autoOnly: true,
       });
-      if (onOpenAssignment) {
-        onOpenAssignment(res.assignmentId);
-      } else {
-        navigate(`/assignment/${encodeURIComponent(res.assignmentId)}`);
-      }
+      openGeneratedPractice(res.assignmentId);
     } catch (err: unknown) {
       setQuizError(
         err instanceof ApiError
@@ -401,7 +513,93 @@ export function NoteReader({
       );
     } finally {
       setQuizLoading(false);
-      setQuizTextbookId(null);
+      setQuizTarget(null);
+    }
+  };
+
+  const handlePracticeTopic = async () => {
+    if (!effectiveAuth || !note || quizLoading) return;
+    const practiceTopic = note.topic.trim() || note.title.trim();
+    setQuizLoading(true);
+    setQuizTarget('topic');
+    setQuizError(null);
+    try {
+      const res = await generatePractice({
+        ...(practiceTopic ? { topics: [practiceTopic] } : {}),
+        ...(primaryTextbookId ? { textbookId: primaryTextbookId } : {}),
+        count: 6,
+      });
+      openGeneratedPractice(res.assignmentId);
+    } catch (err: unknown) {
+      setQuizError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось создать тренировку по этой теме. Попробуйте ещё раз.',
+      );
+    } finally {
+      setQuizLoading(false);
+      setQuizTarget(null);
+    }
+  };
+
+  const handlePracticeSection = async (textbookId: string, sectionRef: string) => {
+    if (!effectiveAuth || quizLoading) return;
+    setQuizLoading(true);
+    setQuizTarget(`section:${textbookId}:${sectionRef}`);
+    setQuizError(null);
+    try {
+      const res = await generatePractice({
+        textbookId,
+        sectionRef,
+        count: 6,
+      });
+      openGeneratedPractice(res.assignmentId);
+    } catch (err: unknown) {
+      setQuizError(
+        err instanceof ApiError
+          ? err.message
+          : 'Не получилось подобрать задачи по этому параграфу. Попробуйте ещё раз.',
+      );
+    } finally {
+      setQuizLoading(false);
+      setQuizTarget(null);
+    }
+  };
+
+  const loadTextbookSections = useCallback(async (textbookId: string) => {
+    setSectionsByTextbook((prev) => ({
+      ...prev,
+      [textbookId]: { status: 'loading', sections: prev[textbookId]?.sections ?? [] },
+    }));
+    try {
+      const res = await fetchTextbookSections(textbookId);
+      setSectionsByTextbook((prev) => ({
+        ...prev,
+        [textbookId]: { status: 'ready', sections: res.sections },
+      }));
+    } catch (err: unknown) {
+      setSectionsByTextbook((prev) => ({
+        ...prev,
+        [textbookId]: {
+          status: 'error',
+          sections: [],
+          error:
+            err instanceof ApiError
+              ? err.message
+              : 'Не получилось загрузить параграфы учебника.',
+        },
+      }));
+    }
+  }, []);
+
+  const handleToggleTextbookSections = (textbookId: string) => {
+    const nextOpen = !expandedTextbooks[textbookId];
+    setExpandedTextbooks((prev) => ({ ...prev, [textbookId]: nextOpen }));
+    if (nextOpen) {
+      const current = sectionsByTextbook[textbookId];
+      if (!current || current.status === 'error') {
+        void loadTextbookSections(textbookId);
+      }
     }
   };
 
@@ -481,6 +679,20 @@ export function NoteReader({
   const noteSubjectText = note ? (note.subject ?? '').trim() : '';
   const noteGrade = note && typeof note.grade === 'number' ? note.grade : null;
   const cleanedChapterText = note ? cleanChapterTitle(note.topic, noteSubjectText) : '';
+  const lessonMastery = useMemo(
+    () => (note && masteryTopics ? matchLessonMastery(masteryTopics, note, cleanedChapterText) : null),
+    [note, masteryTopics, cleanedChapterText],
+  );
+  const masteryPct =
+    lessonMastery && lessonMastery.attempts > 0 ? Math.round(lessonMastery.masteryScore) : null;
+  const masteryToneClass =
+    masteryPct === null
+      ? 'note-mastery-chip--empty'
+      : masteryPct >= 80 && !lessonMastery?.dueForReview
+        ? 'note-mastery-chip--strong'
+        : masteryPct >= 50
+          ? 'note-mastery-chip--mid'
+          : 'note-mastery-chip--low';
   const displayChapterText =
     cleanedChapterText && !isChapterRedundantWithSubject(cleanedChapterText, noteSubjectText)
       ? cleanedChapterText
@@ -749,7 +961,7 @@ export function NoteReader({
                 </p>
               ) : null}
               <div className="note-progress-row note-header-actions">
-                {isAuthenticated ? (
+                {effectiveAuth ? (
                   <button
                     type="button"
                     className="note-complete-btn"
@@ -780,13 +992,41 @@ export function NoteReader({
                       : 'Заметки'}
                   </span>
                 </button>
+                {isStudent ? (
+                  <button
+                    type="button"
+                    className="note-practice-btn"
+                    disabled={quizLoading}
+                    onClick={() => void handlePracticeTopic()}
+                  >
+                    <Target size={16} aria-hidden="true" />
+                    <span>
+                      {quizLoading && quizTarget === 'topic'
+                        ? 'Подбираем задачи…'
+                        : 'Отработать тему'}
+                    </span>
+                  </button>
+                ) : null}
+                {isStudent && masteryTopics !== null ? (
+                  <span
+                    className={`note-mastery-chip num ${masteryToneClass}`}
+                    title={
+                      lessonMastery && lessonMastery.attempts > 0
+                        ? `Решено верно: ${lessonMastery.correct} из ${lessonMastery.attempts}`
+                        : 'По этой теме ещё не было тренировок'
+                    }
+                  >
+                    <span className="note-mastery-chip__dot" aria-hidden="true" />
+                    <span>{masteryPct !== null ? `Освоение: ${masteryPct}%` : 'Не начато'}</span>
+                  </span>
+                ) : null}
               </div>
               {progressError ? (
                 <p className="field__error" role="alert" aria-live="polite">
                   {progressError}
                 </p>
               ) : null}
-              {isAuthenticated && justCompleted ? (
+              {effectiveAuth && justCompleted ? (
                 <div className="note-quiz-banner" role="status">
                   <div className="note-quiz-banner__copy">
                     <p className="note-quiz-banner__title">Урок отмечен пройденным</p>
@@ -801,7 +1041,11 @@ export function NoteReader({
                     onClick={() => void handleStartLessonQuiz()}
                   >
                     <ClipboardCheck size={16} aria-hidden="true" />
-                    <span>{quizLoading ? 'Подбираем задания…' : 'Пройти мини-тест'}</span>
+                    <span>
+                      {quizLoading && quizTarget === 'lesson'
+                        ? 'Подбираем задания…'
+                        : 'Пройти мини-тест'}
+                    </span>
                   </button>
                 </div>
               ) : null}
@@ -843,7 +1087,7 @@ export function NoteReader({
                 lessonTitle={note.title}
                 lessonTopic={noteTopicText}
                 contentKey={note.content}
-                isAuthenticated={isAuthenticated}
+                isAuthenticated={effectiveAuth}
                 drawerOpen={notesDrawerOpen}
                 onDrawerOpenChange={setNotesDrawerOpen}
                 onCountChange={setPersonalNotesCount}
@@ -889,71 +1133,204 @@ export function NoteReader({
                     source.pages ? formatPagesLabel(source.pages) : '',
                   ].filter(Boolean);
                   const safeHref = isSafeHttpsUrl(source.url) ? source.url.trim() : '';
-                  const canPracticeTextbook = isAuthenticated && bankCount > 0;
-                  const loadingThisTextbook = quizLoading && quizTextbookId === source.textbookId;
+                  const canPracticeTextbook = effectiveAuth && bankCount > 0;
+                  const loadingThisTextbook = quizLoading && quizTarget === `tb:${source.textbookId}`;
+                  const sectionsExpanded = Boolean(expandedTextbooks[source.textbookId]);
+                  const sectionsState = sectionsByTextbook[source.textbookId];
+                  const sectionsPanelId = `${headingIdPrefix}-tb-${source.textbookId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
                   return (
                     <li
                       key={`${source.textbookId}:${source.section}`}
                       className="note-source"
                     >
-                      <div className="note-source__body">
-                        <p className="note-source__heading">
-                          {source.authors ? (
-                            <>
-                              <span className="note-source__authors">{source.authors}</span>
-                              <span className="note-source__sep" aria-hidden="true">
-                                {' · '}
-                              </span>
-                            </>
-                          ) : null}
-                          <span className="note-source__title">{source.title}</span>
-                        </p>
-                        {metaParts.length > 0 ? (
-                          <p className="note-source__meta meta num">{metaParts.join(' · ')}</p>
-                        ) : null}
-                        {locationParts.length > 0 ? (
-                          <p className="note-source__location num">
-                            {locationParts.join(' · ')}
+                      <div className="note-source__row">
+                        <div className="note-source__body">
+                          <p className="note-source__heading">
+                            {source.authors ? (
+                              <>
+                                <span className="note-source__authors">{source.authors}</span>
+                                <span className="note-source__sep" aria-hidden="true">
+                                  {' · '}
+                                </span>
+                              </>
+                            ) : null}
+                            <span className="note-source__title">{source.title}</span>
                           </p>
+                          {metaParts.length > 0 ? (
+                            <p className="note-source__meta meta num">{metaParts.join(' · ')}</p>
+                          ) : null}
+                          {locationParts.length > 0 ? (
+                            <p className="note-source__location num">
+                              {locationParts.join(' · ')}
+                            </p>
+                          ) : null}
+                        </div>
+                        {bankCount > 0 || safeHref ? (
+                          <div className="note-source__actions">
+                            {bankCount > 0 ? (
+                              <button
+                                type="button"
+                                className="btn btn--quiet note-source__link note-source__sections-toggle"
+                                aria-expanded={sectionsExpanded}
+                                aria-controls={sectionsPanelId}
+                                onClick={() => handleToggleTextbookSections(source.textbookId)}
+                              >
+                                <List size={15} aria-hidden="true" />
+                                <span>Параграфы учебника</span>
+                                <ChevronDown
+                                  size={15}
+                                  className={`note-source__sections-chevron${sectionsExpanded ? ' note-source__sections-chevron--open' : ''}`}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                            ) : null}
+                            {canPracticeTextbook ? (
+                              <button
+                                type="button"
+                                className="btn btn--quiet note-source__link"
+                                disabled={quizLoading}
+                                onClick={() => void handleStartLessonQuiz(source.textbookId)}
+                              >
+                                <ClipboardCheck size={15} aria-hidden="true" />
+                                <span>
+                                  {loadingThisTextbook ? 'Подбираем…' : 'Задачи по учебнику'}
+                                </span>
+                              </button>
+                            ) : null}
+                            {safeHref ? (
+                              <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="btn btn--quiet note-source__link"
+                              >
+                                <span>Источник</span>
+                                <ExternalLink size={15} aria-hidden="true" />
+                              </a>
+                            ) : null}
+                          </div>
                         ) : null}
                       </div>
-                      {canPracticeTextbook || safeHref ? (
-                        <div className="note-source__actions">
-                          {canPracticeTextbook ? (
-                            <button
-                              type="button"
-                              className="btn btn--quiet note-source__link"
-                              disabled={quizLoading}
-                              onClick={() => void handleStartLessonQuiz(source.textbookId)}
-                            >
-                              <ClipboardCheck size={15} aria-hidden="true" />
-                              <span>
-                                {loadingThisTextbook ? 'Подбираем…' : 'Задачи по учебнику'}
+
+                      {sectionsExpanded ? (
+                        <div
+                          id={sectionsPanelId}
+                          className="note-textbook-sections"
+                          role="region"
+                          aria-label={`Параграфы учебника ${source.title}`}
+                        >
+                          {!sectionsState || sectionsState.status === 'loading' ? (
+                            <p className="meta note-textbook-sections__status" role="status">
+                              Загружаем параграфы учебника…
+                            </p>
+                          ) : sectionsState.status === 'error' ? (
+                            <div className="note-textbook-sections__error" role="alert">
+                              <span className="meta">
+                                {sectionsState.error ||
+                                  'Не получилось загрузить параграфы учебника.'}
                               </span>
-                            </button>
-                          ) : null}
-                          {safeHref ? (
-                            <a
-                              href={safeHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="btn btn--quiet note-source__link"
-                            >
-                              <span>Источник</span>
-                              <ExternalLink size={15} aria-hidden="true" />
-                            </a>
-                          ) : null}
+                              <button
+                                type="button"
+                                className="btn btn--quiet note-textbook-section__btn"
+                                onClick={() => void loadTextbookSections(source.textbookId)}
+                              >
+                                Повторить
+                              </button>
+                            </div>
+                          ) : sectionsState.sections.length === 0 ? (
+                            <p className="meta note-textbook-sections__status">
+                              В этом учебнике пока нет задач с привязкой к параграфам.
+                            </p>
+                          ) : (
+                            <ul className="note-textbook-sections__list">
+                              {sectionsState.sections.map((sec) => {
+                                const isCurrentSection = isSameSectionRef(
+                                  source.section,
+                                  sec.sectionRef,
+                                );
+                                const sectionKey = `section:${source.textbookId}:${sec.sectionRef}`;
+                                const loadingSection = quizLoading && quizTarget === sectionKey;
+                                const bankUrl = `/teacher/bank?textbookId=${encodeURIComponent(source.textbookId)}&sectionRef=${encodeURIComponent(sec.sectionRef)}`;
+                                const secMetaParts = [
+                                  `${sec.questionCount} ${plural(sec.questionCount, ['задача', 'задачи', 'задач'])}`,
+                                  sec.autoCount > 0 && sec.autoCount < sec.questionCount
+                                    ? `${sec.autoCount} с автопроверкой`
+                                    : '',
+                                  sec.topics.length > 0 ? sec.topics.slice(0, 2).join(', ') : '',
+                                ].filter(Boolean);
+
+                                return (
+                                  <li
+                                    key={sec.sectionRef}
+                                    className={`note-textbook-section${isCurrentSection ? ' note-textbook-section--current' : ''}`}
+                                  >
+                                    <div className="note-textbook-section__info">
+                                      <span className="note-textbook-section__title-row">
+                                        <span className="note-textbook-section__name">
+                                          {sec.sectionRef}
+                                        </span>
+                                        {isCurrentSection ? (
+                                          <span className="note-textbook-section__badge">
+                                            Этот урок
+                                          </span>
+                                        ) : null}
+                                      </span>
+                                      <span className="note-textbook-section__meta meta num">
+                                        {secMetaParts.join(' · ')}
+                                      </span>
+                                    </div>
+                                    {isStaff ? (
+                                      <a
+                                        href={bankUrl}
+                                        className="btn btn--quiet note-textbook-section__btn"
+                                        onClick={(event) => {
+                                          if (!isPlainLeftClick(event)) return;
+                                          event.preventDefault();
+                                          navigate(bankUrl);
+                                        }}
+                                      >
+                                        <span>Открыть в банке</span>
+                                        <ChevronRight size={15} aria-hidden="true" />
+                                      </a>
+                                    ) : effectiveAuth ? (
+                                      <button
+                                        type="button"
+                                        className="btn btn--quiet note-textbook-section__btn"
+                                        disabled={quizLoading}
+                                        onClick={() =>
+                                          void handlePracticeSection(
+                                            source.textbookId,
+                                            sec.sectionRef,
+                                          )
+                                        }
+                                      >
+                                        <ClipboardCheck size={15} aria-hidden="true" />
+                                        <span>
+                                          {loadingSection ? 'Подбираем…' : 'Отработать'}
+                                        </span>
+                                      </button>
+                                    ) : null}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
                         </div>
                       ) : null}
                     </li>
                   );
                 })}
               </ul>
+              {quizError ? (
+                <p className="field__error" role="alert" aria-live="polite">
+                  {quizError}
+                </p>
+              ) : null}
             </section>
           ) : null}
 
-          {isAuthenticated ? (
+          {effectiveAuth ? (
             <section
               className={`sheet note-finish-card${completed ? ' note-finish-card--done' : ''}`}
               aria-label="Завершение урока и проверка знаний"
@@ -988,7 +1365,7 @@ export function NoteReader({
                 >
                   <ClipboardCheck size={16} aria-hidden="true" />
                   <span>
-                    {quizLoading && quizTextbookId === null
+                    {quizLoading && quizTarget === 'lesson'
                       ? 'Подбираем задания…'
                       : 'Мини-тест по теме'}
                   </span>

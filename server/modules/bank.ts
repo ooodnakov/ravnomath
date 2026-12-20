@@ -40,6 +40,7 @@ export interface QuestionBankQueryFilter {
   tag?: string;
   source?: string;
   textbookId?: string;
+  sectionRef?: string;
   verified?: string | boolean;
   q?: string;
   limit?: string | number;
@@ -256,6 +257,15 @@ export async function queryQuestionBank(
   if (textbookIdFilter) {
     params.push(textbookIdFilter.toLowerCase());
     conditions.push(`LOWER(qb.textbook_id) = $${params.length}`);
+  }
+
+  const sectionRefFilter =
+    typeof filter.sectionRef === 'string' ? filter.sectionRef.trim().replace(/\s+/g, ' ') : '';
+  if (sectionRefFilter) {
+    params.push(sectionRefFilter);
+    conditions.push(
+      `LOWER(REGEXP_REPLACE(BTRIM(COALESCE(qb.section_ref, '')), '\\s+', ' ', 'g')) = LOWER($${params.length})`,
+    );
   }
 
   const verifiedFilter = parseOptionalBool(filter.verified);
@@ -574,6 +584,7 @@ export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         tag: query.tag,
         source: query.source,
         textbookId: query.textbookId,
+        sectionRef: query.sectionRef,
         verified: query.verified,
         q: query.q,
         limit: query.limit,

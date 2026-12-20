@@ -167,6 +167,26 @@ export const TextbookResponseSchema = z
 
 export type TextbookResponse = z.infer<typeof TextbookResponseSchema>;
 
+export const TextbookSectionSummarySchema = z
+  .object({
+    sectionRef: z.string(),
+    questionCount: z.number().int().nonnegative(),
+    autoCount: z.number().int().nonnegative(),
+    topics: z.array(z.string()),
+  })
+  .openapi('TextbookSectionSummary');
+
+export type TextbookSectionSummary = z.infer<typeof TextbookSectionSummarySchema>;
+
+export const TextbookSectionsResponseSchema = z
+  .object({
+    textbookId: z.string(),
+    sections: z.array(TextbookSectionSummarySchema),
+  })
+  .openapi('TextbookSectionsResponse');
+
+export type TextbookSectionsResponse = z.infer<typeof TextbookSectionsResponseSchema>;
+
 export const listPublicTextbooksRoute = createRoute({
   method: 'get',
   path: '/api/textbooks',
@@ -174,6 +194,21 @@ export const listPublicTextbooksRoute = createRoute({
   summary: 'Каталог учебников и связанных уроков',
   responses: {
     200: jsonContent(TextbooksListResponseSchema, 'Список учебников'),
+  },
+});
+
+export const listTextbookSectionsRoute = createRoute({
+  method: 'get',
+  path: '/api/textbooks/{id}/sections',
+  tags: ['Textbooks'],
+  summary: 'Параграфы и разделы учебника с количеством задач в банке',
+  request: {
+    params: IdParamSchema,
+  },
+  responses: {
+    200: jsonContent(TextbookSectionsResponseSchema, 'Список разделов учебника'),
+    400: CommonErrorResponses[400],
+    404: CommonErrorResponses[404],
   },
 });
 
@@ -262,6 +297,7 @@ export const deleteAdminTextbookRoute = createRoute({
 function _rpcContract() {
   return new OpenAPIHono()
     .openapi(listPublicTextbooksRoute, null as never)
+    .openapi(listTextbookSectionsRoute, null as never)
     .openapi(listTeacherTextbooksRoute, null as never)
     .openapi(createTeacherTextbookRoute, null as never)
     .openapi(createAdminTextbookRoute, null as never)

@@ -1,12 +1,19 @@
+import type {
+  TextbookSectionSummary,
+  TextbookSectionsResponse,
+} from '../../shared/contracts/textbooks.ts';
 import { ApiError, asArray, asNumber, asRecord, asString, httpJson } from '../http';
+import { rpcOptions, textbooksRpc, unwrapRpc } from '../rpc';
 
 export { ApiError };
+export type { TextbookSectionSummary, TextbookSectionsResponse };
 
 export interface GeneratePracticeOptions {
   topics?: string[];
   count?: number;
   lessonId?: string;
   textbookId?: string;
+  sectionRef?: string;
   autoOnly?: boolean;
   signal?: AbortSignal;
 }
@@ -33,6 +40,7 @@ export async function generatePractice(
     count?: number;
     lessonId?: string;
     textbookId?: string;
+    sectionRef?: string;
     autoOnly?: boolean;
   } = {};
   if (Array.isArray(options.topics) && options.topics.length > 0) {
@@ -46,6 +54,9 @@ export async function generatePractice(
   }
   if (typeof options.textbookId === 'string' && options.textbookId.trim()) {
     payload.textbookId = options.textbookId.trim();
+  }
+  if (typeof options.sectionRef === 'string' && options.sectionRef.trim()) {
+    payload.sectionRef = options.sectionRef.trim();
   }
   if (options.autoOnly) {
     payload.autoOnly = true;
@@ -111,4 +122,16 @@ export async function reportPracticeQuestionFeedback(
     id: asString(obj.id),
     recorded: Boolean(obj.recorded ?? true),
   };
+}
+
+export function fetchTextbookSections(
+  textbookId: string,
+  signal?: AbortSignal,
+): Promise<TextbookSectionsResponse> {
+  return unwrapRpc(
+    textbooksRpc.api.textbooks[':id'].sections.$get(
+      { param: { id: encodeURIComponent(textbookId.trim()) } },
+      rpcOptions({ signal }),
+    ),
+  );
 }

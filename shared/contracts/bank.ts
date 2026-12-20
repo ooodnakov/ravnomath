@@ -181,6 +181,7 @@ export const BankListQuerySchema = z.object({
   tag: z.string().optional().openapi({ param: { name: 'tag', in: 'query' } }),
   source: z.string().optional().openapi({ param: { name: 'source', in: 'query' } }),
   textbookId: z.string().optional().openapi({ param: { name: 'textbookId', in: 'query' } }),
+  sectionRef: z.string().optional().openapi({ param: { name: 'sectionRef', in: 'query' } }),
   verified: z.string().optional().openapi({ param: { name: 'verified', in: 'query' } }),
   q: z.string().optional().openapi({ param: { name: 'q', in: 'query' } }),
   limit: z.string().optional().openapi({ param: { name: 'limit', in: 'query' } }),

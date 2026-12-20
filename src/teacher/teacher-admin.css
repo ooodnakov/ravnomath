@@ -783,6 +783,15 @@
   width: 100%;
 }
 
+.bank-section-filter-wrap {
+  flex: 0 1 260px;
+  min-width: 190px;
+}
+
+.bank-select--section {
+  width: 100%;
+}
+
 .bank-textbook-badge {
   display: inline-flex;
   align-items: center;
@@ -1250,6 +1259,11 @@
   min-width: 190px;
 }
 
+.hw-builder__picker-section {
+  flex: 0 1 240px;
+  min-width: 180px;
+}
+
 .hw-builder__picker-list {
   display: flex;
   flex-direction: column;
@@ -1636,8 +1650,10 @@
   .hw-builder__picker-topic,
   .hw-builder__picker-compact,
   .hw-builder__picker-textbook,
+  .hw-builder__picker-section,
   .hw-builder__picker-tag,
   .bank-textbook-filter-wrap,
+  .bank-section-filter-wrap,
   .bank-tag-input-wrap {
     width: 100%;
     min-width: 0;

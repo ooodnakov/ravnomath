@@ -71,7 +71,14 @@ import type {
   UserRole,
 } from './teacherTypes';
 
-export { ApiError, fetchAuthMe };
+import {
+  fetchTextbookSections,
+  type TextbookSectionSummary,
+  type TextbookSectionsResponse,
+} from '../platform/practiceApi';
+
+export { ApiError, fetchAuthMe, fetchTextbookSections };
+export type { TextbookSectionSummary, TextbookSectionsResponse };
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -745,7 +752,7 @@ export function deleteCourseModule(courseId: string, moduleId: string): Promise<
 }
 
 export async function fetchQuestionBank(
-  filters?: QuestionBankFilters,
+  filters?: QuestionBankFilters & { sectionRef?: string },
   signal?: AbortSignal,
 ): Promise<BankItemsListResponse> {
   const query: BankListQuery = {};
@@ -768,6 +775,7 @@ export async function fetchQuestionBank(
   if (filters?.tag?.trim()) query.tag = filters.tag.trim();
   if (filters?.source?.trim()) query.source = filters.source.trim();
   if (filters?.textbookId?.trim()) query.textbookId = filters.textbookId.trim();
+  if (filters?.sectionRef?.trim()) query.sectionRef = filters.sectionRef.trim();
   if (typeof filters?.verified === 'boolean') {
     query.verified = filters.verified ? 'true' : 'false';
   }

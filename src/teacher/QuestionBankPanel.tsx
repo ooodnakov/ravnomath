@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { BookMarked, Check, ListPlus, Pencil, Search, Trash2, X } from 'lucide-react';
 import { ApiError } from '../api';
@@ -20,7 +20,13 @@ import {
   emptyBankForm,
 } from './QuestionBankForm';
 import type { BankFormState } from './QuestionBankForm';
-import { createBankQuestion, updateBankQuestion } from './teacherApi';
+import {
+  createBankQuestion,
+  fetchQuestionBank,
+  fetchTextbookSections,
+  updateBankQuestion,
+} from './teacherApi';
+import type { TextbookSectionSummary } from './teacherApi';
 import type { TextbookItem } from '../types';
 import { formatMathAnswerForDisplay } from './teacherFormat';
 import {
@@ -36,6 +42,7 @@ export interface BankPanelFilters {
   grade: string;
   subject: string;
   textbookId: string;
+  sectionRef?: string;
   difficulty: string;
   tag: string;
   verifiedOnly: boolean;
@@ -114,6 +121,230 @@ export function QuestionBankPanel({
   onOpenHomeworkBuilder,
 }: QuestionBankPanelProps) {
   const [savingBankItem, setSavingBankItem] = useState(false);
+  const [textbookSections, setTextbookSections] = useState<TextbookSectionSummary[]>([]);
+  const [sectionsLoading, setSectionsLoading] = useState(false);
+
+  const activeSectionRef = filters.sectionRef?.trim() ?? '';
+  const [debouncedQ, setDebouncedQ] = useState(filters.q.trim());
+  const [debouncedTag, setDebouncedTag] = useState(filters.tag.trim());
+  const [sectionItems, setSectionItems] = useState<QuestionBankItem[]>([]);
+  const [sectionTotal, setSectionTotal] = useState(0);
+  const [sectionLoading, setSectionLoading] = useState(false);
+  const [sectionLoadingMore, setSectionLoadingMore] = useState(false);
+  const [sectionError, setSectionError] = useState<string | null>(null);
+  const sectionMoreAbortRef = useRef<AbortController | null>(null);
+  const urlAppliedRef = useRef(false);
+
+  useEffect(() => {
+    if (urlAppliedRef.current || typeof window === 'undefined') return;
+    urlAppliedRef.current = true;
+    const params = new URLSearchParams(window.location.search);
+    const urlTextbookId = params.get('textbookId')?.trim() ?? '';
+    const urlSectionRef = params.get('sectionRef')?.trim() ?? '';
+    if (urlTextbookId && !filters.textbookId) {
+      onFiltersChange((prev) => ({
+        ...prev,
+        textbookId: urlTextbookId,
+        sectionRef: urlSectionRef,
+      }));
+    }
+  }, [filters.textbookId, onFiltersChange]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQ(filters.q.trim()), 240);
+    return () => window.clearTimeout(timer);
+  }, [filters.q]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedTag(filters.tag.trim()), 240);
+    return () => window.clearTimeout(timer);
+  }, [filters.tag]);
+
+  useEffect(() => {
+    const tbId = filters.textbookId.trim();
+    if (!tbId) {
+      setTextbookSections([]);
+      setSectionsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSectionsLoading(true);
+    fetchTextbookSections(tbId, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setTextbookSections(res.sections);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setTextbookSections([]);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setSectionsLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [filters.textbookId]);
+
+  const loadSectionFiltered = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!activeSectionRef) return;
+      sectionMoreAbortRef.current?.abort();
+      setSectionLoading(true);
+      setSectionLoadingMore(false);
+      setSectionError(null);
+      try {
+        const res = await fetchQuestionBank(
+          {
+            topic: filters.topic || undefined,
+            grade: filters.grade || undefined,
+            subject: filters.subject || undefined,
+            textbookId: filters.textbookId || undefined,
+            sectionRef: activeSectionRef,
+            difficulty: filters.difficulty || undefined,
+            tag: debouncedTag || undefined,
+            verified: filters.verifiedOnly ? true : undefined,
+            q: debouncedQ || undefined,
+            limit: 50,
+            offset: 0,
+          },
+          signal,
+        );
+        if (!signal?.aborted) {
+          setSectionItems(res.items);
+          setSectionTotal(res.total);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!signal?.aborted) {
+          setSectionError(
+            err instanceof ApiError ? err.message : 'Не получилось загрузить задания параграфа.',
+          );
+        }
+      } finally {
+        if (!signal?.aborted) setSectionLoading(false);
+      }
+    },
+    [
+      activeSectionRef,
+      filters.topic,
+      filters.grade,
+      filters.subject,
+      filters.textbookId,
+      filters.difficulty,
+      filters.verifiedOnly,
+      debouncedTag,
+      debouncedQ,
+    ],
+  );
+
+  useEffect(() => {
+    if (!activeSectionRef) {
+      setSectionItems([]);
+      setSectionTotal(0);
+      setSectionError(null);
+      return;
+    }
+    const controller = new AbortController();
+    void loadSectionFiltered(controller.signal);
+    return () => controller.abort();
+  }, [activeSectionRef, loadSectionFiltered, total]);
+
+  const handleLoadMoreSection = useCallback(async () => {
+    if (!activeSectionRef || sectionLoading || sectionLoadingMore || sectionItems.length >= sectionTotal) {
+      return;
+    }
+    sectionMoreAbortRef.current?.abort();
+    const controller = new AbortController();
+    sectionMoreAbortRef.current = controller;
+    setSectionLoadingMore(true);
+    try {
+      const res = await fetchQuestionBank(
+        {
+          topic: filters.topic || undefined,
+          grade: filters.grade || undefined,
+          subject: filters.subject || undefined,
+          textbookId: filters.textbookId || undefined,
+          sectionRef: activeSectionRef,
+          difficulty: filters.difficulty || undefined,
+          tag: debouncedTag || undefined,
+          verified: filters.verifiedOnly ? true : undefined,
+          q: debouncedQ || undefined,
+          limit: 50,
+          offset: sectionItems.length,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        setSectionItems((prev) => {
+          const seen = new Set(prev.map((it) => it.id));
+          const merged = [...prev];
+          for (const item of res.items) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setSectionTotal(res.total);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setSectionError(
+        err instanceof ApiError ? err.message : 'Не получилось подгрузить задания параграфа.',
+      );
+    } finally {
+      if (!controller.signal.aborted) setSectionLoadingMore(false);
+    }
+  }, [
+    activeSectionRef,
+    sectionLoading,
+    sectionLoadingMore,
+    sectionItems.length,
+    sectionTotal,
+    filters.topic,
+    filters.grade,
+    filters.subject,
+    filters.textbookId,
+    filters.difficulty,
+    filters.verifiedOnly,
+    debouncedTag,
+    debouncedQ,
+  ]);
+
+  const displayedItems = activeSectionRef ? sectionItems : items;
+  const displayedTotal = activeSectionRef ? sectionTotal : total;
+  const displayedLoading = activeSectionRef ? sectionLoading : loading;
+  const displayedLoadingMore = activeSectionRef ? sectionLoadingMore : loadingMore;
+  const displayedError = activeSectionRef ? sectionError : error;
+
+  const sectionFilterOptions = useMemo(() => {
+    const options = [
+      {
+        value: '',
+        label: sectionsLoading ? 'Загружаем параграфы…' : 'Все параграфы',
+      },
+      ...textbookSections.map((sec) => ({
+        value: sec.sectionRef,
+        label: `${sec.sectionRef} (${sec.questionCount})`,
+      })),
+    ];
+    if (
+      activeSectionRef &&
+      !textbookSections.some((sec) => sec.sectionRef === activeSectionRef)
+    ) {
+      options.push({ value: activeSectionRef, label: activeSectionRef });
+    }
+    return options;
+  }, [textbookSections, sectionsLoading, activeSectionRef]);
+
+  const showSectionSelect = Boolean(
+    filters.textbookId &&
+      (sectionsLoading || textbookSections.length > 0 || activeSectionRef),
+  );
 
   const selectedOrderMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -145,6 +376,7 @@ export function QuestionBankPanel({
       filters.grade ||
       filters.subject ||
       filters.textbookId ||
+      activeSectionRef ||
       filters.difficulty ||
       filters.tag.trim() ||
       filters.verifiedOnly,
@@ -166,10 +398,16 @@ export function QuestionBankPanel({
       if (bankForm.editingId) {
         const updated = await updateBankQuestion(bankForm.editingId, built.payload);
         onItemUpdated(updated);
+        if (activeSectionRef) {
+          void loadSectionFiltered();
+        }
         showToast({ title: 'Задание обновлено', type: 'success', timeout: 3000 });
       } else {
         const created = await createBankQuestion(built.payload);
         onItemCreated(created);
+        if (activeSectionRef) {
+          void loadSectionFiltered();
+        }
         showToast({ title: 'Задание добавлено в банк', type: 'success', timeout: 3000 });
       }
       onBankFormChange(() => emptyBankForm());
@@ -310,9 +548,31 @@ export function QuestionBankPanel({
                 className="teacher-select bank-select--textbook"
                 value={filters.textbookId}
                 onValueChange={(nextValue) =>
-                  onFiltersChange((prev) => ({ ...prev, textbookId: nextValue }))
+                  onFiltersChange((prev) => ({
+                    ...prev,
+                    textbookId: nextValue,
+                    sectionRef: '',
+                  }))
                 }
                 options={textbookFilterOptions}
+              />
+            </div>
+          ) : null}
+
+          {showSectionSelect ? (
+            <div className="bank-section-filter-wrap">
+              <label className="sr-only" htmlFor={`${uid}-bank-filter-section`}>
+                Параграф или раздел учебника
+              </label>
+              <AppSelect
+                id={`${uid}-bank-filter-section`}
+                className="teacher-select bank-select--section"
+                ariaLabel="Параграф или раздел учебника"
+                value={activeSectionRef}
+                onValueChange={(nextValue) =>
+                  onFiltersChange((prev) => ({ ...prev, sectionRef: nextValue }))
+                }
+                options={sectionFilterOptions}
               />
             </div>
           ) : null}
@@ -356,6 +616,7 @@ export function QuestionBankPanel({
                   grade: '',
                   subject: '',
                   textbookId: '',
+                  sectionRef: '',
                   difficulty: '',
                   tag: '',
                   verifiedOnly: false,
@@ -367,9 +628,9 @@ export function QuestionBankPanel({
             </button>
           ) : null}
 
-          {!loading && total > 0 ? (
+          {!displayedLoading && displayedTotal > 0 ? (
             <span className="bank-filter-count meta num">
-              Показано {items.length} из {total}
+              Показано {displayedItems.length} из {displayedTotal}
             </span>
           ) : null}
         </div>
@@ -396,18 +657,22 @@ export function QuestionBankPanel({
         </div>
       ) : null}
 
-      {loading && items.length === 0 ? (
+      {displayedLoading && displayedItems.length === 0 ? (
         <p className="muted teacher-status-note" role="status">
           Загружаем банк заданий…
         </p>
-      ) : error && items.length === 0 ? (
+      ) : displayedError && displayedItems.length === 0 ? (
         <div className="notice notice--error teacher-error-box" role="alert">
-          <p>{error}</p>
-          <button type="button" className="btn btn--secondary" onClick={() => void onReload()}>
+          <p>{displayedError}</p>
+          <button
+            type="button"
+            className="btn btn--secondary"
+            onClick={() => void (activeSectionRef ? loadSectionFiltered() : onReload())}
+          >
             Повторить
           </button>
         </div>
-      ) : items.length === 0 ? (
+      ) : displayedItems.length === 0 ? (
         <div className="sheet teacher-empty-card">
           <p className="teacher-empty-card__title">
             {hasActiveFilters ? 'Подходящих заданий не найдено' : 'Банк заданий пока пуст'}
@@ -421,7 +686,7 @@ export function QuestionBankPanel({
       ) : (
         <>
           <ul className="bank-list">
-            {items.map((item) => {
+            {displayedItems.map((item) => {
               const q = item.question;
               const selectedOrder = selectedOrderMap.get(item.id);
               const isSelected = selectedOrder !== undefined;
@@ -579,16 +844,18 @@ export function QuestionBankPanel({
 
           <div className="bank-pagination">
             <span className="meta num">
-              Показано {items.length} из {total}
+              Показано {displayedItems.length} из {displayedTotal}
             </span>
-            {items.length < total ? (
+            {displayedItems.length < displayedTotal ? (
               <button
                 type="button"
                 className="btn btn--secondary teacher-btn-sm"
-                disabled={loadingMore}
-                onClick={onLoadMore}
+                disabled={displayedLoadingMore}
+                onClick={() =>
+                  activeSectionRef ? void handleLoadMoreSection() : onLoadMore()
+                }
               >
-                {loadingMore ? 'Загружаем…' : 'Показать ещё'}
+                {displayedLoadingMore ? 'Загружаем…' : 'Показать ещё'}
               </button>
             ) : null}
           </div>

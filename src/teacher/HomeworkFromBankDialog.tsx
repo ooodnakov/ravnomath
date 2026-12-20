@@ -36,7 +36,9 @@ import {
   createTeacherAssignment,
   fetchQuestionBank,
   fetchTeacherStudents,
+  fetchTextbookSections,
 } from './teacherApi';
+import type { TextbookSectionSummary } from './teacherApi';
 import type {
   BankLeafQuestion,
   QuestionBankItem,
@@ -298,6 +300,9 @@ export function HomeworkFromBankDialog({
   const [bankGradeFilter, setBankGradeFilter] = useState('');
   const [bankSubjectFilter, setBankSubjectFilter] = useState('');
   const [bankTextbookFilter, setBankTextbookFilter] = useState('');
+  const [bankSectionFilter, setBankSectionFilter] = useState('');
+  const [textbookSections, setTextbookSections] = useState<TextbookSectionSummary[]>([]);
+  const [sectionsLoading, setSectionsLoading] = useState(false);
   const [bankDiffFilter, setBankDiffFilter] = useState('');
   const [bankTagFilter, setBankTagFilter] = useState('');
   const [debouncedBankTag, setDebouncedBankTag] = useState('');
@@ -359,6 +364,8 @@ export function HomeworkFromBankDialog({
     setBankGradeFilter('');
     setBankSubjectFilter('');
     setBankTextbookFilter('');
+    setBankSectionFilter('');
+    setTextbookSections([]);
     setBankDiffFilter('');
     setBankTagFilter('');
     setDebouncedBankTag('');
@@ -428,12 +435,40 @@ export function HomeworkFromBankDialog({
     return () => controller.abort();
   }, [open, providedTextbooks]);
 
+  useEffect(() => {
+    if (!open || !showBankPicker || !bankTextbookFilter) {
+      setTextbookSections([]);
+      setSectionsLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSectionsLoading(true);
+    fetchTextbookSections(bankTextbookFilter, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setTextbookSections(res.sections);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setTextbookSections([]);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setSectionsLoading(false);
+        }
+      });
+    return () => controller.abort();
+  }, [open, showBankPicker, bankTextbookFilter]);
+
   const pickerQuery = useMemo(
     () => ({
       topic: bankTopicFilter || undefined,
       grade: bankGradeFilter || undefined,
       subject: bankSubjectFilter || undefined,
       textbookId: bankTextbookFilter || undefined,
+      sectionRef: bankSectionFilter || undefined,
       difficulty: bankDiffFilter || undefined,
       tag: debouncedBankTag || undefined,
       verified: bankVerifiedOnly ? true : undefined,
@@ -444,6 +479,7 @@ export function HomeworkFromBankDialog({
       bankGradeFilter,
       bankSubjectFilter,
       bankTextbookFilter,
+      bankSectionFilter,
       bankDiffFilter,
       debouncedBankTag,
       bankVerifiedOnly,
@@ -551,6 +587,7 @@ export function HomeworkFromBankDialog({
       bankGradeFilter ||
       bankSubjectFilter ||
       bankTextbookFilter ||
+      bankSectionFilter ||
       bankDiffFilter ||
       bankTagFilter.trim() ||
       bankVerifiedOnly,
@@ -1135,13 +1172,40 @@ export function HomeworkFromBankDialog({
                         className="teacher-select hw-builder__picker-textbook"
                         ariaLabel="Фильтр банка по учебнику"
                         value={bankTextbookFilter}
-                        onValueChange={setBankTextbookFilter}
+                        onValueChange={(nextValue) => {
+                          setBankTextbookFilter(nextValue);
+                          setBankSectionFilter('');
+                        }}
                         options={[
                           { value: '', label: 'Все учебники' },
                           ...textbooks.map((tb) => ({
                             value: tb.id,
                             label: formatTextbookSelectLabel(tb),
                           })),
+                        ]}
+                      />
+                    ) : null}
+
+                    {bankTextbookFilter &&
+                    (sectionsLoading || textbookSections.length > 0 || bankSectionFilter) ? (
+                      <AppSelect
+                        className="teacher-select hw-builder__picker-section"
+                        ariaLabel="Параграф или раздел учебника"
+                        value={bankSectionFilter}
+                        onValueChange={setBankSectionFilter}
+                        options={[
+                          {
+                            value: '',
+                            label: sectionsLoading ? 'Загружаем параграфы…' : 'Все параграфы',
+                          },
+                          ...textbookSections.map((sec) => ({
+                            value: sec.sectionRef,
+                            label: `${sec.sectionRef} (${sec.questionCount})`,
+                          })),
+                          ...(bankSectionFilter &&
+                          !textbookSections.some((sec) => sec.sectionRef === bankSectionFilter)
+                            ? [{ value: bankSectionFilter, label: bankSectionFilter }]
+                            : []),
                         ]}
                       />
                     ) : null}
@@ -1175,6 +1239,7 @@ export function HomeworkFromBankDialog({
                           setBankGradeFilter('');
                           setBankSubjectFilter('');
                           setBankTextbookFilter('');
+                          setBankSectionFilter('');
                           setBankDiffFilter('');
                           setBankTagFilter('');
                           setBankVerifiedOnly(false);
