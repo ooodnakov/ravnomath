@@ -745,7 +745,7 @@ test('chat:menu, /messages, unread badges in student & teacher menus, and chat:o
   try {
     const u = await env.seedUsers();
 
-    // Seed DM (with HTML injection attempt & contextRef) and Group message from teacherA
+    // Seed DM (with HTML injection attempt & contextRef) plus cross-role whiteboard/submission cards
     const dm1 = await env.req('POST', '/api/chat/messages', {
       cookie: u.teacherA.cookie,
       body: {
@@ -762,6 +762,36 @@ test('chat:menu, /messages, unread badges in student & teacher menus, and chat:o
     });
     assert.equal(dm1.status, 201);
 
+    const wbMsg = await env.req('POST', '/api/chat/messages', {
+      cookie: u.teacherA.cookie,
+      body: {
+        peerId: u.student1.id,
+        body: 'Снимок доски',
+        contextRef: {
+          type: 'whiteboard',
+          id: 'board-99',
+          title: 'Разбор геометрии',
+          url: '/teacher/boards/board-99',
+        },
+      },
+    });
+    assert.equal(wbMsg.status, 201);
+
+    const subMsg = await env.req('POST', '/api/chat/messages', {
+      cookie: u.teacherA.cookie,
+      body: {
+        peerId: u.student1.id,
+        body: 'Проверил работу',
+        contextRef: {
+          type: 'submission',
+          id: 'sub-42',
+          title: 'Домашняя №3',
+          url: '/submission/sub-42',
+        },
+      },
+    });
+    assert.equal(subMsg.status, 201);
+
     const gm1 = await env.req('POST', '/api/chat/messages', {
       cookie: u.teacherA.cookie,
       body: { groupId: u.groupAId, body: 'Занятие переносится на четверг' },
@@ -775,14 +805,14 @@ test('chat:menu, /messages, unread badges in student & teacher menus, and chat:o
     });
     assert.equal(studentDm.status, 201);
 
-    // 1. Student /start menu shows "Сообщения (2)" badge (1 DM + 1 Group unread)
+    // 1. Student /start menu shows "Сообщения (4)" badge (3 DM + 1 Group unread)
     await env.sendText(u.student1.tgId, '/start');
     const studentMenu = env.mock.sentMessages.at(-1)!;
     assertCleanBotCopy(studentMenu, 'student menu with unread');
     const studentMenuBtns = (studentMenu.reply_markup?.inline_keyboard || []).flat();
     const studentMsgBtn = studentMenuBtns.find((b) => b.callback_data === 'chat:menu');
     assert.ok(studentMsgBtn, 'student menu must contain chat:menu button');
-    assert.equal(studentMsgBtn.text, 'Сообщения (2)');
+    assert.equal(studentMsgBtn.text, 'Сообщения (4)');
 
     // 2. Teacher /start menu shows "Сообщения (1)" badge
     await env.sendText(u.teacherA.tgId, '/start');
@@ -817,6 +847,28 @@ test('chat:menu, /messages, unread badges in student & teacher menus, and chat:o
     assert.ok(dmOpenMsg.text.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
     assert.ok(!dmOpenMsg.text.includes('<script>'));
     assert.ok(dmOpenMsg.text.includes('Квадратные уравнения'));
+    assert.ok(
+      dmOpenMsg.text.includes(`${APP_URL}/boards/board-99`),
+      'student view must normalize teacher whiteboard link to /boards/<id>',
+    );
+    assert.ok(
+      !dmOpenMsg.text.includes('/teacher/boards/board-99'),
+      'student view must never link to /teacher/boards/<id>',
+    );
+    assert.ok(dmOpenMsg.text.includes(`${APP_URL}/submission/sub-42`));
+
+    // Teacher opening the same DM gets /teacher/boards/<id> and /teacher/submissions/<id>
+    await env.sendCallback(u.teacherA.tgId, `chat:open:${u.student1.id}`, 58);
+    const teacherDmOpenMsg = env.mock.editedMessages.at(-1)!;
+    assertCleanBotCopy(teacherDmOpenMsg, 'teacher chat:open screen');
+    assert.ok(
+      teacherDmOpenMsg.text.includes(`${APP_URL}/teacher/boards/board-99`),
+      'teacher view must normalize whiteboard link to /teacher/boards/<id>',
+    );
+    assert.ok(
+      teacherDmOpenMsg.text.includes(`${APP_URL}/teacher/submissions/sub-42`),
+      'teacher view must normalize submission link to /teacher/submissions/<id>',
+    );
     const openBtns = (dmOpenMsg.reply_markup?.inline_keyboard || []).flat();
     assert.ok(openBtns.some((b) => b.text === 'Ответить' && b.callback_data === `chat:reply:${u.teacherA.id}`));
     assert.ok(openBtns.some((b) => b.text === 'Обновить' && b.callback_data === `chat:open:${u.teacherA.id}`));
