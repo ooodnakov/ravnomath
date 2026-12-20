@@ -155,6 +155,8 @@ export type SelfCheck = 'alone' | 'hint' | 'stuck';
 export type GrammaticalGender = 'female' | 'male' | 'neutral';
 export type QuestionResult = boolean | null;
 
+import type { HomeworkExamMeta } from '../shared/homework/types.ts';
+
 export interface Homework {
   id: string;
   title: string;
@@ -162,6 +164,7 @@ export interface Homework {
   questions: Question[];
   gradingMode?: string;
   allowAttachments?: boolean;
+  examMeta?: HomeworkExamMeta;
   createdAt: string;
 }
 

@@ -79,16 +79,47 @@ export interface FlattenedQuestion extends LeafQuestion {
   parentVisual?: QuestionVisual;
 }
 
+export type HomeworkExamKind =
+  | 'oge'
+  | 'ege_profile'
+  | 'ege_base'
+  | 'vpr5'
+  | 'vpr6'
+  | 'vpr7'
+  | 'vpr8';
+
+export type HomeworkExamMode = 'part1' | 'full';
+
+export interface HomeworkExamSlotMeta {
+  slotNumber: number;
+  label: string;
+  isGeometry: boolean;
+  maxPoints: number;
+}
+
+export interface HomeworkExamMeta {
+  exam: HomeworkExamKind;
+  mode: HomeworkExamMode;
+  seed?: string;
+  durationMinutes: number;
+  totalSlots: number;
+  slotsMatched: number;
+  maxPrimaryScore: number;
+  slots: Record<string, HomeworkExamSlotMeta>;
+}
+
 export interface HomeworkData {
   title: string;
   description?: string;
   questions: HomeworkQuestion[];
+  examMeta?: HomeworkExamMeta;
 }
 
 export interface HomeworkLike {
   title?: string;
   description?: string;
   questions?: ReadonlyArray<HomeworkQuestion | FlattenedQuestion>;
+  examMeta?: HomeworkExamMeta;
 }
 
 export interface SanitizeHomeworkOptions {
@@ -99,6 +130,7 @@ export interface SanitizedHomeworkData {
   title: string;
   description: string;
   questions: HomeworkQuestion[];
+  examMeta?: HomeworkExamMeta;
 }
 
 export interface GradeOptions {

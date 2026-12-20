@@ -10,6 +10,7 @@ import {
   normalizePlatformUser,
   normalizeUserRole,
 } from '../http';
+import { sanitizeExamMeta } from '../../shared/homework/sanitize.ts';
 import { assignmentsRpc, lessonNotesRpc, plansRpc, rpcOptions, unwrapRpc } from '../rpc';
 import type {
   AnswerValue,
@@ -658,11 +659,13 @@ export async function fetchAssignmentDetail(
     description: asString(data.homework.description),
   });
 
+  const examMeta = sanitizeExamMeta(data.homework.examMeta);
   const homework: PlatformHomework = {
     id: asString(data.homework.id || assignment.homeworkId),
     title: assignment.title || asString(data.homework.title, 'Задание'),
     description: asString(data.homework.description ?? assignment.description),
     questions,
+    ...(examMeta ? { examMeta } : {}),
     createdAt: assignment.createdAt,
   };
 
@@ -796,6 +799,8 @@ export async function fetchSubmissionDetail(
     if (v === 'alone' || v === 'hint' || v === 'stuck') selfChecks[k] = v;
   }
 
+  const examMeta = sanitizeExamMeta(hw.examMeta);
+
   return {
     id: asString(sub.id, submissionId),
     homeworkId: asString(sub.homeworkId),
@@ -825,6 +830,7 @@ export async function fetchSubmissionDetail(
     reviewedAt: asNullableString(sub.reviewedAt),
     answersVisible: Boolean(sub.answersVisible),
     questions,
+    ...(examMeta ? { examMeta } : {}),
     reviews,
     attachments,
   };

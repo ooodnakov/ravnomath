@@ -11,6 +11,8 @@ import {
 import { Dialog } from '@base-ui/react/dialog';
 import { ApiError } from '../api';
 import { formatAnswer, formatDateTime, plural, topicOf } from '../format';
+import { ExamResultCard } from '../student/ExamResultCard';
+import { readExamSubmissionElapsed } from '../student/examResultSummary';
 import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
@@ -561,8 +563,21 @@ export function SubmissionReviewView({
                 ) : null}
               </div>
 
-              {submission.maxScore !== null &&
+              {submission.examMeta &&
+              submission.maxScore !== null &&
               (submission.manualScore !== null || submission.autoScore !== null) ? (
+                <ExamResultCard
+                  examMeta={submission.examMeta}
+                  questions={flatQuestions}
+                  results={submission.results}
+                  reviews={submission.reviews}
+                  skippedIds={submission.skipped}
+                  fallbackPrimaryScore={submission.manualScore ?? submission.autoScore}
+                  answersVisible={submission.answersVisible}
+                  elapsedSeconds={readExamSubmissionElapsed(submission.id)}
+                />
+              ) : submission.maxScore !== null &&
+                (submission.manualScore !== null || submission.autoScore !== null) ? (
                 <div className="review-score-strip">
                   <span className="review-score-value num">
                     {pointsLabel(

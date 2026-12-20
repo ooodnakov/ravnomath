@@ -157,6 +157,28 @@ export const AdminQuestionSchema = z
 
 export type AdminQuestion = z.infer<typeof AdminQuestionSchema>;
 
+export const HomeworkExamSlotMetaSchema = z
+  .object({
+    slotNumber: z.number().int().positive(),
+    label: z.string(),
+    isGeometry: z.boolean(),
+    maxPoints: z.number().int().positive(),
+  })
+  .openapi('HomeworkExamSlotMeta');
+
+export const HomeworkExamMetaSchema = z
+  .object({
+    exam: z.enum(['oge', 'ege_profile', 'ege_base', 'vpr5', 'vpr6', 'vpr7', 'vpr8']),
+    mode: z.enum(['part1', 'full']),
+    seed: z.string().optional(),
+    durationMinutes: z.number().int().positive(),
+    totalSlots: z.number().int().nonnegative(),
+    slotsMatched: z.number().int().nonnegative(),
+    maxPrimaryScore: z.number().int().nonnegative(),
+    slots: z.record(z.string(), HomeworkExamSlotMetaSchema),
+  })
+  .openapi('HomeworkExamMeta');
+
 export const AdminHomeworkDataSchema = z
   .object({
     title: z.string(),
@@ -167,6 +189,7 @@ export const AdminHomeworkDataSchema = z
     moduleId: z.string().nullable().optional(),
     isPublic: z.boolean().optional(),
     visibility: z.enum(['public', 'private']).optional(),
+    examMeta: HomeworkExamMetaSchema.optional(),
   })
   .openapi('AdminHomeworkData');
 
