@@ -8,6 +8,10 @@ import {
   VISUAL_KINDS,
   type FlattenedQuestion,
   type HomeworkData,
+  type HomeworkExamKind,
+  type HomeworkExamMeta,
+  type HomeworkExamMode,
+  type HomeworkExamSlotMeta,
   type HomeworkLike,
   type HomeworkQuestion,
   type HomeworkSnapshotData,
@@ -82,10 +86,83 @@ export function sanitizeLeaf(q: LeafQuestion, includeAnswers: boolean): LeafQues
   };
 }
 
+const VALID_EXAM_KINDS = new Set<HomeworkExamKind>([
+  'oge',
+  'ege_profile',
+  'ege_base',
+  'vpr5',
+  'vpr6',
+  'vpr7',
+  'vpr8',
+]);
+
+const VALID_EXAM_MODES = new Set<HomeworkExamMode>(['part1', 'full']);
+
+export function sanitizeExamMeta(raw: unknown): HomeworkExamMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const exam = rec.exam;
+  const mode = rec.mode;
+  if (typeof exam !== 'string' || !VALID_EXAM_KINDS.has(exam as HomeworkExamKind)) return undefined;
+  if (typeof mode !== 'string' || !VALID_EXAM_MODES.has(mode as HomeworkExamMode)) return undefined;
+
+  const durationMinutes = Number(rec.durationMinutes);
+  const totalSlots = Number(rec.totalSlots);
+  const slotsMatched = Number(rec.slotsMatched);
+  const maxPrimaryScore = Number(rec.maxPrimaryScore);
+  if (
+    !Number.isFinite(durationMinutes) ||
+    durationMinutes <= 0 ||
+    !Number.isFinite(totalSlots) ||
+    totalSlots < 0 ||
+    !Number.isFinite(slotsMatched) ||
+    slotsMatched < 0 ||
+    !Number.isFinite(maxPrimaryScore) ||
+    maxPrimaryScore < 0
+  ) {
+    return undefined;
+  }
+
+  const slots: Record<string, HomeworkExamSlotMeta> = {};
+  if (rec.slots && typeof rec.slots === 'object' && !Array.isArray(rec.slots)) {
+    for (const [qId, slotRaw] of Object.entries(rec.slots as Record<string, unknown>)) {
+      if (!qId || !slotRaw || typeof slotRaw !== 'object' || Array.isArray(slotRaw)) continue;
+      const slot = slotRaw as Record<string, unknown>;
+      const slotNumber = Number(slot.slotNumber);
+      const maxPoints = Number(slot.maxPoints);
+      if (!Number.isFinite(slotNumber) || slotNumber <= 0) continue;
+      if (!Number.isFinite(maxPoints) || maxPoints <= 0) continue;
+      slots[qId] = {
+        slotNumber: Math.trunc(slotNumber),
+        label:
+          typeof slot.label === 'string' && slot.label.trim()
+            ? slot.label.trim().slice(0, 120)
+            : `№${Math.trunc(slotNumber)}`,
+        isGeometry: Boolean(slot.isGeometry),
+        maxPoints: Math.trunc(maxPoints),
+      };
+    }
+  }
+
+  const seed = typeof rec.seed === 'string' && rec.seed.trim() ? rec.seed.trim().slice(0, 80) : undefined;
+
+  return {
+    exam: exam as HomeworkExamKind,
+    mode: mode as HomeworkExamMode,
+    ...(seed ? { seed } : {}),
+    durationMinutes: Math.trunc(durationMinutes),
+    totalSlots: Math.trunc(totalSlots),
+    slotsMatched: Math.trunc(slotsMatched),
+    maxPrimaryScore: Math.trunc(maxPrimaryScore),
+    slots,
+  };
+}
+
 export function sanitizeHomework(
   h: HomeworkData,
   { includeAnswers = false }: SanitizeHomeworkOptions = {},
 ): SanitizedHomeworkData {
+  const cleanExamMeta = sanitizeExamMeta(h.examMeta);
   return {
     title: h.title,
     description: typeof h.description === 'string' ? h.description : '',
@@ -112,6 +189,7 @@ export function sanitizeHomework(
       }
       return sanitizeLeaf(q, includeAnswers);
     }),
+    ...(cleanExamMeta ? { examMeta: cleanExamMeta } : {}),
   };
 }
 

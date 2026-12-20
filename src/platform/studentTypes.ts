@@ -142,11 +142,16 @@ export type FlattenedPlatformQuestion = PlatformLeafQuestion & {
   parentVisual?: QuestionVisual;
 };
 
+import type { HomeworkExamMeta } from '../../shared/homework/types.ts';
+
+export type { HomeworkExamMeta };
+
 export interface PlatformHomework {
   id: string;
   title: string;
   description: string;
   questions: PlatformQuestion[];
+  examMeta?: HomeworkExamMeta;
   createdAt?: string;
 }
 
@@ -294,6 +299,7 @@ export interface SubmissionDetail {
   reviewedAt: string | null;
   answersVisible: boolean;
   questions: PlatformQuestion[];
+  examMeta?: HomeworkExamMeta;
   reviews: QuestionReview[];
   attachments: SubmissionAttachment[];
 }

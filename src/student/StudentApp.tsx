@@ -44,7 +44,14 @@ import type {
   QuestionResult,
   SelfCheck,
 } from '../types';
+import { ExamResultCard } from './ExamResultCard';
+import { ExamTimerBar } from './ExamTimerBar';
 import { ExamVariantGenerator } from './ExamVariantGenerator';
+import {
+  clearExamTimerState,
+  getExamTimerElapsedSeconds,
+  saveExamSubmissionElapsed,
+} from './examResultSummary';
 import { HomeworkCatalog } from './HomeworkCatalog';
 import { QuestionCard } from './QuestionCard';
 import {
@@ -315,6 +322,9 @@ export function ExerciseSheet({
     autoScore: number;
     maxScore: number;
     answersVisible: boolean;
+    results?: Record<string, QuestionResult | undefined>;
+    skipped?: string[];
+    elapsedSeconds?: number | null;
   } | null>(null);
   const [standaloneTestResult, setStandaloneTestResult] = useState<{
     autoScore: number;
@@ -323,6 +333,7 @@ export function ExerciseSheet({
     answers: Answers;
     skipped: string[];
     questions: AdminQuestion[];
+    elapsedSeconds?: number | null;
   } | null>(null);
   const [offTopicIds, setOffTopicIds] = useState<Set<string>>(() => new Set());
   const [offTopicBusyId, setOffTopicBusyId] = useState<string | null>(null);
@@ -831,6 +842,11 @@ export function ExerciseSheet({
     setFormMessage(null);
     setSubmitError(null);
     setSending(true);
+    const examTimerScopeId = assignmentId ?? homework.id;
+    const elapsedBeforeSubmit = homework.examMeta
+      ? getExamTimerElapsedSeconds(examTimerScopeId)
+      : null;
+
     try {
       if (assignmentId) {
         const res = await submitAssignment(assignmentId, {
@@ -844,6 +860,12 @@ export function ExerciseSheet({
         userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId, draftScope);
+        if (homework.examMeta) {
+          if (elapsedBeforeSubmit !== null) {
+            saveExamSubmissionElapsed(res.submission.id, elapsedBeforeSubmit);
+          }
+          clearExamTimerState(examTimerScopeId);
+        }
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(attachedNow);
@@ -853,6 +875,9 @@ export function ExerciseSheet({
                 autoScore: res.submission.autoScore ?? 0,
                 maxScore: res.submission.maxScore ?? 0,
                 answersVisible: res.submission.answersVisible !== false,
+                results: res.submission.results,
+                skipped,
+                elapsedSeconds: elapsedBeforeSubmit,
               }
             : null,
         );
@@ -875,6 +900,12 @@ export function ExerciseSheet({
         userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId, draftScope);
+        if (homework.examMeta) {
+          if (res.submissionId && elapsedBeforeSubmit !== null) {
+            saveExamSubmissionElapsed(res.submissionId, elapsedBeforeSubmit);
+          }
+          clearExamTimerState(examTimerScopeId);
+        }
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(res.attachedCount ?? 0);
@@ -886,6 +917,7 @@ export function ExerciseSheet({
             answers: res.answers ?? result.answers,
             skipped: res.skipped ?? skipped,
             questions: res.homework.questions,
+            elapsedSeconds: elapsedBeforeSubmit,
           });
         } else {
           setStandaloneTestResult(null);
@@ -1001,16 +1033,28 @@ export function ExerciseSheet({
                 <HeadingTag className="student-head__title">{homework.title}</HeadingTag>
                 <span className="status-pill status-pill--success">Тест проверен</span>
               </div>
-              <div className="review-score-strip">
-                <span className="review-score-value num">
-                  {autoScore} из {maxScore} {scoreWord}
-                </span>
-                <span className="review-score-pct num">{pct}%</span>
-                <span className="review-score-breakdown meta num">
-                  Верно: {correctCount} · Ошибок: {wrongCount}
-                  {gradedSkipped.length > 0 ? ` · Пропущено: ${gradedSkipped.length}` : ''}
-                </span>
-              </div>
+              {homework.examMeta ? (
+                <ExamResultCard
+                  examMeta={homework.examMeta}
+                  questions={flatGraded}
+                  results={results}
+                  skippedIds={gradedSkipped}
+                  fallbackPrimaryScore={autoScore}
+                  answersVisible={true}
+                  elapsedSeconds={standaloneTestResult.elapsedSeconds ?? null}
+                />
+              ) : (
+                <div className="review-score-strip">
+                  <span className="review-score-value num">
+                    {autoScore} из {maxScore} {scoreWord}
+                  </span>
+                  <span className="review-score-pct num">{pct}%</span>
+                  <span className="review-score-breakdown meta num">
+                    Верно: {correctCount} · Ошибок: {wrongCount}
+                    {gradedSkipped.length > 0 ? ` · Пропущено: ${gradedSkipped.length}` : ''}
+                  </span>
+                </div>
+              )}
               <div className="student-success__actions">
                 <button
                   type="button"
@@ -1100,9 +1144,23 @@ export function ExerciseSheet({
       <div className="wrap">
         <div className="sheet student-success" role="status">
           <HeadingTag className="student-head__title">
-            {submittedAutoResult ? 'Тест проверен' : 'Ответы отправлены'}
+            {submittedAutoResult
+              ? homework.examMeta
+                ? 'Вариант проверен'
+                : 'Тест проверен'
+              : 'Ответы отправлены'}
           </HeadingTag>
-          {submittedAutoResult ? (
+          {submittedAutoResult && homework.examMeta ? (
+            <ExamResultCard
+              examMeta={homework.examMeta}
+              questions={flatQuestions}
+              results={submittedAutoResult.results ?? null}
+              skippedIds={submittedAutoResult.skipped ?? []}
+              fallbackPrimaryScore={submittedAutoResult.autoScore}
+              answersVisible={submittedAutoResult.answersVisible}
+              elapsedSeconds={submittedAutoResult.elapsedSeconds ?? null}
+            />
+          ) : submittedAutoResult ? (
             <div className="review-score-strip">
               <span className="review-score-value num">
                 {submittedAutoResult.autoScore} из {submittedAutoResult.maxScore}{' '}
@@ -1241,6 +1299,10 @@ export function ExerciseSheet({
                 </button>
               ))}
             </div>
+          ) : null}
+
+          {homework.examMeta ? (
+            <ExamTimerBar scopeId={assignmentId ?? homework.id} examMeta={homework.examMeta} />
           ) : null}
 
           <div className="student-progress-row">

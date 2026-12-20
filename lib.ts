@@ -13,6 +13,10 @@ export {
   type GradeResult,
   type GradeSuccess,
   type HomeworkData,
+  type HomeworkExamKind,
+  type HomeworkExamMeta,
+  type HomeworkExamMode,
+  type HomeworkExamSlotMeta,
   type HomeworkLike,
   type HomeworkQuestion,
   type HomeworkSnapshotData,
@@ -35,6 +39,7 @@ export {
   knownHintIds,
   knownQuestionIds,
   resolveSubmissionHomework,
+  sanitizeExamMeta,
   sanitizeHomework,
 } from './shared/homework/sanitize.ts';
 export { normalizeNote, validateHomework, validateNote } from './shared/homework/validate.ts';
