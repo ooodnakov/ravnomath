@@ -2200,7 +2200,7 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(21, 27, 32, 0.48);
+  background: var(--scrim);
 }
 
 .chat-modal {
