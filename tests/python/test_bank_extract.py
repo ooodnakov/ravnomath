@@ -532,6 +532,187 @@ class TestExtractCandidates(unittest.TestCase):
         self.assertEqual((by_num["1120"]["grade"], by_num["1120"]["subject"]), (11, "Вероятность и статистика"))
         self.assertEqual((by_num["1606"]["grade"], by_num["1606"]["raw_answer"]), (11, r"$\pm 3$"))
 
+    def test_reserve_vysotsky_merzlyak6_galitsky_skanavi_parsers(self) -> None:
+        # 1. Vysotsky ViS: skips **Вопросы**, handles Roman chapters + **361**. dot outside bold + *Указание*. + wrapped `15 лет`
+        vis_spec = next(s for s in ec.TEXTBOOK_SPECS if s.slug == "vysotsky-vis-10-11")
+        vis_fixture = (
+            "## Страница 6\n"
+            "I Представление данных и описательная статистика\n"
+            "**Вопросы**\n"
+            "1 Что такое среднее арифметическое?\n"
+            "15 Как определить выброс?\n"
+            "**Задачи**\n"
+            "**1** Найдите среднее арифметическое чисел 4 и 8.\n"
+            "15 лет, 16 лет и 17 лет — это просто продолжение текста.\n"
+            "**15** Найдите медиану набора чисел 3, 7, 11.\n"
+            "## Страница 205\n"
+            "# X Элементы математической статистики\n"
+            "**Задачи**\n"
+            "**361** Найдите выборочное среднее набора чисел 2, 4, 6.\n"
+            "## Страница 290\n"
+            "ОТВЕТЫ\n"
+            "### Глава I\n"
+            "**1.** 6. **15.** 7. *Указание*. Упорядочите числа.\n"
+            "## Страница 295\n"
+            "**361**. 4.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "vysotsky-vis-10-11-gpu-ocr.md"
+            p.write_text(vis_fixture, encoding="utf-8")
+            vis_items = ec.extract_textbook_file(p, vis_spec)
+        by_num = {it["exercise_number"]: it for it in vis_items}
+        self.assertEqual(set(by_num), {"1", "15", "361"})
+        self.assertIn("среднее арифметическое чисел 4 и 8", by_num["1"]["prompt"])
+        self.assertNotIn("Что такое", by_num["1"]["prompt"])
+        self.assertEqual(by_num["1"]["grade"], 10)
+        self.assertIn("медиану набора чисел", by_num["15"]["prompt"])
+        self.assertEqual(by_num["15"]["raw_answer"], "7")
+        self.assertEqual(by_num["15"]["hint"], "Упорядочите числа.")
+        self.assertEqual(by_num["361"]["grade"], 11)
+        self.assertEqual(by_num["361"]["raw_answer"], "4")
+
+        # 2. Merzlyak-6 bold_answer_nums guard: unbolded `942.` numeric answer must NOT hijack monotonicity!
+        m6_spec = next(s for s in ec.TEXTBOOK_SPECS if s.slug == "merzlyak-6")
+        m6_fixture = (
+            "## Страница 10\n"
+            "Глава 1. Делимость чисел\n"
+            "§ 1. Делители и кратные\n"
+            "**90.** Вычислите значение $314 \\cdot 3$.\n"
+            "**91.** Найдите сумму $10 + 15$.\n"
+            "**Задача от мудрой совы**\n"
+            "**92.** Логическая задача.\n"
+            "## Страница 293\n"
+            "**Ответы и указания к упражнениям**\n"
+            "**90.** 942. **91.** 25. **92.** Да.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "merzlyak-6-gpu-ocr.md"
+            p.write_text(m6_fixture, encoding="utf-8")
+            m6_items = ec.extract_textbook_file(p, m6_spec)
+        m6_by = {it["exercise_number"]: it for it in m6_items}
+        self.assertEqual(set(m6_by), {"90", "91", "92"})
+        self.assertEqual(m6_by["90"]["raw_answer"], "942")
+        self.assertEqual(m6_by["91"]["raw_answer"], "25")
+        self.assertNotIn("мудрой совы", m6_by["91"]["prompt"])
+
+        # 3. Galitsky 8-9: grade 8 vs 9 split and clean cutoff before ТЕМАТИЧЕСКИЕ СЕРИИ / *Серия 1.*
+        gal_spec = next(s for s in ec.TEXTBOOK_SPECS if s.slug == "galitsky-8-9")
+        gal_fixture = (
+            "## Страница 4\n"
+            "§ 1. ПОВТОРЕНИЕ\n"
+            "**1.1.** Вычислите $2 + 3$.\n"
+            "## Страница 180\n"
+            "§ 13. ТРИГОНОМЕТРИЯ\n"
+            "**13.201.** Найдите $\\sin 30^\\circ$.\n"
+            "**ТЕМАТИЧЕСКИЕ СЕРИИ ДЛЯ ОРГАНИЗАЦИИ ЗАКЛЮЧИТЕЛЬНОГО ПОВТОРЕНИЯ**\n"
+            "**1.1.** Повторный номер из серии.\n"
+            "## Страница 226\n"
+            "# ОТВЕТЫ\n"
+            "**1.1.** 5.\n"
+            "## Страница 265\n"
+            "13.201. 0,5.\n"
+            "*Серия 1.*\n"
+            "1. Нет.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "galitsky-8-9-gpu-ocr.md"
+            p.write_text(gal_fixture, encoding="utf-8")
+            gal_items = ec.extract_textbook_file(p, gal_spec)
+        gal_by = {it["exercise_number"]: it for it in gal_items}
+        self.assertEqual(set(gal_by), {"1.1", "13.201"})
+        self.assertEqual(gal_by["1.1"]["grade"], 8)
+        self.assertEqual(gal_by["13.201"]["grade"], 9)
+        self.assertEqual(gal_by["13.201"]["raw_answer"], "0,5")
+        self.assertNotIn("Серия", gal_by["13.201"]["raw_answer"])
+        self.assertNotIn("ТЕМАТИЧЕСКИЕ", gal_by["13.201"]["prompt"])
+
+        # 4. Skanavi: Группа А/Б/В difficulty, bare-formula prefix, chapter subject/grade map, EOF key strip
+        sk_spec = next(s for s in ec.TEXTBOOK_SPECS if s.slug == "skanavi")
+        sk_fixture = (
+            "## Страница 8\n"
+            "ЧАСТЬ I. Арифметика, алгебра, геометрия\n"
+            "**ГЛАВА 1. Арифметические действия**\n"
+            "Группа А\n"
+            "1.001. $$\\frac{10}{2} + 3$$\n"
+            "## Страница 220\n"
+            "**ГЛАВА 10. Задачи по планиметрии**\n"
+            "**Группа В**\n"
+            "10.012. Стороны треугольника равны 3, 4 и 5. Найдите его площадь.\n"
+            "## Страница 473\n"
+            "**ВАРИАНТЫ ЗАДАНИЙ ДЛЯ САМОПРОВЕРКИ**\n"
+            "1.001. Игнорировать.\n"
+            "## Страница 492\n"
+            "ОТВЕТЫ\n"
+            "1.001. 8. 10.012. 6. **10.013.**\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "skanavi-gpu-ocr.md"
+            p.write_text(sk_fixture, encoding="utf-8")
+            sk_items = ec.extract_textbook_file(p, sk_spec)
+        sk_by = {it["exercise_number"]: it for it in sk_items}
+        self.assertEqual(set(sk_by), {"1.001", "10.012"})
+        self.assertTrue(sk_by["1.001"]["prompt"].startswith("Вычислите значение выражения:"))
+        self.assertEqual(sk_by["1.001"]["difficulty_hint"], 3)
+        self.assertEqual(sk_by["1.001"]["subject"], "Алгебра")
+        self.assertEqual(sk_by["10.012"]["difficulty_hint"], 5)
+        self.assertEqual(sk_by["10.012"]["subject"], "Геометрия")
+        self.assertEqual(sk_by["10.012"]["raw_answer"], "6")
+
+    def test_ziv_7_geom_parser_and_scans_reserve_discovery(self) -> None:
+        ziv_fixture = (
+            "## Страница 8\n"
+            "**САМОСТОЯТЕЛЬНЫЕ РАБОТЫ**\n"
+            "**ВАРИАНТ 1**\n"
+            "**С—1 (Рис. 1)**\n"
+            "1. Пересекаются ли отрезки $AB$ и $CD$?\n"
+            "**С—5**\n"
+            "1. Смежные углы относятся как $4 : 1$. Найдите эти углы.\n"
+            "## Страница 74\n"
+            "**КОНТРОЛЬНЫЕ РАБОТЫ**\n"
+            "**К—1**\n"
+            "**Вариант 2**\n"
+            "1°. Один из смежных углов равен $50^\\circ$. Найдите второй угол.\n"
+            "2. На отрезке отмечена точка.\n"
+            "## Страница 107\n"
+            "**ОТВЕТЫ И УКАЗАНИЯ**\n"
+            "**Самостоятельные работы**\n"
+            "**С—1**\n"
+            "* *Вар. 1.* 1. Нет.\n"
+            "**С—5**\n"
+            "* *Вар. 1.* 1. $36^\\circ$ и $144^\\circ$.\n"
+            "## Страница 125\n"
+            "# Контрольные работы\n"
+            "## К—1\n"
+            "*Вар. 2.* 1. $130^\\circ$. 2. Задача решается аналогично задаче 1 варианта 1.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            sr = lib / "01-uchebniki" / "scans-reserve"
+            sr.mkdir(parents=True)
+            (sr / "ziv-7-geom-gpu-ocr.md").write_text(ziv_fixture, encoding="utf-8")
+            items = ec.extract_all_textbooks(lib)
+        by_ex = {it["exercise_number"]: it for it in items}
+        # Cross-reference-only answer (`Задача решается аналогично задаче...`) is skipped!
+        self.assertEqual(set(by_ex), {"С-1-В1-1", "С-5-В1-1", "К-1-В2-1"})
+        # Work header `(Рис. 1)` propagates `has_figure=True`!
+        self.assertTrue(by_ex["С-1-В1-1"]["has_figure"])
+        self.assertFalse(by_ex["С-5-В1-1"]["has_figure"])
+        self.assertEqual(by_ex["С-5-В1-1"]["textbook_id"], "ziv-7-geom")
+        self.assertEqual(by_ex["С-5-В1-1"]["raw_answer"], r"$36^\circ$ и $144^\circ$")
+        self.assertEqual(by_ex["К-1-В2-1"]["difficulty_hint"], 3)
+        self.assertEqual(by_ex["К-1-В2-1"]["raw_answer"], r"$130^\circ$")
+
+    def test_nikolsky_5_6_extra_specs_and_strict_corruption_guard(self) -> None:
+        slugs = {s.slug: s for s in ec.TEXT_LAYER_TEXTBOOK_SPECS}
+        self.assertIn("nikolsky-5", slugs)
+        self.assertIn("nikolsky-6", slugs)
+        self.assertEqual(slugs["nikolsky-5"].subdir, "extra")
+        self.assertEqual(slugs["nikolsky-6"].subdir, "extra")
+        # Expanded corruption guard catches broken fractions (`2 5 которого`) & flattened superscripts (`(− 1)2`)
+        self.assertTrue(ec._has_text_layer_math_corruption("Найдите число, 2 5 которого равны 60.", "150"))
+        self.assertTrue(ec._has_text_layer_math_corruption("Вычислите: (− 1)2.", "1"))
+        self.assertFalse(ec._has_text_layer_math_corruption("Разделите 900 р. в отношении 5 : 4.", "500 и 400 р"))
+
 
 class TestVerifySympy(unittest.TestCase):
     def test_number_classification_and_guards(self) -> None:

@@ -111,6 +111,15 @@
       "note": "Часть 1 (делимость, НОД/НОК, обыкновенные дроби, отношения, пропорции, масштаб, окружность, симметрия)"
     },
     {
+      "id": "vilenkin-6-part2",
+      "file": "vilenkin-6-part2.md",
+      "grades": [
+        6
+      ],
+      "subject": "Математика",
+      "note": "Часть 2 (рациональные числа, уравнения, координатная плоскость, 2024)"
+    },
+    {
       "id": "makarychev-7",
       "file": "makarychev-7-gpu-ocr.md",
       "grades": [
@@ -175,14 +184,22 @@
       "note": "Базовый и углублённый уровни, 2023 (включает комбинаторику, вероятность, статистику)"
     },
     {
-      "id": "nikolsky-10-11",
-      "file": "nikolsky-10-11-gpu-ocr.md",
+      "id": "nikolsky-10",
+      "file": "nikolsky-10.md",
       "grades": [
-        10,
+        10
+      ],
+      "subject": "Алгебра и начала математического анализа",
+      "note": "Базовый и углублённый уровни, 2022"
+    },
+    {
+      "id": "nikolsky-11",
+      "file": "nikolsky-11.md",
+      "grades": [
         11
       ],
       "subject": "Алгебра и начала математического анализа",
-      "note": "Базовый и профильный уровни, 2009"
+      "note": "Базовый и углублённый уровни, 2022"
     },
     {
       "id": "atanasyan-7-9",
@@ -225,6 +242,27 @@
       ],
       "subject": "Геометрия",
       "note": "Стереометрия 10-11 классы, 2008"
+    },
+    {
+      "id": "tyurin-vysotsky-vis-7-9",
+      "file": "tyurin-vysotsky-vis-7-9.md",
+      "grades": [
+        7,
+        8,
+        9
+      ],
+      "subject": "Вероятность и статистика",
+      "note": "Теория вероятностей и статистика, 7–9 классы, 2011"
+    },
+    {
+      "id": "vis-10-11-mccme",
+      "file": "vis-10-11-mccme.md",
+      "grades": [
+        10,
+        11
+      ],
+      "subject": "Вероятность и статистика",
+      "note": "Теория вероятностей и статистика, 10–11 классы, МЦНМО, 2014"
     }
   ],
   "sourceDirsCatalog": [
@@ -658,8 +696,6 @@
       "targetPath": "05-matematika/05-delimost-i-prostye-chisla.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6",
         "vilenkin-5"
       ],
       "sourceDirs": [
@@ -694,8 +730,6 @@
       "targetPath": "05-matematika/18-svoistva-delimosti-i-razlozhenie.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6",
         "vilenkin-5"
       ],
       "sourceDirs": [
@@ -867,7 +901,10 @@
       "order": 5135,
       "targetPath": "05-matematika/27-okruzhnost-i-krug.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "vilenkin-5",
+        "merzlyak-5"
+      ],
       "sourceDirs": [
         "07-geometriya",
         "00-programma-i-karta-tem"
@@ -969,8 +1006,7 @@
       "targetPath": "05-matematika/09-obyknovennye-drobi-osnovy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-5"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -1004,8 +1040,7 @@
       "targetPath": "05-matematika/20-slozhenie-vychitanie-smeshannyh-chisel.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-5"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "02-drobi"
@@ -1036,8 +1071,7 @@
       "targetPath": "05-matematika/21-drob-kak-chastnoe-i-zadachi.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-5"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -1069,8 +1103,7 @@
       "targetPath": "05-matematika/10-desyatichnye-drobi-i-deistviya.md",
       "existingNotePath": "01-drobi/03-desyatichnye-drobi.md",
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -1138,8 +1171,7 @@
       "targetPath": "05-matematika/22-umnozhenie-desyatichnyh-drobei.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -1171,8 +1203,7 @@
       "targetPath": "05-matematika/23-delenie-desyatichnyh-drobei.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -1204,8 +1235,7 @@
       "targetPath": "05-matematika/11-srednee-arifmeticheskoe-i-procenty.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "03-procenty",
@@ -1238,8 +1268,7 @@
       "targetPath": "05-matematika/24-procenty-ot-chisla-i-chislo-po-procentam.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-6"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "03-procenty",
@@ -1341,8 +1370,8 @@
       "targetPath": "05-matematika/13-tablicy-diagrammy-i-kombinatorika.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-5"
+        "vilenkin-5",
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -1377,8 +1406,7 @@
       "targetPath": "05-matematika/25-logicheskie-zadachi-i-derevo-variantov.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-5",
-        "vilenkin-5"
+        "merzlyak-5"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -2004,8 +2032,7 @@
       "targetPath": "06-matematika/09-polozhitelnye-i-otricatelnye-chisla.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6",
-        "makarychev-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -2038,8 +2065,7 @@
       "targetPath": "06-matematika/20-modul-chisla-i-sravnenie-racionalnyh.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6",
-        "makarychev-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -2070,7 +2096,9 @@
       "order": 6155,
       "targetPath": "06-matematika/27-chislovye-promezhutki.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "vilenkin-6-part2"
+      ],
       "sourceDirs": [
         "05-uravneniya",
         "00-programma-i-karta-tem"
@@ -2102,7 +2130,9 @@
       "order": 6158,
       "targetPath": "06-matematika/32-izmenenie-velichin-i-slozhenie-na-pryamoi.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "vilenkin-6-part2"
+      ],
       "sourceDirs": [
         "00-programma-i-karta-tem",
         "09-podgotovka-k-ege"
@@ -2135,8 +2165,7 @@
       "targetPath": "06-matematika/10-slozhenie-i-vychitanie-racionalnyh.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "nikolsky-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -2167,8 +2196,7 @@
       "targetPath": "06-matematika/11-umnozhenie-i-delenie-racionalnyh.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "nikolsky-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -2201,8 +2229,7 @@
       "targetPath": "06-matematika/21-svoistva-deistvii-i-periodicheskie-drobi.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6",
-        "nikolsky-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -2234,8 +2261,7 @@
       "targetPath": "06-matematika/12-raskrytie-skobok-i-podobnye.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "nikolsky-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -2268,8 +2294,7 @@
       "targetPath": "06-matematika/22-reshenie-uravnenii-perenosom.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6",
-        "makarychev-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -2301,8 +2326,7 @@
       "targetPath": "06-matematika/23-tekstovye-zadachi-uravneniyami-6.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6",
-        "makarychev-7"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "06-tekstovye-zadachi",
@@ -2404,8 +2428,7 @@
       "targetPath": "06-matematika/24-osevaya-i-centralnaya-simmetriya.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6",
-        "atanasyan-7-9"
+        "vilenkin-6"
       ],
       "sourceDirs": [
         "07-geometriya",
@@ -2437,8 +2460,7 @@
       "targetPath": "06-matematika/13-koordinatnaya-ploskost-i-pryamye.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "atanasyan-7-9"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -2471,7 +2493,7 @@
       "targetPath": "06-matematika/25-grafiki-zavisimostei-i-tela.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "vilenkin-6"
+        "vilenkin-6-part2"
       ],
       "sourceDirs": [
         "07-geometriya",
@@ -2536,7 +2558,9 @@
       "order": 6255,
       "targetPath": "06-matematika/28-priblizhennaya-ploshchad-i-marshrut.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "vilenkin-6-part2"
+      ],
       "sourceDirs": [
         "07-geometriya",
         "00-programma-i-karta-tem"
@@ -2569,6 +2593,7 @@
       "targetPath": "07-algebra/01-vyrazheniya-i-tozhdestva.md",
       "existingNotePath": "03-algebra/00-uproshchenie-vyrazhenii.md",
       "sourceTextbooks": [
+        "vilenkin-6",
         "makarychev-7",
         "nikolsky-7"
       ],
@@ -2602,6 +2627,7 @@
       "targetPath": "07-algebra/02-lineinye-uravneniya.md",
       "existingNotePath": "02-uravneniya/01b-uravneniya-s-drobyami-i-procentami.md",
       "sourceTextbooks": [
+        "vilenkin-6",
         "makarychev-7",
         "nikolsky-7"
       ],
@@ -3784,7 +3810,7 @@
       "targetPath": "07-veroyatnost/01-tablicy-diagrammy-grafiki.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -3817,8 +3843,7 @@
       "targetPath": "07-veroyatnost/05-gruppirovka-dannyh-i-chastotnye-tablicy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -3850,8 +3875,7 @@
       "targetPath": "07-veroyatnost/02-opisatelnaya-statistika.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -3885,8 +3909,7 @@
       "targetPath": "07-veroyatnost/06-sluchainaya-izmenchivost-i-vybrosy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -3918,7 +3941,7 @@
       "targetPath": "07-veroyatnost/03-sluchainyi-opyt-i-chastota.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -3952,7 +3975,7 @@
       "targetPath": "07-veroyatnost/04-grafy-osnovy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-7"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem",
@@ -3987,8 +4010,7 @@
       "targetPath": "08-algebra/01-racionalnye-drobi-slozhenie.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "merzlyak-8"
+        "makarychev-8"
       ],
       "sourceDirs": [
         "02-drobi"
@@ -4020,8 +4042,7 @@
       "targetPath": "08-algebra/02-racionalnye-drobi-umnozhenie.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "merzlyak-8"
+        "makarychev-8"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -4053,8 +4074,7 @@
       "targetPath": "08-algebra/10-tozhdestvennye-preobrazovaniya-drobei.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "merzlyak-8"
+        "makarychev-8"
       ],
       "sourceDirs": [
         "02-drobi",
@@ -4086,8 +4106,7 @@
       "targetPath": "08-algebra/03-obratnaya-proporcionalnost-i-funkcii.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "merzlyak-8"
+        "makarychev-8"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -4593,8 +4612,7 @@
       "targetPath": "08-algebra/09-uravneniya-i-neravenstva-s-modulem.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-8",
-        "makarychev-8"
+        "merzlyak-8"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -4627,8 +4645,7 @@
       "targetPath": "08-algebra/08-stepen-s-celym-pokazatelem.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "merzlyak-8"
+        "makarychev-8"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -4660,8 +4677,7 @@
       "targetPath": "08-algebra/17-standartnyi-vid-i-pogreshnost.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "merzlyak-8"
+        "makarychev-8"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -5446,7 +5462,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "merzlyak-8",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5480,8 +5496,7 @@
       "targetPath": "08-veroyatnost/05-logika-vyskazyvanii-i-kvantory.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "merzlyak-8",
-        "alimov-10-11"
+        "merzlyak-8"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5513,8 +5528,7 @@
       "targetPath": "08-veroyatnost/02-dispersiya-i-standartnoe-otklonenie.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5547,8 +5561,7 @@
       "targetPath": "08-veroyatnost/06-kvartili-i-diagramma-razmaha.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5579,7 +5592,9 @@
       "order": 8745,
       "targetPath": "08-veroyatnost/07-derevya-v-teorii-grafov.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "tyurin-vysotsky-vis-7-9"
+      ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
         "00-programma-i-karta-tem"
@@ -5612,9 +5627,8 @@
       "targetPath": "08-veroyatnost/03-klassicheskaya-veroyatnost-i-derevo.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-8",
-        "alimov-10-11",
-        "merzlyak-8"
+        "merzlyak-8",
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5647,7 +5661,8 @@
       "targetPath": "08-veroyatnost/04-slozhenie-i-umnozhenie-veroyatnostei.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "alimov-10-11",
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5680,7 +5695,8 @@
       "targetPath": "08-veroyatnost/08-uslovnaya-veroyatnost-i-derevo.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "alimov-10-11",
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -5714,8 +5730,7 @@
       "targetPath": "09-algebra/01-svoistva-funkcii.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -5748,8 +5763,7 @@
       "targetPath": "09-algebra/10-preobrazovaniya-grafikov.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -5781,8 +5795,7 @@
       "targetPath": "09-algebra/02-kvadratichnaya-funkciya.md",
       "existingNotePath": "04-funkcii/01-lineinaya-i-kvadratichnaya-funkcii.md",
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -5918,8 +5931,7 @@
       "targetPath": "09-algebra/04-uravneniya-vysshih-stepenei.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -5986,8 +5998,7 @@
       "targetPath": "09-algebra/05-nelineinye-sistemy-uravnenii.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -6020,8 +6031,7 @@
       "targetPath": "09-algebra/11-zadachi-na-nelineinye-sistemy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "06-tekstovye-zadachi",
@@ -6119,8 +6129,7 @@
       "targetPath": "09-algebra/13-neravenstva-s-dvumya-peremennymi.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -6290,7 +6299,6 @@
       "targetPath": "09-algebra/09-deistvitelnye-chisla-i-priblizheniya.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
         "nikolsky-9",
         "alimov-10-11"
       ],
@@ -6325,9 +6333,7 @@
       "targetPath": "09-algebra/15-dokazatelstvo-neravenstv-i-ocenki.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9",
-        "alimov-10-11"
+        "nikolsky-9"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem/mathus-ru",
@@ -6944,7 +6950,8 @@
       "sourceTextbooks": [
         "makarychev-9",
         "nikolsky-9",
-        "alimov-10-11"
+        "alimov-10-11",
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -6980,8 +6987,9 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "makarychev-9",
+        "nikolsky-9",
         "alimov-10-11",
-        "nikolsky-9"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -7013,8 +7021,7 @@
       "targetPath": "09-veroyatnost/02-geometricheskaya-veroyatnost.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -7046,7 +7053,7 @@
       "targetPath": "09-veroyatnost/03-ispytaniya-bernulli.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -7079,7 +7086,8 @@
       "targetPath": "09-veroyatnost/04-sluchainaya-velichina-i-zbch.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "alimov-10-11",
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -7111,9 +7119,9 @@
       "targetPath": "09-veroyatnost/06-vyborka-i-statisticheskie-ocenki.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
+        "nikolsky-9",
         "alimov-10-11",
-        "nikolsky-9"
+        "tyurin-vysotsky-vis-7-9"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -7144,7 +7152,11 @@
       "order": 9852,
       "targetPath": "09-oge/08-oge-chast1-algebra-i-veroyatnost.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "makarychev-9",
+        "nikolsky-9",
+        "tyurin-vysotsky-vis-7-9"
+      ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
         "05-uravneniya",
@@ -7177,7 +7189,10 @@
       "order": 9854,
       "targetPath": "09-oge/09-oge-chast1-geometriya.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "pogorelov-7-9"
+      ],
       "sourceDirs": [
         "07-geometriya",
         "09-podgotovka-k-ege"
@@ -7381,8 +7396,7 @@
       "targetPath": "09-oge/05-grafiki-i-parametr-22.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "makarychev-9",
-        "nikolsky-9"
+        "makarychev-9"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -7483,7 +7497,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -7518,7 +7532,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -7550,7 +7564,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -7582,7 +7596,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7616,7 +7630,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -7650,8 +7664,7 @@
       "targetPath": "10-algebra/03-irracionalnye-uravneniya-i-neravenstva.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7684,8 +7697,7 @@
       "targetPath": "10-algebra/14-irracionalnye-neravenstva-i-sistemy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7718,7 +7730,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7751,7 +7763,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7784,7 +7796,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7817,7 +7829,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -7850,7 +7862,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -7882,7 +7894,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7916,7 +7928,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -7950,7 +7962,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -7983,7 +7995,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -8015,7 +8027,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -8049,7 +8061,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -8081,7 +8093,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -8113,7 +8125,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -8148,7 +8160,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -8180,7 +8192,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -8216,7 +8228,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -8250,7 +8262,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -8284,7 +8296,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -8317,7 +8329,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -8351,7 +8363,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -8856,7 +8868,8 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -8889,8 +8902,8 @@
       "targetPath": "10-veroyatnost/03-kombinatorika-s-povtoreniyami.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "vis-10-11-mccme",
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -8923,7 +8936,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -8957,8 +8970,7 @@
       "targetPath": "10-veroyatnost/02-uslovnaya-veroyatnost-i-baies.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -8992,7 +9004,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -9026,7 +9038,8 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-10",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -9057,7 +9070,9 @@
       "order": 10755,
       "targetPath": "10-veroyatnost/06-sovmestnoe-raspredelenie-i-nezavisimost.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "vis-10-11-mccme"
+      ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
         "00-programma-i-karta-tem"
@@ -9091,7 +9106,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9125,7 +9140,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9157,8 +9172,7 @@
       "targetPath": "11-algebra/02-proizvodnaya-i-pravila-differencirovaniya.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9191,8 +9205,7 @@
       "targetPath": "11-algebra/10-proizvodnaya-slozhnoi-i-transcendentnyh.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9257,8 +9270,7 @@
       "targetPath": "11-algebra/03-geometricheskii-i-fizicheskii-smysl.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -9291,8 +9303,7 @@
       "targetPath": "11-algebra/04-issledovanie-funkcii-i-ekstremumy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -9325,8 +9336,7 @@
       "targetPath": "11-algebra/11-vtoraya-proizvodnaya-i-vypuklost.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -9357,8 +9367,7 @@
       "targetPath": "11-algebra/05-naibolshee-i-naimenshee-znacheniya.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9390,8 +9399,7 @@
       "targetPath": "11-algebra/06-pervoobraznaya-i-neopredelennyi-integral.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege"
@@ -9456,8 +9464,7 @@
       "targetPath": "11-algebra/07-opredelennyi-integral-i-ploshchadi.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9489,8 +9496,7 @@
       "targetPath": "11-algebra/12-primenenie-integrala-v-geometrii-i-fizike.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -9557,7 +9563,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -9591,7 +9597,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -9624,7 +9630,6 @@
       "targetPath": "11-algebra/15-nestandartnye-metody-monotonnost-ocenka.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11",
         "alimov-10-11"
       ],
       "sourceDirs": [
@@ -9658,8 +9663,7 @@
       "targetPath": "11-algebra/08-mnogochleny-bezu-i-kompleksnye-chisla.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11",
-        "alimov-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege/fipi-2026",
@@ -9693,8 +9697,7 @@
       "targetPath": "11-algebra/16-trigonometricheskaya-forma-kompleksnyh.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11",
-        "alimov-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem/mathus-ru",
@@ -9726,7 +9729,7 @@
       "targetPath": "11-algebra/20-osnovnaya-teorema-algebry-i-uravneniya-v-c.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem/mathus-ru",
@@ -10310,7 +10313,8 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10344,7 +10348,8 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10376,8 +10381,9 @@
       "targetPath": "11-veroyatnost/07-puasson-gipergeometricheskoe-i-muavr-laplas.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11",
-        "alimov-10-11"
+        "nikolsky-11",
+        "alimov-10-11",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10411,7 +10417,7 @@
       "targetPath": "11-veroyatnost/04-normalnoe-raspredelenie-i-tri-sigmy.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10442,7 +10448,9 @@
       "order": 11735,
       "targetPath": "11-veroyatnost/06-ravnomernoe-i-pokazatelnoe-raspredeleniya.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "vis-10-11-mccme"
+      ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
         "09-podgotovka-k-ege/fipi-2026"
@@ -10476,7 +10484,8 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10509,8 +10518,8 @@
       "targetPath": "11-veroyatnost/05-korrelyaciya-i-zakon-bolshih-chisel.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10542,7 +10551,8 @@
       "targetPath": "11-veroyatnost/08-doveritelnye-intervaly-i-proverka-gipotez.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11"
+        "alimov-10-11",
+        "vis-10-11-mccme"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10610,7 +10620,10 @@
       "order": 11852,
       "targetPath": "11-ege/18-ege-02-vektory-na-ploskosti.md",
       "existingNotePath": null,
-      "sourceTextbooks": [],
+      "sourceTextbooks": [
+        "atanasyan-7-9",
+        "atanasyan-10-11"
+      ],
       "sourceDirs": [
         "07-geometriya",
         "09-podgotovka-k-ege/fipi-2026"
@@ -10644,7 +10657,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "08-veroyatnost-i-statistika",
@@ -10679,7 +10692,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -10782,7 +10795,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -10853,7 +10866,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "03-procenty",
@@ -10888,7 +10901,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "03-procenty",
@@ -10921,8 +10934,7 @@
       "targetPath": "11-ege/08-ekonomicheskaya-optimizaciya.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "06-tekstovye-zadachi",
@@ -10956,7 +10968,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "05-uravneniya",
@@ -11024,8 +11036,6 @@
       "targetPath": "11-ege/04-planimetriya-chast-2.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "atanasyan-7-9",
-        "pogorelov-7-9",
         "atanasyan-10-11",
         "smirnov-10-11"
       ],
@@ -11062,8 +11072,8 @@
       "targetPath": "11-ege/05-zadachi-s-parametrom.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem/mathus-ru",
@@ -11096,8 +11106,8 @@
       "targetPath": "11-ege/10-parametry-graficheskii-metod.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem/mathus-ru",
@@ -11129,8 +11139,8 @@
       "targetPath": "11-ege/11-parametry-analiticheskii-metod.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11",
+        "alimov-10-11"
       ],
       "sourceDirs": [
         "00-programma-i-karta-tem/mathus-ru",
@@ -11162,8 +11172,7 @@
       "targetPath": "11-ege/06-teoriya-chisel-zadacha-19.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11",
-        "alimov-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -11199,8 +11208,7 @@
       "targetPath": "11-ege/12-teoriya-chisel-invarianty-i-delimost.md",
       "existingNotePath": null,
       "sourceTextbooks": [
-        "nikolsky-10-11",
-        "alimov-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "09-podgotovka-k-ege",
@@ -11235,7 +11243,7 @@
       "existingNotePath": null,
       "sourceTextbooks": [
         "alimov-10-11",
-        "nikolsky-10-11"
+        "nikolsky-11"
       ],
       "sourceDirs": [
         "06-tekstovye-zadachi",
