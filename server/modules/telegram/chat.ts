@@ -431,9 +431,32 @@ function formatContextRefSummary(ref: ChatContextRef): string {
   return `Доска: ${title}`;
 }
 
+function resolveContextRefPathForViewer(ref: ChatContextRef, isStaff: boolean): string {
+  if (ref.type === 'whiteboard') {
+    return isStaff
+      ? `/teacher/boards/${encodeURIComponent(ref.id)}`
+      : `/boards/${encodeURIComponent(ref.id)}`;
+  }
+  if (ref.type === 'submission') {
+    return isStaff
+      ? `/teacher/submissions/${encodeURIComponent(ref.id)}`
+      : `/submission/${encodeURIComponent(ref.id)}`;
+  }
+  if (!isStaff && ref.url.startsWith('/teacher/')) {
+    if (ref.type === 'lesson') {
+      return `/notes/${encodeURIComponent(ref.slug || ref.id)}`;
+    }
+    if (ref.type === 'assignment') {
+      return `/assignment/${encodeURIComponent(ref.id)}`;
+    }
+  }
+  return ref.url;
+}
+
 function formatMessageBlock(
   msg: ChatMessage,
   currentUserId: string,
+  isStaff: boolean,
   baseUrl: string,
   timeZone?: string,
 ): string {
@@ -466,7 +489,7 @@ function formatMessageBlock(
 
   if (msg.contextRef) {
     const label = formatContextRefSummary(msg.contextRef);
-    const fullUrl = `${baseUrl}${msg.contextRef.url}`;
+    const fullUrl = `${baseUrl}${resolveContextRefPathForViewer(msg.contextRef, isStaff)}`;
     parts.push(`Материал: ${formatInlineUrl(label, fullUrl)}`);
   }
 
@@ -665,7 +688,7 @@ export async function buildTelegramChatOpenScreen({
         lines.push(`<i>Показаны последние ${messages.length} сообщений.</i>`);
       }
       for (const msg of messages) {
-        lines.push('', formatMessageBlock(msg, authUser.id, baseUrl, authUser.timezone));
+        lines.push('', formatMessageBlock(msg, authUser.id, isStaffUser(user), baseUrl, authUser.timezone));
       }
     }
     lines.push('', formatInlineUrl('Открыть диалог на сайте', groupWebUrl));
@@ -733,7 +756,7 @@ export async function buildTelegramChatOpenScreen({
       lines.push(`<i>Показаны последние ${messages.length} сообщений.</i>`);
     }
     for (const msg of messages) {
-      lines.push('', formatMessageBlock(msg, authUser.id, baseUrl, authUser.timezone));
+      lines.push('', formatMessageBlock(msg, authUser.id, isStaffUser(user), baseUrl, authUser.timezone));
     }
   }
   lines.push('', formatInlineUrl('Открыть диалог на сайте', dmWebUrl));
