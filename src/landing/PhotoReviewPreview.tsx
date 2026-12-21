@@ -33,9 +33,13 @@ const DEMO_ANNOTATIONS: readonly DemoAnnotation[] = [
 
 export function PhotoReviewPreview() {
   const [activeAnn, setActiveAnn] = useState<1 | 2>(1);
+  const activeAnnotation = DEMO_ANNOTATIONS[activeAnn - 1];
 
   return (
     <div className="lp-review-board">
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        Выбрана пометка {activeAnnotation.id}: {activeAnnotation.label}
+      </span>
       <div className="lp-review-photo-pane">
         <div className="lp-review-photo-bar">
           <span>tetrad_uravnenie.jpg · Попытка 1</span>

@@ -4,7 +4,7 @@ import { studentRoutePath } from '../navigation';
 import type { StudentRoute } from '../navigation';
 import type { PlatformUser } from '../platform/studentTypes';
 
-export const BASE_TITLE = 'Математика';
+export const BASE_TITLE = 'RavnoMath';
 export const STORAGE_KEY = 'study-workbench-v1';
 export const HOMEWORKS_ERROR = 'Не получилось загрузить домашние работы. Попробуйте ещё раз.';
 export const NOTES_ERROR = 'Не получилось загрузить уроки. Попробуйте ещё раз.';

@@ -136,9 +136,18 @@ export function WorkbenchSidebar({
   onOpenGuide,
 }: WorkbenchSidebarProps) {
   const [sidebarQuery, setSidebarQuery] = useState('');
-  const [assignmentsOpen, setAssignmentsOpen] = useState(true);
-  const [homeworksOpen, setHomeworksOpen] = useState(true);
-  const [notesOpen, setNotesOpen] = useState(true);
+  const [assignmentsOpen, setAssignmentsOpen] = useState(
+    () => route.view === 'assignment' || route.view === 'submission',
+  );
+  const [homeworksOpen, setHomeworksOpen] = useState(
+    () => route.view === 'homework',
+  );
+  const [notesOpen, setNotesOpen] = useState(
+    () => route.view === 'note',
+  );
+  const [quickNavOpen, setQuickNavOpen] = useState(() =>
+    ['courses', 'mastery', 'messages', 'boards', 'board'].includes(route.view),
+  );
   const [profileOpen, setProfileOpen] = useState(false);
   const [accentId, setAccentId] = useState(() => readAccentId());
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => readThemeMode());
@@ -147,6 +156,16 @@ export function WorkbenchSidebar({
   const userTouchedGradeRef = useRef(false);
   const userPickedAllRef = useRef(false);
   const lastSyncedNoteIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (route.view === 'assignment' || route.view === 'submission') {
+      setAssignmentsOpen(true);
+    } else if (route.view === 'homework') {
+      setHomeworksOpen(true);
+    } else if (route.view === 'note') {
+      setNotesOpen(true);
+    }
+  }, [route.view]);
 
   const normalizedSidebarQuery = sidebarQuery.trim().toLowerCase();
   const studentGradeNum = useMemo(() => parseStudentGrade(user?.grade), [user?.grade]);
@@ -385,6 +404,14 @@ export function WorkbenchSidebar({
     return `${first}${last}`.toUpperCase();
   }, [user]);
 
+  const quickNavExtraActive =
+    route.view === 'courses' ||
+    route.view === 'mastery' ||
+    route.view === 'messages' ||
+    route.view === 'boards' ||
+    route.view === 'board';
+  const showQuickNavExtras = quickNavOpen || quickNavExtraActive;
+
   return (
     <aside
       id="wb-sidebar"
@@ -404,7 +431,7 @@ export function WorkbenchSidebar({
           onClick={handleNavLinkClick(user ? '/plan' : '/')}
         >
           <span className="wordmark__mark" aria-hidden="true" />
-          <span>Математика</span>
+          <span>RavnoMath</span>
         </a>
         <div className="wb-sidebar__head-actions">
           {authChecked && user ? (
@@ -475,29 +502,34 @@ export function WorkbenchSidebar({
       <nav className="wb-sidebar__scroll" aria-label="Учебные материалы">
         {!normalizedSidebarQuery ? (
           <div className="wb-quick-nav">
+            <a
+              href={user ? '/plan' : '/'}
+              className="wb-nav-link"
+              data-active={
+                user ? route.view === 'plan' || undefined : route.view === 'homeworks' || undefined
+              }
+              aria-current={
+                user
+                  ? route.view === 'plan'
+                    ? 'page'
+                    : undefined
+                  : route.view === 'homeworks'
+                    ? 'page'
+                    : undefined
+              }
+              onClick={handleNavLinkClick(user ? '/plan' : '/')}
+            >
+              {user ? (
+                <CalendarCheck2 size={16} className="wb-nav-icon" aria-hidden="true" />
+              ) : (
+                <ClipboardList size={16} className="wb-nav-icon" aria-hidden="true" />
+              )}
+              <span className="wb-nav-label">{user ? 'Продолжить учёбу' : 'Начать с задания'}</span>
+            </a>
+
             {user ? (
               <>
                 <a
-                  href="/plan"
-                  className="wb-nav-link"
-                  data-active={route.view === 'plan' || undefined}
-                  aria-current={route.view === 'plan' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/plan')}
-                >
-                  <CalendarCheck2 size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Мой план</span>
-                </a>
-                <a
-                  href="/courses"
-                  className="wb-nav-link"
-                  data-active={route.view === 'courses' || undefined}
-                  aria-current={route.view === 'courses' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/courses')}
-                >
-                  <GraduationCap size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Курсы</span>
-                </a>
-                <a
                   href="/"
                   className="wb-nav-link"
                   data-active={route.view === 'homeworks' || undefined}
@@ -510,75 +542,98 @@ export function WorkbenchSidebar({
                 <a
                   href="/notes"
                   className="wb-nav-link"
-                  data-active={route.view === 'notes' || undefined}
-                  aria-current={route.view === 'notes' ? 'page' : undefined}
+                  data-active={route.view === 'notes' || route.view === 'note' || undefined}
+                  aria-current={route.view === 'notes' || route.view === 'note' ? 'page' : undefined}
                   onClick={handleNavLinkClick('/notes')}
                 >
                   <BookOpen size={16} className="wb-nav-icon" aria-hidden="true" />
                   <span className="wb-nav-label">Уроки</span>
                 </a>
-                <a
-                  href="/mastery"
-                  className="wb-nav-link"
-                  data-active={route.view === 'mastery' || undefined}
-                  aria-current={route.view === 'mastery' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/mastery')}
+                <button
+                  type="button"
+                  className="wb-section__toggle"
+                  aria-expanded={showQuickNavExtras}
+                  aria-label={
+                    showQuickNavExtras
+                      ? 'Свернуть дополнительные разделы'
+                      : 'Показать все разделы'
+                  }
+                  onClick={() => setQuickNavOpen((open) => !open)}
                 >
-                  <BarChart3 size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Прогресс</span>
-                </a>
-                <a
-                  href="/messages"
-                  className="wb-nav-link"
-                  data-active={route.view === 'messages' || undefined}
-                  aria-current={route.view === 'messages' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/messages')}
-                >
-                  <MessageSquare size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Сообщения</span>
-                  {unreadMessages > 0 ? (
-                    <span
-                      className="wb-nav-badge num"
-                      aria-label={`Непрочитанных: ${unreadMessages}`}
+                  <ChevronDown
+                    size={15}
+                    className="wb-section__chevron"
+                    data-collapsed={!showQuickNavExtras || undefined}
+                    aria-hidden="true"
+                  />
+                  <span className="wb-nav-label">
+                    {showQuickNavExtras ? 'Свернуть разделы' : 'Все разделы'}
+                  </span>
+                </button>
+                {showQuickNavExtras ? (
+                  <>
+                    <a
+                      href="/courses"
+                      className="wb-nav-link"
+                      data-active={route.view === 'courses' || undefined}
+                      aria-current={route.view === 'courses' ? 'page' : undefined}
+                      onClick={handleNavLinkClick('/courses')}
                     >
-                      {unreadMessages > 99 ? '99+' : unreadMessages}
-                    </span>
-                  ) : null}
-                </a>
-                <a
-                  href="/boards"
-                  className="wb-nav-link"
-                  data-active={route.view === 'boards' || route.view === 'board' || undefined}
-                  aria-current={route.view === 'boards' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/boards')}
-                >
-                  <PenTool size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Доски</span>
-                </a>
+                      <GraduationCap size={16} className="wb-nav-icon" aria-hidden="true" />
+                      <span className="wb-nav-label">Курсы</span>
+                    </a>
+                    <a
+                      href="/mastery"
+                      className="wb-nav-link"
+                      data-active={route.view === 'mastery' || undefined}
+                      aria-current={route.view === 'mastery' ? 'page' : undefined}
+                      onClick={handleNavLinkClick('/mastery')}
+                    >
+                      <BarChart3 size={16} className="wb-nav-icon" aria-hidden="true" />
+                      <span className="wb-nav-label">Прогресс</span>
+                    </a>
+                    <a
+                      href="/messages"
+                      className="wb-nav-link"
+                      data-active={route.view === 'messages' || undefined}
+                      aria-current={route.view === 'messages' ? 'page' : undefined}
+                      onClick={handleNavLinkClick('/messages')}
+                    >
+                      <MessageSquare size={16} className="wb-nav-icon" aria-hidden="true" />
+                      <span className="wb-nav-label">Сообщения</span>
+                      {unreadMessages > 0 ? (
+                        <span
+                          className="wb-nav-badge num"
+                          aria-label={`Непрочитанных: ${unreadMessages}`}
+                        >
+                          {unreadMessages > 99 ? '99+' : unreadMessages}
+                        </span>
+                      ) : null}
+                    </a>
+                    <a
+                      href="/boards"
+                      className="wb-nav-link"
+                      data-active={route.view === 'boards' || route.view === 'board' || undefined}
+                      aria-current={route.view === 'boards' ? 'page' : undefined}
+                      onClick={handleNavLinkClick('/boards')}
+                    >
+                      <PenTool size={16} className="wb-nav-icon" aria-hidden="true" />
+                      <span className="wb-nav-label">Доски</span>
+                    </a>
+                  </>
+                ) : null}
               </>
             ) : (
-              <>
-                <a
-                  href="/"
-                  className="wb-nav-link"
-                  data-active={route.view === 'homeworks' || undefined}
-                  aria-current={route.view === 'homeworks' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/')}
-                >
-                  <ClipboardList size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Задания</span>
-                </a>
-                <a
-                  href="/notes"
-                  className="wb-nav-link"
-                  data-active={route.view === 'notes' || undefined}
-                  aria-current={route.view === 'notes' ? 'page' : undefined}
-                  onClick={handleNavLinkClick('/notes')}
-                >
-                  <BookOpen size={16} className="wb-nav-icon" aria-hidden="true" />
-                  <span className="wb-nav-label">Уроки</span>
-                </a>
-              </>
+              <a
+                href="/notes"
+                className="wb-nav-link"
+                data-active={route.view === 'notes' || route.view === 'note' || undefined}
+                aria-current={route.view === 'notes' || route.view === 'note' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/notes')}
+              >
+                <BookOpen size={16} className="wb-nav-icon" aria-hidden="true" />
+                <span className="wb-nav-label">Уроки</span>
+              </a>
             )}
           </div>
         ) : null}

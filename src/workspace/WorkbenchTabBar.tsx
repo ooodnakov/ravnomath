@@ -382,7 +382,7 @@ export function WorkbenchTabBar({
 
   const openContextMenuForTab = (tab: WorkbenchTab, anchor: HTMLElement, clientX?: number) => {
     const menuWidth = 248;
-    const menuHeight = 264;
+    const menuHeight = 384;
     const rect = anchor.getBoundingClientRect();
     const rawX = clientX ?? rect.left;
     const x = Math.max(8, Math.min(rawX, window.innerWidth - menuWidth - 8));
@@ -595,6 +595,28 @@ export function WorkbenchTabBar({
           !(tab.kind === contextMenu.tab.kind && tab.id === contextMenu.tab.id),
       )
     : false;
+  const contextMenuTabIndex = contextMenu
+    ? tabs.findIndex(
+        (tab) => tab.kind === contextMenu.tab.kind && tab.id === contextMenu.tab.id,
+      )
+    : -1;
+  const contextMenuCanMoveLeft =
+    contextMenuTabIndex > 0 &&
+    Boolean(tabs[contextMenuTabIndex]?.pinned) ===
+      Boolean(tabs[contextMenuTabIndex - 1]?.pinned);
+  const contextMenuCanMoveRight =
+    contextMenuTabIndex !== -1 &&
+    contextMenuTabIndex < tabs.length - 1 &&
+    Boolean(tabs[contextMenuTabIndex]?.pinned) ===
+      Boolean(tabs[contextMenuTabIndex + 1]?.pinned);
+
+  const moveContextMenuTab = (delta: -1 | 1) => {
+    if (!contextMenu) return;
+    const key = makeItemKey(contextMenu.tab.kind, contextMenu.tab.id);
+    onMoveTab(key, delta);
+    setContextMenu(null);
+    window.requestAnimationFrame(() => tabTriggerRefs.current[key]?.focus());
+  };
 
   return (
     <header className="wb-topbar">
@@ -970,6 +992,34 @@ export function WorkbenchTabBar({
               </>
             )}
           </button>
+
+          {contextMenuCanMoveLeft ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-tab-menu__item"
+              aria-label={`Переместить вкладку «${tabTitle(contextMenu.tab)}» влево`}
+              onClick={() => moveContextMenuTab(-1)}
+            >
+              <ChevronLeft size={15} aria-hidden="true" />
+              <span>Переместить влево</span>
+              <span className="wb-tab-menu__hint">Alt ←</span>
+            </button>
+          ) : null}
+
+          {contextMenuCanMoveRight ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-tab-menu__item"
+              aria-label={`Переместить вкладку «${tabTitle(contextMenu.tab)}» вправо`}
+              onClick={() => moveContextMenuTab(1)}
+            >
+              <ChevronRight size={15} aria-hidden="true" />
+              <span>Переместить вправо</span>
+              <span className="wb-tab-menu__hint">Alt →</span>
+            </button>
+          ) : null}
 
           {isDesktopSplitAllowed ? (
             <button

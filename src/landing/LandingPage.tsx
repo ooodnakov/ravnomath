@@ -287,25 +287,36 @@ export function LandingPage() {
             <div className="lp-hero__grid">
               <div className="lp-hero__copy">
                 <h1 id="lp-hero-title" className="lp-hero__title">
-                  Математика с преподавателем — без файлов и переписок
+                  RavnoMath — математика с преподавателем, без файлов и переписок
                 </h1>
 
                 <p className="lp-hero__lead">
-                  Ученик решает задачи и отправляет фото тетради. Преподаватель проверяет решение
-                  прямо на снимке и видит, какие темы стоит повторить.
+                  Ученик решает задачу, загружает фото тетради, а преподаватель оставляет обратную связь
+                  прямо на снимке и подсказывает, что повторить.
                 </p>
 
                 <div className="lp-hero__actions">
-                  <LocalLink to="/try" className="btn lp-btn-step">
-                    Попробовать урок
-                    <ArrowRight size={17} aria-hidden="true" />
-                  </LocalLink>
-                  <AppLink path="/" className="btn btn--secondary lp-btn-step">
-                    Открыть задания
-                  </AppLink>
-                  <AppLink path="/teacher" className="lp-hero__teacher">
-                    Я преподаватель
-                  </AppLink>
+                  <div className="lp-hero__student-actions" role="group" aria-label="Действия ученика">
+                    <LocalLink to="/try" className="btn lp-btn-step">
+                      Попробовать урок
+                      <ArrowRight size={17} aria-hidden="true" />
+                    </LocalLink>
+                    <AppLink path="/" className="btn btn--secondary lp-btn-step">
+                      Открыть задания
+                    </AppLink>
+                  </div>
+                  <div
+                    className="lp-hero__teacher-path"
+                    role="group"
+                    aria-labelledby="lp-hero-teacher-label"
+                  >
+                    <span id="lp-hero-teacher-label" className="lp-hero__teacher-label">
+                      Для преподавателя
+                    </span>
+                    <AppLink path="/teacher" className="lp-hero__teacher">
+                      Открыть кабинет преподавателя
+                    </AppLink>
+                  </div>
                 </div>
 
                 <div className="lp-hero__facts">
@@ -336,11 +347,11 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-section__head">
               <h2 id="lp-desk-title" className="lp-section__title">
-                Учебный план, урок и тетрадь рядом на одном экране
+                Решение и фото тетради — в одном рабочем окне
               </h2>
               <p className="lp-section__lead">
-                Вместо файлов в чатах и потерянных фотографий все задания, черновики и теория собраны
-                в одном рабочем окне со вкладками и деревом тем.
+                Ученик открывает урок, решает задачи и загружает фото с компьютера или телефона. Черновики,
+                заметки и материалы остаются рядом с заданием.
               </p>
             </div>
 
@@ -464,12 +475,12 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-section__head">
               <h2 id="lp-review-title" className="lp-section__title">
-                Проверка рукописных решений с пометками прямо на снимке
+                Преподаватель оставляет обратную связь прямо на фото
               </h2>
               <p className="lp-section__lead">
-                Преподаватель отмечает ошибку точкой или рамкой поверх фотографии тетради, пишет
-                формульный комментарий и при необходимости возвращает работу на доработку. Нажмите на
-                маркеры 1 и 2, чтобы посмотреть связь с комментариями.
+                После загрузки преподаватель отмечает ошибку точкой или рамкой поверх фотографии тетради,
+                пишет формульный комментарий и при необходимости возвращает работу на доработку. Нажмите
+                на маркеры 1 и 2, чтобы посмотреть связь с комментариями.
               </p>
             </div>
 
@@ -486,11 +497,11 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-section__head">
               <h2 id="lp-tools-title" className="lp-section__title">
-                Повторение тем, банк задач и уроки с формулами
+                После проверки — понятный план повторения
               </h2>
               <p className="lp-section__lead">
-                Система подсказывает, когда вернуться к теме, а курсы, планы и задания хранятся в
-                одном месте.
+                После проверки видно, какие темы уже закрепились и что стоит повторить. Преподаватель может
+                собрать план из уроков, заданий и рубежных проверок.
               </p>
             </div>
 
@@ -566,12 +577,12 @@ export function LandingPage() {
                 </div>
               </article>
 
-              <article className="lp-card">
+              <article className="lp-card lp-card--secondary">
                 <div className="lp-card__head">
-                  <h3 className="lp-card__title">Уроки, заметки и MCP</h3>
+                  <h3 className="lp-card__title">Материалы и интеграции</h3>
                   <p className="lp-card__text">
-                    Уроки с правилами, примерами и личными заметками. В профиле выпускаются
-                    персональные MCP-ключи для AI-ассистентов.
+                    Дополнительный слой для занятий: уроки с правилами и примерами, личные заметки. В
+                    профиле выпускаются персональные MCP-ключи для AI-ассистентов.
                   </p>
                 </div>
 
@@ -595,7 +606,7 @@ export function LandingPage() {
             </div>
 
             <p className="lp-tech-note">
-              Под капотом: FSRS для интервального повторения, KaTeX для формул, Markdown для уроков
+              Техническая основа: FSRS для интервального повторения, KaTeX для формул, Markdown для уроков
               и MCP для AI-ассистентов.
             </p>
           </div>
@@ -610,10 +621,11 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-section__head">
               <h2 id="lp-start-title" className="lp-section__title">
-                Два сценария входа в платформу
+                Начать ученику или преподавателю
               </h2>
               <p className="lp-section__lead">
-                Уроки и задания открыты сразу. Личный план, фото тетради и проверка преподавателя — после входа по приглашению. Кабинет преподавателя выдаёт администратор платформы.
+                Выберите свой путь: ученик может сразу открыть урок или задания, а преподаватель — перейти
+                в отдельный кабинет для работы с курсами и проверкой.
               </p>
             </div>
 
@@ -637,7 +649,7 @@ export function LandingPage() {
                 </div>
               </article>
 
-              <article className="lp-path-card">
+              <article className="lp-path-card lp-path-card--teacher">
                 <div>
                   <h3 className="lp-path-card__title">Преподавателю</h3>
                   <p className="lp-path-card__text">

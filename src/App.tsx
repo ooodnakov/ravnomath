@@ -47,11 +47,12 @@ const LazyAdminApp = lazy(() =>
 function RouteLoading({ label }: { label: string }) {
   return (
     <div style={{ minHeight: '100dvh', background: 'var(--bg)' }}>
-      <span className="sr-only" role="status" aria-live="polite">
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {label}
       </span>
 
-      <div className="app-header" aria-hidden="true">
+      <div aria-hidden="true">
+        <div className="app-header">
         <div className="wrap app-header__inner">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div
@@ -93,7 +94,7 @@ function RouteLoading({ label }: { label: string }) {
         </div>
       </div>
 
-      <div className="page" aria-hidden="true">
+        <div className="page">
         <div className="wrap" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}>
             <div
@@ -190,6 +191,7 @@ function RouteLoading({ label }: { label: string }) {
           </div>
         </div>
       </div>
+        </div>
     </div>
   );
 }

@@ -99,6 +99,9 @@ export function shouldAutoOpenOnboarding(
   search?: string,
   storage?: Pick<OnboardingStorageLike, 'getItem'> | null,
 ): boolean {
+  // Guests can open the guide explicitly from the help control, but should not
+  // be interrupted by a first-visit modal before they choose a task.
+  if (scope === 'guest') return false;
   if (isOnboardingSuppressedByUrl(search)) return false;
   return !hasSeenOnboarding(scope, accountId, storage);
 }

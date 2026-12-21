@@ -241,6 +241,30 @@
   margin-top: 2px;
 }
 
+.lp-hero__student-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.lp-hero__teacher-path {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-height: 44px;
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+}
+
+.lp-hero__teacher-label {
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.25;
+}
+
 .lp-hero__facts {
   display: flex;
   flex-wrap: wrap;
@@ -1210,6 +1234,19 @@
     border-color 180ms var(--ease-out),
     transform 180ms var(--ease-out);
 }
+.lp-card--secondary {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+.lp-card--secondary .lp-card__title {
+  font-size: 18px;
+  color: var(--ink-2);
+}
+
+.lp-card--secondary .lp-card__text {
+  color: var(--ink-3);
+}
 
 .lp-card__head {
   display: flex;
@@ -1562,19 +1599,22 @@
   }
 
   .lp-header__actions {
-    gap: 8px;
+    gap: 4px;
   }
 
   .lp-header__cta {
-    display: none;
+    display: inline-flex;
+    min-width: 0;
+    padding-inline: 8px;
+    font-size: 12px;
   }
 
   .lp-header__login {
-    padding: 8px 14px;
+    padding: 8px;
     border-color: var(--line-strong);
     background: var(--surface);
     color: var(--ink);
-    font-size: 14px;
+    font-size: 13px;
   }
 
   .lp-pin-badge {
@@ -1628,6 +1668,20 @@
     padding: 38px 0;
   }
 
+  .lp-hero__student-actions {
+    width: 100%;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .lp-hero__teacher-path {
+    width: 100%;
+    min-height: 0;
+    padding: 12px 0 0;
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+
   .lp-section__head {
     margin-bottom: 22px;
   }
@@ -1638,6 +1692,12 @@
 
   .lp-path-card {
     padding: 20px;
+  }
+}
+
+@media (max-width: 480px) {
+  .lp-header__login {
+    display: none;
   }
 }
 
@@ -2273,12 +2333,22 @@
 }
 
 .lp-tech-note {
-  margin-top: 20px;
+  max-width: 760px;
+  margin: 20px auto 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink-3);
-  text-align: center;
+  text-align: left;
   text-wrap: pretty;
+}
+
+@media (max-width: 560px) {
+  .lp-header__actions .lp-header__login,
+  .lp-header__actions .lp-header__cta {
+    padding-inline: 8px;
+  }
 }
 
 .lp-md-lesson {
