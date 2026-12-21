@@ -39,6 +39,7 @@ import type {
   SubmissionDetail,
   SubmissionStatus,
 } from './studentTypes';
+import './submission-review.css';
 
 export interface SubmissionReviewViewProps {
   submissionId: string;
@@ -46,6 +47,12 @@ export interface SubmissionReviewViewProps {
   onRevise?: (context: RevisionDraftContext) => void;
   embedded?: boolean;
   isSecondaryPane?: boolean;
+}
+
+function reviewStatusOf(status: SubmissionStatus | 'revision' | 'accepted'): SubmissionStatus {
+  if (status === 'revision') return 'needs_revision';
+  if (status === 'accepted') return 'reviewed';
+  return status;
 }
 
 const SUBMISSION_STATUS_META: Record<
@@ -528,10 +535,16 @@ export function SubmissionReviewView({
     });
   };
 
+  const reviewStatus = reviewStatusOf(submission?.status ?? 'submitted');
+  const reviewStatusMeta = SUBMISSION_STATUS_META[reviewStatus] ?? SUBMISSION_STATUS_META.submitted;
+  const needsRevision = reviewStatus === 'needs_revision';
+  const canRevise = needsRevision && submission?.assignmentId && onRevise;
+  const returnLabel = isSecondaryPane ? 'Закрыть вторую панель' : embedded ? 'К учебному плану' : 'Назад';
+
   return (
     <div className={`page page-enter${embedded ? ' student-catalog--embedded' : ''}`}>
       <div className="wrap">
-        {!isSecondaryPane ? (
+        {!isSecondaryPane && (status !== 'ready' || canRevise) ? (
           <button type="button" className="btn btn--quiet student-back" onClick={onBack}>
             <ArrowLeft size={18} aria-hidden="true" />
             Назад
@@ -560,12 +573,8 @@ export function SubmissionReviewView({
                 <HeadingTag className="student-head__title">
                   {submission.homeworkTitle}
                 </HeadingTag>
-                <span
-                  className={`status-pill status-pill--${SUBMISSION_STATUS_META[submission.status].tone}`}
-                >
-                  {submission.autoGraded
-                    ? 'Тест проверен'
-                    : SUBMISSION_STATUS_META[submission.status].label}
+                <span className={`status-pill status-pill--${reviewStatusMeta.tone}`}>
+                  {submission.autoGraded ? 'Тест проверен' : reviewStatusMeta.label}
                 </span>
               </div>
 
@@ -630,8 +639,30 @@ export function SubmissionReviewView({
                 </p>
               ) : null}
 
-              {discussChatHref ? (
-                <div className="review-head__actions">
+              <div
+                className={`review-head__actions review-next-actions${needsRevision ? ' review-revise-bar' : ''}`}
+                role="group"
+                aria-label="Следующий шаг"
+              >
+                {canRevise ? (
+                  <>
+                    <p className="review-revise-bar__text">
+                      {submission.attachments.length > 0
+                        ? 'Если решение на бумаге, прикрепите исправленные страницы к новой попытке.'
+                        : 'Преподаватель вернул работу на доработку. Проверьте решение перед повторной отправкой.'}
+                    </p>
+                    <button type="button" className="btn" onClick={handleReviseClick}>
+                      <RotateCcw size={16} aria-hidden="true" />
+                      <span>Исправить и отправить заново</span>
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn" onClick={onBack}>
+                    {isSecondaryPane ? <X size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}
+                    <span>{returnLabel}</span>
+                  </button>
+                )}
+                {discussChatHref ? (
                   <a
                     href={discussChatHref}
                     className="btn btn--secondary review-chat-link"
@@ -644,27 +675,8 @@ export function SubmissionReviewView({
                     <MessageSquare size={16} aria-hidden="true" />
                     <span>Обсудить в чате</span>
                   </a>
-                </div>
-              ) : null}
-
-              {submission.status === 'needs_revision' &&
-              submission.assignmentId &&
-              onRevise ? (
-                <div className="review-revise-bar">
-                  <p className="review-revise-bar__text">
-                    Преподаватель вернул работу на доработку. Исправьте отмеченные задания и
-                    отправьте новую попытку.
-                  </p>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={handleReviseClick}
-                  >
-                    <RotateCcw size={16} aria-hidden="true" />
-                    <span>Исправить и отправить заново</span>
-                  </button>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </header>
 
             {submission.summaryComment.trim() ? (

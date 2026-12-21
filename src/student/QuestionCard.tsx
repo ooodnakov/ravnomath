@@ -283,6 +283,8 @@ export function QuestionCard({
       data-skipped={skipped || undefined}
       data-answered={answered && !skipped ? '' : undefined}
       data-revision={needsRevision || undefined}
+      role={needsRevision ? 'group' : undefined}
+      aria-label={needsRevision ? `Задание ${labelText} на доработку` : undefined}
     >
       <div className="question__gutter num" aria-hidden="true">
         {isSubquestion ? <span className="question__sub-num">{number}</span> : number}

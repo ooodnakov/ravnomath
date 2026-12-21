@@ -112,6 +112,48 @@
   gap: 8px;
   margin-bottom: 20px;
 }
+.teacher-auth-card__value {
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  line-height: 1.5;
+}
+
+.teacher-auth-card__back {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 20px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.teacher-auth-back-link {
+  flex: none;
+}
+
+.teacher-auth-error {
+  margin: 0;
+}
+
+.teacher-auth-status {
+  margin: 0;
+}
+
+@media (max-width: 420px) {
+  .teacher-auth-card__back {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .teacher-auth-back-link {
+    width: 100%;
+  }
+}
+
 
 .teacher-auth-card__intro h1 {
   font-size: 28px;

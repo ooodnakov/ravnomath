@@ -276,7 +276,9 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
         <main id="main-content" className="wrap page teacher-auth-page">
           <h1 className="sr-only">Кабинет преподавателя</h1>
           <section className="sheet teacher-auth-card" role="status">
-            <p className="muted">Проверяем доступ…</p>
+            <p className="teacher-auth-status" role="status" aria-live="polite">
+              Проверяем доступ к кабинету…
+            </p>
           </section>
         </main>
       </>
@@ -713,7 +715,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
         >
           <a className="wordmark" href="/teacher" onClick={onAnchor('/teacher')}>
             <span className="wordmark__mark" aria-hidden="true" />
-            <span>Математика</span>
+            <span>RavnoMath</span>
             <span className="teacher-wordmark-sep" aria-hidden="true">
               ·
             </span>

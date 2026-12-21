@@ -100,6 +100,65 @@ export interface WorkbenchSidebarProps {
   onRetryAssignments: () => void;
   onOpenGuide: () => void;
 }
+type ContinueTarget =
+  | {
+      kind: 'assignment';
+      item: StudentAssignment;
+      title: string;
+      href: string;
+      meta: { label: string; tone: 'neutral' | 'accent' | 'warn' | 'success' } | null;
+    }
+  | {
+      kind: 'homework';
+      item: Homework;
+      title: string;
+      href: string;
+      meta: { label: string; tone: 'neutral' | 'accent' | 'warn' | 'success' } | null;
+    }
+  | {
+      kind: 'note';
+      item: Note;
+      title: string;
+      href: string;
+      meta: { label: string; tone: 'neutral' | 'accent' | 'warn' | 'success' } | null;
+    };
+
+function assignmentContinueMeta(
+  assignment: StudentAssignment,
+  isNext: boolean,
+): ContinueTarget['meta'] {
+  if (assignment.draftUpdatedAt) {
+    return { label: 'Есть черновик', tone: 'accent' };
+  }
+  const status = assignmentStatusMeta(assignment.status, false);
+  if (status.label === 'Черновик') {
+    return { label: 'Есть черновик', tone: status.tone };
+  }
+  if (status.label === 'Доработать') {
+    return { label: 'На доработку', tone: status.tone };
+  }
+  if (status.label === 'На проверке') {
+    return status;
+  }
+  if (isNext && assignment.status === 'todo') {
+    return { label: 'Следующее задание', tone: status.tone };
+  }
+  return null;
+}
+
+function assignmentContinueHref(assignment: StudentAssignment): string {
+  if (
+    assignment.lastSubmissionId &&
+    (assignment.status === 'submitted' ||
+      assignment.status === 'in_review' ||
+      assignment.status === 'reviewed' ||
+      assignment.status === 'needs_revision' ||
+      assignment.status === 'revision')
+  ) {
+    return `/submission/${encodeURIComponent(assignment.lastSubmissionId)}`;
+  }
+  return `/assignment/${encodeURIComponent(assignment.id)}`;
+}
 
 export function WorkbenchSidebar({
   route,
@@ -305,6 +364,88 @@ export function WorkbenchSidebar({
     [filteredLessonFolders],
   );
 
+  const continueTarget = useMemo<ContinueTarget | null>(() => {
+    const activeAssignment =
+      route.view === 'assignment'
+        ? assignmentsState.items.find((assignment) => assignment.id === route.id)
+        : route.view === 'submission'
+          ? assignmentsState.items.find(
+              (assignment) => assignment.lastSubmissionId === route.id,
+            )
+          : null;
+    if (activeAssignment) {
+      return {
+        kind: 'assignment',
+        item: activeAssignment,
+        title: activeAssignment.title,
+        href: assignmentContinueHref(activeAssignment),
+        meta: assignmentContinueMeta(activeAssignment, false),
+      };
+    }
+
+    const activeHomework =
+      route.view === 'homework'
+        ? homeworksState.items.find((homework) => homework.id === route.id)
+        : null;
+    if (activeHomework) {
+      return {
+        kind: 'homework',
+        item: activeHomework,
+        title: activeHomework.title,
+        href: `/homework/${encodeURIComponent(activeHomework.id)}`,
+        meta: draftIds.has(activeHomework.id)
+          ? { label: 'Есть черновик', tone: 'accent' }
+          : null,
+      };
+    }
+
+    const nextAssignment = assignmentsState.items.find(
+      (assignment) =>
+        assignment.status !== 'reviewed' || Boolean(assignment.draftUpdatedAt),
+    );
+    if (nextAssignment) {
+      return {
+        kind: 'assignment',
+        item: nextAssignment,
+        title: nextAssignment.title,
+        href: assignmentContinueHref(nextAssignment),
+        meta: assignmentContinueMeta(nextAssignment, true),
+      };
+    }
+
+    const firstHomework = homeworksState.items[0];
+    if (firstHomework) {
+      return {
+        kind: 'homework',
+        item: firstHomework,
+        title: firstHomework.title,
+        href: `/homework/${encodeURIComponent(firstHomework.id)}`,
+        meta: draftIds.has(firstHomework.id)
+          ? { label: 'Есть черновик', tone: 'accent' }
+          : null,
+      };
+    }
+
+    const firstLesson = notesState.items[0];
+    if (firstLesson) {
+      return {
+        kind: 'note',
+        item: firstLesson,
+        title: firstLesson.title,
+        href: `/notes/${encodeURIComponent(firstLesson.id)}`,
+        meta: null,
+      };
+    }
+
+    return null;
+  }, [
+    assignmentsState.items,
+    draftIds,
+    homeworksState.items,
+    notesState.items,
+    route,
+  ]);
+
   const globalSidebarNoteMatches = useMemo(() => {
     if (!normalizedSidebarQuery || sidebarGrade === ALL_GRADES) return 0;
     let count = 0;
@@ -381,6 +522,29 @@ export function WorkbenchSidebar({
       event.preventDefault();
       onOpenItem(kind, id, { keep: true });
     };
+
+  const handleContinueClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
+    if (!continueTarget) {
+      onNavigate('/');
+      return;
+    }
+    if (continueTarget.kind === 'assignment') {
+      onOpenAssignmentSmart(continueTarget.item);
+      return;
+    }
+    onOpenItem(continueTarget.kind, continueTarget.item.id);
+  };
+
+  const continueTargetIsActive = continueTarget
+    ? continueTarget.kind === 'assignment'
+      ? (route.view === 'assignment' && route.id === continueTarget.item.id) ||
+        (route.view === 'submission' && route.id === continueTarget.item.lastSubmissionId)
+      : continueTarget.kind === 'homework'
+        ? route.view === 'homework' && route.id === continueTarget.item.id
+        : route.view === 'note' && route.id === continueTarget.item.id
+    : false;
 
   const hasSidebarSearchEmpty =
     normalizedSidebarQuery !== '' &&
@@ -475,8 +639,9 @@ export function WorkbenchSidebar({
             autoComplete="off"
             className="wb-sidebar__search-input"
             data-has-value={sidebarQuery ? 'true' : undefined}
-            placeholder="Поиск по урокам и темам"
-            aria-label="Поиск по урокам и темам"
+            placeholder="Поиск по урокам, заданиям и темам"
+            aria-label="Поиск по урокам, заданиям и темам"
+            title="Ищет по урокам, заданиям, темам и классам"
             value={sidebarQuery}
             onChange={(event) => setSidebarQuery(event.target.value)}
             onKeyDown={handleSidebarSearchKeyDown}
@@ -486,6 +651,7 @@ export function WorkbenchSidebar({
               type="button"
               className="wb-sidebar__search-clear"
               aria-label="Очистить поиск"
+              title="Очистить поиск"
               onClick={() => {
                 setSidebarQuery('');
                 sidebarSearchRef.current?.focus();
@@ -502,30 +668,46 @@ export function WorkbenchSidebar({
       <nav className="wb-sidebar__scroll" aria-label="Учебные материалы">
         {!normalizedSidebarQuery ? (
           <div className="wb-quick-nav">
-            <a
-              href={user ? '/plan' : '/'}
-              className="wb-nav-link"
-              data-active={
-                user ? route.view === 'plan' || undefined : route.view === 'homeworks' || undefined
-              }
-              aria-current={
-                user
-                  ? route.view === 'plan'
-                    ? 'page'
-                    : undefined
-                  : route.view === 'homeworks'
-                    ? 'page'
-                    : undefined
-              }
-              onClick={handleNavLinkClick(user ? '/plan' : '/')}
-            >
-              {user ? (
-                <CalendarCheck2 size={16} className="wb-nav-icon" aria-hidden="true" />
-              ) : (
+            {user && continueTarget ? (
+              <a
+                href={continueTarget.href}
+                className="wb-nav-link wb-continue-link"
+                data-active={continueTargetIsActive || undefined}
+                aria-current={continueTargetIsActive ? 'page' : undefined}
+                aria-label={`Продолжить: ${continueTarget.title}`}
+                title={continueTarget.title}
+                onClick={handleContinueClick}
+              >
+                {continueTarget.kind === 'note' ? (
+                  <BookOpen size={16} className="wb-nav-icon" aria-hidden="true" />
+                ) : (
+                  <CalendarCheck2 size={16} className="wb-nav-icon" aria-hidden="true" />
+                )}
+                <span className="wb-continue-link__body">
+                  <span className="wb-continue-link__eyebrow">Продолжить</span>
+                  <span className="wb-nav-label">{continueTarget.title}</span>
+                  {continueTarget.meta ? (
+                    <span
+                      className={`wb-continue-link__meta wb-continue-link__meta--${continueTarget.meta.tone}`}
+                    >
+                      {continueTarget.meta.label}
+                    </span>
+                  ) : null}
+                </span>
+                <ChevronRight size={16} className="wb-continue-link__arrow" aria-hidden="true" />
+              </a>
+            ) : (
+              <a
+                href="/"
+                className="wb-nav-link"
+                data-active={route.view === 'homeworks' || undefined}
+                aria-current={route.view === 'homeworks' ? 'page' : undefined}
+                onClick={handleNavLinkClick('/')}
+              >
                 <ClipboardList size={16} className="wb-nav-icon" aria-hidden="true" />
-              )}
-              <span className="wb-nav-label">{user ? 'Продолжить учёбу' : 'Начать с задания'}</span>
-            </a>
+                <span className="wb-nav-label">Начать с задания</span>
+              </a>
+            )}
 
             {user ? (
               <>
@@ -768,13 +950,13 @@ export function WorkbenchSidebar({
                                   aria-pressed={isInSplit}
                                   aria-label={
                                     isInSplit
-                                      ? `Открыто в правой панели: «${asgn.title}»`
-                                      : `Открыть «${asgn.title}» в правой панели`
+                                      ? `Открыто рядом, в правой панели: «${asgn.title}»`
+                                      : `Открыть «${asgn.title}» рядом, в правой панели`
                                   }
                                   title={
                                     isInSplit
-                                      ? 'Открыто в правой панели'
-                                      : 'Открыть в правой панели'
+                                      ? 'Открыто рядом, в правой панели'
+                                      : 'Открыть рядом, в правой панели'
                                   }
                                   onClick={() => onOpenInSplit('assignment', asgn.id)}
                                 >
@@ -972,13 +1154,13 @@ export function WorkbenchSidebar({
                                               aria-pressed={isInSplit}
                                               aria-label={
                                                 isInSplit
-                                                  ? `Открыто в правой панели: «${note.title}»`
-                                                  : `Открыть «${note.title}» в правой панели`
+                                                  ? `Открыто рядом, в правой панели: «${note.title}»`
+                                                  : `Открыть «${note.title}» рядом, в правой панели`
                                               }
                                               title={
                                                 isInSplit
-                                                  ? 'Открыто в правой панели'
-                                                  : 'Открыть в правой панели'
+                                                  ? 'Открыто рядом, в правой панели'
+                                                  : 'Открыть рядом, в правой панели'
                                               }
                                               onClick={() => onOpenInSplit('note', note.id)}
                                             >
@@ -1096,13 +1278,13 @@ export function WorkbenchSidebar({
                                 aria-pressed={isInSplit}
                                 aria-label={
                                   isInSplit
-                                    ? `Открыто в правой панели: «${hw.title}»`
-                                    : `Открыть «${hw.title}» в правой панели`
+                                    ? `Открыто рядом, в правой панели: «${hw.title}»`
+                                    : `Открыть «${hw.title}» рядом, в правой панели`
                                 }
                                 title={
                                   isInSplit
-                                    ? 'Открыто в правой панели'
-                                    : 'Открыть в правой панели'
+                                    ? 'Открыто рядом, в правой панели'
+                                    : 'Открыть рядом, в правой панели'
                                 }
                                 onClick={() => onOpenInSplit('homework', hw.id)}
                               >
@@ -1216,6 +1398,7 @@ export function WorkbenchSidebar({
                       <button
                         type="button"
                         className="wb-profile-menu__item"
+                        title="Открыть подсказки и гид по интерфейсу"
                         onClick={() => {
                           setProfileOpen(false);
                           onOpenGuide();

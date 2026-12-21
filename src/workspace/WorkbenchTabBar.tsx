@@ -122,6 +122,43 @@ function sectionPathForRoute(route: StudentRoute, hasUser: boolean): string {
   }
 }
 
+function parentSectionPathForRoute(route: StudentRoute, hasUser: boolean): string {
+  const sectionPath = sectionPathForRoute(route, hasUser);
+  if (sectionPath) return sectionPath;
+
+  switch (route.view) {
+    case 'homework':
+      return '/';
+    case 'assignment':
+    case 'submission':
+      return hasUser ? '/plan' : '/';
+    case 'note':
+      return '/notes';
+    case 'board':
+      return '/boards';
+    default:
+      return '';
+  }
+}
+
+function sectionTitleForContext(route: StudentRoute, hasUser: boolean): string {
+  switch (route.view) {
+    case 'homework':
+      return sectionTitleForRoute({ view: 'homeworks' });
+    case 'assignment':
+    case 'submission':
+      return hasUser
+        ? sectionTitleForRoute({ view: 'plan' })
+        : sectionTitleForRoute({ view: 'homeworks' });
+    case 'note':
+      return sectionTitleForRoute({ view: 'notes' });
+    case 'board':
+      return sectionTitleForRoute({ view: 'boards' });
+    default:
+      return sectionTitleForRoute(route);
+  }
+}
+
 interface TabContextMenuState {
   tab: WorkbenchTab;
   x: number;
@@ -145,6 +182,7 @@ export interface WorkbenchTabBarProps {
   unreadMessages: number;
   showTopbarSidebarToggle: boolean;
   isMobileDrawerMode: boolean;
+  isMobileBottomNav: boolean;
   mobileDrawerOpen: boolean;
   sidebarCollapsed: boolean;
   isDesktopSplitAllowed: boolean;
@@ -182,6 +220,7 @@ export function WorkbenchTabBar({
   unreadMessages,
   showTopbarSidebarToggle,
   isMobileDrawerMode,
+  isMobileBottomNav,
   mobileDrawerOpen,
   sidebarCollapsed,
   isDesktopSplitAllowed,
@@ -260,7 +299,10 @@ export function WorkbenchTabBar({
 
   const currentSectionPath = sectionPathForRoute(route, Boolean(user));
   const switcherPlaceholder = activeItem ? tabTitle(activeItem) : sectionTitleForRoute(route);
-
+  const mobileContextParentPath = activeItem
+    ? parentSectionPathForRoute(route, Boolean(user))
+    : '';
+  const mobileContextSectionTitle = sectionTitleForContext(route, Boolean(user));
   const scrollRail = useCallback((direction: -1 | 1) => {
     const rail = railRef.current;
     if (!rail) return;
@@ -640,18 +682,44 @@ export function WorkbenchTabBar({
       ) : null}
 
       {isMobileDrawerMode ? (
-        <div className="wb-mobile-switcher">
-          <AppSelect
-            value={currentSectionPath}
-            onValueChange={(nextPath) => {
-              if (nextPath) onNavigate(nextPath);
-            }}
-            options={sectionOptions}
-            placeholder={switcherPlaceholder}
-            ariaLabel="Перейти в раздел"
-            className="wb-section-select"
-          />
-        </div>
+        isMobileBottomNav ? (
+          <div className="wb-mobile-context" role="group" aria-label="Текущее расположение">
+            {mobileContextParentPath ? (
+              <a
+                href={mobileContextParentPath}
+                className="wb-mobile-context__back"
+                aria-label={`Вернуться в раздел «${mobileContextSectionTitle}»`}
+                title={`Вернуться в раздел «${mobileContextSectionTitle}»`}
+                onClick={handleNavLinkClick(mobileContextParentPath)}
+              >
+                <ChevronLeft size={19} aria-hidden="true" />
+              </a>
+            ) : null}
+            <div className="wb-mobile-context__label">
+              {renderSectionIcon(route.view)}
+              <span className="wb-mobile-context__section">{mobileContextSectionTitle}</span>
+              {activeItem ? (
+                <>
+                  <span className="wb-mobile-context__divider" aria-hidden="true" />
+                  <span className="wb-mobile-context__item">{tabTitle(activeItem)}</span>
+                </>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <div className="wb-mobile-switcher">
+            <AppSelect
+              value={currentSectionPath}
+              onValueChange={(nextPath) => {
+                if (nextPath) onNavigate(nextPath);
+              }}
+              options={sectionOptions}
+              placeholder={switcherPlaceholder}
+              ariaLabel="Перейти в раздел"
+              className="wb-section-select"
+            />
+          </div>
+        )
       ) : null}
 
       {showCollapsedSectionSwitcher ? (
@@ -1087,8 +1155,8 @@ export function WorkbenchTabBar({
         <button
           type="button"
           className="wb-search-trigger"
-          aria-label="Быстрый поиск (Ctrl+K)"
-          title={isApplePlatform ? 'Быстрый поиск (⌘K)' : 'Быстрый поиск (Ctrl+K)'}
+          aria-label={`Открыть быстрый поиск по разделам, урокам и заданиям (${isApplePlatform ? '⌘K' : 'Ctrl+K'})`}
+          title={`Найти раздел, урок или задание (${isApplePlatform ? '⌘K' : 'Ctrl+K'})`}
           onClick={onOpenQuickSwitcher}
         >
           <Search size={16} aria-hidden="true" />
@@ -1101,8 +1169,8 @@ export function WorkbenchTabBar({
         <button
           type="button"
           className="wb-icon-btn wb-guide-trigger"
-          aria-label="Гид по интерфейсу"
-          title="Гид по интерфейсу"
+          aria-label="Открыть подсказки и гид по интерфейсу"
+          title="Открыть подсказки и гид по интерфейсу"
           onClick={onOpenGuide}
         >
           <CircleHelp size={18} aria-hidden="true" />
@@ -1133,6 +1201,7 @@ export function WorkbenchTabBar({
               type="button"
               className="wb-split-toggle"
               aria-pressed={isSplitActive}
+              aria-label={isSplitActive ? 'Закрыть вторую панель' : 'Открыть второй документ справа'}
               title={isSplitActive ? 'Закрыть вторую панель' : 'Открыть второй документ рядом'}
               disabled={!canSplit && !isSplitActive}
               onClick={onToggleSplit}

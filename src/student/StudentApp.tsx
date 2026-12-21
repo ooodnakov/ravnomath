@@ -9,7 +9,7 @@ import { formatDate, plural, topicOf } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';
-import { isPlainLeftClick, navigate } from '../navigation';
+import { isPlainLeftClick, navigate, studentRoutePath } from '../navigation';
 import {
   HOMEWORK_FORMAT_LABELS,
   collectQuestionHintIds,
@@ -909,6 +909,7 @@ export function ExerciseSheet({
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(res.attachedCount ?? 0);
+        setSubmittedId(isAuthenticated ? res.submissionId ?? null : null);
         if (res.autoGraded && res.results && res.homework) {
           setStandaloneTestResult({
             autoScore: res.autoScore ?? 0,
@@ -1055,7 +1056,7 @@ export function ExerciseSheet({
                   </span>
                 </div>
               )}
-              <div className="student-success__actions">
+              <div className="student-success__actions review-next-actions" role="group" aria-label="Следующий шаг">
                 <button
                   type="button"
                   className="btn"
@@ -1067,11 +1068,9 @@ export function ExerciseSheet({
                 >
                   Пройти ещё раз
                 </button>
-                {!isSecondaryPane ? (
-                  <button type="button" className="btn btn--secondary" onClick={onBack}>
-                    К домашним работам
-                  </button>
-                ) : null}
+                <button type="button" className="btn btn--secondary" onClick={onBack}>
+                  {isSecondaryPane ? 'Закрыть вторую панель' : 'К домашним работам'}
+                </button>
               </div>
             </header>
 
@@ -1140,6 +1139,13 @@ export function ExerciseSheet({
       );
     }
 
+    const openSubmittedWork = submittedId && onOpenSubmission
+      ? () => onOpenSubmission(submittedId)
+      : submittedId && isAuthenticated && onNavigate
+        ? () => onNavigate(studentRoutePath({ view: 'submission', id: submittedId }))
+        : null;
+    const returnButtonClass = openSubmittedWork ? 'btn btn--secondary' : 'btn';
+
     const successBody = (
       <div className="wrap">
         <div className="sheet student-success" role="status">
@@ -1148,7 +1154,9 @@ export function ExerciseSheet({
               ? homework.examMeta
                 ? 'Вариант проверен'
                 : 'Тест проверен'
-              : 'Ответы отправлены'}
+              : submittedAttachedCount > 0 || revisionContext
+                ? 'Работа отправлена'
+                : 'Ответы отправлены'}
           </HeadingTag>
           {submittedAutoResult && homework.examMeta ? (
             <ExamResultCard
@@ -1179,29 +1187,25 @@ export function ExerciseSheet({
           <p className="student-success__text">
             {submittedAutoResult
               ? submittedAutoResult.answersVisible
-                ? 'Результат готов. Откройте разбор, чтобы посмотреть верные ответы и решения.'
+                ? 'Результат готов.'
                 : 'Результат подсчитан автоматически. Правильные ответы скрыты настройками преподавателя.'
-              : assignmentId
-                ? 'Спасибо. Решение передано преподавателю на проверку.'
-                : 'Спасибо. Работа у преподавателя.'}
+              : openSubmittedWork
+                ? 'Работа на проверке. После проверки откройте её снова, чтобы увидеть результат.'
+                : 'Работа отправлена на проверку.'}
             {submittedAttachedCount > 0
               ? ` Прикреплено файлов: ${submittedAttachedCount}.`
               : ''}
           </p>
-          <div className="student-success__actions">
-            {submittedId && onOpenSubmission ? (
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onOpenSubmission(submittedId)}
-              >
-                {submittedAutoResult ? 'Открыть подробный разбор' : 'Открыть отправленную работу'}
+          <div className="student-success__actions review-next-actions" role="group" aria-label="Следующий шаг">
+            {openSubmittedWork ? (
+              <button type="button" className="btn" onClick={openSubmittedWork}>
+                {submittedAutoResult?.answersVisible ? 'Открыть подробный разбор' : 'Открыть отправленную работу'}
               </button>
             ) : null}
             {isSecondaryPane ? (
               <button
                 type="button"
-                className="btn btn--secondary"
+                className={returnButtonClass}
                 onClick={() => {
                   submittingRef.current = false;
                   setSubmitted(false);
@@ -1210,7 +1214,7 @@ export function ExerciseSheet({
                 Открыть задания снова
               </button>
             ) : (
-              <button type="button" className="btn btn--secondary" onClick={onBack}>
+              <button type="button" className={returnButtonClass} onClick={onBack}>
                 {assignmentId ? 'К учебному плану' : 'К домашним работам'}
               </button>
             )}
@@ -1325,8 +1329,11 @@ export function ExerciseSheet({
         {revisionContext ? (
           <div className="student-revision-banner" role="status">
             <span>
-              Доработка после попытки {revisionContext.attemptNo}. Предыдущие ответы подставлены,
-              вопросы для исправления отмечены ниже.
+              Доработка после попытки {revisionContext.attemptNo}.
+              {!attemptsExhausted && revisionQuestionSet.size > 0 ? ' Исправьте отмеченные задания.' : null}
+              {!attemptsExhausted && allowAttachments && attachments.length === 0
+                ? ' Если решение на бумаге, прикрепите исправленные страницы заново.'
+                : null}
             </span>
             {onOpenSubmission ? (
               <button
@@ -1632,7 +1639,9 @@ export function ExerciseSheet({
                   : 'Отправляем…'
                 : willAutoGradeOnSubmit
                   ? 'Проверить ответы'
-                  : 'Отправить ответы'}
+                  : revisionContext
+                    ? 'Отправить заново'
+                    : 'Отправить ответы'}
           </button>
         </div>
       </div>

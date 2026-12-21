@@ -318,8 +318,12 @@ export function OnboardingGuide({
             ))}
           </div>
 
-          <Dialog.Title className="guide-title">{step.title}</Dialog.Title>
-          <Dialog.Description className="guide-desc">{step.description}</Dialog.Description>
+          <Dialog.Title className="guide-title" aria-live="polite" aria-atomic="true">
+            {step.title}
+          </Dialog.Title>
+          <Dialog.Description className="guide-desc" aria-live="polite" aria-atomic="true">
+            {step.description}
+          </Dialog.Description>
 
           {step.highlights && step.highlights.length > 0 ? (
             <ul className="guide-shortcuts" aria-label="Полезные клавиши">

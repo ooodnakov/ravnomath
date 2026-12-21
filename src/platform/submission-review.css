@@ -1,0 +1,48 @@
+.review-next-actions {
+  align-self: stretch;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.review-next-actions.review-revise-bar {
+  justify-content: flex-start;
+  gap: 10px;
+  border-color: rgba(var(--warn-rgb), 0.28);
+  background: var(--warn-soft);
+}
+
+.review-next-actions .review-revise-bar__text {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.review-next-actions > .btn {
+  min-height: 44px;
+  max-width: 100%;
+  white-space: normal;
+  text-wrap: balance;
+}
+
+.review-next-actions > .btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (max-width: 560px) {
+  .review-next-actions {
+    align-items: stretch;
+  }
+
+  .review-next-actions > .btn {
+    width: 100%;
+  }
+}
+
+@container wb-pane (max-width: 560px) {
+  .review-next-actions > .btn {
+    width: 100%;
+  }
+}

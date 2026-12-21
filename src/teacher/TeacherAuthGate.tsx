@@ -13,7 +13,7 @@ export function TeacherAuthHeader({
       <div className="wrap wrap--wide app-header__inner teacher-header-inner">
         <a className="wordmark" href="/" onClick={onAnchor('/')}>
           <span className="wordmark__mark" aria-hidden="true" />
-          <span>Математика</span>
+          <span>RavnoMath</span>
           <span className="teacher-wordmark-sep" aria-hidden="true">
             ·
           </span>
@@ -64,10 +64,13 @@ export function TeacherLoginView({
         <section className="sheet teacher-auth-card page-enter" aria-live="polite">
           <div className="teacher-auth-card__intro">
             <h1>Кабинет преподавателя</h1>
-            <p className="muted">Войдите по почте и паролю преподавателя или администратора.</p>
+            <p className="teacher-auth-card__value">
+              Проверяйте рукописные решения, назначайте задания и следите за прогрессом учеников.
+            </p>
+            <p className="muted">Введите почту и пароль аккаунта преподавателя или администратора.</p>
           </div>
 
-          <form className="teacher-auth-form" onSubmit={onSubmit}>
+          <form className="teacher-auth-form" onSubmit={onSubmit} aria-busy={signingIn}>
             <Field.Root className="field">
               <Field.Label className="field__label" htmlFor="teacher-login-email">
                 Электронная почта
@@ -101,15 +104,28 @@ export function TeacherLoginView({
             </Field.Root>
 
             {authError ? (
-              <p className="field__error" role="alert">
+              <p
+                className="notice notice--error teacher-auth-error"
+                id="teacher-login-error"
+                role="alert"
+              >
                 {authError}
               </p>
             ) : null}
 
-            <button className="btn btn--block" type="submit" disabled={signingIn}>
-              {signingIn ? 'Входим…' : 'Войти'}
+            <button
+              className="btn btn--block"
+              type="submit"
+              disabled={signingIn}
+              aria-busy={signingIn}
+            >
+              {signingIn ? 'Проверяем данные…' : 'Войти в кабинет'}
             </button>
           </form>
+          <p className="teacher-auth-card__back">
+            Ищете учебные материалы?{' '}
+            <a className="btn btn--quiet teacher-auth-back-link" href="/" onClick={onAnchor('/')}>На сайт</a>
+          </p>
 
           {showDevHint ? (
             <div className="teacher-dev-hint">

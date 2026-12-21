@@ -1044,8 +1044,11 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
       submissionId: string,
       meta?: { autoGraded?: boolean; isSecondaryPane?: boolean },
     ) => {
+      // Keep the revision context for manual/photo submissions so ExerciseSheet
+      // can commit and display its success state without a keyed remount. The
+      // success action still opens the returned submission through onOpenSubmission.
       setRevisionByAssignment((prev) => {
-        if (!(assignmentId in prev)) return prev;
+        if (!meta?.autoGraded || !(assignmentId in prev)) return prev;
         const next = { ...prev };
         delete next[assignmentId];
         return next;
@@ -1941,6 +1944,7 @@ export function StudyWorkbench({ route, search = '' }: StudyWorkbenchProps) {
           unreadMessages={unreadMessages}
           showTopbarSidebarToggle={showTopbarSidebarToggle}
           isMobileDrawerMode={isMobileDrawerMode}
+          isMobileBottomNav={isMobileBottomNav}
           mobileDrawerOpen={effectiveMobileDrawerOpen}
           sidebarCollapsed={sidebarCollapsed}
           isDesktopSplitAllowed={isDesktopSplitAllowed}
