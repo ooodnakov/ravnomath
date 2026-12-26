@@ -21,7 +21,7 @@
     "test:e2e": "playwright test",
     "check:fast": "bun run typecheck && bun run test:unit",
     "check": "bun run typecheck && bun run test && bun run build:client",
-    "lint": "biome lint .",
+    "lint": "biome lint --error-on-warnings .",
     "format": "biome format --write .",
     "deadcode": "knip",
     "deps:check": "knip --dependencies",

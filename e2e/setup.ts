@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { FullConfig } from '@playwright/test';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
+import { jsxgraphInterpreter } from '../dev/jsxgraph-interpreter.ts';
 import { applyIsolatedTestEnvironment, removeTempDir } from '../tests/helpers/env.ts';
 import { createTestContentFixtures } from '../tests/helpers/fixtures.ts';
 
@@ -28,7 +29,7 @@ export default async function setup(config: FullConfig) {
     configFile: false,
     envDir: false,
     cacheDir: path.join(rootDir, 'vite-cache'),
-    plugins: [react(), devApiPlugin(process.env)],
+    plugins: [react(), jsxgraphInterpreter(), devApiPlugin(process.env)],
     server: { host: baseURL.hostname, port: Number(baseURL.port), strictPort: true },
   });
   const teardown = async () => {

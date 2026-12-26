@@ -4,11 +4,7 @@ import type { AppDeps, AppEnv, AuthUser, DbRow, SqlClient } from '../types.ts';
 import { readJsonBody } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
 import { canAccessStudent, resolveUserFromCookieHeader } from './auth.ts';
-import {
-  sanitizeSceneData,
-  type WhiteboardHub,
-  type WhiteboardSceneData,
-} from './whiteboards-ws.ts';
+import { sanitizeSceneData, type WhiteboardHub, type WhiteboardSceneData } from './whiteboards-ws.ts';
 
 export const MAX_WHITEBOARD_SCENE_BYTES = 6 * 1024 * 1024;
 const MAX_TITLE_LENGTH = 140;
@@ -58,10 +54,6 @@ export interface WhiteboardSummary {
   updatedAt: string;
 }
 
-export interface WhiteboardDetail extends WhiteboardSummary {
-  sceneData: WhiteboardSceneData;
-}
-
 function toIso(value: string | Date | null | undefined): string {
   if (!value) return new Date().toISOString();
   if (value instanceof Date) return value.toISOString();
@@ -94,9 +86,7 @@ function formatSummary(row: WhiteboardRow, hub?: WhiteboardHub): WhiteboardSumma
       : row.scene_data !== undefined
         ? countActiveElements(parseSceneFromRow(row.scene_data))
         : 0;
-  const inferredGroupId = row.group_id
-    ? String(row.group_id)
-    : extractGroupIdFromBoardId(String(row.id));
+  const inferredGroupId = row.group_id ? String(row.group_id) : extractGroupIdFromBoardId(String(row.id));
   return {
     id: String(row.id),
     title: String(row.title || 'Новая доска'),
@@ -525,8 +515,7 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     }
 
     const peerId = typeof body.peerId === 'string' && body.peerId.trim() ? body.peerId.trim() : null;
-    const groupId =
-      typeof body.groupId === 'string' && body.groupId.trim() ? body.groupId.trim() : null;
+    const groupId = typeof body.groupId === 'string' && body.groupId.trim() ? body.groupId.trim() : null;
 
     if ((!peerId && !groupId) || (peerId && groupId)) {
       return c.json({ error: 'Укажите либо peerId, либо groupId' }, 400);
@@ -751,9 +740,7 @@ export function registerWhiteboardRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     }
 
     const newBoardId = randomUUID();
-    const fallbackTitle = targetUser.full_name
-      ? `Доска · ${String(targetUser.full_name)}`
-      : 'Общая доска';
+    const fallbackTitle = targetUser.full_name ? `Доска · ${String(targetUser.full_name)}` : 'Общая доска';
     const title = normalizeTitle(body.title, fallbackTitle);
     const initialScene = sanitizeSceneData(undefined);
 

@@ -1,33 +1,15 @@
 import type { DetailedSubmission } from '../../shared/contracts/review.ts';
-import {
-  ApiError,
-  asNullableNumber,
-  asString,
-  fetchAuthMe,
-  httpJson,
-  normalizePlatformUser,
-} from '../http';
+import { ApiError, asNullableNumber, asString, fetchAuthMe, httpJson, normalizePlatformUser } from '../http';
 import { flattenQuestions } from '../questions';
-import {
-  assignmentsRpc,
-  authAdminRpc,
-  bankRpc,
-  coursesRpc,
-  plansRpc,
-  reviewRpc,
-  rpcOptions,
-  unwrapRpc,
-} from '../rpc';
+import { assignmentsRpc, authAdminRpc, bankRpc, coursesRpc, plansRpc, reviewRpc, rpcOptions, unwrapRpc } from '../rpc';
 import type { Homework, Note } from '../types';
 import type {
   AdminUsersResponse,
   AnnotationGeometry,
   AnnotationKind,
-  AssignmentStatus,
   BankItemsListResponse,
   BankListQuery,
   Course,
-  CourseDetail,
   CourseModule,
   CreateBankItemBody,
   CreateCourseBody,
@@ -66,19 +48,14 @@ import type {
   TeacherSubmissionDetail,
   TopicMasteryItem,
   UpdateBankItemBody,
-  UpdateCourseBody,
   UpdateCourseModuleBody,
   UserRole,
 } from './teacherTypes';
 
-import {
-  fetchTextbookSections,
-  type TextbookSectionSummary,
-  type TextbookSectionsResponse,
-} from '../platform/practiceApi';
+import { fetchTextbookSections, type TextbookSectionSummary } from '../platform/practiceApi';
 
 export { ApiError, fetchAuthMe, fetchTextbookSections };
-export type { TextbookSectionSummary, TextbookSectionsResponse };
+export type { TextbookSectionSummary };
 
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -153,9 +130,7 @@ function normalizeOcrRun(raw: unknown): SubmissionOcrRun | null {
     })
     .filter((m) => Boolean(m.questionId));
 
-  const rawPagesList = Array.isArray(r.rawPages ?? r.raw_pages)
-    ? ((r.rawPages ?? r.raw_pages) as unknown[])
-    : [];
+  const rawPagesList = Array.isArray(r.rawPages ?? r.raw_pages) ? ((r.rawPages ?? r.raw_pages) as unknown[]) : [];
   const rawPages: OcrRawPage[] = rawPagesList
     .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
     .map((p) => ({
@@ -189,9 +164,7 @@ function normalizeSubmissionDetail(sub: DetailedSubmission): TeacherSubmissionDe
   const studentId = rawStudent?.id ?? sub.studentId;
   const studentName = rawStudent?.fullName || sub.studentName || 'Ученик';
   const studentEmail = rawStudent?.email ?? sub.studentEmail;
-  const studentGender = normalizeGender(
-    rawStudent?.grammaticalGender ?? sub.studentGrammaticalGender,
-  );
+  const studentGender = normalizeGender(rawStudent?.grammaticalGender ?? sub.studentGrammaticalGender);
   const studentGrade = rawStudent?.grade || sub.studentGrade;
 
   return {
@@ -236,10 +209,7 @@ function normalizeSubmissionDetail(sub: DetailedSubmission): TeacherSubmissionDe
 // Auth
 // ---------------------------------------------------------------------------
 
-export async function loginWithPassword(
-  email: string,
-  password: string,
-): Promise<{ user: PlatformUser }> {
+export async function loginWithPassword(email: string, password: string): Promise<{ user: PlatformUser }> {
   const data = await apiRequest<{ user: Record<string, unknown> }>('/api/auth/login', {
     method: 'POST',
     body: { email, password },
@@ -263,10 +233,9 @@ export async function fetchReviewQueue(
   if (filters?.status) query.status = filters.status;
   if (filters?.studentId) query.studentId = filters.studentId;
   if (filters?.topic) query.topic = filters.topic;
-  const data = await unwrapRpc(
-    reviewRpc.api.teacher['review-queue'].$get({ query }, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  const data = await unwrapRpc(reviewRpc.api.teacher['review-queue'].$get({ query }, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   return data.items;
 }
 
@@ -284,9 +253,7 @@ export async function fetchTeacherSubmission(
   return normalizeSubmissionDetail(data.submission);
 }
 
-export function deleteTeacherSubmission(
-  submissionId: string,
-): Promise<{ ok: true; id: string }> {
+export function deleteTeacherSubmission(submissionId: string): Promise<{ ok: true; id: string }> {
   return unwrapRpc(
     reviewRpc.api.teacher.submissions[':id'].$delete({
       param: { id: encodeURIComponent(submissionId) },
@@ -356,10 +323,7 @@ export async function createAttachmentAnnotation(
   return data.annotation;
 }
 
-export function deleteAttachmentAnnotation(
-  attachmentId: string,
-  annotationId: string,
-): Promise<{ ok: true }> {
+export function deleteAttachmentAnnotation(attachmentId: string, annotationId: string): Promise<{ ok: true }> {
   return unwrapRpc(
     reviewRpc.api.attachments[':id'].annotations[':annId'].$delete({
       param: {
@@ -420,17 +384,13 @@ export async function rerunSubmissionOcr(submissionId: string): Promise<Submissi
 // ---------------------------------------------------------------------------
 
 export async function fetchTeacherStudents(signal?: AbortSignal): Promise<StudentSummary[]> {
-  const data = await unwrapRpc(
-    authAdminRpc.api.teacher.students.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  const data = await unwrapRpc(authAdminRpc.api.teacher.students.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   return data.students;
 }
 
-export async function fetchTeacherStudentDetail(
-  studentId: string,
-  signal?: AbortSignal,
-): Promise<StudentDetailData> {
+export async function fetchTeacherStudentDetail(studentId: string, signal?: AbortSignal): Promise<StudentDetailData> {
   const data = await unwrapRpc(
     authAdminRpc.api.teacher.students[':id'].$get(
       { param: { id: encodeURIComponent(studentId) } },
@@ -483,10 +443,7 @@ export function deleteTeacherStudent(
   );
 }
 
-export async function fetchStudentMastery(
-  studentId: string,
-  signal?: AbortSignal,
-): Promise<TopicMasteryItem[]> {
+export async function fetchStudentMastery(studentId: string, signal?: AbortSignal): Promise<TopicMasteryItem[]> {
   const data = await apiRequest<{ topics?: TopicMasteryItem[] }>(
     `/api/teacher/students/${encodeURIComponent(studentId)}/mastery`,
     { signal },
@@ -494,15 +451,9 @@ export async function fetchStudentMastery(
   return data.topics ?? [];
 }
 
-export async function fetchTeacherPlans(
-  studentId?: string,
-  signal?: AbortSignal,
-): Promise<StudyPlan[]> {
+export async function fetchTeacherPlans(studentId?: string, signal?: AbortSignal): Promise<StudyPlan[]> {
   const data = await unwrapRpc(
-    plansRpc.api.teacher.plans.$get(
-      { query: studentId ? { studentId } : {} },
-      rpcOptions({ signal }),
-    ),
+    plansRpc.api.teacher.plans.$get({ query: studentId ? { studentId } : {} }, rpcOptions({ signal })),
     { authContext: 'session' },
   );
   return data.plans;
@@ -585,15 +536,9 @@ export function deletePlanItem(planId: string, itemId: string): Promise<{ ok: tr
   );
 }
 
-export async function fetchTeacherAssignments(
-  studentId?: string,
-  signal?: AbortSignal,
-): Promise<TeacherAssignment[]> {
+export async function fetchTeacherAssignments(studentId?: string, signal?: AbortSignal): Promise<TeacherAssignment[]> {
   const data = await unwrapRpc(
-    assignmentsRpc.api.teacher.assignments.$get(
-      { query: studentId ? { studentId } : {} },
-      rpcOptions({ signal }),
-    ),
+    assignmentsRpc.api.teacher.assignments.$get({ query: studentId ? { studentId } : {} }, rpcOptions({ signal })),
     { authContext: 'session' },
   );
   return data.assignments;
@@ -610,26 +555,6 @@ export async function createTeacherAssignment(payload: {
   const data = await unwrapRpc(assignmentsRpc.api.teacher.assignments.$post({ json: payload }), {
     authContext: 'session',
   });
-  return data.assignment;
-}
-
-export async function updateTeacherAssignment(
-  id: string,
-  payload: {
-    titleOverride?: string;
-    dueAt?: string | null;
-    maxAttempts?: number;
-    status?: AssignmentStatus;
-    showAnswersAfterReview?: boolean;
-  },
-): Promise<TeacherAssignment> {
-  const data = await unwrapRpc(
-    assignmentsRpc.api.teacher.assignments[':id'].$put({
-      param: { id: encodeURIComponent(id) },
-      json: payload,
-    }),
-    { authContext: 'session' },
-  );
   return data.assignment;
 }
 
@@ -661,45 +586,16 @@ export async function fetchNoteTemplates(signal?: AbortSignal): Promise<Note[]> 
 // ---------------------------------------------------------------------------
 
 export async function fetchCourses(signal?: AbortSignal): Promise<Course[]> {
-  const data = await unwrapRpc(
-    coursesRpc.api.courses.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  const data = await unwrapRpc(coursesRpc.api.courses.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   return data.courses;
-}
-
-export async function fetchCourseDetail(
-  id: string,
-  signal?: AbortSignal,
-): Promise<CourseDetail> {
-  const data = await unwrapRpc(
-    coursesRpc.api.courses[':id'].$get(
-      { param: { id: encodeURIComponent(id) } },
-      rpcOptions({ signal }),
-    ),
-    { authContext: 'session' },
-  );
-  return data.course;
 }
 
 export async function createCourse(payload: CreateCourseBody): Promise<Course> {
   const data = await unwrapRpc(coursesRpc.api.courses.$post({ json: payload }), {
     authContext: 'session',
   });
-  return data.course;
-}
-
-export async function updateCourse(
-  id: string,
-  payload: UpdateCourseBody,
-): Promise<Course> {
-  const data = await unwrapRpc(
-    coursesRpc.api.courses[':id'].$put({
-      param: { id: encodeURIComponent(id) },
-      json: payload,
-    }),
-    { authContext: 'session' },
-  );
   return data.course;
 }
 
@@ -712,10 +608,7 @@ export function deleteCourse(id: string): Promise<{ ok: true }> {
   );
 }
 
-export async function createCourseModule(
-  courseId: string,
-  payload: CreateCourseModuleBody,
-): Promise<CourseModule> {
+export async function createCourseModule(courseId: string, payload: CreateCourseModuleBody): Promise<CourseModule> {
   const data = await unwrapRpc(
     coursesRpc.api.courses[':id'].modules.$post({
       param: { id: encodeURIComponent(courseId) },
@@ -762,19 +655,11 @@ export async function fetchQuestionBank(
 ): Promise<BankItemsListResponse> {
   const query: BankListQuery = {};
   if (filters?.topic?.trim()) query.topic = filters.topic.trim();
-  if (
-    filters?.grade !== undefined &&
-    filters?.grade !== null &&
-    String(filters.grade).trim() !== ''
-  ) {
+  if (filters?.grade !== undefined && filters?.grade !== null && String(filters.grade).trim() !== '') {
     query.grade = String(filters.grade).trim();
   }
   if (filters?.subject?.trim()) query.subject = filters.subject.trim();
-  if (
-    filters?.difficulty !== undefined &&
-    filters?.difficulty !== null &&
-    String(filters.difficulty).trim() !== ''
-  ) {
+  if (filters?.difficulty !== undefined && filters?.difficulty !== null && String(filters.difficulty).trim() !== '') {
     query.difficulty = String(filters.difficulty).trim();
   }
   if (filters?.tag?.trim()) query.tag = filters.tag.trim();
@@ -791,25 +676,17 @@ export async function fetchQuestionBank(
   if (typeof filters?.offset === 'number' && Number.isFinite(filters.offset)) {
     query.offset = String(Math.max(0, Math.trunc(filters.offset)));
   }
-  return unwrapRpc(
-    bankRpc.api.bank.$get({ query }, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  return unwrapRpc(bankRpc.api.bank.$get({ query }, rpcOptions({ signal })), { authContext: 'session' });
 }
 
-export async function createBankQuestion(
-  payload: CreateBankItemBody,
-): Promise<QuestionBankItem> {
+export async function createBankQuestion(payload: CreateBankItemBody): Promise<QuestionBankItem> {
   const data = await unwrapRpc(bankRpc.api.bank.$post({ json: payload }), {
     authContext: 'session',
   });
   return data.item;
 }
 
-export async function updateBankQuestion(
-  id: string,
-  payload: UpdateBankItemBody,
-): Promise<QuestionBankItem> {
+export async function updateBankQuestion(id: string, payload: UpdateBankItemBody): Promise<QuestionBankItem> {
   const data = await unwrapRpc(
     bankRpc.api.bank[':id'].$put({
       param: { id: encodeURIComponent(id) },
@@ -834,10 +711,9 @@ export function deleteBankQuestion(id: string): Promise<{ ok: true }> {
 // ---------------------------------------------------------------------------
 
 export async function fetchInvites(signal?: AbortSignal): Promise<InviteItem[]> {
-  const data = await unwrapRpc(
-    authAdminRpc.api.teacher.invites.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  const data = await unwrapRpc(authAdminRpc.api.teacher.invites.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   return data.invites;
 }
 
@@ -880,10 +756,7 @@ export function deleteMcpToken(id: string): Promise<{ ok: true }> {
 }
 
 export async function fetchAdminUsers(signal?: AbortSignal): Promise<AdminUsersResponse> {
-  return unwrapRpc(
-    authAdminRpc.api.admin.users.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  return unwrapRpc(authAdminRpc.api.admin.users.$get(undefined, rpcOptions({ signal })), { authContext: 'session' });
 }
 
 export async function patchAdminUser(

@@ -80,9 +80,9 @@ bun test tests/math-engine.test.ts
 
 | Команда | Назначение |
 | --- | --- |
-| `bun run lint` | Линтер Biome (`biome lint .`) |
+| `bun run lint` | Линтер Biome (`biome lint --error-on-warnings .`). Предупреждения останавливают проверку |
 | `bun run format` | Автоформатирование Biome (`biome format --write .`) |
-| `bun run deadcode` | Поиск неиспользуемого кода через Knip (`knip`) |
+| `bun run deadcode` | Knip: неиспользуемые экспорты и типы останавливают проверку CI |
 | `bun run deps:check` | Проверка зависимостей через Knip (`knip --dependencies`) |
 
 ### Smoke-проверки и документация

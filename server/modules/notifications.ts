@@ -1,14 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import type {
-  AppDeps,
-  AppEnv,
-  AppLogger,
-  DbRow,
-  JobQueue,
-  Mailer,
-  SqlClient,
-} from '../types.ts';
+import type { AppDeps, AppEnv, AppLogger, DbRow, JobQueue, Mailer, SqlClient } from '../types.ts';
 import { readJsonBody } from '../shared/http.ts';
 import { buildNotificationEmail } from '../shared/mailer.ts';
 import { getChatHubForSql, type ChatHub } from './chat/ws.ts';
@@ -83,7 +75,10 @@ function notificationCtaLabel(kind: string): string {
 }
 
 function buildNotificationCtaUrl(appUrl: string, link: unknown): string {
-  const base = String(appUrl || DEFAULT_APP_URL).trim().replace(/\/+$/, '') || DEFAULT_APP_URL;
+  const base =
+    String(appUrl || DEFAULT_APP_URL)
+      .trim()
+      .replace(/\/+$/, '') || DEFAULT_APP_URL;
   const cleanLink = typeof link === 'string' ? link.trim() : '';
   if (!cleanLink) return `${base}/`;
   if (/^https?:\/\//i.test(cleanLink)) return cleanLink;
@@ -137,10 +132,7 @@ export async function createNotification({
     RETURNING *
   `;
 
-  const ctx =
-    (jobs && notificationContextByJobs.get(jobs)) ||
-    (sql && notificationContextBySql.get(sql)) ||
-    null;
+  const ctx = (jobs && notificationContextByJobs.get(jobs)) || (sql && notificationContextBySql.get(sql)) || null;
   const resolvedMailer = mailer || ctx?.mailer || null;
   const resolvedAppUrl = appUrl || ctx?.appUrl || process.env.APP_URL || DEFAULT_APP_URL;
   const resolvedLogger = logger || ctx?.logger || null;
@@ -181,9 +173,7 @@ export async function createNotification({
           (kind === 'chat_message' || kind === 'group_chat_message' || kind === 'group_broadcast')
         ) {
           const payloadGroupId =
-            kind === 'group_chat_message' && typeof payload?.groupId === 'string'
-              ? payload.groupId.trim()
-              : '';
+            kind === 'group_chat_message' && typeof payload?.groupId === 'string' ? payload.groupId.trim() : '';
           const payloadPeerId = typeof payload?.peerId === 'string' ? payload.peerId.trim() : '';
           if (payloadGroupId) {
             suppressChatDelivery = resolvedHub.isUserViewingConversation(userId, 'group', payloadGroupId);
@@ -192,8 +182,7 @@ export async function createNotification({
           }
         }
 
-        const resolvedPushTag =
-          typeof webPushTag === 'string' && webPushTag.trim() ? webPushTag.trim() : kind;
+        const resolvedPushTag = typeof webPushTag === 'string' && webPushTag.trim() ? webPushTag.trim() : kind;
 
         if (!suppressChatDelivery && recipient.has_push_subscriptions) {
           await jobs
@@ -221,8 +210,7 @@ export async function createNotification({
             });
         }
 
-        const hasTelegramId =
-          typeof recipient.telegram_id === 'string' && recipient.telegram_id.trim().length > 0;
+        const hasTelegramId = typeof recipient.telegram_id === 'string' && recipient.telegram_id.trim().length > 0;
         const allowTelegram =
           !suppressChatDelivery &&
           enqueueTelegram &&
@@ -260,8 +248,7 @@ export async function createNotification({
             });
         }
 
-        const recipientEmail =
-          typeof recipient.email === 'string' ? recipient.email.trim().toLowerCase() : '';
+        const recipientEmail = typeof recipient.email === 'string' ? recipient.email.trim().toLowerCase() : '';
         if (
           EMAIL_NOTIFICATION_KINDS.has(kind) &&
           resolvedMailer?.enabled &&
@@ -319,8 +306,6 @@ export async function createNotification({
 
   return rows.length ? formatNotification(rows[0]) : null;
 }
-
-export { createNotification as notifyUser };
 
 export function registerNotificationRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, jobs, mailer, logger, appUrl = process.env.APP_URL || DEFAULT_APP_URL } = deps;

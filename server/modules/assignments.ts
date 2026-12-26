@@ -17,25 +17,11 @@ import {
   type AssignmentSubmissionStatus,
   type AssignmentsRpcApp,
 } from '../../shared/contracts/assignments.ts';
-import {
-  toIso,
-  toIsoOrNull,
-  type AssertSatisfies,
-  type ExtractHonoSchema,
-} from '../../shared/contracts/common.ts';
+import { toIso, toIsoOrNull, type AssertSatisfies, type ExtractHonoSchema } from '../../shared/contracts/common.ts';
 import type { GradingMode } from '../../shared/contracts/homework.ts';
 import { parseOptionalIsoDate, readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
-import type {
-  AppContext,
-  AppDeps,
-  AppEnv,
-  AppLogger,
-  DbRow,
-  JobQueue,
-  SqlClient,
-  StorageProvider,
-} from '../types.ts';
+import type { AppContext, AppDeps, AppEnv, AppLogger, DbRow, JobQueue, SqlClient, StorageProvider } from '../types.ts';
 import { canAccessStudent, writeAuditLog } from './auth.ts';
 import { deleteStorageKeysWithRetry } from './media.ts';
 import { createNotification } from './notifications.ts';
@@ -56,19 +42,13 @@ const VALID_SUBMISSION_STATUSES = new Set<AssignmentSubmissionStatus>([
   'needs_revision',
 ]);
 
-export type FormattedAssignment = Assignment;
-
 type UpdateAssignmentResult =
-  | { ok: false; status: 400 | 403 | 404; error: string }
-  | { ok: true; assignment: Assignment };
+  { ok: false; status: 400 | 403 | 404; error: string } | { ok: true; assignment: Assignment };
 
-type DeleteResult =
-  | { ok: false; status: 403 | 404; error: string }
-  | { ok: true };
+type DeleteResult = { ok: false; status: 403 | 404; error: string } | { ok: true };
 
 type CreateAssignmentResult =
-  | { ok: false; status: 400 | 403 | 404; error: string }
-  | { ok: true; assignment: Assignment; studentName: string };
+  { ok: false; status: 400 | 403 | 404; error: string } | { ok: true; assignment: Assignment; studentName: string };
 
 export interface AssignmentCoreDeps {
   sql: SqlClient;
@@ -157,8 +137,7 @@ export async function createAssignmentCore(
     return { ok: false, status: 400, error: 'maxAttempts должен быть целым числом от 1 до 50' };
   }
 
-  const titleOverride =
-    typeof body.titleOverride === 'string' ? body.titleOverride.trim().slice(0, 160) : '';
+  const titleOverride = typeof body.titleOverride === 'string' ? body.titleOverride.trim().slice(0, 160) : '';
   const showAnswersAfterReview =
     body.showAnswersAfterReview !== undefined ? Boolean(body.showAnswersAfterReview) : true;
   const id = randomUUID();
@@ -221,7 +200,8 @@ export async function updateAssignmentCore(
     body.titleOverride !== undefined
       ? String(body.titleOverride).trim().slice(0, 160)
       : String(cur.title_override ?? '');
-  const due = body.dueAt !== undefined ? parseOptionalIsoDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
+  const due =
+    body.dueAt !== undefined ? parseOptionalIsoDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
   if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
   const maxAttempts = body.maxAttempts !== undefined ? Number(body.maxAttempts) : Number(cur.max_attempts ?? 3);
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
@@ -255,10 +235,7 @@ export async function updateAssignmentCore(
   return { ok: true, assignment: formatAssignment(rows[0]) };
 }
 
-export async function deleteAssignmentCore(
-  deps: AssignmentCoreDeps,
-  id: string,
-): Promise<DeleteResult> {
+export async function deleteAssignmentCore(deps: AssignmentCoreDeps, id: string): Promise<DeleteResult> {
   const { sql, storage, jobs, logger } = deps;
   if (!id) return { ok: false, status: 404, error: 'Назначение не найдено' };
 

@@ -12,16 +12,11 @@ import type {
   NumberSetQuestion,
   QuestionBase,
   QuestionResult,
-  QuestionVisual,
   SelfCheck,
 } from '../types';
 
 import type {
   AnnotationGeometry,
-  AuthMeResponse,
-  PlanItem,
-  PlanItemKind,
-  PlanItemStatus,
   PlatformUser,
   QuestionReview,
   ReviewVerdict,
@@ -34,10 +29,6 @@ import type {
 
 export type {
   AnnotationGeometry,
-  AuthMeResponse,
-  PlanItem,
-  PlanItemKind,
-  PlanItemStatus,
   PlatformUser,
   QuestionReview,
   ReviewVerdict,
@@ -84,12 +75,6 @@ export interface CreateMyMcpTokenResponse {
   endpoint: string;
 }
 
-export interface LessonNoteAnchor {
-  quote: string;
-  prefix?: string;
-  suffix?: string;
-}
-
 export interface LessonNote {
   id: string;
   noteId: string;
@@ -131,16 +116,6 @@ export interface PlatformQuestionGroup extends QuestionBase {
 }
 
 export type PlatformQuestion = PlatformLeafQuestion | PlatformQuestionGroup;
-
-export type FlattenedPlatformQuestion = PlatformLeafQuestion & {
-  number: string;
-  displayNumber: string;
-  parentId?: string;
-  parentNumber?: string;
-  parentPrompt?: string;
-  parentHint?: string;
-  parentVisual?: QuestionVisual;
-};
 
 import type { HomeworkExamMeta } from '../../shared/homework/types.ts';
 
@@ -262,21 +237,6 @@ export interface AssignmentSubmitResponse {
   };
 }
 
-export interface StudentSubmissionSummary {
-  id: string;
-  homeworkId: string;
-  assignmentId: string | null;
-  title: string;
-  attemptNo: number;
-  status: SubmissionStatus;
-  autoScore: number | null;
-  manualScore: number | null;
-  maxScore: number | null;
-  summaryComment: string;
-  createdAt: string;
-  reviewedAt: string | null;
-}
-
 export interface SubmissionDetail {
   id: string;
   homeworkId: string;
@@ -318,15 +278,6 @@ export interface QrTokenResponse {
   token: string;
   expiresAt: string;
   uploadPath: string;
-}
-
-export interface QrSessionInfo {
-  assignmentId: string;
-  assignmentTitle: string;
-  questionId: string;
-  questionPrompt: string;
-  expiresAt: string;
-  attachments: SubmissionAttachment[];
 }
 
 export interface TopicMastery {

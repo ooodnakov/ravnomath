@@ -25,32 +25,21 @@
     "e2e/**/*.ts"
   ],
   "ignoreExportsUsedInFile": true,
-  "ignoreDependencies": [
-    "@fontsource-variable/golos-text",
-    "@fontsource-variable/literata"
-  ],
+  "ignoreDependencies": ["@fontsource-variable/golos-text", "@fontsource-variable/literata"],
   "ignoreIssues": {
-    "shared/contracts/assignments.ts": [
-      "duplicates"
-    ],
-    "scripts/lessons/env.ts": [
-      "duplicates"
-    ],
-    "src/components/OnboardingGuide.tsx": [
-      "duplicates"
-    ],
-    "src/math/QuestionVisualBlock.tsx": [
-      "exports"
-    ]
+    "shared/contracts/assignments.ts": ["duplicates"],
+    "scripts/lessons/env.ts": ["duplicates"],
+    "src/components/OnboardingGuide.tsx": ["duplicates"],
+    "src/math/QuestionVisualBlock.tsx": ["exports"]
   },
   "rules": {
-    "exports": "warn",
-    "types": "warn",
-    "nsExports": "warn",
-    "nsTypes": "warn",
-    "duplicates": "warn",
-    "enumMembers": "warn",
-    "namespaceMembers": "warn",
+    "exports": "error",
+    "types": "error",
+    "nsExports": "error",
+    "nsTypes": "error",
+    "duplicates": "error",
+    "enumMembers": "error",
+    "namespaceMembers": "error",
     "files": "error",
     "dependencies": "error",
     "devDependencies": "error",

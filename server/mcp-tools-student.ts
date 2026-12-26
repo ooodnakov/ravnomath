@@ -150,9 +150,7 @@ function parseStudentLessonGrade(raw: unknown): number | null {
 
 function formatLessonSummary(row: DbRow, iso: (value: unknown) => string) {
   const progressStatus: 'unread' | 'reading' | 'completed' =
-    row.progress_status === 'completed' || row.progress_status === 'reading'
-      ? row.progress_status
-      : 'unread';
+    row.progress_status === 'completed' || row.progress_status === 'reading' ? row.progress_status : 'unread';
   return {
     id: String(row.id),
     title: String(row.title),
@@ -373,7 +371,8 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         }));
 
       const lines = assignments.map(
-        (a) => `- ${a.title} (${a.id}): статус ${a.status}, заданий ${a.question_count}, попыток ${a.attempts_used}/${a.max_attempts}`,
+        (a) =>
+          `- ${a.title} (${a.id}): статус ${a.status}, заданий ${a.question_count}, попыток ${a.attempts_used}/${a.max_attempts}`,
       );
       return okResult(
         assignments.length ? `Назначений: ${assignments.length}\n${lines.join('\n')}` : 'Назначенных заданий пока нет.',
@@ -491,7 +490,8 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       });
 
       const qLines = flattenQuestions(homework).map(
-        (q) => `${q.displayNumber}. [${q.type}${q.topic ? `, ${q.topic}` : ''}] (${q.id}) ${q.parentPrompt ? `${q.parentPrompt} — ` : ''}${q.prompt}`,
+        (q) =>
+          `${q.displayNumber}. [${q.type}${q.topic ? `, ${q.topic}` : ''}] (${q.id}) ${q.parentPrompt ? `${q.parentPrompt} — ` : ''}${q.prompt}`,
       );
       return okResult(`Задание «${assignment.title}» (${assignment.status}):\n${qLines.join('\n')}`, {
         assignment,
@@ -583,10 +583,13 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       });
 
       const lines = submissions.map(
-        (s) => `- ${s.title} (${s.id}): попытка ${s.attempt_no}, статус ${s.status}${s.manual_score !== null ? `, балл ${s.manual_score}/${s.max_score ?? ''}` : ''}`,
+        (s) =>
+          `- ${s.title} (${s.id}): попытка ${s.attempt_no}, статус ${s.status}${s.manual_score !== null ? `, балл ${s.manual_score}/${s.max_score ?? ''}` : ''}`,
       );
       return okResult(
-        submissions.length ? `Отправленных работ: ${submissions.length}\n${lines.join('\n')}` : 'Отправленных работ пока нет.',
+        submissions.length
+          ? `Отправленных работ: ${submissions.length}\n${lines.join('\n')}`
+          : 'Отправленных работ пока нет.',
         { submissions },
       );
     },
@@ -722,9 +725,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
             : null,
         skipped: Array.isArray(sub.skipped) ? (sub.skipped as string[]) : [],
         self_checks:
-          sub.self_checks && typeof sub.self_checks === 'object'
-            ? (sub.self_checks as Record<string, unknown>)
-            : {},
+          sub.self_checks && typeof sub.self_checks === 'object' ? (sub.self_checks as Record<string, unknown>) : {},
         hints_opened: Array.isArray(sub.hints_opened) ? (sub.hints_opened as string[]) : [],
         comments:
           canSeeFeedback && sub.comments && typeof sub.comments === 'object'
@@ -769,7 +770,8 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
     'get_my_mastery',
     {
       title: 'Моё освоение тем',
-      description: 'Возвращает ваши показатели освоения тем по алгоритму FSRS: точность, стабильность и темы к повторению.',
+      description:
+        'Возвращает ваши показатели освоения тем по алгоритму FSRS: точность, стабильность и темы к повторению.',
       outputSchema: {
         topics: z.array(
           z.object({
@@ -805,7 +807,8 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         };
       });
       const lines = topics.map(
-        (t) => `- ${t.topic}: освоение ${t.masteryScore}%, точность ${Math.round(t.accuracy * 100)}% (${t.correct}/${t.attempts})${t.dueForReview ? ', пора повторить' : ''}`,
+        (t) =>
+          `- ${t.topic}: освоение ${t.masteryScore}%, точность ${Math.round(t.accuracy * 100)}% (${t.correct}/${t.attempts})${t.dueForReview ? ', пора повторить' : ''}`,
       );
       return okResult(
         topics.length ? `Освоение тем (${topics.length}):\n${lines.join('\n')}` : 'Данных по освоению тем пока нет.',
@@ -886,7 +889,8 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
     'get_lesson',
     {
       title: 'Открыть урок',
-      description: 'Возвращает полный текст урока в Markdown + KaTeX, ваш прогресс изучения и личные заметки к этому уроку.',
+      description:
+        'Возвращает полный текст урока в Markdown + KaTeX, ваш прогресс изучения и личные заметки к этому уроку.',
       inputSchema: {
         id: z.string().min(1).describe('id урока из list_lessons'),
       },
@@ -976,9 +980,12 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
 
       const notes = rows.map((r) => formatPersonalLessonNote(r, iso));
       const lines = notes.map((n) => `- [${n.lesson_title}] (${n.id}): ${n.content.slice(0, 120)}`);
-      return okResult(notes.length ? `Личных заметок: ${notes.length}\n${lines.join('\n')}` : 'Личных заметок пока нет.', {
-        notes,
-      });
+      return okResult(
+        notes.length ? `Личных заметок: ${notes.length}\n${lines.join('\n')}` : 'Личных заметок пока нет.',
+        {
+          notes,
+        },
+      );
     },
   );
 
@@ -1114,10 +1121,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
         answers: z.record(z.string(), z.unknown()).describe('Ответы ученика по id заданий'),
         skipped: z.array(z.string()).optional().describe('id пропущенных заданий'),
         hints_opened: z.array(z.string()).optional().describe('id открытых подсказок'),
-        self_checks: z
-          .record(z.string(), z.unknown())
-          .optional()
-          .describe('Отметки о самостоятельности по id заданий'),
+        self_checks: z.record(z.string(), z.unknown()).optional().describe('Отметки о самостоятельности по id заданий'),
         photos: z
           .array(
             z.object({
@@ -1132,9 +1136,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           )
           .max(MAX_SUBMIT_PHOTOS)
           .optional()
-          .describe(
-            'Снимки решения, до 6 файлов: каждый ≤15 МБ, всего ≤16 МБ (тело запроса ≤24 МБ, base64 ~4/3)',
-          ),
+          .describe('Снимки решения, до 6 файлов: каждый ≤15 МБ, всего ≤16 МБ (тело запроса ≤24 МБ, base64 ~4/3)'),
         idempotency_key: z.string().optional().describe('Ключ идемпотентности для повторной отправки'),
       },
       outputSchema: {
@@ -1310,7 +1312,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           attachmentCount: core.attachedCount,
           idempotent: Boolean(core.replayed),
         });
-      } catch (err) {
+      } catch {
         await cleanupSavedAttachments().catch(() => {});
         return errResult('Не удалось сохранить работу');
       }
@@ -1363,10 +1365,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           ? storage.signDownloadUrl(id)
           : `/api/media/${encodeURIComponent(id)}/file`;
 
-      const content: Array<
-        | { type: 'text'; text: string }
-        | { type: 'image'; data: string; mimeType: string }
-      > = [];
+      const content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }> = [];
       let imageIncluded = false;
       let note = '';
 

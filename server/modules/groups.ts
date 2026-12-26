@@ -1,11 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import {
-  toIso,
-  toIsoOrNull,
-  type AssertSatisfies,
-  type ExtractHonoSchema,
-} from '../../shared/contracts/common.ts';
+import { toIso, toIsoOrNull, type AssertSatisfies, type ExtractHonoSchema } from '../../shared/contracts/common.ts';
 import {
   addGroupMembersRoute,
   bulkAssignGroupRoute,
@@ -27,16 +22,9 @@ import { normalizeNotificationPrefs } from './push.ts';
 
 const DEFAULT_APP_URL = 'http://localhost:8095';
 
-export type FormattedGroupMember = GroupMember;
-export type FormattedGroup = StudentGroup;
+type LoadGroupResult = { error: string; status: 403 | 404; group?: undefined } | { error?: undefined; group: DbRow };
 
-type LoadGroupResult =
-  | { error: string; status: 403 | 404; group?: undefined }
-  | { error?: undefined; group: DbRow };
-
-type VerifyStudentsResult =
-  | { ok: true }
-  | { ok: false; status: 400 | 403 | 404; error: string };
+type VerifyStudentsResult = { ok: true } | { ok: false; status: 400 | 403 | 404; error: string };
 
 interface CreatedGroupAssignment {
   member: DbRow;
@@ -134,11 +122,7 @@ async function loadAuthorizedGroup(sql: SqlClient, c: AppContext, groupId: strin
 
 async function verifyStudentsForActor(
   sql: SqlClient,
-  {
-    user,
-    isAdmin,
-    studentIds,
-  }: { user: AuthUser | null; isAdmin: boolean; studentIds: string[] },
+  { user, isAdmin, studentIds }: { user: AuthUser | null; isAdmin: boolean; studentIds: string[] },
 ): Promise<VerifyStudentsResult> {
   if (studentIds.length === 0) return { ok: true };
   if (studentIds.length > 200) {
@@ -181,21 +165,17 @@ async function verifyStudentsForActor(
 }
 
 function buildCtaUrl(appUrl: string | undefined, link: unknown): string {
-  const base = String(appUrl || DEFAULT_APP_URL).trim().replace(/\/+$/, '') || DEFAULT_APP_URL;
+  const base =
+    String(appUrl || DEFAULT_APP_URL)
+      .trim()
+      .replace(/\/+$/, '') || DEFAULT_APP_URL;
   const cleanLink = typeof link === 'string' ? link.trim() : '';
   if (!cleanLink) return `${base}/`;
   return `${base}${cleanLink.startsWith('/') ? cleanLink : `/${cleanLink}`}`;
 }
 
 export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
-  const {
-    sql,
-    auth,
-    jobs = null,
-    mailer = null,
-    logger = null,
-    appUrl = process.env.APP_URL || DEFAULT_APP_URL,
-  } = ctx;
+  const { sql, auth, jobs = null, mailer = null, logger = null, appUrl = process.env.APP_URL || DEFAULT_APP_URL } = ctx;
   const staffOnly = auth.requireRole('teacher', 'admin');
 
   const groupsRouter = createOpenApiSubApp()
@@ -583,8 +563,7 @@ export function registerGroupRoutes(app: Hono<AppEnv>, ctx: AppDeps): void {
             })
             .catch(() => {});
 
-          const recipientEmail =
-            typeof item.member.email === 'string' ? item.member.email.trim().toLowerCase() : '';
+          const recipientEmail = typeof item.member.email === 'string' ? item.member.email.trim().toLowerCase() : '';
           if (
             mailer?.enabled &&
             recipientEmail &&

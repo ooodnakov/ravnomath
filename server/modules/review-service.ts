@@ -10,15 +10,7 @@ import type {
   SubmissionStatus,
 } from '../../shared/contracts/review.ts';
 import { runInTx } from '../shared/http.ts';
-import type {
-  AppLogger,
-  AuthUser,
-  DbRow,
-  JobQueue,
-  Mailer,
-  SqlClient,
-  StorageProvider,
-} from '../types.ts';
+import type { AppLogger, AuthUser, DbRow, JobQueue, Mailer, SqlClient, StorageProvider } from '../types.ts';
 import { writeAuditLog } from './auth.ts';
 import { sendChatMessageService, type ChatContextRef, type ChatHub } from './chat.ts';
 import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
@@ -52,8 +44,7 @@ interface RectGeometry {
 type ValidatedAnnotationGeometry = PinGeometry | RectGeometry;
 
 type ValidateGeometryResult =
-  | { error: string; geometry?: undefined }
-  | { error?: undefined; geometry: ValidatedAnnotationGeometry };
+  { error: string; geometry?: undefined } | { error?: undefined; geometry: ValidatedAnnotationGeometry };
 
 export interface LoadedDetailedSubmission {
   raw: DbRow;
@@ -83,8 +74,7 @@ type PreparedSubmissionReview = {
 };
 
 type PrepareReviewResult =
-  | { error: string; prepared?: undefined }
-  | { error?: undefined; prepared: PreparedSubmissionReview };
+  { error: string; prepared?: undefined } | { error?: undefined; prepared: PreparedSubmissionReview };
 
 type ApplyReviewTxResult =
   | { error: string; code: 400 | 403 | 404 }
@@ -304,10 +294,7 @@ export async function loadDetailedSubmission({
   };
 }
 
-export function validateAnnotationGeometry(
-  kind: AnnotationKind,
-  geometry: unknown,
-): ValidateGeometryResult {
+export function validateAnnotationGeometry(kind: AnnotationKind, geometry: unknown): ValidateGeometryResult {
   if (!geometry || typeof geometry !== 'object' || Array.isArray(geometry)) {
     return { error: 'Некорректная геометрия аннотации' };
   }
@@ -471,86 +458,84 @@ async function finalizeSubmissionTx(
     canAccess: (txSql: SqlClient, subRow: DbRow) => Promise<boolean>;
   },
 ): Promise<FinalizeTxResult> {
-    const { submissionId, status, summaryComment, canAccess } = args;
-    const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
-    if (!lockedRows.length) return { error: 'Работа не найдена', status: 404 };
-    const lockedSub = lockedRows[0];
+  const { submissionId, status, summaryComment, canAccess } = args;
+  const lockedRows = await txSql`SELECT * FROM submissions WHERE id = ${submissionId} FOR UPDATE`;
+  if (!lockedRows.length) return { error: 'Работа не найдена', status: 404 };
+  const lockedSub = lockedRows[0];
 
-    const allowed = await canAccess(txSql, lockedSub);
-    if (!allowed) return { error: 'Нет доступа к этой работе', status: 403 };
+  const allowed = await canAccess(txSql, lockedSub);
+  if (!allowed) return { error: 'Нет доступа к этой работе', status: 403 };
 
-    const [hwRows, assignRows, reviewRows] = await Promise.all([
-      txSql`SELECT title AS homework_title, data AS homework_data FROM homework WHERE id = ${lockedSub.homework_id} LIMIT 1`,
-      lockedSub.assignment_id
-        ? txSql`SELECT title_override FROM assignments WHERE id = ${lockedSub.assignment_id} LIMIT 1`
-        : Promise.resolve<DbRow[]>([]),
-      txSql`SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}`,
-    ]);
-    const homeworkData = resolveSubmissionHomework(
-      lockedSub.homework_snapshot,
-      hwRows[0]?.homework_data,
-      hwRows[0]?.homework_title,
-    );
-    const hwTitle: string = assignRows[0]?.title_override || homeworkData.title || hwRows[0]?.homework_title || 'Работа';
-    const resolvedSummary: string = summaryComment !== undefined ? summaryComment : lockedSub.summary_comment || '';
-    const reviewByQuestion = new Map<string, DbRow>(reviewRows.map((r) => [r.question_id, r]));
+  const [hwRows, assignRows, reviewRows] = await Promise.all([
+    txSql`SELECT title AS homework_title, data AS homework_data FROM homework WHERE id = ${lockedSub.homework_id} LIMIT 1`,
+    lockedSub.assignment_id
+      ? txSql`SELECT title_override FROM assignments WHERE id = ${lockedSub.assignment_id} LIMIT 1`
+      : Promise.resolve<DbRow[]>([]),
+    txSql`SELECT * FROM submission_reviews WHERE submission_id = ${submissionId}`,
+  ]);
+  const homeworkData = resolveSubmissionHomework(
+    lockedSub.homework_snapshot,
+    hwRows[0]?.homework_data,
+    hwRows[0]?.homework_title,
+  );
+  const hwTitle: string = assignRows[0]?.title_override || homeworkData.title || hwRows[0]?.homework_title || 'Работа';
+  const resolvedSummary: string = summaryComment !== undefined ? summaryComment : lockedSub.summary_comment || '';
+  const reviewByQuestion = new Map<string, DbRow>(reviewRows.map((r) => [r.question_id, r]));
 
-    const questions = flattenQuestions(homeworkData);
-    const autoResults: Record<string, unknown> =
-      lockedSub.results && typeof lockedSub.results === 'object' ? lockedSub.results : {};
-    const skippedSet = new Set<string>(Array.isArray(lockedSub.skipped) ? lockedSub.skipped : []);
-    const selfChecks: Record<string, unknown> =
-      lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};
+  const questions = flattenQuestions(homeworkData);
+  const autoResults: Record<string, unknown> =
+    lockedSub.results && typeof lockedSub.results === 'object' ? lockedSub.results : {};
+  const skippedSet = new Set<string>(Array.isArray(lockedSub.skipped) ? lockedSub.skipped : []);
+  const selfChecks: Record<string, unknown> =
+    lockedSub.self_checks && typeof lockedSub.self_checks === 'object' ? lockedSub.self_checks : {};
 
-    // Record manual open-question FSRS mastery at most once per submission,
-    // even if the teacher later flips 'reviewed' -> 'needs_revision' -> 'reviewed'.
-    const shouldUpdateMastery = status === 'reviewed' && !lockedSub.manual_mastery_recorded_at;
-    const shouldNotify =
-      lockedSub.status !== status ||
-      !lockedSub.reviewed_at ||
-      resolvedSummary !== (lockedSub.summary_comment || '');
+  // Record manual open-question FSRS mastery at most once per submission,
+  // even if the teacher later flips 'reviewed' -> 'needs_revision' -> 'reviewed'.
+  const shouldUpdateMastery = status === 'reviewed' && !lockedSub.manual_mastery_recorded_at;
+  const shouldNotify =
+    lockedSub.status !== status || !lockedSub.reviewed_at || resolvedSummary !== (lockedSub.summary_comment || '');
 
-    let manualScore = 0;
-    let maxScore = 0;
-    const manualOutcomes: MasteryOutcome[] = [];
-    const autoOutcomes: MasteryOutcome[] = [];
+  let manualScore = 0;
+  let maxScore = 0;
+  const manualOutcomes: MasteryOutcome[] = [];
+  const autoOutcomes: MasteryOutcome[] = [];
 
-    for (const q of questions) {
-      const rev = reviewByQuestion.get(q.id);
-      const qMax = rev
-        ? Number(rev.max_points)
-        : typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints)
-          ? q.maxPoints
-          : 1;
-      maxScore += qMax;
+  for (const q of questions) {
+    const rev = reviewByQuestion.get(q.id);
+    const qMax = rev
+      ? Number(rev.max_points)
+      : typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints)
+        ? q.maxPoints
+        : 1;
+    maxScore += qMax;
 
-      const wasAutoGraded = autoResults[q.id] === true || autoResults[q.id] === false;
+    const wasAutoGraded = autoResults[q.id] === true || autoResults[q.id] === false;
 
-      if (rev) {
-        manualScore += Number(rev.points);
-        if (!wasAutoGraded && !skippedSet.has(q.id)) {
-          manualOutcomes.push({
-            topic: q.topic || NO_TOPIC,
-            correct: rev.verdict === 'correct',
-            partial: rev.verdict === 'partial',
-            selfCheck: selfChecks[q.id] as MasteryOutcome['selfCheck'],
-          });
-        }
-      } else if (!skippedSet.has(q.id) && wasAutoGraded) {
-        if (autoResults[q.id] === true) manualScore += qMax;
-        autoOutcomes.push({
+    if (rev) {
+      manualScore += Number(rev.points);
+      if (!wasAutoGraded && !skippedSet.has(q.id)) {
+        manualOutcomes.push({
           topic: q.topic || NO_TOPIC,
-          correct: autoResults[q.id] === true,
-          partial: false,
+          correct: rev.verdict === 'correct',
+          partial: rev.verdict === 'partial',
           selfCheck: selfChecks[q.id] as MasteryOutcome['selfCheck'],
         });
       }
+    } else if (!skippedSet.has(q.id) && wasAutoGraded) {
+      if (autoResults[q.id] === true) manualScore += qMax;
+      autoOutcomes.push({
+        topic: q.topic || NO_TOPIC,
+        correct: autoResults[q.id] === true,
+        partial: false,
+        selfCheck: selfChecks[q.id] as MasteryOutcome['selfCheck'],
+      });
     }
+  }
 
-    manualScore = Math.round(manualScore * 100) / 100;
-    maxScore = Math.round(maxScore * 100) / 100;
+  manualScore = Math.round(manualScore * 100) / 100;
+  maxScore = Math.round(maxScore * 100) / 100;
 
-    await txSql`
+  await txSql`
       UPDATE submissions
       SET status = ${status},
           manual_score = ${manualScore},
@@ -564,8 +549,8 @@ async function finalizeSubmissionTx(
       WHERE id = ${submissionId}
     `;
 
-    if (lockedSub.assignment_id) {
-      const newerRows = await txSql`
+  if (lockedSub.assignment_id) {
+    const newerRows = await txSql`
         SELECT 1 FROM submissions
         WHERE assignment_id = ${lockedSub.assignment_id}
           AND student_id = ${lockedSub.student_id}
@@ -576,27 +561,27 @@ async function finalizeSubmissionTx(
           )
         LIMIT 1
       `;
-      if (!newerRows.length) {
-        const planItemStatus = status === 'reviewed' ? 'done' : 'needs_revision';
-        await txSql`UPDATE assignments SET status = ${status} WHERE id = ${lockedSub.assignment_id}`;
-        await txSql`UPDATE plan_items SET status = ${planItemStatus} WHERE assignment_id = ${lockedSub.assignment_id}`;
-      }
+    if (!newerRows.length) {
+      const planItemStatus = status === 'reviewed' ? 'done' : 'needs_revision';
+      await txSql`UPDATE assignments SET status = ${status} WHERE id = ${lockedSub.assignment_id}`;
+      await txSql`UPDATE plan_items SET status = ${planItemStatus} WHERE assignment_id = ${lockedSub.assignment_id}`;
     }
+  }
 
-    if (lockedSub.student_id && shouldUpdateMastery) {
-      if (manualOutcomes.length > 0) {
-        await updateTopicMastery({ sql: txSql, studentId: lockedSub.student_id, outcomes: manualOutcomes });
-      } else if (autoOutcomes.length > 0) {
-        const existingMastery = await txSql`
+  if (lockedSub.student_id && shouldUpdateMastery) {
+    if (manualOutcomes.length > 0) {
+      await updateTopicMastery({ sql: txSql, studentId: lockedSub.student_id, outcomes: manualOutcomes });
+    } else if (autoOutcomes.length > 0) {
+      const existingMastery = await txSql`
           SELECT 1 FROM topic_mastery WHERE user_id = ${lockedSub.student_id} LIMIT 1
         `;
-        if (!existingMastery.length) {
-          await updateTopicMastery({ sql: txSql, studentId: lockedSub.student_id, outcomes: autoOutcomes });
-        }
+      if (!existingMastery.length) {
+        await updateTopicMastery({ sql: txSql, studentId: lockedSub.student_id, outcomes: autoOutcomes });
       }
     }
+  }
 
-    return { sub: lockedSub, hwTitle, resolvedSummary, manualScore, maxScore, shouldNotify };
+  return { sub: lockedSub, hwTitle, resolvedSummary, manualScore, maxScore, shouldNotify };
 }
 
 function buildReviewChatBody(args: {
@@ -1062,21 +1047,6 @@ export async function deleteAttachmentAnnotation(args: {
   `;
   if (!deleted.length) return { error: 'Аннотация не найдена' };
   return { ok: true };
-}
-
-export async function markSubmissionInReview({
-  sql,
-  submissionId,
-}: {
-  sql: SqlClient;
-  submissionId: string;
-}): Promise<string> {
-  await sql`
-    UPDATE submissions
-    SET status = 'in_review'
-    WHERE id = ${submissionId} AND status <> 'in_review'
-  `;
-  return 'in_review';
 }
 
 export async function loadAttachmentContext({

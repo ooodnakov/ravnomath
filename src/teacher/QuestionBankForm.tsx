@@ -14,10 +14,7 @@ import {
   emptyBankForm,
   parseTagsInput,
 } from '../components/question-editor/bankFormModel';
-import type {
-  BankFormState,
-  BankMatchLeftDraft,
-} from '../components/question-editor/bankFormModel';
+import type { BankFormState } from '../components/question-editor/bankFormModel';
 import { formatAnswer, plural } from '../format';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
@@ -40,7 +37,7 @@ export {
   buildBankQuestionPayload,
   emptyBankForm,
 };
-export type { BankFormState, BankMatchLeftDraft };
+export type { BankFormState };
 
 const DIAGRAM_FENCE_RE = /```(?:plot|geometry|numberline|chart)\b/i;
 
@@ -110,11 +107,7 @@ export function QuestionBankForm({
               <span className="teacher-pill">{QUESTION_TYPE_LABELS.group}</span>
               <span className="meta num">
                 {form.groupSubquestions.length}{' '}
-                {plural(form.groupSubquestions.length, [
-                  'подзадание',
-                  'подзадания',
-                  'подзаданий',
-                ])}
+                {plural(form.groupSubquestions.length, ['подзадание', 'подзадания', 'подзаданий'])}
               </span>
             </div>
           </div>
@@ -131,16 +124,13 @@ export function QuestionBankForm({
                 onChange((prev) => ({
                   ...prev,
                   type: nextValue as ExtendedQuestionType,
-                  maxPoints:
-                    nextValue === 'open' && prev.maxPoints === '1' ? '2' : prev.maxPoints,
+                  maxPoints: nextValue === 'open' && prev.maxPoints === '1' ? '2' : prev.maxPoints,
                 }))
               }
-              options={(Object.keys(LEAF_QUESTION_TYPE_LABELS) as ExtendedQuestionType[]).map(
-                (t) => ({
-                  value: t,
-                  label: LEAF_QUESTION_TYPE_LABELS[t],
-                }),
-              )}
+              options={(Object.keys(LEAF_QUESTION_TYPE_LABELS) as ExtendedQuestionType[]).map((t) => ({
+                value: t,
+                label: LEAF_QUESTION_TYPE_LABELS[t],
+              }))}
             />
           </div>
         )}
@@ -169,9 +159,7 @@ export function QuestionBankForm({
             id={`${uid}-bank-diff`}
             className="teacher-select"
             value={String(form.difficulty)}
-            onValueChange={(nextValue) =>
-              onChange((prev) => ({ ...prev, difficulty: Number(nextValue) }))
-            }
+            onValueChange={(nextValue) => onChange((prev) => ({ ...prev, difficulty: Number(nextValue) }))}
             options={[1, 2, 3, 4, 5].map((lvl) => ({
               value: String(lvl),
               label: DIFFICULTY_LABELS[lvl],
@@ -191,9 +179,7 @@ export function QuestionBankForm({
               min={1}
               max={100}
               value={form.maxPoints}
-              onChange={(event) =>
-                onChange((prev) => ({ ...prev, maxPoints: event.target.value }))
-              }
+              onChange={(event) => onChange((prev) => ({ ...prev, maxPoints: event.target.value }))}
             />
           </div>
         ) : null}
@@ -270,9 +256,7 @@ export function QuestionBankForm({
             id={`${uid}-bank-textbook`}
             className="teacher-select"
             value={form.textbookId}
-            onValueChange={(nextValue) =>
-              onChange((prev) => ({ ...prev, textbookId: nextValue }))
-            }
+            onValueChange={(nextValue) => onChange((prev) => ({ ...prev, textbookId: nextValue }))}
             options={textbookOptions}
           />
         </div>
@@ -305,9 +289,7 @@ export function QuestionBankForm({
             maxLength={60}
             value={form.exerciseNumber}
             placeholder="245"
-            onChange={(event) =>
-              onChange((prev) => ({ ...prev, exerciseNumber: event.target.value }))
-            }
+            onChange={(event) => onChange((prev) => ({ ...prev, exerciseNumber: event.target.value }))}
           />
         </div>
       </div>
@@ -347,31 +329,24 @@ export function QuestionBankForm({
 
       {form.isGroup ? (
         <div className="bank-group-preview">
-          <span className="field__label">
-            Подзадания группы ({form.groupSubquestions.length})
-          </span>
+          <span className="field__label">Подзадания группы ({form.groupSubquestions.length})</span>
           <p className="meta">
-            Состав подзаданий сохранится без изменений. Здесь можно обновить общее условие,
-            иллюстрацию, разбор и метаданные группы.
+            Состав подзаданий сохранится без изменений. Здесь можно обновить общее условие, иллюстрацию, разбор и
+            метаданные группы.
           </p>
           <ol className="bank-group-preview__list">
             {form.groupSubquestions.map((sub, idx) => (
               <li key={sub.id || idx} className="bank-group-preview__item">
                 <div className="bank-card__tags">
-                  <span className="teacher-pill num">
-                    {sub.number?.trim() || defaultSubNumber(idx)}
-                  </span>
-                  <span className="teacher-pill">
-                    {QUESTION_TYPE_LABELS[sub.type] ?? sub.type}
-                  </span>
+                  <span className="teacher-pill num">{sub.number?.trim() || defaultSubNumber(idx)}</span>
+                  <span className="teacher-pill">{QUESTION_TYPE_LABELS[sub.type] ?? sub.type}</span>
                 </div>
                 <div className="bank-group-preview__prompt">
                   <MathText text={sub.prompt} />
                 </div>
                 {sub.answer !== undefined ? (
                   <span className="meta">
-                    Ответ:{' '}
-                    <MathText text={formatMathAnswerForDisplay(formatAnswer(sub.answer))} />
+                    Ответ: <MathText text={formatMathAnswerForDisplay(formatAnswer(sub.answer))} />
                   </span>
                 ) : null}
               </li>

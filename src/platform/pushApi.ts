@@ -12,7 +12,6 @@ export interface NotificationPrefs {
 }
 
 export type NotificationPrefKey = keyof NotificationPrefs;
-export type NotificationCategory = NotificationPrefKey;
 
 export const DEFAULT_NOTIFICATION_PREFS: Readonly<NotificationPrefs> = {
   review: true,
@@ -108,9 +107,7 @@ export async function fetchVapidPublicKey(signal?: AbortSignal): Promise<VapidPu
   };
 }
 
-export async function fetchMyPushSubscriptions(
-  signal?: AbortSignal,
-): Promise<PushSubscriptionsResponse> {
+export async function fetchMyPushSubscriptions(signal?: AbortSignal): Promise<PushSubscriptionsResponse> {
   const data = await pushRequest<Record<string, unknown>>('/api/me/push-subscriptions', { signal });
   const rawSubs = asArray(data.subscriptions);
   const subscriptions: PushSubscriptionSummary[] = rawSubs.map((item) => {
@@ -130,9 +127,7 @@ export async function fetchMyPushSubscriptions(
   };
 }
 
-export async function subscribeMyPush(
-  subscription: PushSubscriptionJSON,
-): Promise<SubscribePushResponse> {
+export async function subscribeMyPush(subscription: PushSubscriptionJSON): Promise<SubscribePushResponse> {
   return pushRequest<SubscribePushResponse>('/api/me/push-subscriptions', {
     method: 'POST',
     body: {
@@ -142,16 +137,7 @@ export async function subscribeMyPush(
   });
 }
 
-export async function deleteMyPushSubscription(id: string): Promise<{ ok: true; id: string }> {
-  return pushRequest<{ ok: true; id: string }>(
-    `/api/me/push-subscriptions/${encodeURIComponent(id)}`,
-    { method: 'DELETE' },
-  );
-}
-
-export async function unsubscribeMyPushByEndpoint(
-  endpoint: string,
-): Promise<{ ok: true; removed: number }> {
+export async function unsubscribeMyPushByEndpoint(endpoint: string): Promise<{ ok: true; removed: number }> {
   return pushRequest<{ ok: true; removed: number }>('/api/me/push-subscriptions/unsubscribe', {
     method: 'POST',
     body: { endpoint },

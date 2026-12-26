@@ -1,6 +1,6 @@
 import type { TestHttpResult, TestRequestOptions, TestRequester } from './http-types.ts';
 
-export type { TestHttpResult, TestRequestOptions, TestRequester } from './http-types.ts';
+export type { TestHttpResult, TestRequester } from './http-types.ts';
 
 interface FetchableApp {
   fetch(input: Request): Response | Promise<Response>;
@@ -62,10 +62,7 @@ function parseJsonText(text: string): unknown {
  * Supports cookies, bearer/basic auth, JSON bodies, raw bodies, urlencoded
  * forms, multipart FormData, arbitrary headers, binary downloads and JSON/text.
  */
-export function createRequester(
-  app: FetchableApp,
-  options: CreateRequesterOptions = {},
-): TestRequester {
+export function createRequester(app: FetchableApp, options: CreateRequesterOptions = {}): TestRequester {
   const baseUrl = options.baseUrl ?? 'http://localhost';
   const cookieName = options.cookieName ?? 'math_session';
   const rawBodyContentType = options.rawBodyContentType ?? null;
@@ -166,7 +163,6 @@ export function createAuthorizedFetch(
   app: FetchableApp,
   authHeaders: Record<string, string> = {},
 ): (input: string | URL | Request, init?: RequestInit) => Promise<Response> {
-
   return (input: string | URL | Request, init?: RequestInit) => {
     const headers = new Headers(init?.headers);
     for (const [key, value] of Object.entries(authHeaders)) {

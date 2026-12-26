@@ -2,11 +2,7 @@ import { parseExpression } from '../../shared/math/expression';
 import { parseIntervalSet } from '../../shared/math/interval';
 import { formatNumberSetValue, parseNumberSetInput } from '../questions';
 import type { Answers, SelfCheck } from '../types';
-import type {
-  DraftPayload,
-  PlatformLeafQuestion,
-  RevisionDraftContext,
-} from '../platform/studentTypes';
+import type { DraftPayload, PlatformLeafQuestion, RevisionDraftContext } from '../platform/studentTypes';
 
 const NUMBER_PATTERN = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
 const INTEGER_PATTERN = /^[+-]?\d+$/;
@@ -157,11 +153,7 @@ export function readDraftWithMeta(storageId: string, userId?: DraftScope): Store
     }
     const record = parsed as Record<string, unknown>;
     const nested = record.answers;
-    const legacy =
-      !('answers' in record) ||
-      !nested ||
-      typeof nested !== 'object' ||
-      Array.isArray(nested);
+    const legacy = !('answers' in record) || !nested || typeof nested !== 'object' || Array.isArray(nested);
     const draft = emptyDraft();
     draft.answers = stringRecord(legacy ? record : nested);
     let updatedAt: string | null = null;
@@ -201,9 +193,7 @@ function answersToDraftStrings(answers: Answers): Record<string, string> {
       if (value.every((item) => typeof item === 'number')) {
         result[id] = formatNumberSetValue(value as number[]);
       } else {
-        const encoded = encodeMultiChoiceDraft(
-          value.filter((item): item is string => typeof item === 'string'),
-        );
+        const encoded = encodeMultiChoiceDraft(value.filter((item): item is string => typeof item === 'string'));
         if (encoded) result[id] = encoded;
       }
     } else if (typeof value === 'object') {
@@ -295,19 +285,9 @@ export function resolveInitialDraft(
   serverDraftUpdatedAt?: string | null,
   userId?: DraftScope,
 ): InitialDraftResolution {
-  const {
-    draft: local,
-    updatedAt: localUpdatedAt,
-    clearedAt: localClearedAt,
-  } = readDraftWithMeta(storageId, userId);
+  const { draft: local, updatedAt: localUpdatedAt, clearedAt: localClearedAt } = readDraftWithMeta(storageId, userId);
   const server = normalizeServerDraftPayload(initialDraft);
-  const chosen = pickNewerDraft(
-    local,
-    localUpdatedAt,
-    localClearedAt,
-    server,
-    serverDraftUpdatedAt ?? null,
-  );
+  const chosen = pickNewerDraft(local, localUpdatedAt, localClearedAt, server, serverDraftUpdatedAt ?? null);
   const shouldClearLocal = !isDraftEmpty(local) && isDraftEmpty(chosen);
 
   if (revisionContext) {
@@ -322,22 +302,6 @@ export function resolveInitialDraft(
   }
 
   return { draft: chosen, shouldClearLocal };
-}
-
-export function buildInitialDraft(
-  storageId: string,
-  initialDraft?: DraftPayload | null,
-  revisionContext?: RevisionDraftContext | null,
-  serverDraftUpdatedAt?: string | null,
-  userId?: DraftScope,
-): Draft {
-  return resolveInitialDraft(
-    storageId,
-    initialDraft,
-    revisionContext,
-    serverDraftUpdatedAt,
-    userId,
-  ).draft;
 }
 
 export function hasHomeworkDraft(homeworkId: string, userId?: DraftScope): boolean {
@@ -361,11 +325,7 @@ export function saveDraft(storageId: string, draft: Draft, userId?: DraftScope):
     const key = draftKey(storageId, userId);
     const contentSig = serializeDraftContent(draft);
     const existing = readDraftWithMeta(storageId, userId);
-    if (
-      !existing.clearedAt &&
-      serializeDraftContent(existing.draft) === contentSig &&
-      existing.updatedAt
-    ) {
+    if (!existing.clearedAt && serializeDraftContent(existing.draft) === contentSig && existing.updatedAt) {
       return contentSig;
     }
     const envelope = JSON.stringify({
@@ -498,9 +458,7 @@ export function validateAnswers(
     }
 
     if (question.type === 'multi_choice') {
-      const selected = decodeMultiChoiceDraft(raw).filter((item) =>
-        question.options.includes(item),
-      );
+      const selected = decodeMultiChoiceDraft(raw).filter((item) => question.options.includes(item));
       if (selected.length === 0) {
         if (!allowBlank) errors[question.id] = MULTI_CHOICE_ERROR;
       } else {
@@ -572,20 +530,13 @@ export function validateAnswers(
       if (!numeratorDigits && !denominatorDigits && allowBlank) {
         continue;
       }
-      if (
-        !INTEGER_PATTERN.test(numeratorDigits) ||
-        !INTEGER_PATTERN.test(denominatorDigits)
-      ) {
+      if (!INTEGER_PATTERN.test(numeratorDigits) || !INTEGER_PATTERN.test(denominatorDigits)) {
         errors[question.id] = FRACTION_ERROR;
         continue;
       }
       const numerator = Number(numeratorDigits);
       const denominator = Number(denominatorDigits);
-      if (
-        !Number.isSafeInteger(numerator) ||
-        !Number.isSafeInteger(denominator) ||
-        denominator === 0
-      ) {
+      if (!Number.isSafeInteger(numerator) || !Number.isSafeInteger(denominator) || denominator === 0) {
         errors[question.id] = FRACTION_ERROR;
         continue;
       }

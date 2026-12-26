@@ -21,12 +21,12 @@ import { randomToken, safeEqualSecret, sha256Hex } from '../shared/crypto.ts';
 import { extractBearerToken, isSecureRequest, readJsonBody, runInTx } from '../shared/http.ts';
 import { hashPassword, verifyPassword } from '../shared/password.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
-import { deleteUserCompletely, registerAuthAdminRoutes } from './auth-admin.ts';
+import { registerAuthAdminRoutes } from './auth-admin.ts';
 import { seedDevPlatform } from './auth-dev-seed.ts';
 import { issueEmailVerification, resolveAppOrigin } from './email-verification.ts';
 import { createNotification } from './notifications.ts';
 
-export { deleteUserCompletely, seedDevPlatform };
+export { seedDevPlatform };
 
 export const SESSION_COOKIE = 'math_session';
 const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
@@ -68,9 +68,7 @@ type RegisterTxResult =
       invitedTeacherId: string | null;
     };
 
-type BootstrapTxResult =
-  | { error: string; status: ContentfulStatusCode }
-  | { error?: undefined; user: DbRow };
+type BootstrapTxResult = { error: string; status: ContentfulStatusCode } | { error?: undefined; user: DbRow };
 
 function isGrammaticalGender(value: unknown): value is GrammaticalGender {
   return typeof value === 'string' && VALID_GENDERS.has(value);
@@ -78,7 +76,9 @@ function isGrammaticalGender(value: unknown): value is GrammaticalGender {
 
 function isPublicSignupEnabled(deps?: Pick<AppDeps, 'publicSignupEnabled'>): boolean {
   if (typeof deps?.publicSignupEnabled === 'boolean') return deps.publicSignupEnabled;
-  const raw = String(process.env.PUBLIC_SIGNUP_ENABLED ?? '').trim().toLowerCase();
+  const raw = String(process.env.PUBLIC_SIGNUP_ENABLED ?? '')
+    .trim()
+    .toLowerCase();
   return raw !== 'false' && raw !== '0';
 }
 
@@ -118,10 +118,7 @@ export function publicUser(row: AuthUser | DbRow | null | undefined): PublicUser
   };
 }
 
-export function parseCookieValue(
-  cookieHeader: string | null | undefined,
-  name: string,
-): string | null {
+export function parseCookieValue(cookieHeader: string | null | undefined, name: string): string | null {
   if (!cookieHeader) return null;
   const parts = cookieHeader.split(';');
   for (const part of parts) {
@@ -260,8 +257,7 @@ function validateProfilePatch(body: Record<string, unknown>, cur: DbRow): Profil
     const requested = body.telegramId === null ? '' : body.telegramId.trim();
     if (requested.length > 64) return { error: 'Telegram ID не должен превышать 64 символа' };
     const requestedId = requested || null;
-    const currentId =
-      typeof cur.telegram_id === 'string' && cur.telegram_id.trim() ? cur.telegram_id.trim() : null;
+    const currentId = typeof cur.telegram_id === 'string' && cur.telegram_id.trim() ? cur.telegram_id.trim() : null;
     if (requestedId !== currentId) {
       if (isTelegramOnlyAccount(cur)) {
         return {
@@ -289,11 +285,7 @@ function validateProfilePatch(body: Record<string, unknown>, cur: DbRow): Profil
   return { fullName, grammaticalGender, grade, telegramContact, timezone, emailNotifications };
 }
 
-export function createAuthHelpers({
-  sql,
-  adminSecret,
-  tutorSecret,
-}: CreateAuthHelpersOptions): AuthMiddlewareSet {
+export function createAuthHelpers({ sql, adminSecret, tutorSecret }: CreateAuthHelpersOptions): AuthMiddlewareSet {
   const resolveActor: AppMiddleware = async (c, next) => {
     const bearer = extractBearerToken(c);
     const isAdminSecret = Boolean(bearer && safeEqualSecret(bearer, adminSecret));
@@ -371,7 +363,8 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const hasUsers = Boolean(existsRows[0]?.has_users);
     let unreadNotifications = 0;
     if (user) {
-      const notifRows = await sql`SELECT COUNT(*)::int AS cnt FROM notifications WHERE user_id = ${user.id} AND read_at IS NULL`;
+      const notifRows =
+        await sql`SELECT COUNT(*)::int AS cnt FROM notifications WHERE user_id = ${user.id} AND read_at IS NULL`;
       unreadNotifications = Number(notifRows[0]?.cnt || 0);
     }
     return c.json({
@@ -399,7 +392,12 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     }
 
     await createSession(sql, c, String(rows[0].id), isDev);
-    await writeAuditLog(sql, { actorId: String(rows[0].id), action: 'auth.login', entityType: 'user', entityId: String(rows[0].id) });
+    await writeAuditLog(sql, {
+      actorId: String(rows[0].id),
+      action: 'auth.login',
+      entityType: 'user',
+      entityId: String(rows[0].id),
+    });
     return c.json({ user: publicUser(rows[0]) });
   });
 
@@ -507,10 +505,12 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
 
       if (!isFirstUser) {
         if (inviteCode) {
-          const inviteRows = await txSql`SELECT * FROM invites WHERE code_hash = ${sha256Hex(inviteCode)} LIMIT 1 FOR UPDATE`;
+          const inviteRows =
+            await txSql`SELECT * FROM invites WHERE code_hash = ${sha256Hex(inviteCode)} LIMIT 1 FOR UPDATE`;
           if (!inviteRows.length) return { error: 'Приглашение недействительно или истекло', status: 400 };
           invite = inviteRows[0];
-          if (invite.used_count >= invite.max_uses) return { error: 'Лимит использований приглашения исчерпан', status: 400 };
+          if (invite.used_count >= invite.max_uses)
+            return { error: 'Лимит использований приглашения исчерпан', status: 400 };
           if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
             return { error: 'Срок действия приглашения истёк', status: 400 };
           }
@@ -573,7 +573,9 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         });
         verificationEmailSent = Boolean(issued.sent);
       } catch (err) {
-        logger?.warn?.('register_verification_email_failed', { error: err instanceof Error ? err.message : String(err) });
+        logger?.warn?.('register_verification_email_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
     if (result.invitedTeacherId) {
@@ -840,7 +842,12 @@ export function registerAuthRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       await txSql`DELETE FROM push_subscriptions WHERE user_id = ${user.id}`;
     });
 
-    await writeAuditLog(sql, { actorId: user.id, action: 'auth.change_password', entityType: 'user', entityId: user.id });
+    await writeAuditLog(sql, {
+      actorId: user.id,
+      action: 'auth.change_password',
+      entityType: 'user',
+      entityId: user.id,
+    });
     return c.json({ ok: true });
   });
 

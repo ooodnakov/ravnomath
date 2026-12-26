@@ -44,10 +44,6 @@ export function getConfiguredAppHost(): string {
   return 'anymath';
 }
 
-export function getConfiguredLandingOrigin(): string {
-  return trimTrailingSlash(readMeta('anymath-landing-url'));
-}
-
 export function getConfiguredSupportEmail(): string {
   return readMeta('anymath-support-email');
 }
@@ -127,11 +123,4 @@ export function isExternalAppNavigation(): boolean {
   } catch {
     return false;
   }
-}
-
-export function buildLandingHref(): string {
-  if (typeof window === 'undefined') return '/landing';
-  if (isLocalHostname(window.location.hostname)) return '/landing';
-  const origin = getConfiguredLandingOrigin();
-  return origin ? `${origin}/` : '/';
 }

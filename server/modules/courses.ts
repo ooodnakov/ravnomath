@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import {
-  toIso,
-  type AssertSatisfies,
-  type ExtractHonoSchema,
-} from '../../shared/contracts/common.ts';
+import { toIso, type AssertSatisfies, type ExtractHonoSchema } from '../../shared/contracts/common.ts';
 import {
   createCourseModuleRoute,
   createCourseRoute,
@@ -26,9 +22,6 @@ import { readJsonBody, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 
-export type FormattedModule = CourseModule;
-export type FormattedModuleWithNotes = CourseModuleWithNotes;
-export type { CourseModuleNote };
 export type FormattedCourse<TModule extends CourseModule = CourseModule> = Omit<Course, 'modules'> & {
   modules: TModule[];
 };
@@ -74,13 +67,9 @@ function formatModule(row: DbRow): CourseModule {
   };
 }
 
-type UpdateCourseResult =
-  | { ok: false; status: 400 | 403 | 404; error: string }
-  | { ok: true; course: Course };
+type UpdateCourseResult = { ok: false; status: 400 | 403 | 404; error: string } | { ok: true; course: Course };
 
-type DeleteResult =
-  | { ok: false; status: 403 | 404; error: string }
-  | { ok: true };
+type DeleteResult = { ok: false; status: 403 | 404; error: string } | { ok: true };
 
 export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
   const { sql, auth, checkAccess } = deps;
@@ -388,12 +377,7 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       if (!title || title.length > 160) {
         return c.json({ error: 'Укажите название модуля до 160 символов' }, 400);
       }
-      const topic =
-        body.topic !== undefined
-          ? body.topic.trim()
-          : typeof cur.topic === 'string'
-            ? cur.topic
-            : '';
+      const topic = body.topic !== undefined ? body.topic.trim() : typeof cur.topic === 'string' ? cur.topic : '';
       if (topic.length > 60) {
         return c.json({ error: 'Тема модуля должна быть строкой до 60 символов' }, 400);
       }
@@ -465,10 +449,7 @@ export function registerCourseRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     const completedSet = new Set(completedRows.map((row) => String(row.lesson_id)));
     const moduleIds = allModules.map((mod) => String(mod.id));
 
-    const notesByModule = new Map<
-      string,
-      Array<CourseModuleNote & { completed: boolean }>
-    >();
+    const notesByModule = new Map<string, Array<CourseModuleNote & { completed: boolean }>>();
     if (moduleIds.length) {
       const noteRows = await sql`
         SELECT id, title, topic, summary, module_id, sort_order

@@ -9,10 +9,6 @@ export interface InlineKeyboardButton {
 
 export type InlineKeyboard = InlineKeyboardButton[][];
 
-export interface TelegramReplyMarkup {
-  inline_keyboard: InlineKeyboard;
-}
-
 export interface TelegramBotCommand {
   command: string;
   description: string;
@@ -54,27 +50,12 @@ export interface TelegramMessage {
   document?: TelegramDocument;
 }
 
-export interface TelegramCallbackQuery {
-  id?: string;
-  from?: TelegramUser;
-  message?: TelegramMessage;
-  data?: unknown;
-}
-
-export interface TelegramUpdate {
-  update_id?: unknown;
-  message?: TelegramMessage;
-  callback_query?: TelegramCallbackQuery;
-}
-
 export interface TelegramFileInfo {
   file_path: string;
   file_size?: number;
 }
 
-export type BoundedDownloadResult =
-  | { tooLarge: true; buffer?: undefined }
-  | { tooLarge?: false; buffer: Buffer };
+export type BoundedDownloadResult = { tooLarge: true; buffer?: undefined } | { tooLarge?: false; buffer: Buffer };
 
 export interface SanitizedTelegramApiResponse {
   ok: boolean;
@@ -150,10 +131,7 @@ export function scrubSecretText(value: unknown, secrets: string[]): string {
   return out;
 }
 
-export function sanitizeTelegramApiResponse(
-  data: unknown,
-  secrets: string[],
-): SanitizedTelegramApiResponse {
+export function sanitizeTelegramApiResponse(data: unknown, secrets: string[]): SanitizedTelegramApiResponse {
   if (!data || typeof data !== 'object') {
     return { ok: false };
   }
@@ -173,16 +151,11 @@ export function sanitizeTelegramApiResponse(
   return result;
 }
 
-export function sanitizeTelegramWebhookInfo(
-  data: unknown,
-  secrets: string[],
-): SanitizedWebhookInfo | null {
+export function sanitizeTelegramWebhookInfo(data: unknown, secrets: string[]): SanitizedWebhookInfo | null {
   if (!data || typeof data !== 'object') return null;
   const record = data as Record<string, unknown>;
   const rawResult =
-    record.result && typeof record.result === 'object'
-      ? (record.result as Record<string, unknown>)
-      : record;
+    record.result && typeof record.result === 'object' ? (record.result as Record<string, unknown>) : record;
   if (typeof rawResult.url !== 'string' && typeof rawResult.pending_update_count !== 'number') {
     return null;
   }
@@ -198,9 +171,7 @@ export function sanitizeTelegramWebhookInfo(
         ? Math.trunc(rawResult.last_error_date)
         : null,
     lastErrorMessage:
-      typeof rawResult.last_error_message === 'string'
-        ? scrubSecretText(rawResult.last_error_message, secrets)
-        : null,
+      typeof rawResult.last_error_message === 'string' ? scrubSecretText(rawResult.last_error_message, secrets) : null,
     maxConnections:
       typeof rawResult.max_connections === 'number' && Number.isFinite(rawResult.max_connections)
         ? Math.trunc(rawResult.max_connections)
@@ -220,10 +191,7 @@ export function sanitizeTelegramFilePath(rawPath: unknown): string {
   return segments.map((seg) => encodeURIComponent(seg)).join('/');
 }
 
-export async function readResponseBounded(
-  response: Response,
-  maxBytes: number,
-): Promise<BoundedDownloadResult> {
+export async function readResponseBounded(response: Response, maxBytes: number): Promise<BoundedDownloadResult> {
   const lenHeader = response.headers?.get?.('content-length');
   if (lenHeader) {
     const parsed = Number(lenHeader);
@@ -294,11 +262,7 @@ export function createTelegramApiClient({
 }: TelegramApiClientOptions): TelegramApiClient {
   const allSecrets = secrets.filter(Boolean);
 
-  async function sendMessage(
-    chatId: string,
-    text: string,
-    keyboard?: InlineKeyboard,
-  ): Promise<boolean> {
+  async function sendMessage(chatId: string, text: string, keyboard?: InlineKeyboard): Promise<boolean> {
     const cleanKeyboard = normalizeKeyboard(keyboard);
     try {
       const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
@@ -372,18 +336,15 @@ export function createTelegramApiClient({
     if (!callbackQueryId) return false;
     try {
       const cleanText = typeof text === 'string' && text.trim() ? text.trim().slice(0, 200) : '';
-      const response = await fetchImpl(
-        `https://api.telegram.org/bot${botToken}/answerCallbackQuery`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            callback_query_id: callbackQueryId,
-            ...(cleanText ? { text: cleanText } : {}),
-          }),
-          signal: AbortSignal.timeout(8_000),
-        },
-      );
+      const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          callback_query_id: callbackQueryId,
+          ...(cleanText ? { text: cleanText } : {}),
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
       return response.ok;
     } catch (error) {
       logger?.warn?.('telegram_bot_answer_cb_error', {
@@ -476,10 +437,7 @@ export function createTelegramApiClient({
     return data.result;
   }
 
-  async function downloadFileBounded(
-    filePath: string,
-    maxBytes: number,
-  ): Promise<BoundedDownloadResult> {
+  async function downloadFileBounded(filePath: string, maxBytes: number): Promise<BoundedDownloadResult> {
     const safePath = sanitizeTelegramFilePath(filePath);
     if (!safePath) {
       throw new Error('Invalid Telegram file path');

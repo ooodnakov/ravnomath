@@ -4,7 +4,6 @@ import type {
   BankLeafQuestion,
   BankListQuery,
   BankQuestion,
-  BankQuestionInput,
   BankQuestionType,
   CreateBankItemBody,
   QuestionBankItem,
@@ -12,14 +11,10 @@ import type {
 } from '../../shared/contracts/bank.ts';
 import type {
   Course,
-  CourseDetail,
   CourseModule,
-  CourseModuleNote,
-  CourseModuleWithNotes,
   CourseStatus,
   CreateCourseBody,
   CreateCourseModuleBody,
-  UpdateCourseBody,
   UpdateCourseModuleBody,
 } from '../../shared/contracts/courses.ts';
 import type { AnswerValue, QuestionResult, QuestionVisual, SelfCheck } from '../types';
@@ -30,20 +25,15 @@ export type {
   BankLeafQuestion,
   BankListQuery,
   BankQuestion,
-  BankQuestionInput,
   BankQuestionType,
   Course,
-  CourseDetail,
   CourseModule,
-  CourseModuleNote,
-  CourseModuleWithNotes,
   CourseStatus,
   CreateBankItemBody,
   CreateCourseBody,
   CreateCourseModuleBody,
   QuestionBankItem,
   UpdateBankItemBody,
-  UpdateCourseBody,
   UpdateCourseModuleBody,
 };
 
@@ -64,9 +54,7 @@ export interface QuestionBankFilters {
 import type {
   AnnotationGeometry,
   AssignmentStatus,
-  AuthMeResponse,
   GrammaticalGender,
-  PlanItem,
   PlanItemKind,
   PlanItemStatus,
   PlatformUser,
@@ -81,9 +69,7 @@ import type {
 export type {
   AnnotationGeometry,
   AssignmentStatus,
-  AuthMeResponse,
   GrammaticalGender,
-  PlanItem,
   PlanItemKind,
   PlanItemStatus,
   PlatformUser,
@@ -94,8 +80,6 @@ export type {
   SubmissionStatus,
   UserRole,
 };
-
-export type AdminUser = PlatformUser;
 
 export type ExtendedQuestionType = BankQuestionType;
 

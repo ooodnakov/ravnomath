@@ -3,15 +3,18 @@ import type { Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { flattenQuestions, type HomeworkLike } from '../../lib.ts';
 import { sha256Hex } from '../shared/crypto.ts';
-import {
-  isUploadedFile,
-  readFileBounded,
-  readJsonBody,
-  sanitizeUploadFilename,
-  type UploadedFileLike,
-} from '../shared/http.ts';
+import { isUploadedFile, readFileBounded, readJsonBody, sanitizeUploadFilename } from '../shared/http.ts';
 import { rateLimit } from '../shared/rate-limit.ts';
-import type { AppDeps, AppEnv, AppLogger, DbRow, JobQueue, SignDownloadUrlOptions, SqlClient, StorageProvider } from '../types.ts';
+import type {
+  AppDeps,
+  AppEnv,
+  AppLogger,
+  DbRow,
+  JobQueue,
+  SignDownloadUrlOptions,
+  SqlClient,
+  StorageProvider,
+} from '../types.ts';
 import { canAccessStudent, writeAuditLog } from './auth.ts';
 
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
@@ -50,8 +53,6 @@ export interface FormattedAttachment<TAnnotation = unknown> {
   createdAt: string | Date;
   annotations: TAnnotation[];
 }
-
-export type { UploadedFileLike };
 
 export interface SaveUploadedAttachmentInput {
   sql: SqlClient;
@@ -640,8 +641,7 @@ export function registerMediaRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     if (!hasValidSig) {
       const ownerStudentId = row.submission_student_id || row.assignment_student_id || row.uploader_id;
       const isDirectUploader = Boolean(user && row.uploader_id && row.uploader_id === user.id);
-      const canAccess =
-        isDirectUploader || (await canAccessStudent(sql, user, ownerStudentId, { isAdminSecret }));
+      const canAccess = isDirectUploader || (await canAccessStudent(sql, user, ownerStudentId, { isAdminSecret }));
       if (!canAccess) {
         return c.json({ error: 'Нет доступа к файлу' }, 403);
       }

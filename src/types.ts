@@ -1,31 +1,19 @@
 import type {
-  AdminHomeworkData,
   AdminHomeworkListResponse,
   AdminHomeworkRow,
   AdminLeafQuestion,
   AdminQuestion,
-  AdminQuestionGroup,
   AnswerValue,
   DeleteHomeworkResponse,
-  FractionAnswer,
   GradingMode,
   HomeworkWriteBody,
   PublishHomeworkResponse,
   QuestionVisual,
   UpdateHomeworkResponse,
 } from '../shared/contracts/homework.ts';
+import type { Note, NoteResponse, NoteWriteBody, NotesListResponse } from '../shared/contracts/notes.ts';
 import type {
-  Note,
-  NoteResponse,
-  NoteSource,
-  NoteWriteBody,
-  NotesListResponse,
-} from '../shared/contracts/notes.ts';
-import type {
-  NoteTextbookRef,
   NoteTextbookRefInput,
-  Textbook,
-  TextbookLessonLink,
   TextbookResponse,
   TextbookWithLessons,
   TextbookWriteBody,
@@ -33,28 +21,21 @@ import type {
 } from '../shared/contracts/textbooks.ts';
 
 export type {
-  AdminHomeworkData,
   AdminHomeworkListResponse,
   AdminHomeworkRow,
   AdminLeafQuestion,
   AdminQuestion,
-  AdminQuestionGroup,
   AnswerValue,
   DeleteHomeworkResponse,
-  FractionAnswer,
   GradingMode,
   HomeworkWriteBody,
   Note,
   NoteResponse,
-  NoteSource,
-  NoteTextbookRef,
   NoteTextbookRefInput,
   NoteWriteBody,
   NotesListResponse,
   PublishHomeworkResponse,
   QuestionVisual,
-  Textbook,
-  TextbookLessonLink,
   TextbookResponse,
   TextbookWithLessons,
   TextbookWriteBody,
@@ -62,20 +43,10 @@ export type {
   UpdateHomeworkResponse,
 };
 
-export type StudyNote = Note;
-export type TextbookRef = NoteTextbookRef;
 export type TextbookItem = TextbookWithLessons;
 
 export type QuestionType =
-  | 'choice'
-  | 'multi_choice'
-  | 'number'
-  | 'number_set'
-  | 'fraction'
-  | 'interval'
-  | 'expression'
-  | 'matching'
-  | 'open';
+  'choice' | 'multi_choice' | 'number' | 'number_set' | 'fraction' | 'interval' | 'expression' | 'matching' | 'open';
 
 export interface QuestionBase {
   id: string;

@@ -1,11 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import {
-  toIso,
-  toIsoOrNull,
-  type AssertSatisfies,
-  type ExtractHonoSchema,
-} from '../../shared/contracts/common.ts';
+import { toIso, toIsoOrNull, type AssertSatisfies, type ExtractHonoSchema } from '../../shared/contracts/common.ts';
 import {
   createPlanItemRoute,
   createTeacherPlanRoute,
@@ -31,11 +26,13 @@ import type { AppContext, AppDeps, AppEnv, DbRow } from '../types.ts';
 import { canAccessStudent } from './auth.ts';
 
 const VALID_PLAN_ITEM_KINDS = new Set<PlanItemKind>(['lesson', 'assignment', 'milestone']);
-const VALID_PLAN_ITEM_STATUSES = new Set<PlanItemStatus>(['todo', 'in_progress', 'submitted', 'needs_revision', 'done']);
-
-export type FormattedPlanItem = PlanItem;
-export type FormattedPlan = StudyPlan;
-export type FormattedLessonProgress = LessonProgress;
+const VALID_PLAN_ITEM_STATUSES = new Set<PlanItemStatus>([
+  'todo',
+  'in_progress',
+  'submitted',
+  'needs_revision',
+  'done',
+]);
 
 interface ValidatedPlanItemInput {
   kind: PlanItemKind;
@@ -47,17 +44,11 @@ interface ValidatedPlanItemInput {
   status: PlanItemStatus;
 }
 
-type UpdatePlanResult =
-  | { ok: false; status: 400 | 403 | 404; error: string }
-  | { ok: true; plan: StudyPlan };
+type UpdatePlanResult = { ok: false; status: 400 | 403 | 404; error: string } | { ok: true; plan: StudyPlan };
 
-type UpdatePlanItemResult =
-  | { ok: false; status: 400 | 403 | 404; error: string }
-  | { ok: true; item: PlanItem };
+type UpdatePlanItemResult = { ok: false; status: 400 | 403 | 404; error: string } | { ok: true; item: PlanItem };
 
-type DeleteResult =
-  | { ok: false; status: 403 | 404; error: string }
-  | { ok: true };
+type DeleteResult = { ok: false; status: 403 | 404; error: string } | { ok: true };
 
 function normalizePlanItemKind(raw: unknown): PlanItemKind {
   return typeof raw === 'string' && VALID_PLAN_ITEM_KINDS.has(raw as PlanItemKind)
@@ -246,7 +237,8 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
     if (!title || title.length > 160) {
       return { ok: false, status: 400, error: 'Укажите название пункта до 160 символов' };
     }
-    const due = body.dueAt !== undefined ? parseOptionalIsoDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
+    const due =
+      body.dueAt !== undefined ? parseOptionalIsoDate(body.dueAt) : { ok: true, value: toIsoOrNull(cur.due_at) };
     if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
     const sortOrder =
       body.sortOrder !== undefined && Number.isInteger(body.sortOrder)
@@ -354,8 +346,7 @@ export function registerPlanRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
             typeof it.assignmentId === 'string' && it.assignmentId.trim() ? it.assignmentId.trim() : null;
           const linkErr = await validatePlanItemLinks(studentId, lessonId, assignmentId);
           if (linkErr) return c.json({ error: linkErr }, 400);
-          const itemStatus =
-            it.status && VALID_PLAN_ITEM_STATUSES.has(it.status) ? it.status : ('todo' as const);
+          const itemStatus = it.status && VALID_PLAN_ITEM_STATUSES.has(it.status) ? it.status : ('todo' as const);
           validatedItems.push({
             kind: it.kind,
             lessonId,

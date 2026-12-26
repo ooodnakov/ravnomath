@@ -18,15 +18,9 @@ export { ApiError };
 export type {
   ExamCatalogResponse,
   ExamCatalogTrack,
-  ExamGradeThreshold,
-  ExamGroup,
   ExamKind,
   ExamMode,
-  ExamModeAvailability,
   ExamScoreConversionResult,
-  ExamScoringScale,
-  ExamTestScorePoint,
-  GenerateExamBody,
   GenerateExamResponse,
 };
 
@@ -35,8 +29,8 @@ export type {
  * Kept dependency-free on the client so Vite never bundles server Zod/OpenAPI contracts.
  */
 export const EGE_PROFILE_PRIMARY_TO_TEST_SCORE: readonly number[] = [
-  0, 6, 11, 17, 22, 27, 34, 40, 46, 52, 58, 64, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92,
-  94, 95, 96, 97, 98, 99, 100, 100, 100,
+  0, 6, 11, 17, 22, 27, 34, 40, 46, 52, 58, 64, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94, 95, 96, 97, 98, 99,
+  100, 100, 100,
 ];
 
 const CLIENT_GRADE_BANDS: Readonly<
@@ -244,15 +238,11 @@ function parseScoringScale(raw: unknown): ExamScoringScale {
     maxPrimaryScore: asNumber(obj.maxPrimaryScore, 0),
     minPassPrimary: asNumber(obj.minPassPrimary, 0),
     ...(typeof obj.minPassTestScore === 'number' ? { minPassTestScore: obj.minPassTestScore } : {}),
-    ...(typeof obj.universityPassPrimary === 'number'
-      ? { universityPassPrimary: obj.universityPassPrimary }
-      : {}),
+    ...(typeof obj.universityPassPrimary === 'number' ? { universityPassPrimary: obj.universityPassPrimary } : {}),
     ...(typeof obj.universityPassTestScore === 'number'
       ? { universityPassTestScore: obj.universityPassTestScore }
       : {}),
-    ...(typeof obj.geometryMinPrimary === 'number'
-      ? { geometryMinPrimary: obj.geometryMinPrimary }
-      : {}),
+    ...(typeof obj.geometryMinPrimary === 'number' ? { geometryMinPrimary: obj.geometryMinPrimary } : {}),
     note: asString(obj.note),
     ...(gradeThresholds.length > 0 ? { gradeThresholds } : {}),
     ...(testScoreTable.length > 0 ? { testScoreTable } : {}),
@@ -316,15 +306,11 @@ export interface GenerateExamOptions {
   signal?: AbortSignal;
 }
 
-export async function generateExamVariant(
-  options: GenerateExamOptions,
-): Promise<GenerateExamResponse> {
+export async function generateExamVariant(options: GenerateExamOptions): Promise<GenerateExamResponse> {
   const payload: GenerateExamBody = {
     exam: options.exam,
     ...(options.mode ? { mode: options.mode } : {}),
-    ...(typeof options.seed === 'string' && options.seed.trim()
-      ? { seed: options.seed.trim() }
-      : {}),
+    ...(typeof options.seed === 'string' && options.seed.trim() ? { seed: options.seed.trim() } : {}),
   };
 
   const data = await httpJson<unknown>('/api/me/exams/generate', {

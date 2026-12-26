@@ -58,30 +58,20 @@ export function adminInit(secret: string): Promise<InitResponse> {
   return request<InitResponse>('/api/admin/init', { method: 'POST', secret });
 }
 
-export function fetchAdminResults(
-  secret: string,
-  signal?: AbortSignal,
-): Promise<AdminResultsResponse> {
+export function fetchAdminResults(secret: string, signal?: AbortSignal): Promise<AdminResultsResponse> {
   return request<AdminResultsResponse>('/api/admin/results', { secret, signal });
 }
 
-export function fetchAdminHomeworks(
-  secret: string,
-  signal?: AbortSignal,
-): Promise<AdminHomeworkListResponse> {
-  return unwrapRpc(
-    homeworkRpc.api.admin.homework.$get(undefined, rpcOptions({ secret, signal })),
-    { authContext: 'admin' },
-  );
+export function fetchAdminHomeworks(secret: string, signal?: AbortSignal): Promise<AdminHomeworkListResponse> {
+  return unwrapRpc(homeworkRpc.api.admin.homework.$get(undefined, rpcOptions({ secret, signal })), {
+    authContext: 'admin',
+  });
 }
 
-export function fetchTeacherHomeworks(
-  signal?: AbortSignal,
-): Promise<AdminHomeworkListResponse> {
-  return unwrapRpc(
-    homeworkRpc.api.teacher.homework.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+export function fetchTeacherHomeworks(signal?: AbortSignal): Promise<AdminHomeworkListResponse> {
+  return unwrapRpc(homeworkRpc.api.teacher.homework.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
 }
 
 export function publishHomework<T extends object = HomeworkWriteBody>(
@@ -95,10 +85,7 @@ export function publishHomework<T extends object = HomeworkWriteBody>(
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    homeworkRpc.api.admin.homework.$post({ json }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(homeworkRpc.api.admin.homework.$post({ json }, rpcOptions({ secret })), { authContext: 'admin' });
 }
 
 export function updateHomework<T extends object = HomeworkWriteBody>(
@@ -114,10 +101,9 @@ export function updateHomework<T extends object = HomeworkWriteBody>(
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    homeworkRpc.api.admin.homework[':id'].$put({ param, json }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(homeworkRpc.api.admin.homework[':id'].$put({ param, json }, rpcOptions({ secret })), {
+    authContext: 'admin',
+  });
 }
 
 export function deleteHomework(
@@ -131,16 +117,12 @@ export function deleteHomework(
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    homeworkRpc.api.admin.homework[':id'].$delete({ param }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(homeworkRpc.api.admin.homework[':id'].$delete({ param }, rpcOptions({ secret })), {
+    authContext: 'admin',
+  });
 }
 
-export function deleteSubmission(
-  secret: string,
-  submissionId: string,
-): Promise<{ ok: true }> {
+export function deleteSubmission(secret: string, submissionId: string): Promise<{ ok: true }> {
   return request<{ ok: true }>('/api/admin/delete', {
     method: 'POST',
     secret,
@@ -174,9 +156,7 @@ export interface FetchNotesOptions {
   slim?: boolean;
 }
 
-export function fetchNotes(
-  signalOrOptions?: AbortSignal | FetchNotesOptions,
-): Promise<NotesListResponse> {
+export function fetchNotes(signalOrOptions?: AbortSignal | FetchNotesOptions): Promise<NotesListResponse> {
   const opts: FetchNotesOptions =
     signalOrOptions && 'aborted' in signalOrOptions
       ? { signal: signalOrOptions, slim: false }
@@ -189,21 +169,12 @@ export function fetchNoteById(id: string, signal?: AbortSignal): Promise<NoteRes
   return request<NoteResponse>(`/api/notes/${encodeURIComponent(id)}`, { signal });
 }
 
-export function fetchAdminNotes(
-  secret: string,
-  signal?: AbortSignal,
-): Promise<NotesListResponse> {
-  return unwrapRpc(
-    notesRpc.api.admin.notes.$get(undefined, rpcOptions({ secret, signal })),
-    { authContext: 'admin' },
-  );
+export function fetchAdminNotes(secret: string, signal?: AbortSignal): Promise<NotesListResponse> {
+  return unwrapRpc(notesRpc.api.admin.notes.$get(undefined, rpcOptions({ secret, signal })), { authContext: 'admin' });
 }
 
 export function fetchTeacherNotes(signal?: AbortSignal): Promise<NotesListResponse> {
-  return unwrapRpc(
-    notesRpc.api.teacher.notes.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  return unwrapRpc(notesRpc.api.teacher.notes.$get(undefined, rpcOptions({ signal })), { authContext: 'session' });
 }
 
 export function createNote(
@@ -216,10 +187,7 @@ export function createNote(
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    notesRpc.api.admin.notes.$post({ json: note }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(notesRpc.api.admin.notes.$post({ json: note }, rpcOptions({ secret })), { authContext: 'admin' });
 }
 
 export function updateNote(
@@ -234,27 +202,21 @@ export function updateNote(
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    notesRpc.api.admin.notes[':id'].$put({ param, json: note }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(notesRpc.api.admin.notes[':id'].$put({ param, json: note }, rpcOptions({ secret })), {
+    authContext: 'admin',
+  });
 }
 
-export function deleteNote(
-  secret: string,
-  id: string,
-  mode: ContentApiMode = 'admin',
-): Promise<{ ok: true }> {
+export function deleteNote(secret: string, id: string, mode: ContentApiMode = 'admin'): Promise<{ ok: true }> {
   const param = { id: encodeURIComponent(id) };
   if (mode === 'teacher') {
     return unwrapRpc(notesRpc.api.teacher.notes[':id'].$delete({ param }), {
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    notesRpc.api.admin.notes[':id'].$delete({ param }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(notesRpc.api.admin.notes[':id'].$delete({ param }, rpcOptions({ secret })), {
+    authContext: 'admin',
+  });
 }
 
 export function fetchTextbooks(signal?: AbortSignal): Promise<TextbooksListResponse> {
@@ -277,28 +239,14 @@ export function createTextbook(
       authContext: 'session',
     });
   }
-  return unwrapRpc(
-    textbooksRpc.api.admin.textbooks.$post({ json: textbook }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
-}
-
-export function updateTextbook(
-  secret: string,
-  id: string,
-  textbook: TextbookWriteBody,
-): Promise<TextbookResponse> {
-  const param = { id: encodeURIComponent(id) };
-  return unwrapRpc(
-    textbooksRpc.api.admin.textbooks[':id'].$put({ param, json: textbook }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(textbooksRpc.api.admin.textbooks.$post({ json: textbook }, rpcOptions({ secret })), {
+    authContext: 'admin',
+  });
 }
 
 export function deleteTextbook(secret: string, id: string): Promise<{ ok: true }> {
   const param = { id: encodeURIComponent(id) };
-  return unwrapRpc(
-    textbooksRpc.api.admin.textbooks[':id'].$delete({ param }, rpcOptions({ secret })),
-    { authContext: 'admin' },
-  );
+  return unwrapRpc(textbooksRpc.api.admin.textbooks[':id'].$delete({ param }, rpcOptions({ secret })), {
+    authContext: 'admin',
+  });
 }

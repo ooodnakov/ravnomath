@@ -12,14 +12,7 @@ import {
 } from '../http';
 import { sanitizeExamMeta } from '../../shared/homework/sanitize.ts';
 import { assignmentsRpc, lessonNotesRpc, plansRpc, rpcOptions, unwrapRpc } from '../rpc';
-import type {
-  AnswerValue,
-  Answers,
-  GrammaticalGender,
-  QuestionResult,
-  QuestionVisual,
-  SelfCheck,
-} from '../types';
+import type { AnswerValue, Answers, GrammaticalGender, QuestionResult, QuestionVisual, SelfCheck } from '../types';
 import { normalizeAttachment } from './mediaApi';
 import type {
   AssignmentDetail,
@@ -44,7 +37,6 @@ import type {
   ServerDraft,
   StudentAssignment,
   StudentCourseCatalogItem,
-  StudentSubmissionSummary,
   StudyPlan,
   SubmissionDetail,
   SubmissionStatus,
@@ -138,10 +130,7 @@ function normalizeLeafQuestion(raw: unknown): PlatformLeafQuestion | null {
     return { ...base, type: 'fraction' };
   }
   if (r.type === 'interval') {
-    const placeholder =
-      typeof r.placeholder === 'string' && r.placeholder.trim()
-        ? r.placeholder.trim()
-        : undefined;
+    const placeholder = typeof r.placeholder === 'string' && r.placeholder.trim() ? r.placeholder.trim() : undefined;
     return {
       ...base,
       type: 'interval',
@@ -149,22 +138,15 @@ function normalizeLeafQuestion(raw: unknown): PlatformLeafQuestion | null {
     };
   }
   if (r.type === 'matching') {
-    const left = Array.isArray(r.left)
-      ? r.left.filter((item): item is string => typeof item === 'string')
-      : [];
-    const right = Array.isArray(r.right)
-      ? r.right.filter((item): item is string => typeof item === 'string')
-      : [];
+    const left = Array.isArray(r.left) ? r.left.filter((item): item is string => typeof item === 'string') : [];
+    const right = Array.isArray(r.right) ? r.right.filter((item): item is string => typeof item === 'string') : [];
     return { ...base, type: 'matching', left, right };
   }
   if (r.type === 'open') {
     return { ...base, type: 'open' };
   }
   if (r.type === 'expression') {
-    const placeholder =
-      typeof r.placeholder === 'string' && r.placeholder.trim()
-        ? r.placeholder.trim()
-        : undefined;
+    const placeholder = typeof r.placeholder === 'string' && r.placeholder.trim() ? r.placeholder.trim() : undefined;
     const variables = Array.isArray(r.variables)
       ? r.variables
           .filter((item): item is string => typeof item === 'string' && item.trim() !== '')
@@ -188,9 +170,7 @@ function normalizeQuestion(raw: unknown): PlatformQuestion | null {
 
   if (r.type === 'group' || Array.isArray(r.subquestions)) {
     const subs = Array.isArray(r.subquestions)
-      ? r.subquestions
-          .map(normalizeLeafQuestion)
-          .filter((q): q is PlatformLeafQuestion => q !== null)
+      ? r.subquestions.map(normalizeLeafQuestion).filter((q): q is PlatformLeafQuestion => q !== null)
       : [];
     if (subs.length === 0) return null;
     const number = typeof r.number === 'string' && r.number.trim() ? r.number.trim() : undefined;
@@ -227,7 +207,7 @@ function normalizeAssignment(raw: unknown): StudentAssignment {
     description: asString(r.description),
     dueAt: asNullableString(r.dueAt),
     maxAttempts: Math.max(1, asNumber(r.maxAttempts, 3)),
-    status: (asString(r.status, 'todo') as AssignmentStatus),
+    status: asString(r.status, 'todo') as AssignmentStatus,
     showAnswersAfterReview: r.showAnswersAfterReview !== false,
     gradingMode: asString(r.gradingMode) || undefined,
     allowAttachments: r.allowAttachments !== false,
@@ -235,9 +215,7 @@ function normalizeAssignment(raw: unknown): StudentAssignment {
     questionCount: asNumber(r.questionCount ?? r.questionsCount, 0),
     topics,
     lastSubmissionId: asNullableString(r.lastSubmissionId ?? r.latestSubmissionId),
-    lastSubmissionStatus: asNullableString(
-      r.lastSubmissionStatus ?? r.latestStatus,
-    ) as SubmissionStatus | null,
+    lastSubmissionStatus: asNullableString(r.lastSubmissionStatus ?? r.latestStatus) as SubmissionStatus | null,
     draftUpdatedAt: asNullableString(r.draftUpdatedAt),
     createdAt: asString(r.createdAt),
   };
@@ -245,8 +223,7 @@ function normalizeAssignment(raw: unknown): StudentAssignment {
 
 function normalizeDraft(raw: unknown): ServerDraft {
   const r = asRecord(raw);
-  const hasNestedPayload =
-    r.payload && typeof r.payload === 'object' && !Array.isArray(r.payload);
+  const hasNestedPayload = r.payload && typeof r.payload === 'object' && !Array.isArray(r.payload);
   const payloadObj = hasNestedPayload ? asRecord(r.payload) : r;
 
   const answersRaw = asRecord(payloadObj.answers);
@@ -343,8 +320,7 @@ async function readActivePushSubscription(): Promise<{
   }
   try {
     const registration =
-      (await navigator.serviceWorker.getRegistration('/')) ??
-      (await navigator.serviceWorker.getRegistration());
+      (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.getRegistration());
     if (!registration?.pushManager) return null;
     const subscription = await registration.pushManager.getSubscription();
     if (!subscription?.endpoint) return null;
@@ -422,10 +398,9 @@ export function requestTelegramLinkCode(): Promise<TelegramLinkCodeResponse> {
 }
 
 export async function fetchMyProfile(signal?: AbortSignal): Promise<AuthUserResponse> {
-  const data = await platformRequest<{ user: unknown; emailVerificationEnabled?: boolean }>(
-    '/api/me/profile',
-    { signal },
-  );
+  const data = await platformRequest<{ user: unknown; emailVerificationEnabled?: boolean }>('/api/me/profile', {
+    signal,
+  });
   return {
     user: normalizePlatformUser(data.user),
     emailVerificationEnabled: Boolean(data.emailVerificationEnabled),
@@ -446,10 +421,7 @@ export async function updateMyProfile(input: ProfileUpdateInput): Promise<AuthUs
   return { user: normalizePlatformUser(data.user) };
 }
 
-export function changePassword(
-  currentPassword: string,
-  newPassword: string,
-): Promise<{ ok: true }> {
+export function changePassword(currentPassword: string, newPassword: string): Promise<{ ok: true }> {
   return platformRequest<{ ok: true }>('/api/auth/change-password', {
     method: 'POST',
     body: { currentPassword, newPassword },
@@ -471,13 +443,10 @@ export function confirmPasswordReset(token: string, password: string): Promise<{
 }
 
 export async function updateMyEmail(email: string): Promise<AuthUserResponse> {
-  const data = await platformRequest<{ user: unknown; verificationEmailSent?: boolean }>(
-    '/api/me/email',
-    {
-      method: 'POST',
-      body: { email },
-    },
-  );
+  const data = await platformRequest<{ user: unknown; verificationEmailSent?: boolean }>('/api/me/email', {
+    method: 'POST',
+    body: { email },
+  });
   return {
     user: normalizePlatformUser(data.user),
     verificationEmailSent: Boolean(data.verificationEmailSent),
@@ -508,10 +477,7 @@ export async function fetchMyMcpTokens(signal?: AbortSignal): Promise<MyMcpToken
   return {
     tokens: list.map(normalizeMcpToken),
     role: normalizeUserRole(data.role),
-    endpoint: asString(
-      data.endpoint,
-      typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp',
-    ),
+    endpoint: asString(data.endpoint, typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp'),
   };
 }
 
@@ -529,10 +495,7 @@ export async function createMyMcpToken(label: string): Promise<CreateMyMcpTokenR
     token: asString(data.token),
     item: normalizeMcpToken(data.item),
     role: normalizeUserRole(data.role),
-    endpoint: asString(
-      data.endpoint,
-      typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp',
-    ),
+    endpoint: asString(data.endpoint, typeof window !== 'undefined' ? `${window.location.origin}/api/mcp` : '/api/mcp'),
   };
 }
 
@@ -546,10 +509,7 @@ export function deleteMyMcpToken(id: string): Promise<{ ok: true }> {
 // Personal Lesson Notes
 // ---------------------------------------------------------------------------
 
-export async function fetchLessonNotes(
-  lessonId: string,
-  signal?: AbortSignal,
-): Promise<{ notes: LessonNote[] }> {
+export async function fetchLessonNotes(lessonId: string, signal?: AbortSignal): Promise<{ notes: LessonNote[] }> {
   const data = await unwrapRpc(
     lessonNotesRpc.api.lessons[':id'].notes.$get(
       { param: { id: encodeURIComponent(lessonId) } },
@@ -580,10 +540,7 @@ export async function createLessonNote(
   return { note: normalizeLessonNote(data.note) };
 }
 
-export async function updateLessonNote(
-  noteEntryId: string,
-  content: string,
-): Promise<{ note: LessonNote }> {
+export async function updateLessonNote(noteEntryId: string, content: string): Promise<{ note: LessonNote }> {
   const data = await unwrapRpc(
     lessonNotesRpc.api['lesson-notes'][':id'].$patch({
       param: { id: encodeURIComponent(noteEntryId) },
@@ -604,10 +561,9 @@ export function deleteLessonNote(noteEntryId: string): Promise<{ ok: true }> {
 }
 
 export async function fetchMyLessonNotes(signal?: AbortSignal): Promise<{ notes: LessonNote[] }> {
-  const data = await unwrapRpc(
-    lessonNotesRpc.api.me['lesson-notes'].$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+  const data = await unwrapRpc(lessonNotesRpc.api.me['lesson-notes'].$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   return { notes: data.notes.map(normalizeLessonNote) };
 }
 
@@ -615,32 +571,23 @@ export async function fetchMyLessonNotes(signal?: AbortSignal): Promise<{ notes:
 // Study Plan, Assignments, Drafts, Submissions, Lesson Progress
 // ---------------------------------------------------------------------------
 
-export async function fetchMyPlan(
-  signal?: AbortSignal,
-): Promise<{ plan: StudyPlan | null; plans: StudyPlan[] }> {
-  const data = await unwrapRpc(
-    plansRpc.api.me.plan.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+export async function fetchMyPlan(signal?: AbortSignal): Promise<{ plan: StudyPlan | null; plans: StudyPlan[] }> {
+  const data = await unwrapRpc(plansRpc.api.me.plan.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   const plans = data.plans;
   const plan = data.plan ?? plans.find((p) => p.active) ?? plans[0] ?? null;
   return { plan, plans };
 }
 
-export async function fetchMyAssignments(
-  signal?: AbortSignal,
-): Promise<{ assignments: StudentAssignment[] }> {
-  const data = await unwrapRpc(
-    assignmentsRpc.api.me.assignments.$get(undefined, rpcOptions({ signal })),
-    { authContext: 'session' },
-  );
+export async function fetchMyAssignments(signal?: AbortSignal): Promise<{ assignments: StudentAssignment[] }> {
+  const data = await unwrapRpc(assignmentsRpc.api.me.assignments.$get(undefined, rpcOptions({ signal })), {
+    authContext: 'session',
+  });
   return { assignments: data.assignments.map(normalizeAssignment) };
 }
 
-export async function fetchAssignmentDetail(
-  assignmentId: string,
-  signal?: AbortSignal,
-): Promise<AssignmentDetail> {
+export async function fetchAssignmentDetail(assignmentId: string, signal?: AbortSignal): Promise<AssignmentDetail> {
   const data = await unwrapRpc(
     assignmentsRpc.api.assignments[':id'].$get(
       { param: { id: encodeURIComponent(assignmentId) } },
@@ -649,9 +596,7 @@ export async function fetchAssignmentDetail(
     { authContext: 'session' },
   );
 
-  const questions = data.homework.questions
-    .map(normalizeQuestion)
-    .filter((q): q is PlatformQuestion => q !== null);
+  const questions = data.homework.questions.map(normalizeQuestion).filter((q): q is PlatformQuestion => q !== null);
 
   const assignment = normalizeAssignment({
     ...data.assignment,
@@ -684,20 +629,6 @@ export async function fetchAssignmentDetail(
   return { assignment, homework, draft, attachments, submissions };
 }
 
-export async function fetchAssignmentDraft(
-  assignmentId: string,
-  signal?: AbortSignal,
-): Promise<ServerDraft> {
-  const data = await unwrapRpc(
-    assignmentsRpc.api.assignments[':id'].draft.$get(
-      { param: { id: encodeURIComponent(assignmentId) } },
-      rpcOptions({ signal }),
-    ),
-    { authContext: 'session' },
-  );
-  return normalizeDraft(data.draft);
-}
-
 export async function saveAssignmentDraft(
   assignmentId: string,
   payload: DraftPayload,
@@ -720,51 +651,24 @@ export function submitAssignment(
   assignmentId: string,
   payload: AssignmentSubmitPayload,
 ): Promise<AssignmentSubmitResponse> {
-  return platformRequest<AssignmentSubmitResponse>(
-    `/api/assignments/${encodeURIComponent(assignmentId)}/submit`,
-    {
-      method: 'POST',
-      body: payload,
-    },
-  );
+  return platformRequest<AssignmentSubmitResponse>(`/api/assignments/${encodeURIComponent(assignmentId)}/submit`, {
+    method: 'POST',
+    body: payload,
+  });
 }
 
-export async function fetchMySubmissions(
-  signal?: AbortSignal,
-): Promise<{ submissions: StudentSubmissionSummary[] }> {
-  const data = await platformRequest<{ submissions?: StudentSubmissionSummary[] }>(
-    '/api/me/submissions',
-    { signal },
-  );
-  return { submissions: Array.isArray(data.submissions) ? data.submissions : [] };
-}
-
-export async function fetchSubmissionDetail(
-  submissionId: string,
-  signal?: AbortSignal,
-): Promise<SubmissionDetail> {
-  const data = await platformRequest<Record<string, unknown>>(
-    `/api/submissions/${encodeURIComponent(submissionId)}`,
-    { signal },
-  );
+export async function fetchSubmissionDetail(submissionId: string, signal?: AbortSignal): Promise<SubmissionDetail> {
+  const data = await platformRequest<Record<string, unknown>>(`/api/submissions/${encodeURIComponent(submissionId)}`, {
+    signal,
+  });
 
   const sub = asRecord(data.submission);
   const hw = asRecord(data.homework);
 
-  const rawQuestions = Array.isArray(hw.questions)
-    ? hw.questions
-    : Array.isArray(sub.questions)
-      ? sub.questions
-      : [];
-  const questions = rawQuestions
-    .map(normalizeQuestion)
-    .filter((q): q is PlatformQuestion => q !== null);
+  const rawQuestions = Array.isArray(hw.questions) ? hw.questions : Array.isArray(sub.questions) ? sub.questions : [];
+  const questions = rawQuestions.map(normalizeQuestion).filter((q): q is PlatformQuestion => q !== null);
 
-  const rawReviews = Array.isArray(data.reviews)
-    ? data.reviews
-    : Array.isArray(sub.reviews)
-      ? sub.reviews
-      : [];
+  const rawReviews = Array.isArray(data.reviews) ? data.reviews : Array.isArray(sub.reviews) ? sub.reviews : [];
   const reviews: QuestionReview[] = rawReviews.map((item) => {
     const r = asRecord(item);
     return {
@@ -814,9 +718,7 @@ export async function fetchSubmissionDetail(
       sub.results && typeof sub.results === 'object' && !Array.isArray(sub.results)
         ? (sub.results as Record<string, QuestionResult | undefined>)
         : null,
-    skipped: Array.isArray(sub.skipped)
-      ? sub.skipped.filter((x): x is string => typeof x === 'string')
-      : [],
+    skipped: Array.isArray(sub.skipped) ? sub.skipped.filter((x): x is string => typeof x === 'string') : [],
     selfChecks,
     hintsOpened: Array.isArray(sub.hintsOpened)
       ? sub.hintsOpened.filter((x): x is string => typeof x === 'string')
@@ -836,15 +738,9 @@ export async function fetchSubmissionDetail(
   };
 }
 
-export async function fetchLessonProgress(
-  lessonId: string,
-  signal?: AbortSignal,
-): Promise<LessonProgress> {
+export async function fetchLessonProgress(lessonId: string, signal?: AbortSignal): Promise<LessonProgress> {
   const data = await unwrapRpc(
-    plansRpc.api.lessons[':id'].progress.$get(
-      { param: { id: encodeURIComponent(lessonId) } },
-      rpcOptions({ signal }),
-    ),
+    plansRpc.api.lessons[':id'].progress.$get({ param: { id: encodeURIComponent(lessonId) } }, rpcOptions({ signal })),
     { authContext: 'session' },
   );
   return data.progress;
@@ -875,10 +771,7 @@ export async function fetchMyMastery(signal?: AbortSignal): Promise<{ topics: To
   return { topics: Array.isArray(data.topics) ? data.topics : [] };
 }
 
-export async function fetchNotifications(
-  unreadOnly = false,
-  signal?: AbortSignal,
-): Promise<NotificationsResponse> {
+export async function fetchNotifications(unreadOnly = false, signal?: AbortSignal): Promise<NotificationsResponse> {
   const query = unreadOnly ? '?unreadOnly=1' : '';
   const data = await platformRequest<{
     notifications?: NotificationItem[];
@@ -907,25 +800,18 @@ export async function markNotificationsRead(input: {
 export async function fetchStudentCoursesCatalog(
   signal?: AbortSignal,
 ): Promise<{ courses: StudentCourseCatalogItem[] }> {
-  const data = await platformRequest<{ courses?: StudentCourseCatalogItem[] }>(
-    '/api/courses/catalog',
-    { signal },
-  );
+  const data = await platformRequest<{ courses?: StudentCourseCatalogItem[] }>('/api/courses/catalog', { signal });
   return { courses: Array.isArray(data.courses) ? data.courses : [] };
 }
 
-export function enrollInCourse(
-  courseId: string,
-): Promise<{ ok: true; enrolled: boolean; courseId: string }> {
+export function enrollInCourse(courseId: string): Promise<{ ok: true; enrolled: boolean; courseId: string }> {
   return platformRequest<{ ok: true; enrolled: boolean; courseId: string }>(
     `/api/courses/${encodeURIComponent(courseId)}/enroll`,
     { method: 'POST' },
   );
 }
 
-export function unenrollFromCourse(
-  courseId: string,
-): Promise<{ ok: true; enrolled: boolean; courseId: string }> {
+export function unenrollFromCourse(courseId: string): Promise<{ ok: true; enrolled: boolean; courseId: string }> {
   return platformRequest<{ ok: true; enrolled: boolean; courseId: string }>(
     `/api/courses/${encodeURIComponent(courseId)}/enroll`,
     { method: 'DELETE' },

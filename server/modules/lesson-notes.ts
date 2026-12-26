@@ -1,10 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
-import {
-  toIso,
-  type AssertSatisfies,
-  type ExtractHonoSchema,
-} from '../../shared/contracts/common.ts';
+import { toIso, type AssertSatisfies, type ExtractHonoSchema } from '../../shared/contracts/common.ts';
 import {
   createLessonNoteRoute,
   deleteLessonNoteRoute,
@@ -21,11 +17,6 @@ import type { AppDeps, AppEnv, DbRow } from '../types.ts';
 const MAX_NOTE_LENGTH = 5000;
 const MAX_QUOTE_LENGTH = 500;
 const MAX_CONTEXT_LENGTH = 80;
-
-export type FormattedLessonNote = LessonNote & {
-  lessonTitle?: string;
-  lessonTopic?: string;
-};
 
 interface ParsedAnchor {
   quote: string;

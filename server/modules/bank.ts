@@ -12,18 +12,12 @@ import {
   type QuestionBankItem,
 } from '../../shared/contracts/bank.ts';
 import { TEXTBOOK_ID_RE } from '../../shared/contracts/textbooks.ts';
-import {
-  toIso,
-  type AssertSatisfies,
-  type ExtractHonoSchema,
-} from '../../shared/contracts/common.ts';
+import { toIso, type AssertSatisfies, type ExtractHonoSchema } from '../../shared/contracts/common.ts';
 import { sha256Hex } from '../shared/crypto.ts';
 import { readJsonBody, resolveRequestOrigin } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
 import type { AppContext, AppDeps, AppEnv, DbRow, SqlClient } from '../types.ts';
 import { writeAuditLog } from './auth.ts';
-
-export type FormattedBankItem = QuestionBankItem;
 
 export interface FormattedMcpToken {
   id: string;
@@ -148,17 +142,13 @@ function parseOptionalYear(raw: unknown): number | null {
 
 export function formatBankItem(row: DbRow): QuestionBankItem {
   const rawGrade = row.grade;
-  const parsedGrade =
-    rawGrade === null || rawGrade === undefined || rawGrade === '' ? null : Number(rawGrade);
+  const parsedGrade = rawGrade === null || rawGrade === undefined || rawGrade === '' ? null : Number(rawGrade);
   const grade =
-    parsedGrade !== null && Number.isInteger(parsedGrade) && parsedGrade >= 5 && parsedGrade <= 11
-      ? parsedGrade
-      : null;
+    parsedGrade !== null && Number.isInteger(parsedGrade) && parsedGrade >= 5 && parsedGrade <= 11 ? parsedGrade : null;
   const rawFingerprint = typeof row.fingerprint === 'string' ? row.fingerprint.trim() : '';
   const rawTextbookId = typeof row.textbook_id === 'string' ? row.textbook_id.trim() : '';
   const rawSectionRef = typeof row.section_ref === 'string' ? row.section_ref.trim() : '';
-  const rawExerciseNumber =
-    typeof row.exercise_number === 'string' ? row.exercise_number.trim() : '';
+  const rawExerciseNumber = typeof row.exercise_number === 'string' ? row.exercise_number.trim() : '';
 
   const textbook: BankItemTextbookSummary | null =
     typeof row.tb_id === 'string' && row.tb_id.trim()
@@ -259,8 +249,7 @@ export async function queryQuestionBank(
     conditions.push(`LOWER(qb.textbook_id) = $${params.length}`);
   }
 
-  const sectionRefFilter =
-    typeof filter.sectionRef === 'string' ? filter.sectionRef.trim().replace(/\s+/g, ' ') : '';
+  const sectionRefFilter = typeof filter.sectionRef === 'string' ? filter.sectionRef.trim().replace(/\s+/g, ' ') : '';
   if (sectionRefFilter) {
     params.push(sectionRefFilter);
     conditions.push(
@@ -373,11 +362,7 @@ function normalizeBankMetadata(
   const rawTags = input.tags !== undefined ? input.tags : fallback?.tags;
   let tags: string[] = [];
   if (rawTags !== undefined) {
-    const parsedList = Array.isArray(rawTags)
-      ? rawTags
-      : input.tags === undefined
-        ? parseTagsColumn(rawTags)
-        : null;
+    const parsedList = Array.isArray(rawTags) ? rawTags : input.tags === undefined ? parseTagsColumn(rawTags) : null;
     if (!Array.isArray(parsedList)) {
       return { error: 'Теги должны быть массивом строк' };
     }
@@ -429,30 +414,26 @@ function normalizeBankMetadata(
   const rawVerified = input.verified !== undefined ? input.verified : fallback?.verified;
   const verified = Boolean(rawVerified);
 
-  const rawTextbookId =
-    input.textbookId !== undefined ? input.textbookId : fallback?.textbookId;
+  const rawTextbookId = input.textbookId !== undefined ? input.textbookId : fallback?.textbookId;
   let textbookId: string | null = null;
   if (rawTextbookId !== undefined && rawTextbookId !== null) {
     if (typeof rawTextbookId !== 'string') {
       return {
-        error:
-          'Идентификатор учебника должен содержать строчные латинские буквы, цифры, дефис или подчёркивание',
+        error: 'Идентификатор учебника должен содержать строчные латинские буквы, цифры, дефис или подчёркивание',
       };
     }
     const trimmed = rawTextbookId.trim().toLowerCase();
     if (trimmed) {
       if (!TEXTBOOK_ID_RE.test(trimmed)) {
         return {
-          error:
-            'Идентификатор учебника должен содержать строчные латинские буквы, цифры, дефис или подчёркивание',
+          error: 'Идентификатор учебника должен содержать строчные латинские буквы, цифры, дефис или подчёркивание',
         };
       }
       textbookId = trimmed;
     }
   }
 
-  const rawSectionRef =
-    input.sectionRef !== undefined ? input.sectionRef : fallback?.sectionRef;
+  const rawSectionRef = input.sectionRef !== undefined ? input.sectionRef : fallback?.sectionRef;
   let sectionRef: string | null = null;
   if (rawSectionRef !== undefined && rawSectionRef !== null) {
     if (typeof rawSectionRef !== 'string') {
@@ -465,8 +446,7 @@ function normalizeBankMetadata(
     sectionRef = trimmed ? trimmed : null;
   }
 
-  const rawExerciseNumber =
-    input.exerciseNumber !== undefined ? input.exerciseNumber : fallback?.exerciseNumber;
+  const rawExerciseNumber = input.exerciseNumber !== undefined ? input.exerciseNumber : fallback?.exerciseNumber;
   let exerciseNumber: string | null = null;
   if (rawExerciseNumber !== undefined && rawExerciseNumber !== null) {
     if (typeof rawExerciseNumber !== 'string') {
@@ -526,10 +506,7 @@ function validateAndNormalizeBankQuestion(rawQuestion: unknown, rawTopic: unknow
       const subRec = sub as unknown as Record<string, unknown>;
       return {
         ...subRec,
-        id:
-          typeof subRec.id === 'string' && subRec.id.trim()
-            ? subRec.id.trim()
-            : `${baseId}-${idx + 1}`,
+        id: typeof subRec.id === 'string' && subRec.id.trim() ? subRec.id.trim() : `${baseId}-${idx + 1}`,
       };
     });
     candidate = {
@@ -612,17 +589,8 @@ export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       if (metaRes.error !== undefined) {
         return c.json({ error: metaRes.error }, 400);
       }
-      const {
-        grade,
-        subject,
-        tags,
-        source,
-        fingerprint,
-        verified,
-        textbookId,
-        sectionRef,
-        exerciseNumber,
-      } = metaRes.meta;
+      const { grade, subject, tags, source, fingerprint, verified, textbookId, sectionRef, exerciseNumber } =
+        metaRes.meta;
 
       const id = randomUUID();
       const createdBy = c.get('user')?.id || null;
@@ -716,17 +684,8 @@ export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       if (metaRes.error !== undefined) {
         return c.json({ error: metaRes.error }, 400);
       }
-      const {
-        grade,
-        subject,
-        tags,
-        source,
-        fingerprint,
-        verified,
-        textbookId,
-        sectionRef,
-        exerciseNumber,
-      } = metaRes.meta;
+      const { grade, subject, tags, source, fingerprint, verified, textbookId, sectionRef, exerciseNumber } =
+        metaRes.meta;
 
       let rows: DbRow[];
       try {
@@ -773,7 +732,10 @@ export function registerBankRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       return c.json({ ok: true as const }, 200);
     });
 
-  const _verifyBankContract: AssertSatisfies<ExtractHonoSchema<typeof bankRouter>, ExtractHonoSchema<BankRpcApp>> = true;
+  const _verifyBankContract: AssertSatisfies<
+    ExtractHonoSchema<typeof bankRouter>,
+    ExtractHonoSchema<BankRpcApp>
+  > = true;
   void _verifyBankContract;
 
   app.route('/', bankRouter);

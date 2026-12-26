@@ -46,5 +46,3 @@ export function createLogger(baseMeta: Record<string, unknown> = {}): AppLogger 
     child: (extraMeta = {}) => createLogger({ ...baseMeta, ...extraMeta }),
   };
 }
-
-export const logger: AppLogger = createLogger({ service: 'anymath' });
