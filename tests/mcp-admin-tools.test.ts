@@ -4,11 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../server/app-hono.ts';
-import { createMcpServer } from '../server/mcp.ts';
 import type { AuthRole } from '../server/types.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester } from './helpers/http.ts';
+import { connectTestMcpClient } from './helpers/mcp.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -71,55 +71,25 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req<T = Record<string, unknown>>(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      cookie = '',
-    }: {
-      body?: unknown;
-      cookie?: string;
-    } = {},
-  ): Promise<{ status: number; json: T; cookie: string }> {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
+  const req = createRequester(app);
 
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    const json = contentType.includes('application/json') ? ((await response.json()) as T) : (null as T);
-    return { status: response.status, json, cookie: nextCookie };
-  }
-
-  async function connectMcp(role: AuthRole, userId: string) {
-    const server = createMcpServer({
+  function connectMcp(role: AuthRole, userId: string) {
+    return connectTestMcpClient({
       sql,
       storage: app.deps.storage,
-      mcpActor: { isTutorSecret: false, role, userId },
+      role,
+      userId,
+      name: `mcp-${role}-test`,
     });
-    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: `mcp-${role}-test`, version: '1.0.0' });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    return client;
   }
 
-  async function connectMcpTutorSecret() {
-    const server = createMcpServer({ sql, storage: app.deps.storage });
-    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: 'mcp-tutor-secret-test', version: '1.0.0' });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    return client;
+  function connectMcpTutorSecret() {
+    return connectTestMcpClient({
+      sql,
+      storage: app.deps.storage,
+      tutorSecret: true,
+      name: 'mcp-tutor-secret-test',
+    });
   }
 
   async function cleanup() {

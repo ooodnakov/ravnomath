@@ -1,5 +1,5 @@
 import { TOPIC_FALLBACK } from '../format';
-import { countMarkdownSections, formatNoteMarkdown, slugifyFilename } from '../math/frontmatter';
+import { countMarkdownSections, formatNoteMarkdown, slugifyFilename } from '../../shared/math/frontmatter';
 import type { Note, NoteInput } from '../types';
 
 export interface SnippetAction {

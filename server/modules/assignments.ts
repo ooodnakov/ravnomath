@@ -66,11 +66,22 @@ type DeleteResult =
   | { ok: false; status: 403 | 404; error: string }
   | { ok: true };
 
+type CreateAssignmentResult =
+  | { ok: false; status: 400 | 403 | 404; error: string }
+  | { ok: true; assignment: Assignment; studentName: string };
+
 export interface AssignmentCoreDeps {
   sql: SqlClient;
   storage?: Pick<StorageProvider, 'delete'> | null;
   jobs?: Pick<JobQueue, 'enqueueJob'> | null;
   logger?: Pick<AppLogger, 'warn'> | null;
+  actorId?: string | null;
+  canAccessStudent: (sql: SqlClient, studentId: string) => Promise<boolean>;
+}
+
+export interface CreateAssignmentCoreDeps {
+  sql: SqlClient;
+  jobs?: JobQueue | null;
   actorId?: string | null;
   canAccessStudent: (sql: SqlClient, studentId: string) => Promise<boolean>;
 }
@@ -114,6 +125,80 @@ function formatAssignment(row: DbRow): Assignment {
     ...(row.grading_mode !== undefined ? { gradingMode: normalizeGradingMode(row.grading_mode) } : {}),
     ...(row.allow_attachments !== undefined ? { allowAttachments: Boolean(row.allow_attachments) } : {}),
     ...(row.attempts_used !== undefined ? { attemptsUsed: Number(row.attempts_used || 0) } : {}),
+  };
+}
+
+export async function createAssignmentCore(
+  deps: CreateAssignmentCoreDeps,
+  body: DbRow,
+): Promise<CreateAssignmentResult> {
+  const { sql } = deps;
+  const studentId = typeof body.studentId === 'string' ? body.studentId.trim() : '';
+  const homeworkId = typeof body.homeworkId === 'string' ? body.homeworkId.trim() : '';
+  if (!studentId || !homeworkId) {
+    return { ok: false, status: 400, error: 'Укажите studentId и homeworkId' };
+  }
+
+  const allowed = await deps.canAccessStudent(sql, studentId);
+  if (!allowed) return { ok: false, status: 403, error: 'Нет доступа к этому ученику' };
+
+  const [studentRows, hwRows] = await Promise.all([
+    sql`SELECT id, full_name FROM users WHERE id = ${studentId} AND role = 'student' LIMIT 1`,
+    sql`SELECT id, title, grading_mode, allow_attachments FROM homework WHERE id = ${homeworkId} LIMIT 1`,
+  ]);
+  if (!studentRows.length) return { ok: false, status: 404, error: 'Ученик не найден' };
+  if (!hwRows.length) return { ok: false, status: 404, error: 'Домашнее задание не найдено' };
+
+  const due = parseOptionalIsoDate(body.dueAt);
+  if (!due.ok) return { ok: false, status: 400, error: 'Некорректная дата dueAt' };
+
+  const maxAttempts = body.maxAttempts === undefined ? 3 : Number(body.maxAttempts);
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
+    return { ok: false, status: 400, error: 'maxAttempts должен быть целым числом от 1 до 50' };
+  }
+
+  const titleOverride =
+    typeof body.titleOverride === 'string' ? body.titleOverride.trim().slice(0, 160) : '';
+  const showAnswersAfterReview =
+    body.showAnswersAfterReview !== undefined ? Boolean(body.showAnswersAfterReview) : true;
+  const id = randomUUID();
+
+  const rows = await sql`
+    INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
+    VALUES (${id}, ${studentId}, ${homeworkId}, ${deps.actorId || null}, ${titleOverride}, ${due.value}::timestamptz, ${maxAttempts}, 'todo', ${showAnswersAfterReview})
+    RETURNING *
+  `;
+
+  const displayTitle = titleOverride || String(hwRows[0].title || '');
+  await createNotification({
+    sql,
+    jobs: deps.jobs ?? null,
+    userId: studentId,
+    kind: 'assignment_assigned',
+    title: 'Новое задание',
+    body: displayTitle,
+    link: `/assignment/${id}`,
+    payload: { assignmentId: id, homeworkId },
+    enqueueTelegram: true,
+  });
+
+  await writeAuditLog(sql, {
+    actorId: deps.actorId || null,
+    action: 'assignment.create',
+    entityType: 'assignment',
+    entityId: id,
+    meta: { studentId, homeworkId },
+  });
+
+  return {
+    ok: true,
+    assignment: formatAssignment({
+      ...rows[0],
+      homework_title: hwRows[0].title,
+      grading_mode: hwRows[0].grading_mode,
+      allow_attachments: hwRows[0].allow_attachments,
+    }),
+    studentName: String(studentRows[0].full_name || ''),
   };
 }
 
@@ -250,7 +335,7 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
   const { requireUser, requireRole } = auth;
   const staffOnly = requireRole('teacher', 'admin');
 
-  function assignmentCoreDeps(c: AppContext): AssignmentCoreDeps {
+  function assignmentCoreDeps(c: AppContext): AssignmentCoreDeps & { jobs: JobQueue } {
     return {
       sql,
       storage,
@@ -450,75 +535,13 @@ export function registerAssignmentRoutes(app: Hono<AppEnv>, deps: AppDeps): void
     })
     .openapi({ ...createTeacherAssignmentRoute, middleware: staffOnly }, async (c) => {
       const body = c.req.valid('json');
-      const user = c.get('user');
-      const isAdminSecret = Boolean(c.get('isAdminSecret'));
-      const studentId = body.studentId.trim();
-      const homeworkId = body.homeworkId.trim();
-      if (!studentId || !homeworkId) {
-        return c.json({ error: 'Укажите studentId и homeworkId' }, 400);
+      const result = await createAssignmentCore(assignmentCoreDeps(c), body);
+      if (!result.ok) {
+        if (result.status === 400) return c.json({ error: result.error }, 400);
+        if (result.status === 403) return c.json({ error: result.error }, 403);
+        return c.json({ error: result.error }, 404);
       }
-
-      const allowed = await canAccessStudent(sql, user, studentId, { isAdminSecret });
-      if (!allowed) return c.json({ error: 'Нет доступа к этому ученику' }, 403);
-
-      const [studentRows, hwRows] = await Promise.all([
-        sql`SELECT id FROM users WHERE id = ${studentId} AND role = 'student' LIMIT 1`,
-        sql`SELECT id, title, grading_mode, allow_attachments FROM homework WHERE id = ${homeworkId} LIMIT 1`,
-      ]);
-      if (!studentRows.length) return c.json({ error: 'Ученик не найден' }, 404);
-      if (!hwRows.length) return c.json({ error: 'Домашнее задание не найдено' }, 404);
-
-      const due = parseOptionalIsoDate(body.dueAt);
-      if (!due.ok) return c.json({ error: 'Некорректная дата dueAt' }, 400);
-
-      const maxAttempts = body.maxAttempts === undefined ? 3 : Number(body.maxAttempts);
-      if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 50) {
-        return c.json({ error: 'maxAttempts должен быть целым числом от 1 до 50' }, 400);
-      }
-
-      const titleOverride = typeof body.titleOverride === 'string' ? body.titleOverride.trim().slice(0, 160) : '';
-      const showAnswersAfterReview =
-        body.showAnswersAfterReview !== undefined ? Boolean(body.showAnswersAfterReview) : true;
-      const id = randomUUID();
-
-      const rows = await sql`
-        INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
-        VALUES (${id}, ${studentId}, ${homeworkId}, ${user?.id || null}, ${titleOverride}, ${due.value}::timestamptz, ${maxAttempts}, 'todo', ${showAnswersAfterReview})
-        RETURNING *
-      `;
-
-      const displayTitle = titleOverride || hwRows[0].title;
-      await createNotification({
-        sql,
-        jobs,
-        userId: studentId,
-        kind: 'assignment_assigned',
-        title: 'Новое задание',
-        body: displayTitle,
-        link: `/assignment/${id}`,
-        payload: { assignmentId: id, homeworkId },
-        enqueueTelegram: true,
-      });
-
-      await writeAuditLog(sql, {
-        actorId: user?.id || null,
-        action: 'assignment.create',
-        entityType: 'assignment',
-        entityId: id,
-        meta: { studentId, homeworkId },
-      });
-
-      return c.json(
-        {
-          assignment: formatAssignment({
-            ...rows[0],
-            homework_title: hwRows[0].title,
-            grading_mode: hwRows[0].grading_mode,
-            allow_attachments: hwRows[0].allow_attachments,
-          }),
-        },
-        201,
-      );
+      return c.json({ assignment: result.assignment }, 201);
     })
     .openapi({ ...updateTeacherAssignmentRoute, middleware: staffOnly }, async (c) => {
       const { id } = c.req.valid('param');

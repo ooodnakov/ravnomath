@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createTempDir, removeTempDir } from './env.ts';
 import type { HomeworkData } from '../../lib.ts';
 import type { StarterBankItem } from '../../server/modules/bank-seed.ts';
 import type { TextbookCatalogEntry } from '../../server/modules/textbooks.ts';
@@ -393,7 +393,7 @@ export const SYNTHETIC_STARTER_BANK: StarterBankItem[] = [
 ];
 
 export function createTestContentFixtures(prefix = 'anymath-fixtures-'): TestContentFixtures {
-  const rootDir = mkdtempSync(path.join(tmpdir(), prefix));
+  const rootDir = createTempDir(prefix);
   const notesDir = path.join(rootDir, 'notes');
   const bankDir = path.join(rootDir, 'bank');
   const homeworksDir = path.join(rootDir, 'homeworks');
@@ -423,7 +423,7 @@ export function createTestContentFixtures(prefix = 'anymath-fixtures-'): TestCon
     initialHomeworkPath,
     textbooksPath,
     cleanup() {
-      rmSync(rootDir, { recursive: true, force: true });
+      removeTempDir(rootDir);
     },
   };
 }

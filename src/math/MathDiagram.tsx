@@ -1,6 +1,6 @@
 import { memo, useId, useMemo } from 'react';
-import { parseDiagram } from './diagram';
-import type { DiagramKind } from './diagram';
+import { parseDiagram } from '../../shared/math/diagram';
+import type { DiagramKind } from '../../shared/math/diagram';
 import { ChartSvg } from './diagram-svg/ChartSvg';
 import { GeometrySvg } from './diagram-svg/GeometrySvg';
 import { NumberLineSvg } from './diagram-svg/NumberLineSvg';

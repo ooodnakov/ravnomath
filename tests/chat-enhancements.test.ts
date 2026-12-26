@@ -3,11 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createApp } from '../server/app-hono.ts';
-import { createMcpServer } from '../server/mcp.ts';
 import { splitSqlStatements } from '../server/migrate.ts';
 import {
   authorizeChatWsRequest,
@@ -16,6 +13,8 @@ import {
   type ChatSocket,
 } from '../server/modules/chat.ts';
 import type { FetchLike } from '../server/types.ts';
+import { createRequester } from './helpers/http.ts';
+import { connectTestMcpClient } from './helpers/mcp.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -88,52 +87,7 @@ async function makeEnv(options: { telegramMessageIdStart?: number } = {}) {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      formData = undefined,
-      cookie = '',
-      bearer = '',
-    }: {
-      body?: unknown;
-      formData?: FormData;
-      cookie?: string;
-      bearer?: string;
-    } = {},
-  ) {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData !== undefined ? formData : body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    }
-
-    return {
-      status: response.status,
-      json,
-      headers: response.headers,
-      response,
-      cookie: nextCookie,
-    };
-  }
+  const req = createRequester(app);
 
   async function seedWorld() {
     const adminReg = await req('POST', '/api/auth/register', {
@@ -892,29 +846,22 @@ test('refactored MCP chat tools support group_id, photo-only send, nextCursor, s
       s1Sock.socket,
     );
 
-    const teacherServer = createMcpServer({
+    const tClient = await connectTestMcpClient({
       sql,
       key: TUTOR_SECRET,
       storage: app.deps.storage,
       jobs: app.deps.jobs,
-      mcpActor: { role: 'teacher', userId: u.teacherA.id, authType: 'mcp_token' },
+      actor: { role: 'teacher', userId: u.teacherA.id, authType: 'mcp_token' },
+      name: 't-test',
     });
-    const studentServer = createMcpServer({
+    const sClient = await connectTestMcpClient({
       sql,
       key: TUTOR_SECRET,
       storage: app.deps.storage,
       jobs: app.deps.jobs,
-      mcpActor: { role: 'student', userId: u.student1.id, authType: 'mcp_token' },
+      actor: { role: 'student', userId: u.student1.id, authType: 'mcp_token' },
+      name: 's-test',
     });
-
-    const [tClientTx, tServerTx] = InMemoryTransport.createLinkedPair();
-    const [sClientTx, sServerTx] = InMemoryTransport.createLinkedPair();
-    await teacherServer.connect(tServerTx);
-    await studentServer.connect(sServerTx);
-    const tClient = new Client({ name: 't-test', version: '1.0.0' });
-    const sClient = new Client({ name: 's-test', version: '1.0.0' });
-    await tClient.connect(tClientTx);
-    await sClient.connect(sClientTx);
 
     try {
       // 1. Photo-only send to group chat via MCP

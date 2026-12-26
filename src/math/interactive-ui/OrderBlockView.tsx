@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, Check, RotateCcw } from 'lucide-react';
-import { checkOrderSequence } from '../interactive/checkVerifier.ts';
-import type { ParsedOrderBlock } from '../interactive/types.ts';
-import { computeDeterministicShuffle } from '../interactive/yamlMini.ts';
+import { checkOrderSequence } from '../../../shared/math/interactive/checkVerifier.ts';
+import type { ParsedOrderBlock } from '../../../shared/math/interactive/types.ts';
+import { computeDeterministicShuffle } from '../../../shared/math/interactive/yamlMini.ts';
 import { MathText } from '../MathText';
 import { KIND_LABELS, RichMathText } from './shared';
 

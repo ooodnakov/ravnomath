@@ -6,9 +6,9 @@ import {
   parseInline,
   parseMarkdown,
   verifyInlineBlankAnswer,
-} from '../src/math/markdown.ts';
-import type { BlockNode, InlineNode } from '../src/math/markdown.ts';
-import { computeDeterministicShuffle } from '../src/math/interactive/yamlMini.ts';
+} from '../shared/math/markdown.ts';
+import type { BlockNode, InlineNode } from '../shared/math/markdown.ts';
+import { computeDeterministicShuffle } from '../shared/math/interactive/yamlMini.ts';
 
 function collectAllInlineNodes(blocks: BlockNode[]): InlineNode[] {
   const out: InlineNode[] = [];

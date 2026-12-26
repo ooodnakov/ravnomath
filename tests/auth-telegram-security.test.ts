@@ -12,17 +12,14 @@ import { createMailer, type SendRawEmailPayload } from '../server/shared/mailer.
 import { toBase64Url } from '../server/shared/web-push.ts';
 import type { FetchLike } from '../server/types.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester, extractCookie } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-function extractCookie(headers: Headers, name: string): string {
-  const raw = headers.get('set-cookie') || '';
-  const m = new RegExp(`(${name}=[^;]+)`).exec(raw);
-  return m ? m[1] : '';
-}
+
 
 async function makeTelegramOidcEnv() {
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -82,36 +79,7 @@ async function makeTelegramOidcEnv() {
     fetchImpl: mockFetch,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      cookie = '',
-    }: {
-      body?: unknown;
-      cookie?: string;
-    } = {},
-  ) {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-    const nextCookie = extractCookie(response.headers, 'math_session') || cookie;
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    }
-    return { status: response.status, headers: response.headers, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   return {
     db,
@@ -449,22 +417,7 @@ test('Password reset tokens are revoked and fail credential-version check after 
     appUrl: 'https://app.example.com',
   });
 
-  async function req(method: string, urlPath: string, { body, cookie = '' }: { body?: unknown; cookie?: string } = {}) {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-    const nextCookie = extractCookie(res.headers, 'math_session') || cookie;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await res.json().catch(() => null);
-    return { status: res.status, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   function extractResetToken(emailText: string): string {
     const m = /token=([A-Za-z0-9_-]+)/.exec(emailText);
@@ -594,22 +547,7 @@ test('Logout removes device push subscription by endpoint or session binding wit
     };
   }
 
-  async function req(method: string, urlPath: string, { body, cookie = '' }: { body?: unknown; cookie?: string } = {}) {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-    const nextCookie = extractCookie(res.headers, 'math_session') || cookie;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await res.json().catch(() => null);
-    return { status: res.status, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   try {
     const s1 = await req('POST', '/api/auth/register', {

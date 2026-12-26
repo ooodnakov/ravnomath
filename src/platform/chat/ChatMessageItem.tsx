@@ -18,7 +18,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { MathFormula, MathText } from '../../math/MathText';
-import { splitMath } from '../../math/parse';
+import { splitMath } from '../../../shared/math/parse';
 import { CHAT_REACTION_KEYS } from '../chatApi';
 import type { ChatAttachment, ChatMention, ChatMessage, ChatReactionKey } from '../chatApi';
 import { ChatContextCard } from './ChatContextCard';

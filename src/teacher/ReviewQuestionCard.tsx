@@ -1,6 +1,6 @@
 import { CheckCircle2, ChevronLeft, ChevronRight, Paperclip, ScanText, XCircle } from 'lucide-react';
 import { formatAnswer, topicOf } from '../format';
-import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
+import { formatIntervalLatex, parseIntervalSet } from '../../shared/math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';

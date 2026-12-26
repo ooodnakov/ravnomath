@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
-RUN bun run build
+RUN bun run typecheck:client && bun run typecheck:server && bun run build:client
 
 FROM oven/bun:1-alpine AS runtime
 WORKDIR /app
@@ -24,17 +24,8 @@ COPY --from=build /app/dist ./dist
 COPY server ./server
 COPY shared ./shared
 COPY lib.ts ./
-COPY src/math/frontmatter.ts ./src/math/frontmatter.ts
-COPY src/math/markdown.ts ./src/math/markdown.ts
-COPY src/math/expression.ts ./src/math/expression.ts
-COPY src/math/interactive.ts ./src/math/interactive.ts
-COPY src/math/interactive ./src/math/interactive
-COPY src/math/geometry.ts ./src/math/geometry.ts
-COPY src/math/interval.ts ./src/math/interval.ts
-COPY src/math/diagram.ts ./src/math/diagram.ts
-COPY src/math/diagram ./src/math/diagram
 COPY scripts/schema.sql ./scripts/schema.sql
-COPY scripts/s3-smoke.ts ./scripts/s3-smoke.ts
+COPY scripts/s3-smoke.ts scripts/smoke-output.ts ./scripts/
 COPY scripts/seed-bank.ts ./scripts/seed-bank.ts
 COPY scripts/seed-courses.ts ./scripts/seed-courses.ts
 COPY scripts/lessons/env.ts ./scripts/lessons/env.ts

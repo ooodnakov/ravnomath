@@ -4,24 +4,50 @@ on:
   push:
     branches: [main]
     paths:
+      - "docs/**"
       - "site/**"
+      - "scripts/mcp-docs.ts"
+      - "server/mcp*.ts"
+      - "shared/**"
+      - "lib.ts"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "site/**"
+      - "scripts/mcp-docs.ts"
+      - "server/mcp*.ts"
+      - "shared/**"
+      - "lib.ts"
+      - "package.json"
+      - "bun.lock"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install root dependencies for MCP docs check
+        run: bun install --frozen-lockfile
+
+      - name: Check generated MCP documentation
+        run: bun run docs:mcp --check
 
       - uses: actions/setup-node@v4
         with:
@@ -30,8 +56,9 @@ jobs:
           cache-dependency-path: site/package-lock.json
 
       - uses: actions/configure-pages@v5
+        if: github.event_name != 'pull_request'
 
-      - name: Install dependencies
+      - name: Install site dependencies
         working-directory: site
         run: npm ci
 
@@ -40,10 +67,15 @@ jobs:
         run: npm run docs:build
 
       - uses: actions/upload-pages-artifact@v3
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
         with:
           path: site/.vitepress/dist
 
   deploy:
+    permissions:
+      pages: write
+      id-token: write
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     environment:

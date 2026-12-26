@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { flattenQuestions, validateHomework, validateNote, normalizeNote, type HomeworkLike } from '../lib.ts';
-import { TEXTBOOK_ID_RE, type NoteTextbookRef } from '../shared/contracts/textbooks.ts';
-import { getNoteTextbooksMap, listTextbooksWithLessons, replaceNoteTextbooks } from './modules/textbooks.ts';
-import { noteContentHash } from './notes-sync.ts';
+import { flattenQuestions, type HomeworkLike } from '../lib.ts';
+import type { Note } from '../shared/contracts/notes.ts';
+import { NoteTextbookRefSchema, TEXTBOOK_ID_RE, TextbookWithLessonsSchema, type NoteTextbookRef } from '../shared/contracts/textbooks.ts';
+import { publishHomeworkCore, updateHomeworkCore } from './modules/homework-service.ts';
+import { createNoteCore, deleteNoteCore, updateNoteCore } from './modules/notes-service.ts';
+import { getNoteTextbooksMap, listTextbooksWithLessons } from './modules/textbooks.ts';
 import { deleteStorageKeys, runInTx } from './shared/http.ts';
 import { validateNoteMarkup } from './shared/note-validator.ts';
 import type { McpToolContext } from './mcp.ts';
@@ -91,6 +92,9 @@ function noteSummaryItem(
     grade: parseMcpGrade(row.grade),
     subject: typeof row.subject === 'string' ? row.subject : '',
     source: (row.source === 'repo' ? 'repo' : 'db') as 'repo' | 'db',
+    moduleId: row.module_id ? String(row.module_id) : null,
+    isPublic: row.is_public !== false,
+    createdBy: row.created_by ? String(row.created_by) : null,
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
     textbooks,
@@ -105,6 +109,26 @@ function noteItem(
   return { ...noteSummaryItem(row, iso, textbooks), content: String(row.content ?? '') };
 }
 
+function mcpNoteFromService(note: Note) {
+  return {
+    id: note.id,
+    title: note.title,
+    topic: note.topic,
+    summary: note.summary,
+    order: note.order,
+    grade: note.grade,
+    subject: note.subject,
+    source: note.source,
+    moduleId: note.moduleId,
+    isPublic: note.isPublic !== false,
+    createdBy: note.createdBy,
+    created_at: note.createdAt,
+    updated_at: note.updatedAt,
+    textbooks: note.textbooks ?? [],
+    content: note.content,
+  };
+}
+
 const noteTextbookRefInputShape = z.object({
   textbookId: z
     .string()
@@ -112,43 +136,6 @@ const noteTextbookRefInputShape = z.object({
     .describe('Идентификатор учебника из list_textbooks (например: vilenkin-6)'),
   section: z.string().max(200).optional().describe('Раздел или параграф учебника'),
   pages: z.string().max(80).optional().describe('Номера страниц'),
-});
-
-const noteTextbookRefShape = z.object({
-  textbookId: z.string(),
-  title: z.string(),
-  authors: z.string(),
-  grade: z.string(),
-  year: z.number().int().nullable(),
-  subject: z.string(),
-  publisher: z.string(),
-  url: z.string(),
-  section: z.string(),
-  pages: z.string(),
-});
-
-const textbookWithLessonsShape = z.object({
-  id: z.string(),
-  title: z.string(),
-  authors: z.string(),
-  grade: z.string(),
-  year: z.number().int().nullable(),
-  subject: z.string(),
-  publisher: z.string(),
-  url: z.string(),
-  sortOrder: z.number().int(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  lessonCount: z.number().int(),
-  lessons: z.array(
-    z.object({
-      id: z.string(),
-      title: z.string(),
-      topic: z.string(),
-      section: z.string(),
-      pages: z.string(),
-    }),
-  ),
 });
 
 const noteSummaryShape = z.object({
@@ -160,12 +147,22 @@ const noteSummaryShape = z.object({
   grade: z.number().int().min(5).max(11).nullable(),
   subject: z.string(),
   source: z.enum(['repo', 'db']),
+  moduleId: z.string().nullable(),
+  isPublic: z.boolean(),
+  createdBy: z.string().nullable(),
   created_at: z.string(),
   updated_at: z.string(),
-  textbooks: z.array(noteTextbookRefShape),
+  textbooks: z.array(NoteTextbookRefSchema),
 });
 
 const noteOutputShape = noteSummaryShape.extend({ content: z.string() });
+
+const noteWriteMetaInputShape = {
+  moduleId: z.string().nullable().optional().describe('Модуль курса (moduleId); при создании с модулем урок по умолчанию приватный'),
+  isPublic: z.boolean().optional().describe('Явная публичность урока (перекрывает значение по умолчанию)'),
+  visibility: z.enum(['public', 'private']).optional().describe('Явная видимость урока'),
+  source: z.enum(['repo', 'db']).optional().describe('Происхождение урока: repo (синхронизируется из Markdown) или db'),
+};
 
 export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): void {
   const { sql, storage, isAdminActor, actorUserId, canAccessStudentMcp, iso, okResult, errResult, annotations } = ctx;
@@ -294,26 +291,13 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       annotations: annotations.write,
     },
     async ({ homework }) => {
-      const error = validateHomework(homework);
-      if (error) return errResult(error);
-      const id = randomUUID();
-      const hwTitle = String(homework.title ?? '');
-      const flatQuestions = flattenQuestions(homework as HomeworkLike);
-      const hasOpen = flatQuestions.some((q) => q.type === 'open');
-      const hasAuto = flatQuestions.some((q) => q.type !== 'open');
-      const gradingMode =
-        typeof homework.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(homework.gradingMode)
-          ? homework.gradingMode
-          : hasOpen && hasAuto
-            ? 'mixed'
-            : hasOpen
-              ? 'manual'
-              : 'auto';
-      await sql`
-        INSERT INTO homework (id, title, data, grading_mode, created_by)
-        VALUES (${id}, ${hwTitle}, ${JSON.stringify(homework)}::jsonb, ${gradingMode}, ${actorUserId})
-      `;
-      return okResult(`Работа «${hwTitle}» опубликована. id: ${id}`, { id });
+      const result = await publishHomeworkCore({
+        sql,
+        body: homework,
+        actor: { id: actorUserId, isAdmin: isAdminActor },
+      });
+      if (!result.ok) return errResult(result.error);
+      return okResult(`Работа «${result.homework.title}» опубликована. id: ${result.id}`, { id: result.id });
     },
   );
 
@@ -332,64 +316,17 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       annotations: annotations.write,
     },
     async ({ id, homework }) => {
-      const cleanId = id.trim();
-      if (!cleanId || cleanId.startsWith('prac-')) return errResult('Работа не найдена');
-
-      const existingRows = await sql<{
-        id: string;
-        created_by: string | null;
-        module_id: string | null;
-        allow_attachments: boolean;
-      }>`
-        SELECT id, created_by, module_id, allow_attachments
-        FROM homework
-        WHERE id = ${cleanId}
-          AND id NOT LIKE 'prac-%'
-        LIMIT 1
-      `;
-      if (!existingRows.length) return errResult('Работа не найдена');
-      const existing = existingRows[0];
-      if (!isAdminActor && (!actorUserId || existing.created_by !== actorUserId)) {
-        return errResult('Нет доступа к этой работе');
-      }
-
-      const { id: _transportId, ...cleanData } = homework;
-      const error = validateHomework(cleanData);
-      if (error) return errResult(error);
-
-      const hwTitle = String(cleanData.title ?? '');
-      const flatQuestions = flattenQuestions(cleanData as HomeworkLike);
-      const hasOpen = flatQuestions.some((q) => q.type === 'open');
-      const hasAuto = flatQuestions.some((q) => q.type !== 'open');
-      const gradingMode =
-        typeof cleanData.gradingMode === 'string' && ['auto', 'mixed', 'manual'].includes(cleanData.gradingMode)
-          ? cleanData.gradingMode
-          : hasOpen && hasAuto
-            ? 'mixed'
-            : hasOpen
-              ? 'manual'
-              : 'auto';
-      const allowAttachments =
-        cleanData.allowAttachments !== undefined
-          ? Boolean(cleanData.allowAttachments)
-          : existing.allow_attachments !== false;
-      const moduleId =
-        cleanData.moduleId !== undefined
-          ? typeof cleanData.moduleId === 'string' && cleanData.moduleId.trim()
-            ? cleanData.moduleId.trim()
-            : null
-          : existing.module_id || null;
-
-      await sql`
-        UPDATE homework
-        SET title = ${hwTitle},
-            data = ${JSON.stringify(cleanData)}::jsonb,
-            module_id = ${moduleId},
-            grading_mode = ${gradingMode},
-            allow_attachments = ${allowAttachments}
-        WHERE id = ${cleanId}
-      `;
-      return okResult(`Работа «${hwTitle}» обновлена. id: ${cleanId}`, { id: cleanId, title: hwTitle });
+      const result = await updateHomeworkCore({
+        sql,
+        id,
+        body: homework,
+        actor: { id: actorUserId, isAdmin: isAdminActor },
+      });
+      if (!result.ok) return errResult(result.error);
+      return okResult(`Работа «${result.homework.title}» обновлена. id: ${result.id}`, {
+        id: result.id,
+        title: result.homework.title,
+      });
     },
   );
 
@@ -549,7 +486,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     },
     async ({ topic, grade, subject }) => {
       const allRows = await sql`
-        SELECT id,title,topic,summary,sort_order,grade,subject,source,created_at,updated_at
+        SELECT id,title,topic,summary,sort_order,grade,subject,source,module_id,is_public,created_by,created_at,updated_at
         FROM notes
         ORDER BY sort_order ASC, updated_at DESC, created_at DESC
         LIMIT 1000
@@ -614,7 +551,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       annotations: annotations.read,
     },
     async ({ id }) => {
-      const rows = await sql`SELECT id,title,topic,summary,content,sort_order,grade,subject,source,created_at,updated_at FROM notes WHERE id=${id}`;
+      const rows = await sql`SELECT id,title,topic,summary,content,sort_order,grade,subject,source,module_id,is_public,created_by,created_at,updated_at FROM notes WHERE id=${id}`;
       if (!rows.length) return errResult('Конспект не найден');
       const textbooks = (await getNoteTextbooksMap(sql, [String(rows[0].id)])).get(String(rows[0].id)) ?? [];
       const note = noteItem(rows[0], iso, textbooks);
@@ -700,6 +637,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
             'Текст урока в Markdown + KaTeX. Поддерживает [!proof]-/[!solution]-, {#eq:...}/@eq:..., [[...]], диаграммы (plot/geometry/numberline/chart) и интерактивы (check/steps/explore/reactive/order/match/geometry-interactive). Подробная схема: anymath://schema/lesson.',
           ),
         textbooks: z.array(noteTextbookRefInputShape).max(20).optional().describe('Ссылки на учебники (textbookId, section, pages)'),
+        ...noteWriteMetaInputShape,
       },
       outputSchema: {
         id: z.string(),
@@ -708,7 +646,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       },
       annotations: annotations.write,
     },
-    async ({ title, topic, summary, order, grade, subject, content, textbooks }) => {
+    async ({ title, topic, summary, order, grade, subject, content, textbooks, moduleId, isPublic, visibility, source }) => {
       if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
       const input = {
         title,
@@ -719,43 +657,26 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
         ...(subject !== undefined ? { subject } : {}),
         content,
         ...(textbooks !== undefined ? { textbooks } : {}),
+        ...(moduleId !== undefined ? { moduleId } : {}),
+        ...(isPublic !== undefined ? { isPublic } : {}),
+        ...(visibility !== undefined ? { visibility } : {}),
+        ...(source !== undefined ? { source } : {}),
       };
-      const error = validateNote(input);
-      if (error) return errResult(error);
-      const markup = validateNoteMarkup({
-        title: input.title,
-        topic: input.topic,
-        summary: input.summary,
-        content: input.content,
-        strictEditorial: false,
+      const result = await createNoteCore({
+        sql,
+        body: input,
+        actor: { id: actorUserId, isAdmin: isAdminActor },
+        adminOptions: true,
       });
-      if (!markup.ok) {
-        const details = markup.errors.slice(0, 6).map((item) => `- ${item.message}`).join('\n');
-        return errResult(`Ошибки в разметке урока (проверьте схему anymath://schema/lesson):\n${details}`);
-      }
-      const clean = normalizeNote(input);
-      const sortOrder = clean.order ?? 1000;
-      const cleanGrade = clean.grade ?? null;
-      const cleanSubject = clean.subject ?? '';
-      const hash = noteContentHash({ ...clean, order: sortOrder, grade: cleanGrade, subject: cleanSubject });
-      const id = randomUUID();
-      const rows = await sql`
-        INSERT INTO notes (id, title, topic, summary, content, sort_order, grade, subject, source, content_hash, created_by)
-        VALUES (${id}, ${clean.title}, ${clean.topic}, ${clean.summary}, ${clean.content}, ${sortOrder}, ${cleanGrade}, ${cleanSubject}, 'db', ${hash}, ${actorUserId})
-        RETURNING id,title,topic,summary,content,sort_order,grade,subject,source,created_at,updated_at
-      `;
-      if (clean.textbooks !== undefined) {
-        await replaceNoteTextbooks(sql, id, clean.textbooks);
-      }
-      const hydratedTextbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
-      const note = noteItem(rows[0], iso, hydratedTextbooks);
+      if (!result.ok) return errResult(result.error);
+      const note = mcpNoteFromService(result.note);
       const warnSuffix =
-        markup.warnings.length > 0
-          ? ` Предупреждений: ${markup.warnings.length} (${markup.warnings[0].message}).`
+        result.warnings.length > 0
+          ? ` Предупреждений: ${result.warnings.length} (${result.warnings[0].message}).`
           : '';
       return okResult(
         `Конспект «${note.title}» опубликован в теме «${note.topic || NO_TOPIC}». id: ${note.id}.${warnSuffix}`,
-        { id: note.id, note, ...(markup.warnings.length > 0 ? { warnings: markup.warnings } : {}) },
+        { id: note.id, note, ...(result.warnings.length > 0 ? { warnings: result.warnings } : {}) },
       );
     },
   );
@@ -782,6 +703,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
             'Обновлённый текст урока в Markdown + KaTeX (поддерживает [!proof]-/[!solution]-, {#eq:...}/@eq:..., [[...]], диаграммы и блоки check/steps/explore/reactive/order/match/geometry-interactive).',
           ),
         textbooks: z.array(noteTextbookRefInputShape).max(20).optional().describe('Обновлённый список ссылок на учебники (передайте [], чтобы очистить)'),
+        ...noteWriteMetaInputShape,
       },
       outputSchema: {
         note: noteOutputShape,
@@ -789,7 +711,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       },
       annotations: annotations.write,
     },
-    async ({ id, title, topic, summary, order, grade, subject, content, textbooks }) => {
+    async ({ id, title, topic, summary, order, grade, subject, content, textbooks, moduleId, isPublic, visibility, source }) => {
       if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
       const input = {
         title,
@@ -800,48 +722,26 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
         ...(subject !== undefined ? { subject } : {}),
         content,
         ...(textbooks !== undefined ? { textbooks } : {}),
+        ...(moduleId !== undefined ? { moduleId } : {}),
+        ...(isPublic !== undefined ? { isPublic } : {}),
+        ...(visibility !== undefined ? { visibility } : {}),
+        ...(source !== undefined ? { source } : {}),
       };
-      const error = validateNote(input);
-      if (error) return errResult(error);
-      const markup = validateNoteMarkup({
-        title: input.title,
-        topic: input.topic,
-        summary: input.summary,
-        content: input.content,
-        strictEditorial: false,
+      const result = await updateNoteCore({
+        sql,
+        id,
+        body: input,
+        actor: { id: actorUserId, isAdmin: isAdminActor },
       });
-      if (!markup.ok) {
-        const details = markup.errors.slice(0, 6).map((item) => `- ${item.message}`).join('\n');
-        return errResult(`Ошибки в разметке урока (проверьте схему anymath://schema/lesson):\n${details}`);
-      }
-      const clean = normalizeNote(input);
-      const existing = await sql`SELECT sort_order, grade, subject FROM notes WHERE id=${id} LIMIT 1`;
-      if (!existing.length) return errResult('Конспект не найден');
-      const nextOrder = clean.order !== null ? clean.order : Number(existing[0].sort_order ?? 1000);
-      const nextGrade = clean.grade !== undefined ? clean.grade : parseMcpGrade(existing[0].grade);
-      const nextSubject =
-        clean.subject !== undefined ? clean.subject : typeof existing[0].subject === 'string' ? existing[0].subject : '';
-      const hash = noteContentHash({ ...clean, order: nextOrder, grade: nextGrade, subject: nextSubject });
-      const rows = await sql`
-        UPDATE notes
-        SET title=${clean.title}, topic=${clean.topic}, summary=${clean.summary}, content=${clean.content},
-            sort_order=${nextOrder}, grade=${nextGrade}, subject=${nextSubject}, source='db', content_hash=${hash}, updated_at=now()
-        WHERE id=${id}
-        RETURNING id,title,topic,summary,content,sort_order,grade,subject,source,created_at,updated_at
-      `;
-      if (!rows.length) return errResult('Конспект не найден');
-      if (clean.textbooks !== undefined) {
-        await replaceNoteTextbooks(sql, id, clean.textbooks);
-      }
-      const hydratedTextbooks = (await getNoteTextbooksMap(sql, [id])).get(id) ?? [];
-      const note = noteItem(rows[0], iso, hydratedTextbooks);
+      if (!result.ok) return errResult(result.error);
+      const note = mcpNoteFromService(result.note);
       const warnSuffix =
-        markup.warnings.length > 0
-          ? ` Предупреждений: ${markup.warnings.length} (${markup.warnings[0].message}).`
+        result.warnings.length > 0
+          ? ` Предупреждений: ${result.warnings.length} (${result.warnings[0].message}).`
           : '';
       return okResult(
         `Конспект «${note.title}» обновлён.${warnSuffix}`,
-        { note, ...(markup.warnings.length > 0 ? { warnings: markup.warnings } : {}) },
+        { note, ...(result.warnings.length > 0 ? { warnings: result.warnings } : {}) },
       );
     },
   );
@@ -852,7 +752,7 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
       title: 'Список учебников и связанных уроков',
       description: 'Показывает реестр учебников в базе и все уроки, которые ссылаются на каждый учебник (с разделами и страницами).',
       outputSchema: {
-        textbooks: z.array(textbookWithLessonsShape),
+        textbooks: z.array(TextbookWithLessonsSchema),
       },
       annotations: annotations.read,
     },
@@ -888,12 +788,12 @@ export function registerCoreMcpTools(server: McpServer, ctx: McpToolContext): vo
     },
     async ({ id }) => {
       if (!isAdminActor) return errResult('Управление уроками доступно только администратору.');
-      const rows = await sql`DELETE FROM notes WHERE id=${id} RETURNING id, source, content_hash`;
-      if (!rows.length) return errResult('Конспект не найден');
-      if (rows[0].source === 'repo' && rows[0].content_hash) {
-        const deletedKey = `deleted_repo_note:${id}`;
-        await sql`INSERT INTO app_meta (key, value) VALUES (${deletedKey}, ${rows[0].content_hash}) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`;
-      }
+      const result = await deleteNoteCore({
+        sql,
+        id,
+        actor: { id: actorUserId, isAdmin: isAdminActor },
+      });
+      if (!result.ok) return errResult(result.error);
       return okResult('Удалено конспектов: 1', { deleted: 1 });
     },
   );

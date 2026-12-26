@@ -5,8 +5,8 @@ import {
   isInteractiveKind,
   parseInteractiveBlock,
   renderReactiveTemplate,
-} from '../../../src/math/interactive.ts';
-import type { InteractiveKind } from '../../../src/math/interactive.ts';
+} from '../../../shared/math/interactive.ts';
+import type { InteractiveKind } from '../../../shared/math/interactive.ts';
 
 const SENTINEL_START = '\uE000';
 const SENTINEL_END = '\uE001';

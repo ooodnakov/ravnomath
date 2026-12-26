@@ -1,4 +1,4 @@
-import type { GeometryPoint } from '../diagram/shared.ts';
+import type { GeometryPoint } from '../../../shared/math/diagram/shared.ts';
 import { parseSvgMathRuns } from './svgMathFormat.ts';
 
 export type SvgTextAnchor = 'start' | 'middle' | 'end';

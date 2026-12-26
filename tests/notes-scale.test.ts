@@ -11,6 +11,7 @@ import {
   computeFallbackOrder,
   loadMarkdownNotes,
   noteContentHash,
+  scanMarkdownNotes,
   syncRepoNotes,
 } from '../server/notes-sync.ts';
 import type { DbRow, SqlClient } from '../server/types.ts';
@@ -18,7 +19,7 @@ import {
   countMarkdownSections,
   formatNoteMarkdown,
   parseNoteMarkdown,
-} from '../src/math/frontmatter.ts';
+} from '../shared/math/frontmatter.ts';
 import type { Note } from '../shared/contracts/notes.ts';
 import {
   buildSidebarLessonFolders,
@@ -68,6 +69,38 @@ function wrapSqlCounter(sql: SqlClient): { sql: SqlClient; count: () => number; 
       queries = 0;
     },
   };
+}
+
+function wrapSqlWithFailingQuery(
+  sql: SqlClient,
+  shouldFail: (text: string) => boolean,
+): SqlClient {
+  const wrap = (base: SqlClient, withTransaction: boolean): SqlClient => {
+    const run = async <T extends DbRow = DbRow>(text: string, values: unknown[]): Promise<T[]> => {
+      if (shouldFail(text)) throw new Error('simulated sync failure');
+      return base.query ? base.query<T>(text, values) : base.unsafe!<T>(text, values);
+    };
+    const tagged = (async <T extends DbRow = DbRow>(
+      strings: TemplateStringsArray,
+      ...values: unknown[]
+    ): Promise<T[]> => {
+      const text = strings.reduce(
+        (acc, part, index) => acc + part + (index < values.length ? `$${index + 1}` : ''),
+        '',
+      );
+      return run<T>(text, values);
+    }) as SqlClient;
+    tagged.query = async <T extends DbRow = DbRow>(text: string, values?: unknown[]) =>
+      run<T>(text, values ?? []);
+    tagged.unsafe = tagged.query;
+    if (withTransaction && typeof sql.transaction === 'function') {
+      const transaction = sql.transaction;
+      tagged.transaction = async <T>(fn: (txSql: SqlClient) => Promise<T>): Promise<T> =>
+        transaction(async (tx) => fn(wrap(tx, false)));
+    }
+    return tagged;
+  };
+  return wrap(sql, true);
 }
 
 function createNestedCurriculumFixtures(totalLessons: number): {
@@ -1117,6 +1150,348 @@ test('syncRepoNotes reconciles deleted Markdown lessons safely without touching 
       SELECT id, source FROM notes ORDER BY id ASC
     `;
     assert.deepEqual(finalRows, [{ id: 'manual-db-note', source: 'db' }]);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+    await db.close();
+  }
+});
+
+test('syncRepoNotes suppresses deletes for mixed good/bad scans and duplicate ids, preserves progress/annotations/links, then deletes on complete scans', async () => {
+  const { db, sql } = await createMigratedTestDb();
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'anymath-notes-incomplete-'));
+  const notesDir = path.join(rootDir, 'notes');
+  mkdirSync(notesDir, { recursive: true });
+
+  try {
+    writeFileSync(
+      path.join(notesDir, '01-a.md'),
+      formatNoteMarkdown({
+        id: 'repo-a',
+        title: 'Урок A',
+        topic: 'Алгебра',
+        content: 'Текст урока A.',
+        textbooks: [{ textbookId: 'tb-a', section: '1', pages: '10' }],
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '02-b.md'),
+      formatNoteMarkdown({
+        id: 'repo-b',
+        title: 'Урок B',
+        topic: 'Геометрия',
+        content: 'Текст урока B.',
+      }),
+      'utf8',
+    );
+    await sql`
+      INSERT INTO notes (id, title, topic, summary, content, sort_order, source, content_hash)
+      VALUES ('manual-db-note', 'Ручной урок', 'Геометрия', '', 'Ручной текст.', 10, 'db', 'manual-hash')
+    `;
+
+    const initial = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(initial, { scanned: 2, inserted: 2, updated: 0, deleted: 0 });
+    assert.equal(
+      (await sql`SELECT note_id FROM note_textbooks WHERE note_id = 'repo-a' AND textbook_id = 'tb-a'`).length,
+      1,
+    );
+
+    await sql`INSERT INTO users (id, email, password_hash, full_name, role) VALUES ('u-1', 'u1@test.local', 'hash', 'Ученик', 'student')`;
+    await sql`INSERT INTO lesson_progress (user_id, lesson_id, status, scroll_pct) VALUES ('u-1', 'repo-a', 'reading', 42)`;
+    await sql`INSERT INTO lesson_notes (id, user_id, note_id, content) VALUES ('ln-1', 'u-1', 'repo-a', 'Заметка ученика')`;
+    await sql`INSERT INTO study_plans (id, student_id, title) VALUES ('plan-1', 'u-1', 'План')`;
+    await sql`INSERT INTO plan_items (id, plan_id, kind, lesson_id, title) VALUES ('pi-1', 'plan-1', 'lesson', 'repo-a', 'Урок A')`;
+
+    // Mixed good/bad scan: repo-a is removed from disk, an invalid file appears,
+    // repo-b is updated, and repo-d is added. Deletes must be suppressed while
+    // valid inserts/updates still proceed.
+    rmSync(path.join(notesDir, '01-a.md'));
+    writeFileSync(
+      path.join(notesDir, '03-bad.md'),
+      '---\nid: repo-bad\ntitle: Плохой урок\ngrade: 4\n---\n\nНекорректный текст.\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '02-b.md'),
+      formatNoteMarkdown({
+        id: 'repo-b',
+        title: 'Урок B (обновлён)',
+        topic: 'Геометрия',
+        content: 'Обновлённый текст урока B.',
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '04-d.md'),
+      formatNoteMarkdown({
+        id: 'repo-d',
+        title: 'Урок D',
+        topic: 'Алгебра',
+        content: 'Текст урока D.',
+      }),
+      'utf8',
+    );
+
+    const mixed = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(mixed, { scanned: 2, inserted: 1, updated: 1, deleted: 0 });
+
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'manual-db-note'`).length, 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-b' AND title = 'Урок B (обновлён)'`).length, 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-d'`).length, 1);
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE user_id = 'u-1' AND lesson_id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM lesson_notes WHERE id = 'ln-1'`).length, 1);
+    assert.equal((await sql`SELECT note_id FROM note_textbooks WHERE note_id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT lesson_id FROM plan_items WHERE id = 'pi-1'`)[0].lesson_id, 'repo-a');
+
+    // Duplicate ids also invalidate the scan for deletion purposes.
+    rmSync(path.join(notesDir, '03-bad.md'));
+    writeFileSync(
+      path.join(notesDir, '05-dup-one.md'),
+      formatNoteMarkdown({ id: 'repo-dup', title: 'Дубль 1', topic: 'Тема', content: 'Первый дубль.' }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '06-dup-two.md'),
+      formatNoteMarkdown({ id: 'repo-dup', title: 'Дубль 2', topic: 'Тема', content: 'Второй дубль.' }),
+      'utf8',
+    );
+
+    const duplicates = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(duplicates, { scanned: 3, inserted: 1, updated: 0, deleted: 0 });
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE user_id = 'u-1' AND lesson_id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM lesson_notes WHERE id = 'ln-1'`).length, 1);
+
+    // Complete valid scan now removes repo-a and its cascading dependencies.
+    rmSync(path.join(notesDir, '05-dup-one.md'));
+    rmSync(path.join(notesDir, '06-dup-two.md'));
+    const afterFix = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(afterFix, { scanned: 2, inserted: 0, updated: 0, deleted: 2 });
+
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-a'`).length, 0);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-dup'`).length, 0);
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE lesson_id = 'repo-a'`).length, 0);
+    assert.equal((await sql`SELECT id FROM lesson_notes WHERE note_id = 'repo-a'`).length, 0);
+    assert.equal((await sql`SELECT note_id FROM note_textbooks WHERE note_id = 'repo-a'`).length, 0);
+    assert.equal((await sql`SELECT lesson_id FROM plan_items WHERE id = 'pi-1'`)[0].lesson_id, null);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'manual-db-note'`).length, 1);
+
+    // Removing the last Markdown file on a complete scan still deletes the last repo rows.
+    rmSync(path.join(notesDir, '02-b.md'));
+    rmSync(path.join(notesDir, '04-d.md'));
+    const lastRemoved = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(lastRemoved, { scanned: 0, inserted: 0, updated: 0, deleted: 2 });
+
+    const finalRows = await sql<{ id: string; source: string }>`
+      SELECT id, source FROM notes ORDER BY id ASC
+    `;
+    assert.deepEqual(finalRows, [{ id: 'manual-db-note', source: 'db' }]);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+    await db.close();
+  }
+});
+
+test('syncRepoNotes preserves repo notes when the external notes dir is missing with bundled notes, on transient scan errors, and scanMarkdownNotes reports doctor diagnostics', async () => {
+  const { db, sql } = await createMigratedTestDb();
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'anymath-notes-diagnostics-'));
+  const notesDir = path.join(rootDir, 'notes');
+  mkdirSync(notesDir, { recursive: true });
+
+  try {
+    writeFileSync(
+      path.join(notesDir, '01-a.md'),
+      formatNoteMarkdown({ id: 'repo-a', title: 'Урок A', topic: 'Алгебра', content: 'Текст A.' }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '02-b.md'),
+      formatNoteMarkdown({ id: 'repo-b', title: 'Урок B', topic: 'Алгебра', content: 'Текст B.' }),
+      'utf8',
+    );
+    const initial = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(initial, { scanned: 2, inserted: 2, updated: 0, deleted: 0 });
+    await sql`INSERT INTO users (id, email, password_hash, full_name, role) VALUES ('u-2', 'u2@test.local', 'hash', 'Ученик', 'student')`;
+    await sql`INSERT INTO lesson_progress (user_id, lesson_id, status) VALUES ('u-2', 'repo-a', 'reading')`;
+
+    // scanMarkdownNotes reports validation/duplicate errors and leaves loadMarkdownNotes API intact.
+    const doctorDir = path.join(rootDir, 'doctor-notes');
+    mkdirSync(doctorDir, { recursive: true });
+    writeFileSync(
+      path.join(doctorDir, '01-good.md'),
+      formatNoteMarkdown({ id: 'doc-good', title: 'Хороший', topic: 'Тема', content: 'Текст.' }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(doctorDir, '02-bad.md'),
+      '---\nid: doc-bad\ntitle: Плохой\ngrade: 4\n---\n\nТекст.\n',
+      'utf8',
+    );
+    writeFileSync(
+      path.join(doctorDir, '03-dup-one.md'),
+      formatNoteMarkdown({ id: 'doc-dup', title: 'Дубль 1', topic: 'Тема', content: 'Текст.' }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(doctorDir, '04-dup-two.md'),
+      formatNoteMarkdown({ id: 'doc-dup', title: 'Дубль 2', topic: 'Тема', content: 'Текст.' }),
+      'utf8',
+    );
+    const doctor = scanMarkdownNotes(doctorDir);
+    assert.deepEqual(
+      doctor.notes.map((note) => note.id),
+      ['doc-good', 'doc-dup', 'doc-dup'],
+    );
+    assert.ok(doctor.errors.some((message) => message.includes('02-bad.md')));
+    assert.ok(doctor.errors.some((message) => message.includes('Дубликат id "doc-dup"')));
+    assert.deepEqual(
+      loadMarkdownNotes(doctorDir).map((note) => note.id),
+      ['doc-good', 'doc-dup', 'doc-dup'],
+    );
+    const missingDoctor = scanMarkdownNotes(path.join(rootDir, 'missing'));
+    assert.equal(missingDoctor.notes.length, 0);
+    assert.equal(missingDoctor.errors.length, 1);
+
+    // Missing external notes dir must not delete repo rows even when bundled notes keep syncing.
+    const bundled = await syncRepoNotes({
+      sql,
+      notesDir: path.join(rootDir, 'missing'),
+      includeBundledNotes: true,
+    });
+    assert.equal(bundled.deleted, 0);
+    assert.ok(bundled.scanned >= 1);
+    assert.ok(bundled.inserted >= 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-b'`).length, 1);
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE user_id = 'u-2' AND lesson_id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo:examples/triangle-altitudes'`).length, 1);
+
+    // Transient scan errors abort before any writes and keep existing rows intact.
+    await assert.rejects(
+      () =>
+        syncRepoNotes({
+          sql,
+          notesDir,
+          loadNotes: () => {
+            throw new Error('EIO: transient scan failure');
+          },
+        }),
+      /EIO: transient scan failure/,
+    );
+    assert.deepEqual(
+      (await sql<{ id: string }>`SELECT id FROM notes WHERE id IN ('repo-a', 'repo-b') ORDER BY id ASC`).map(
+        (row) => row.id,
+      ),
+      ['repo-a', 'repo-b'],
+    );
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE user_id = 'u-2' AND lesson_id = 'repo-a'`).length, 1);
+  } finally {
+    rmSync(rootDir, { recursive: true, force: true });
+    await db.close();
+  }
+});
+
+test('syncRepoNotes applies deletes, updates, inserts, and textbook links atomically and rolls back on failure', async () => {
+  const { db, sql } = await createMigratedTestDb();
+  const rootDir = mkdtempSync(path.join(tmpdir(), 'anymath-notes-rollback-'));
+  const notesDir = path.join(rootDir, 'notes');
+  mkdirSync(notesDir, { recursive: true });
+
+  try {
+    writeFileSync(
+      path.join(notesDir, '01-a.md'),
+      formatNoteMarkdown({
+        id: 'repo-a',
+        title: 'Урок A',
+        topic: 'Алгебра',
+        content: 'Текст A.',
+        textbooks: [{ textbookId: 'tb-old-a', section: '1', pages: '1' }],
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '02-b.md'),
+      formatNoteMarkdown({
+        id: 'repo-b',
+        title: 'Урок B',
+        topic: 'Алгебра',
+        content: 'Текст B.',
+        textbooks: [{ textbookId: 'tb-old-b', section: '1', pages: '2' }],
+      }),
+      'utf8',
+    );
+    const initial = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(initial, { scanned: 2, inserted: 2, updated: 0, deleted: 0 });
+    await sql`INSERT INTO users (id, email, password_hash, full_name, role) VALUES ('u-3', 'u3@test.local', 'hash', 'Ученик', 'student')`;
+    await sql`INSERT INTO lesson_progress (user_id, lesson_id, status) VALUES ('u-3', 'repo-a', 'reading')`;
+    await sql`INSERT INTO lesson_notes (id, user_id, note_id, content) VALUES ('ln-3', 'u-3', 'repo-a', 'Аннотация')`;
+    const oldHashB = (await sql<{ content_hash: string }>`SELECT content_hash FROM notes WHERE id = 'repo-b'`)[0].content_hash;
+
+    rmSync(path.join(notesDir, '01-a.md'));
+    writeFileSync(
+      path.join(notesDir, '02-b.md'),
+      formatNoteMarkdown({
+        id: 'repo-b',
+        title: 'Урок B (новый)',
+        topic: 'Алгебра',
+        content: 'Новый текст B.',
+        textbooks: [{ textbookId: 'tb-new-b', section: '2', pages: '3' }],
+      }),
+      'utf8',
+    );
+    writeFileSync(
+      path.join(notesDir, '03-c.md'),
+      formatNoteMarkdown({
+        id: 'repo-c',
+        title: 'Урок C',
+        topic: 'Геометрия',
+        content: 'Текст C.',
+        textbooks: [{ textbookId: 'tb-new-c', section: '1', pages: '4' }],
+      }),
+      'utf8',
+    );
+
+    const failingSql = wrapSqlWithFailingQuery(sql, (text) => /INSERT INTO note_textbooks/i.test(text));
+    await assert.rejects(
+      () => syncRepoNotes({ sql: failingSql, notesDir }),
+      /simulated sync failure/,
+    );
+
+    // Everything rolled back: deletes, cascades, inserts, updates, and textbook links.
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-c'`).length, 0);
+    assert.equal((await sql`SELECT title FROM notes WHERE id = 'repo-b'`)[0].title, 'Урок B');
+    assert.equal((await sql`SELECT content_hash FROM notes WHERE id = 'repo-b'`)[0].content_hash, oldHashB);
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE user_id = 'u-3' AND lesson_id = 'repo-a'`).length, 1);
+    assert.equal((await sql`SELECT id FROM lesson_notes WHERE id = 'ln-3'`).length, 1);
+    assert.deepEqual(
+      (await sql<{ note_id: string; textbook_id: string }>`
+        SELECT note_id, textbook_id FROM note_textbooks ORDER BY note_id ASC
+      `).map((row) => [row.note_id, row.textbook_id]),
+      [
+        ['repo-a', 'tb-old-a'],
+        ['repo-b', 'tb-old-b'],
+      ],
+    );
+    assert.equal((await sql`SELECT id FROM textbooks WHERE id IN ('tb-new-b', 'tb-new-c')`).length, 0);
+
+    // A later healthy sync completes the full reconciliation.
+    const healed = await syncRepoNotes({ sql, notesDir });
+    assert.deepEqual(healed, { scanned: 2, inserted: 1, updated: 1, deleted: 1 });
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-a'`).length, 0);
+    assert.equal((await sql`SELECT title FROM notes WHERE id = 'repo-b'`)[0].title, 'Урок B (новый)');
+    assert.equal((await sql`SELECT id FROM notes WHERE id = 'repo-c'`).length, 1);
+    assert.equal((await sql`SELECT lesson_id FROM lesson_progress WHERE lesson_id = 'repo-a'`).length, 0);
+    assert.deepEqual(
+      (await sql<{ note_id: string; textbook_id: string }>`
+        SELECT note_id, textbook_id FROM note_textbooks ORDER BY note_id ASC
+      `).map((row) => [row.note_id, row.textbook_id]),
+      [
+        ['repo-b', 'tb-new-b'],
+        ['repo-c', 'tb-new-c'],
+      ],
+    );
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
     await db.close();

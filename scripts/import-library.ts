@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { normalizeNote, validateHomework, validateNote, type LeafQuestion, type NormalizedNote } from '../lib.ts';
-import { formatNoteMarkdown, slugifyFilename } from '../src/math/frontmatter.ts';
+import { formatNoteMarkdown, slugifyFilename } from '../shared/math/frontmatter.ts';
 
 const FOLDER_TOPIC_MAP: Record<string, string> = {
   '02-drobi': 'Дроби и проценты',

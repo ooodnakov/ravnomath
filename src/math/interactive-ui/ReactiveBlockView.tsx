@@ -6,9 +6,9 @@ import {
   evaluateExploreReadout,
   formatExploreNumber,
   getDefaultSliderValues,
-} from '../interactive/exploreEngine.ts';
-import { evaluateReactiveCases, renderReactiveTemplate } from '../interactive/reactive.ts';
-import type { ParsedReactiveBlock, ReactiveCaseTone } from '../interactive/types.ts';
+} from '../../../shared/math/interactive/exploreEngine.ts';
+import { evaluateReactiveCases, renderReactiveTemplate } from '../../../shared/math/interactive/reactive.ts';
+import type { ParsedReactiveBlock, ReactiveCaseTone } from '../../../shared/math/interactive/types.ts';
 import { MathFormula, MathText } from '../MathText';
 import { KIND_LABELS, RichMathText } from './shared';
 

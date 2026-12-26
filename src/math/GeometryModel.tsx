@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import JXG from 'jsxgraph';
 import { RotateCcw } from 'lucide-react';
-import type { GeometryBlockSpec } from './geometry';
+import type { GeometryBlockSpec } from '../../shared/math/geometry';
 import type { GeometryConstruction } from './geometry-constructions/types';
 import { formatMathLabelForKaTeX } from './diagram-svg/svgMathFormat.ts';
 import { MathText } from './MathText';

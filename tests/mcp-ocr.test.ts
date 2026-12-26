@@ -4,11 +4,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../server/app-hono.ts';
-import { createMcpServer } from '../server/mcp.ts';
 import type { AuthRole, JobQueue } from '../server/types.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester } from './helpers/http.ts';
+import { connectTestMcpClient } from './helpers/mcp.ts';
+import { uploadTestFile } from './helpers/factories.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -62,46 +63,17 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req<T = Record<string, unknown>>(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      formData = undefined,
-      cookie = '',
-    }: { body?: unknown; formData?: FormData; cookie?: string } = {},
-  ): Promise<{ status: number; json: T; cookie: string }> {
-    const headers = new Headers();
-    if (body !== undefined && formData === undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
+  const req = createRequester(app);
 
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData !== undefined ? formData : body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    const json = contentType.includes('application/json') ? ((await response.json()) as T) : (null as T);
-    return { status: response.status, json, cookie: nextCookie };
-  }
-
-  async function connectMcp(role: AuthRole, userId: string, jobs?: JobQueue | null) {
-    const server = createMcpServer({
+  function connectMcp(role: AuthRole, userId: string, jobs?: JobQueue | null) {
+    return connectTestMcpClient({
       sql,
       storage: app.deps.storage,
       jobs,
-      mcpActor: { isTutorSecret: false, role, userId },
+      role,
+      userId,
+      name: `mcp-ocr-${role}-test`,
     });
-    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: `mcp-ocr-${role}-test`, version: '1.0.0' });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    return client;
   }
 
   function makeStubJobs() {
@@ -193,13 +165,13 @@ async function makeEnv() {
     assert.equal(assignRes.status, 201);
     const assignmentId = assignRes.json.assignment.id;
 
-    const fd = new FormData();
-    fd.append('file', new File([VALID_PNG], 'solution.png', { type: 'image/png' }));
-    fd.append('assignmentId', assignmentId);
-    fd.append('questionId', 'q2');
-    const upload = await req<{ attachment: { id: string } }>('POST', '/api/media/upload', {
+    const upload = await uploadTestFile(req, {
       cookie: student.cookie,
-      formData: fd,
+      bytes: VALID_PNG,
+      fileName: 'solution.png',
+      mimeType: 'image/png',
+      assignmentId,
+      questionId: 'q2',
     });
     assert.equal(upload.status, 201);
     const attachmentId = upload.json.attachment.id;

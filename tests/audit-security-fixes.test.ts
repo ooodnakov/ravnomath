@@ -4,10 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../server/app-hono.ts';
-import { createMcpServer } from '../server/mcp.ts';
 import { enqueueDueReminders } from '../server/modules/reminders.ts';
 import {
   getSavedUploadTarget,
@@ -24,6 +21,8 @@ import {
 } from '../server/modules/telegram/student.ts';
 import { checkAccess, getAccessibleLessonIds } from '../server/shared/entitlements.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester } from './helpers/http.ts';
+import { connectMcpClient } from './helpers/mcp.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -46,41 +45,7 @@ async function setupEnv(opts: { includeBundledNotes?: boolean } = {}) {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    reqOpts: {
-      body?: unknown;
-      formData?: FormData;
-      cookie?: string;
-      bearer?: string;
-      headers?: Record<string, string>;
-    } = {},
-  ) {
-    const headers = new Headers(reqOpts.headers || {});
-    if (reqOpts.body !== undefined) headers.set('Content-Type', 'application/json');
-    if (reqOpts.cookie) headers.set('Cookie', reqOpts.cookie);
-    if (reqOpts.bearer) headers.set('Authorization', `Bearer ${reqOpts.bearer}`);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body:
-          reqOpts.formData !== undefined
-            ? reqOpts.formData
-            : reqOpts.body !== undefined
-              ? JSON.stringify(reqOpts.body)
-              : undefined,
-      }),
-    );
-    const sc = res.headers.get('set-cookie') || '';
-    const m = /(math_session=[^;]+)/.exec(sc);
-    const cookie = m ? m[1] : reqOpts.cookie || '';
-    const ct = res.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = ct.includes('application/json') ? await res.json() : null;
-    return { status: res.status, json, cookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrapUsers() {
     const admin = await req('POST', '/api/auth/register', {
@@ -133,23 +98,14 @@ async function setupEnv(opts: { includeBundledNotes?: boolean } = {}) {
     };
   }
 
-  async function connectMcp(actor: { role: 'student' | 'teacher' | 'admin'; userId: string }) {
-    const server = createMcpServer({
+  function connectMcp(actor: { role: 'student' | 'teacher' | 'admin'; userId: string }) {
+    return connectMcpClient({
       sql,
       storage: app.deps.storage,
       jobs: app.deps.jobs,
-      mcpActor: { isTutorSecret: false, role: actor.role, userId: actor.userId },
+      actor: { isTutorSecret: false, role: actor.role, userId: actor.userId },
+      name: `audit-${actor.role}`,
     });
-    const [t1, t2] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: `audit-${actor.role}`, version: '1.0.0' });
-    await Promise.all([server.connect(t1), client.connect(t2)]);
-    return {
-      client,
-      close: async () => {
-        await client.close();
-        await server.close();
-      },
-    };
   }
 
   return {

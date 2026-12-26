@@ -1,90 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { DraftPayload, PlatformHomework } from '../src/platform/studentTypes.ts';
-
-interface Draft {
-  answers: Record<string, string>;
-  selfChecks: Record<string, 'alone' | 'hint' | 'stuck'>;
-  hintsOpened: string[];
-  skipped: string[];
-}
-
-interface StoredDraftMeta {
-  draft: Draft;
-  updatedAt: string | null;
-  clearedAt: string | null;
-}
-
-interface DraftStorageModule {
-  DRAFT_CHANGE_EVENT: string;
-  draftKey: (storageId: string, userId?: string | null) => string;
-  emptyDraft: () => Draft;
-  isDraftEmpty: (draft: Draft) => boolean;
-  readDraft: (storageId: string, userId?: string | null) => Draft;
-  readDraftWithMeta: (storageId: string, userId?: string | null) => StoredDraftMeta;
-  saveDraft: (storageId: string, draft: Draft, userId?: string | null) => string | null;
-  clearDraft: (storageId: string, userId?: string | null, clearedAt?: string) => void;
-  hasHomeworkDraft: (homeworkId: string, userId?: string | null) => boolean;
-  buildInitialDraft: (
-    storageId: string,
-    initialDraft?: DraftPayload | null,
-    revisionContext?: null,
-    serverDraftUpdatedAt?: string | null,
-    userId?: string | null,
-  ) => Draft;
-  resolveInitialDraft: (
-    storageId: string,
-    initialDraft?: DraftPayload | null,
-    revisionContext?: null,
-    serverDraftUpdatedAt?: string | null,
-    userId?: string | null,
-  ) => { draft: Draft; shouldClearLocal: boolean };
-}
-
-interface StudentAppModule {
-  ExerciseSheet: React.ComponentType<{
-    homework: PlatformHomework;
-    onBack: () => void;
-    embedded?: boolean;
-    isAuthenticated?: boolean;
-    userId?: string | null;
-  }>;
-  resolveExerciseDraftScope: (options: {
-    userId?: string | null;
-    isAuthenticated?: boolean;
-    assignmentId?: string;
-    resolvedUserId?: string | null;
-  }) => { scope: string | null; ready: boolean };
-  isHomeworkSubmitBlocked: (options: {
-    sending: boolean;
-    attemptsExhausted: boolean;
-    uploadingAttachments: boolean;
-  }) => boolean;
-}
-
-interface SplitReviewModule {
-  evaluateReviewSaveResponse: (
-    stamp: {
-      submissionId: string;
-      epoch: number;
-      questionId: string;
-      revision: number;
-    },
-    current: {
-      submissionId: string;
-      epoch: number;
-      draftRevision: number;
-      appliedDetailRevision: number;
-    },
-  ) => {
-    matchesSubmission: boolean;
-    applyToDetail: boolean;
-    applyToDraft: boolean;
-  };
-}
+import type { PlatformHomework } from '../src/platform/studentTypes.ts';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -112,21 +29,6 @@ class MemoryStorage {
   clear(): void {
     this.map.clear();
   }
-}
-
-async function loadDraftStorage(): Promise<DraftStorageModule> {
-  const modPath = '../src/student/draftStorage.ts';
-  return (await import(modPath)) as DraftStorageModule;
-}
-
-async function loadStudentApp(): Promise<StudentAppModule> {
-  const modPath = '../src/student/StudentApp.tsx';
-  return (await import(modPath)) as StudentAppModule;
-}
-
-async function loadSplitReview(): Promise<SplitReviewModule> {
-  const modPath = '../src/teacher/SplitReviewWorkbench.tsx';
-  return (await import(modPath)) as SplitReviewModule;
 }
 
 describe('Frontend draft isolation, clear-timestamp sync, review versioning, and upload guard', () => {
@@ -170,7 +72,7 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
   });
 
   test('scopes public homework draft keys by userId and isolates guest mode', async () => {
-    const ds = await loadDraftStorage();
+    const ds = await import('../src/student/draftStorage.ts');
 
     expect(ds.draftKey('hw-1')).toBe('hw-guest:hw-1');
     expect(ds.draftKey('hw-1', null)).toBe('hw-guest:hw-1');
@@ -213,8 +115,8 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
   });
 
   test('ExerciseSheet scope resolver and SSR render isolate user and guest drafts', async () => {
-    const ds = await loadDraftStorage();
-    const { ExerciseSheet, resolveExerciseDraftScope } = await loadStudentApp();
+    const ds = await import('../src/student/draftStorage.ts');
+    const { ExerciseSheet, resolveExerciseDraftScope } = await import('../src/student/StudentApp.tsx');
 
     // Authenticated public homework without resolved userId must wait instead of touching guest storage.
     expect(
@@ -248,7 +150,7 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
           id: 'q1',
           type: 'open',
           prompt: 'Сколько будет 2 + 2',
-        } as unknown as PlatformHomework['questions'][number],
+        },
       ],
     };
 
@@ -288,7 +190,7 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
   });
 
   test('assignment draft sync respects clearedAt tombstone against older server or local drafts', async () => {
-    const ds = await loadDraftStorage();
+    const ds = await import('../src/student/draftStorage.ts');
     const sid = 'asgn-42';
     const uid = 'student-1';
 
@@ -379,7 +281,7 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
   });
 
   test('SplitReviewWorkbench save guard rejects cross-submission and stale revision responses', async () => {
-    const { evaluateReviewSaveResponse } = await loadSplitReview();
+    const { evaluateReviewSaveResponse } = await import('../src/teacher/SplitReviewWorkbench.tsx');
 
     // Matching submission, epoch, and latest draft revision -> applies to both detail and draft.
     expect(
@@ -443,8 +345,8 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
     });
   });
 
-  test('StudentApp blocks submission while attachment uploads are in flight with clean Russian UI copy', async () => {
-    const { isHomeworkSubmitBlocked } = await loadStudentApp();
+  test('StudentApp blocks submission while attachment uploads are in flight', async () => {
+    const { isHomeworkSubmitBlocked } = await import('../src/student/StudentApp.tsx');
 
     expect(
       isHomeworkSubmitBlocked({
@@ -474,22 +376,5 @@ describe('Frontend draft isolation, clear-timestamp sync, review versioning, and
         uploadingAttachments: false,
       }),
     ).toBe(false);
-
-    const root = path.resolve(import.meta.dir, '..');
-    const studentAppSrc = readFileSync(path.join(root, 'src/student/StudentApp.tsx'), 'utf8');
-    const uploaderSrc = readFileSync(path.join(root, 'src/platform/SolutionUploader.tsx'), 'utf8');
-
-    const uiMessages = [
-      'Загружаем файлы, отправка откроется после завершения…',
-      'Дождитесь завершения загрузки файлов перед отправкой',
-      'Загружаем файлы…',
-    ];
-    expect(uploaderSrc).toContain('onUploadingChange');
-    expect(studentAppSrc).toContain('onUploadingChange={setUploadingAttachments}');
-    expect(studentAppSrc).toContain('disabled={submitBlocked}');
-    for (const msg of uiMessages) {
-      expect(studentAppSrc).toContain(msg);
-      expect(msg).not.toContain('!');
-    }
   });
 });

@@ -1,5 +1,5 @@
-import { parseGeometryBlock } from '../../src/math/geometry.ts';
-import { evaluateExpression, parseExpression } from '../../src/math/expression.ts';
+import { parseGeometryBlock } from '../../shared/math/geometry.ts';
+import { evaluateExpression, parseExpression } from '../../shared/math/expression.ts';
 import {
   INTERACTIVE_KINDS,
   getDefaultSliderValues,
@@ -8,7 +8,7 @@ import {
   parseInteractiveBlock,
   renderReactiveTemplate,
   type InteractiveKind,
-} from '../../src/math/interactive.ts';
+} from '../../shared/math/interactive.ts';
 
 export { INTERACTIVE_KINDS, isInteractiveKind, type InteractiveKind };
 

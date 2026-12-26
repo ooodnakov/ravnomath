@@ -8,16 +8,7 @@ import { plural } from '../format';
 import { convertExamScore, type ExamScoreConversionResult } from '../platform/examApi';
 import type { QuestionReview } from '../platform/studentTypes';
 import type { QuestionResult } from '../types';
-
-export const EXAM_KIND_LABELS: Record<HomeworkExamKind, string> = {
-  oge: 'ОГЭ',
-  ege_profile: 'ЕГЭ Профиль',
-  ege_base: 'ЕГЭ База',
-  vpr5: 'ВПР · 5 класс',
-  vpr6: 'ВПР · 6 класс',
-  vpr7: 'ВПР · 7 класс',
-  vpr8: 'ВПР · 8 класс',
-};
+import { EXAM_KIND_LABELS } from '../../shared/homework/examLabels.ts';
 
 export const EXAM_MODE_LABELS: Record<HomeworkExamMode, string> = {
   part1: 'Первая часть',

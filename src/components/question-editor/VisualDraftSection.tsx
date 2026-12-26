@@ -1,6 +1,6 @@
 import { Field } from '@base-ui/react/field';
 import { AppSelect } from '../AppSelect';
-import { isDiagramKind } from '../../math/diagram';
+import { isDiagramKind } from '../../../shared/math/diagram';
 import { QuestionVisualBlock } from '../../math/QuestionVisualBlock';
 import {
   DIAGRAM_SPEC_LABELS,

@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Check } from 'lucide-react';
-import { expressionToLatex } from '../expression';
-import { verifyCheckAnswer } from '../interactive/checkVerifier.ts';
-import type { CheckCoreSpec, ParsedCheckBlock } from '../interactive/types.ts';
+import { expressionToLatex } from '../../../shared/math/expression';
+import { verifyCheckAnswer } from '../../../shared/math/interactive/checkVerifier.ts';
+import type { CheckCoreSpec, ParsedCheckBlock } from '../../../shared/math/interactive/types.ts';
 import { MathFormula, MathText } from '../MathText';
 import { KIND_LABELS, RichMathText } from './shared';
 

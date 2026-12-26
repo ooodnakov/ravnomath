@@ -1,10 +1,10 @@
 import katex from 'katex';
 import { normalizeNote, validateNote, type NormalizedNote } from '../../lib.ts';
-import { parseDiagram } from '../../src/math/diagram.ts';
-import { parseExpression } from '../../src/math/expression.ts';
-import { parseNoteMarkdown, type ParsedNoteMarkdown } from '../../src/math/frontmatter.ts';
-import { parseFractionInput, parseNumberInput } from '../../src/math/interactive.ts';
-import { parseMarkdown, parseInline, type BlockNode, type InlineNode } from '../../src/math/markdown.ts';
+import { parseDiagram } from '../../shared/math/diagram.ts';
+import { parseExpression } from '../../shared/math/expression.ts';
+import { parseNoteMarkdown, type ParsedNoteMarkdown } from '../../shared/math/frontmatter.ts';
+import { parseFractionInput, parseNumberInput } from '../../shared/math/interactive.ts';
+import { parseMarkdownDocument, parseInline, type BlockNode, type InlineNode } from '../../shared/math/markdown.ts';
 import {
   isInteractiveKind,
   validateInteractiveBlock,
@@ -488,22 +488,7 @@ export function validateLessonMarkdown(
   checkRawMathDelimiters(nonFenceLines, errors);
 
   // Parse Markdown AST
-  const blocks = parseMarkdown(parsed.content);
-  const definedEqLabels = new Set<string>();
-  const collectEqLabels = (list: BlockNode[]): void => {
-    for (const block of list) {
-      if (block.type === 'math_block' && block.label) {
-        definedEqLabels.add(block.label);
-      } else if (block.type === 'blockquote') {
-        collectEqLabels(block.blocks);
-      } else if (block.type === 'list') {
-        for (const item of block.items) {
-          if (item.blocks.length > 0) collectEqLabels(item.blocks);
-        }
-      }
-    }
-  };
-  collectEqLabels(blocks);
+  const { blocks, equations } = parseMarkdownDocument(parsed.content);
 
   const proseChunks: string[] = [];
   const mixedTokens = new Set<string>();
@@ -602,7 +587,7 @@ export function validateLessonMarkdown(
           walkInline(node.children);
           break;
         case 'eq_ref':
-          if (node.eqNumber === null && !definedEqLabels.has(node.label)) {
+          if (node.eqNumber === null && !equations.has(node.label)) {
             errors.push({
               severity: 'error',
               code: 'unresolved_eq_ref',

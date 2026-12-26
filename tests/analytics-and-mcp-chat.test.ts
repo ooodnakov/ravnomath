@@ -1,65 +1,14 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createApp } from '../server/app-hono.ts';
-import { createMcpServer } from '../server/mcp.ts';
-import { createMigratedTestDb } from './helpers/db.ts';
+import { createTestEnvironment } from './helpers/app-env.ts';
+import { connectTestMcpClient } from './helpers/mcp.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
-const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
 async function setupEnv() {
-  const { db, sql } = await createMigratedTestDb();
-  const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-analytics-'));
-  const app = createApp({
-    sql,
-    adminSecret: ADMIN_SECRET,
-    tutorSecret: TUTOR_SECRET,
-    uploadDir,
-    isDev: false,
-  });
-
-  async function req(
-    method: string,
-    urlPath: string,
-    opts: { body?: unknown; cookie?: string; bearer?: string } = {},
-  ) {
-    const headers = new Headers();
-    if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
-    if (opts.cookie) headers.set('Cookie', opts.cookie);
-    if (opts.bearer) headers.set('Authorization', `Bearer ${opts.bearer}`);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      }),
-    );
-    const sc = res.headers.get('set-cookie') || '';
-    const m = /(math_session=[^;]+)/.exec(sc);
-    const cookie = m ? m[1] : opts.cookie || '';
-    const ct = res.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = ct.includes('application/json') ? await res.json() : null;
-    return { status: res.status, json, cookie };
-  }
-
-  return {
-    db,
-    sql,
-    app,
-    req,
-    cleanup: async () => {
-      await db.close();
-      rmSync(uploadDir, { recursive: true, force: true });
-    },
-  };
+  return createTestEnvironment({ prefix: 'anymath-analytics-' });
 }
 
 test('student dashboard & teacher/admin analytics endpoints enforce RBAC and return real series', async () => {
@@ -170,27 +119,20 @@ test('MCP chat tools support threads, send/reply, edit, reactions, mark read, an
       },
     });
 
-    const teacherServer = createMcpServer({
+    const teacherClient = await connectTestMcpClient({
       sql,
       storage: app.deps.storage,
-      mcpActor: { isTutorSecret: false, role: 'teacher', userId: teacher.json.user.id },
+      role: 'teacher',
+      userId: teacher.json.user.id,
+      name: 't-test',
     });
-    const studentServer = createMcpServer({
+    const studentClient = await connectTestMcpClient({
       sql,
       storage: app.deps.storage,
-      mcpActor: { isTutorSecret: false, role: 'student', userId: student.json.user.id },
+      role: 'student',
+      userId: student.json.user.id,
+      name: 's-test',
     });
-
-    const [t1, t2] = InMemoryTransport.createLinkedPair();
-    const [s1, s2] = InMemoryTransport.createLinkedPair();
-    const teacherClient = new Client({ name: 't-test', version: '1.0.0' });
-    const studentClient = new Client({ name: 's-test', version: '1.0.0' });
-    await Promise.all([
-      teacherServer.connect(t1),
-      teacherClient.connect(t2),
-      studentServer.connect(s1),
-      studentClient.connect(s2),
-    ]);
 
     // Teacher sends message via MCP
     const sent = await teacherClient.callTool({
@@ -426,27 +368,20 @@ test('MCP chat tools validate before timestamps safely and guard edit/react/dele
       },
     });
 
-    const teacherServer = createMcpServer({
+    const teacherClient = await connectTestMcpClient({
       sql,
       storage: app.deps.storage,
-      mcpActor: { isTutorSecret: false, role: 'teacher', userId: teacher.json.user.id },
+      role: 'teacher',
+      userId: teacher.json.user.id,
+      name: 't-sec',
     });
-    const studentServer = createMcpServer({
+    const studentClient = await connectTestMcpClient({
       sql,
       storage: app.deps.storage,
-      mcpActor: { isTutorSecret: false, role: 'student', userId: student.json.user.id },
+      role: 'student',
+      userId: student.json.user.id,
+      name: 's-sec',
     });
-
-    const [t1, t2] = InMemoryTransport.createLinkedPair();
-    const [s1, s2] = InMemoryTransport.createLinkedPair();
-    const teacherClient = new Client({ name: 't-sec', version: '1.0.0' });
-    const studentClient = new Client({ name: 's-sec', version: '1.0.0' });
-    await Promise.all([
-      teacherServer.connect(t1),
-      teacherClient.connect(t2),
-      studentServer.connect(s1),
-      studentClient.connect(s2),
-    ]);
 
     const sent1 = await teacherClient.callTool({
       name: 'send_chat_message',

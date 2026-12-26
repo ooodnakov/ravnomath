@@ -1,6 +1,6 @@
 import { lazy, Suspense, useMemo } from 'react';
-import { parseInteractiveBlock } from './interactive';
-import type { InteractiveKind } from './interactive';
+import { parseInteractiveBlock } from '../../shared/math/interactive';
+import type { InteractiveKind } from '../../shared/math/interactive';
 import { CheckBlockView } from './interactive-ui/CheckBlockView';
 import { ExploreBlockView } from './interactive-ui/ExploreBlockView';
 import { MatchBlockView } from './interactive-ui/MatchBlockView';

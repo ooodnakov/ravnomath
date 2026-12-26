@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { formatTickNumber } from '../diagram/shared.ts';
-import type { ParsedNumberLineDiagram } from '../diagram/shared.ts';
+import { formatTickNumber } from '../../../shared/math/diagram/shared.ts';
+import type { ParsedNumberLineDiagram } from '../../../shared/math/diagram/shared.ts';
 import { MathText } from '../MathText';
 import { estimateTextWidth, fmtSvg } from './labelPlacement.ts';
 import { SvgMathLabel } from './SvgMathLabel';

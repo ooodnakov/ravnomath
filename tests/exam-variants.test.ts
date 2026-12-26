@@ -15,17 +15,14 @@ import {
 import type { ExamKind } from '../shared/contracts/exams.ts';
 import { convertExamScore as clientConvertExamScore } from '../src/platform/examApi.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-interface ReqOptions {
-  body?: unknown;
-  cookie?: string;
-  bearer?: string;
-}
+
 
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
@@ -38,31 +35,7 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, cookie = '', bearer = '' }: ReqOptions = {},
-  ) {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await response.json().catch(() => null);
-    return { status: response.status, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrapUsers() {
     const adminReg = await req('POST', '/api/auth/register', {

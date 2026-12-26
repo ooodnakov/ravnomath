@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, RotateCcw } from 'lucide-react';
-import type { ParsedMatchBlock } from '../interactive/types.ts';
-import { computeDeterministicShuffle } from '../interactive/yamlMini.ts';
+import type { ParsedMatchBlock } from '../../../shared/math/interactive/types.ts';
+import { computeDeterministicShuffle } from '../../../shared/math/interactive/yamlMini.ts';
 import { MathText } from '../MathText';
 import { KIND_LABELS, RichMathText } from './shared';
 

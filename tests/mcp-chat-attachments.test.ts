@@ -5,10 +5,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createApp } from '../server/app-hono.ts';
-import { createMcpServer } from '../server/mcp.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester } from './helpers/http.ts';
+import { connectTestMcpClient } from './helpers/mcp.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -67,39 +67,16 @@ async function setupEnv() {
     isDev: false,
   });
 
-  async function req<T = Record<string, unknown>>(
-    method: string,
-    urlPath: string,
-    opts: { body?: unknown; cookie?: string } = {},
-  ) {
-    const headers = new Headers();
-    if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
-    if (opts.cookie) headers.set('Cookie', opts.cookie);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      }),
-    );
-    const sc = res.headers.get('set-cookie') || '';
-    const m = /(math_session=[^;]+)/.exec(sc);
-    const cookie = m ? m[1] : opts.cookie || '';
-    const ct = res.headers.get('content-type') || '';
-    const json = ct.includes('application/json') ? ((await res.json()) as T) : (null as unknown as T);
-    return { status: res.status, json, cookie };
-  }
+  const req = createRequester(app);
 
-  async function connectMcp(role: 'teacher' | 'student', userId: string, withStorage = true) {
-    const server = createMcpServer({
+  function connectMcp(role: 'teacher' | 'student', userId: string, withStorage = true) {
+    return connectTestMcpClient({
       sql,
       storage: withStorage ? app.deps.storage : null,
-      mcpActor: { isTutorSecret: false, role, userId },
+      role,
+      userId,
+      name: `mcp-${role}-chat-test`,
     });
-    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: `mcp-${role}-chat-test`, version: '1.0.0' });
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    return client;
   }
 
   return {

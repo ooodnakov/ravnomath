@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import type { EnvRecord } from '../../server/shared/config.ts';
 
-export type EnvRecord = Record<string, string | undefined>;
+export type { EnvRecord } from '../../server/shared/config.ts';
 
 export interface LoadEnvOptions {
   cwd?: string;
@@ -10,8 +11,16 @@ export interface LoadEnvOptions {
 }
 
 /**
- * Loads `.env.local` and `.env` (plus an optional explicit `envFile`) without
- * mutating `process.env` and without overwriting variables already set in the environment.
+ * Loads environment variables from files without mutating `process.env`.
+ *
+ * Precedence (first value wins):
+ *   1. `baseEnv` values that are defined and non-empty (default: `process.env`)
+ *   2. explicit `envFile` (resolved relative to `cwd`)
+ *   3. `.env.local`
+ *   4. `.env`
+ *
+ * This is the single precedence used by both `loadLessonEnv` and its `loadEnv`
+ * alias so server, dev and CLI callers agree on which value they receive.
  */
 export function loadLessonEnv(options: LoadEnvOptions = {}): EnvRecord {
   const env: EnvRecord = { ...(options.baseEnv ?? process.env) };
@@ -37,7 +46,7 @@ export function loadLessonEnv(options: LoadEnvOptions = {}): EnvRecord {
       continue;
     }
 
-    for (const line of raw.split(/\r?\n/)) {
+    for (const line of raw.replace(/^\uFEFF/, '').split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith('#')) continue;
       const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(trimmed);

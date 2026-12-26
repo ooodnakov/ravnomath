@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createApp } from '../server/app-hono.ts';
 import { authorizeWhiteboardWsRequest } from '../server/modules/whiteboards.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -21,18 +22,9 @@ const TINY_PNG_BYTES = Uint8Array.from([
   0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ]);
 
-interface ReqOptions {
-  body?: unknown;
-  formData?: FormData;
-  cookie?: string;
-}
 
-interface ReqResult {
-  status: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-}
+
+
 
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
@@ -45,46 +37,7 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, formData = undefined, cookie = '' }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers();
-    let payload: FormData | string | undefined;
-    if (formData) {
-      payload = formData;
-    } else if (body !== undefined) {
-      headers.set('Content-Type', 'application/json');
-      payload = JSON.stringify(body);
-    }
-    if (cookie) headers.set('Cookie', cookie);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: payload,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      try {
-        json = await response.json();
-      } catch {
-        json = null;
-      }
-    }
-
-    return { status: response.status, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function seedUsersAndGroup() {
     const adminReg = await req('POST', '/api/auth/register', {

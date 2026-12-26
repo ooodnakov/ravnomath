@@ -1,5 +1,5 @@
-import { expressionToLatex, parseExpression } from '../math/expression';
-import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
+import { expressionToLatex, parseExpression } from '../../shared/math/expression';
+import { formatIntervalLatex, parseIntervalSet } from '../../shared/math/interval';
 import type { SelfCheck } from '../types';
 import type { GrammaticalGender, SubmissionStatus } from './teacherTypes';
 

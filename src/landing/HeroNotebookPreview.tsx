@@ -130,7 +130,7 @@ export function HeroNotebookPreview() {
           </button>
         </div>
         <span className="lp-app-frame__host">
-          {isLocalHostname(getConfiguredAppHost().split(':')[0] || '')
+          {isLocalHostname(getConfiguredAppHost())
             ? 'Учебная тетрадь'
             : getConfiguredAppHost()}
         </span>

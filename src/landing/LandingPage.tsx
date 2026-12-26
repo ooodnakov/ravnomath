@@ -120,8 +120,8 @@ export function LandingPage() {
   const appHost = getConfiguredAppHost();
   const landingHost = getDisplayLandingHost();
   const isLocalHost =
-    isLocalHostname(appHost.split(':')[0] || '') ||
-    isLocalHostname(landingHost.split(':')[0] || '');
+    isLocalHostname(appHost) ||
+    isLocalHostname(landingHost);
   const appOrigin =
     getConfiguredAppOrigin() ||
     (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location?.origin || '')

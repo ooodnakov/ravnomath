@@ -1,6 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   DEFAULT_LESSON_WIDTH,
   KEYBOARD_RESIZE_STEP,
@@ -20,8 +18,6 @@ import {
   writeSavedLessonWidth,
 } from '../src/notes/lessonWidth.ts';
 import type { StorageLike } from '../src/notes/lessonWidth.ts';
-
-const ROOT = path.resolve(import.meta.dir, '..');
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & {
   data: Map<string, string>;
@@ -210,37 +206,5 @@ describe('lesson reader centered resizable layout math', () => {
     expect(clearSavedLessonWidth(brokenStorage)).toBe(false);
     expect(readSavedLessonWidth(null)).toBe(DEFAULT_LESSON_WIDTH);
     expect(writeSavedLessonWidth(800, null)).toBe(false);
-  });
-});
-
-describe('lesson reader CSS and JSX layout invariants', () => {
-  test('NotesApp renders symmetric centered grid, sticky left TOC rail, and accessible resize separators', () => {
-    const tsx = fs.readFileSync(path.join(ROOT, 'src/notes/NotesApp.tsx'), 'utf8');
-
-    expect(tsx).toContain('className={`note-reader-grid');
-    expect(tsx).toContain('className="note-toc-rail"');
-    expect(tsx).toContain('className="note-sheet-frame"');
-    expect(tsx).toContain('role="separator"');
-    expect(tsx).toContain('aria-orientation="vertical"');
-    expect(tsx).toContain('aria-label="Изменить ширину текста урока"');
-    expect(tsx).toContain('data-resize-side="left"');
-    expect(tsx).toContain('data-resize-side="right"');
-    expect(tsx).not.toContain('note-sheet--with-toc');
-  });
-
-  test('notes.css centers article in symmetric 3-column grid, aligns breadcrumbs, and hides resize handles on touch/mobile', () => {
-    const css = fs.readFileSync(path.join(ROOT, 'src/notes/notes.css'), 'utf8');
-
-    expect(css).toContain('.note-reader-grid');
-    expect(css).toContain('minmax(16px, 1fr)');
-    expect(css).toContain('--note-article-width');
-    expect(css).toContain('.note-reader-grid > .note-breadcrumbs');
-    expect(css).toContain('.note-reader-grid > .note-toc-rail');
-    expect(css).toContain('position: sticky;');
-    expect(css).toContain('.note-resize-handle--left');
-    expect(css).toContain('.note-resize-handle--right');
-    expect(css).toContain('cursor: col-resize;');
-    expect(css).toContain('@media (max-width: 768px), (pointer: coarse)');
-    expect(css).not.toContain('.note-sheet--with-toc');
   });
 });

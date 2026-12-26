@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
-import { splitMath } from './parse';
+import { splitMath } from '../../shared/math/parse';
 
 const KATEX_OPTIONS = {
   throwOnError: false,

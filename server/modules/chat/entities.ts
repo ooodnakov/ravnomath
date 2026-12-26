@@ -1,5 +1,6 @@
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { AuthRole, AuthUser, DbRow, SqlClient } from '../../types.ts';
+import { formatHomeworkExamTypeLabel } from '../../../shared/homework/examLabels.ts';
 import {
   hydrateMessages,
   listGroupThreads,
@@ -23,13 +24,6 @@ export interface MentionCandidate {
   grade: string;
   inCurrentChat: boolean;
 }
-
-const EXAM_TYPE_LABELS: Record<string, string> = {
-  oge: 'ОГЭ',
-  ege_base: 'ЕГЭ база',
-  ege_prof: 'ЕГЭ профиль',
-  vpr: 'ВПР',
-};
 
 const ASSIGNMENT_STATUS_LABELS: Record<string, string> = {
   todo: 'К выполнению',
@@ -527,13 +521,15 @@ async function fetchAssignments(
     const statusLabel = ASSIGNMENT_STATUS_LABELS[String(row.status || '')] || '';
 
     if (examOnly) {
-      const examType = typeof row.exam_type === 'string' && row.exam_type.trim() ? row.exam_type.trim() : undefined;
-      const examLabel = (examType && EXAM_TYPE_LABELS[examType]) || 'Вариант';
-      const subtitle = studentName ? `${examLabel} · ${studentName}` : examLabel;
+      const examLabel = formatHomeworkExamTypeLabel(
+        typeof row.exam_type === 'string' ? row.exam_type.trim() : undefined,
+      );
+      const subtitleBase = examLabel || 'Вариант';
+      const subtitle = studentName ? `${subtitleBase} · ${studentName}` : subtitleBase;
       return {
         type: 'exam_variant' as const,
         id,
-        ...(examType ? { examType } : {}),
+        ...(examLabel ? { examType: examLabel } : {}),
         title,
         url: `/assignment/${encodeURIComponent(id)}`,
         subtitle,

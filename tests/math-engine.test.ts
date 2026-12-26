@@ -8,7 +8,7 @@ import {
   expressionToLatex,
   expressionsEquivalent,
   parseExpression,
-} from '../src/math/expression.ts';
+} from '../shared/math/expression.ts';
 import {
   grade,
   isQuestionGroup,
@@ -16,8 +16,8 @@ import {
   validateHomework,
   type HomeworkData,
 } from '../lib.ts';
-import { parseMarkdown } from '../src/math/markdown.ts';
-import { hasMath, splitMath } from '../src/math/parse.ts';
+import { parseMarkdown } from '../shared/math/markdown.ts';
+import { hasMath, splitMath } from '../shared/math/parse.ts';
 import {
   computeGeometryMetrics,
   parseDiagram,
@@ -25,7 +25,7 @@ import {
   parsePlotDiagram,
   samplePlotFunction,
   type DiagramKind,
-} from '../src/math/diagram.ts';
+} from '../shared/math/diagram.ts';
 
 async function loadMathDiagramComponent(): Promise<
   React.ComponentType<{ kind: DiagramKind; source: string }>

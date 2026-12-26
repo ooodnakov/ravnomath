@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { registerCreateAssignment } from './mcp-create-assignment.ts';
 import { queryQuestionBank } from './modules/bank.ts';
 import { formatMasteryRow } from './modules/mastery.ts';
+import { queryReviewQueue } from './modules/review-queue.ts';
 import { parseOptionalIsoDate } from './shared/http.ts';
 import type { McpToolContext } from './mcp.ts';
 import type { DbRow } from './types.ts';
@@ -165,10 +167,11 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
     'list_review_queue',
     {
       title: 'Очередь проверки работ',
-      description: 'Показывает работы учеников в очереди проверки с фильтрами по статусу и ученику.',
+      description: 'Показывает работы учеников в очереди проверки с фильтрами по статусу, ученику и теме.',
       inputSchema: {
         status: z.string().optional().describe('Фильтр статуса: submitted, in_review, needs_revision, reviewed или pending'),
         student_id: z.string().optional().describe('Необязательный фильтр по id ученика'),
+        topic: z.string().optional().describe('Необязательный фильтр по точному названию темы задания'),
         limit: z.number().int().min(1).max(100).optional().describe('Максимум записей, по умолчанию 30'),
       },
       outputSchema: {
@@ -193,70 +196,34 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
       },
       annotations: annotations.read,
     },
-    async ({ status, student_id, limit }) => {
+    async ({ status, student_id, topic, limit }) => {
       if (student_id && !(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
 
       const capped = Math.min(Math.max(Math.trunc(limit ?? 30), 1), 100);
-      const rows = isAdminActor
-        ? await sql`
-            SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
-                   s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
-                   h.title AS homework_title, a.title_override, u.full_name AS student_name,
-                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
-            FROM submissions s
-            JOIN homework h ON h.id = s.homework_id
-            LEFT JOIN assignments a ON a.id = s.assignment_id
-            LEFT JOIN users u ON u.id = s.student_id
-            ORDER BY CASE WHEN s.status IN ('submitted', 'in_review') THEN 0 WHEN s.status = 'needs_revision' THEN 1 ELSE 2 END ASC, s.created_at DESC
-            LIMIT 200
-          `
-        : await sql`
-            SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
-                   s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
-                   h.title AS homework_title, a.title_override, u.full_name AS student_name,
-                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count
-            FROM submissions s
-            JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${actorUserId}
-            JOIN homework h ON h.id = s.homework_id
-            LEFT JOIN assignments a ON a.id = s.assignment_id
-            LEFT JOIN users u ON u.id = s.student_id
-            ORDER BY CASE WHEN s.status IN ('submitted', 'in_review') THEN 0 WHEN s.status = 'needs_revision' THEN 1 ELSE 2 END ASC, s.created_at DESC
-            LIMIT 200
-          `;
+      const queueItems = await queryReviewQueue(sql, {
+        actor: { isAdmin: isAdminActor, teacherId: actorUserId },
+        status,
+        studentId: student_id,
+        topic,
+        limit: capped,
+      });
 
-      let statusSet: Set<string> | null = null;
-      if (typeof status === 'string' && status.trim()) {
-        statusSet = new Set<string>();
-        for (const p of status.split(',').map((x) => x.trim()).filter(Boolean)) {
-          if (p === 'pending') {
-            statusSet.add('submitted');
-            statusSet.add('in_review');
-          } else {
-            statusSet.add(p);
-          }
-        }
-      }
-
-      const toNum = (v: unknown): number | null => (v !== null && v !== undefined ? Number(v) : null);
-      const items = rows
-        .filter((row) => (!student_id || row.student_id === student_id) && (!statusSet || statusSet.has(String(row.status))))
-        .slice(0, capped)
-        .map((row) => ({
-          id: String(row.id),
-          assignment_id: row.assignment_id ? String(row.assignment_id) : null,
-          homework_id: String(row.homework_id),
-          homework_title: String(row.title_override || row.homework_title || ''),
-          student_id: row.student_id ? String(row.student_id) : null,
-          student_name: String(row.student_name || ''),
-          attempt_no: Number(row.attempt_no || 1),
-          status: String(row.status),
-          auto_score: toNum(row.auto_score),
-          manual_score: toNum(row.manual_score),
-          max_score: toNum(row.max_score),
-          attachment_count: Number(row.attachment_count || 0),
-          submitted_at: iso(row.created_at),
-          reviewed_at: row.reviewed_at ? iso(row.reviewed_at) : null,
-        }));
+      const items = queueItems.map((item) => ({
+        id: item.id,
+        assignment_id: item.assignmentId,
+        homework_id: item.homeworkId,
+        homework_title: item.homeworkTitle,
+        student_id: item.studentId,
+        student_name: item.studentName,
+        attempt_no: item.attemptNo,
+        status: item.status,
+        auto_score: item.autoScore,
+        manual_score: item.manualScore,
+        max_score: item.maxScore,
+        attachment_count: item.attachmentCount,
+        submitted_at: item.submittedAt,
+        reviewed_at: item.reviewedAt,
+      }));
 
       const lines = items.map(
         (it) => `- ${it.student_name || 'Ученик'} · ${it.homework_title} (${it.id}): ${it.status}, попытка ${it.attempt_no}, вложений ${it.attachment_count}`,
@@ -373,73 +340,7 @@ export function registerPlatformMcpTools(server: McpServer, ctx: McpToolContext)
     },
   );
 
-  server.registerTool(
-    'create_assignment',
-    {
-      title: 'Назначить домашнюю работу ученику',
-      description: 'Создаёт персональное назначение домашней работы для ученика и отправляет ему уведомление.',
-      inputSchema: {
-        student_id: z.string().min(1).describe('id ученика из list_students'),
-        homework_id: z.string().min(1).describe('id работы из list_homeworks'),
-        title_override: z.string().max(160).optional().describe('Необязательное индивидуальное название'),
-        due_at: z.string().optional().describe('Необязательный срок сдачи в ISO-формате'),
-        max_attempts: z.number().int().min(1).max(50).optional().describe('Максимум попыток, по умолчанию 3'),
-        show_answers_after_review: z.boolean().optional().describe('Показывать ли ответы после проверки'),
-      },
-      outputSchema: {
-        assignment: z.object({
-          id: z.string(),
-          student_id: z.string(),
-          homework_id: z.string(),
-          title: z.string(),
-          due_at: z.string().nullable(),
-          max_attempts: z.number().int(),
-          status: z.string(),
-          created_at: z.string(),
-        }),
-      },
-      annotations: annotations.write,
-    },
-    async ({ student_id, homework_id, title_override, due_at, max_attempts, show_answers_after_review }) => {
-      if (!(await canAccessStudentMcp(student_id))) return errResult('Нет доступа к этому ученику');
-
-      const [studentRows, hwRows] = await Promise.all([
-        sql`SELECT id, full_name FROM users WHERE id = ${student_id} AND role = 'student' LIMIT 1`,
-        sql`SELECT id, title FROM homework WHERE id = ${homework_id} LIMIT 1`,
-      ]);
-      if (!studentRows.length) return errResult('Ученик не найден');
-      if (!hwRows.length) return errResult('Работа не найдена');
-
-      const due = parseOptionalIsoDate(due_at);
-      if (!due.ok) return errResult('Некорректная дата due_at');
-
-      const titleOverride = typeof title_override === 'string' ? title_override.trim().slice(0, 160) : '';
-      const id = randomUUID();
-      const rows = await sql`
-        INSERT INTO assignments (id, student_id, homework_id, teacher_id, title_override, due_at, max_attempts, status, show_answers_after_review)
-        VALUES (${id}, ${student_id}, ${homework_id}, ${actorUserId}, ${titleOverride}, ${due.value}::timestamptz, ${max_attempts ?? 3}, 'todo', ${show_answers_after_review ?? true})
-        RETURNING *
-      `;
-
-      const displayTitle = titleOverride || String(hwRows[0].title);
-      await sql`
-        INSERT INTO notifications (id, user_id, kind, title, body, link, payload)
-        VALUES (${randomUUID()}, ${student_id}, 'assignment_assigned', 'Новое задание', ${displayTitle}, ${`/assignment/${id}`}, ${JSON.stringify({ assignmentId: id, homeworkId: homework_id })}::jsonb)
-      `;
-
-      const assignment = {
-        id: String(rows[0].id),
-        student_id: String(rows[0].student_id),
-        homework_id: String(rows[0].homework_id),
-        title: displayTitle,
-        due_at: rows[0].due_at ? iso(rows[0].due_at) : null,
-        max_attempts: Number(rows[0].max_attempts),
-        status: String(rows[0].status),
-        created_at: iso(rows[0].created_at),
-      };
-      return okResult(`Назначение «${displayTitle}» создано для ${studentRows[0].full_name}. id: ${id}`, { assignment });
-    },
-  );
+  registerCreateAssignment(server, ctx);
 
   server.registerTool(
     'manage_study_plan',

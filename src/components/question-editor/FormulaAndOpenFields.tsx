@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { Field } from '@base-ui/react/field';
-import { expressionToLatex, parseExpression } from '../../math/expression';
-import { formatIntervalLatex, parseIntervalSet } from '../../math/interval';
+import { expressionToLatex, parseExpression } from '../../../shared/math/expression';
+import { formatIntervalLatex, parseIntervalSet } from '../../../shared/math/interval';
 import { MathMarkdown } from '../../math/MathMarkdown';
 import { MathFormula, MathText } from '../../math/MathText';
 import { INTERVAL_KEYS } from './questionDraftModel';

@@ -5,6 +5,7 @@ import { seedStarterBankIfEmpty } from './bank-seed.ts';
 export interface SeedDevPlatformOptions {
   logger?: AppLogger | null;
   starterBankPath?: string;
+  restoreDemo?: boolean;
 }
 
 export interface SeedDevPlatformResult {
@@ -28,12 +29,11 @@ interface DemoUserSeed {
 }
 
 /**
- * Dev-only demo data bootstrap. Runs ONLY when `isDev === true` AND `users` is empty
- * (also idempotently seeds the curated starter question bank whenever empty).
+ * Automatic seeding requires an empty user table. The local CLI can restore missing demo rows.
  */
 export async function seedDevPlatform(
   sql: SqlClient,
-  { logger = null, starterBankPath }: SeedDevPlatformOptions = {},
+  { logger = null, starterBankPath, restoreDemo = false }: SeedDevPlatformOptions = {},
 ): Promise<SeedDevPlatformResult> {
   const bankSeed: BankSeedSummary = await seedStarterBankIfEmpty(
     sql,
@@ -47,7 +47,7 @@ export async function seedDevPlatform(
   }
 
   const countRows = await sql`SELECT COUNT(*)::int AS cnt FROM users`;
-  if (Number(countRows[0]?.cnt || 0) > 0) return { seeded: false, bankSeeded: bankSeed.seeded };
+  if (!restoreDemo && Number(countRows[0]?.cnt || 0) > 0) return { seeded: false, bankSeeded: bankSeed.seeded };
 
   const demoPasswordHash = await hashPassword('demo1234');
 

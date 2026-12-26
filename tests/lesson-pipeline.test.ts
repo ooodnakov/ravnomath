@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { validateNote } from '../lib.ts';
-import { parseNoteMarkdown } from '../src/math/frontmatter.ts';
+import { parseNoteMarkdown } from '../shared/math/frontmatter.ts';
 import { runCli } from '../scripts/lessons/cli.ts';
 import {
   DEFAULT_CURRICULUM_PATH,

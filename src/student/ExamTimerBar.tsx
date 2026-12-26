@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Clock, Pause, Play, RotateCcw } from 'lucide-react';
 import type { HomeworkExamMeta } from '../../shared/homework/types.ts';
+import { EXAM_KIND_LABELS } from '../../shared/homework/examLabels.ts';
 import {
-  EXAM_KIND_LABELS,
   EXAM_MODE_LABELS,
   computeElapsedSeconds,
   formatExamDurationHuman,

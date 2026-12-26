@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun", "node", "vite/client"]
+  },
+  "include": ["tests/**/*.ts", "tests/**/*.tsx", "e2e/**/*.ts", "playwright.config.ts"]
+}

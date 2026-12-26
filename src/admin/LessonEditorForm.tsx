@@ -7,11 +7,11 @@ import { showToast } from '../components/AppToaster';
 import { ApiError, createNote, fetchTextbooks, updateNote } from '../api';
 import type { ContentApiMode } from '../api';
 import { sectionCountLabel, textbookCountLabel } from '../format';
-import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
+import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../../shared/math/frontmatter';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
-import { extractHeadings, parseMarkdown } from '../math/markdown';
-import { hasMath } from '../math/parse';
+import { extractHeadings, parseMarkdown } from '../../shared/math/markdown';
+import { hasMath } from '../../shared/math/parse';
 import type { Note, NoteInput, NoteTextbookRefInput, TextbookItem } from '../types';
 import {
   BOLD_SNIPPET,

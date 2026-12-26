@@ -13,6 +13,8 @@ import {
 import type { FetchLike } from '../server/types.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createTestContentFixtures } from './helpers/fixtures.ts';
+import { createRequester } from './helpers/http.ts';
+import { createTelegramWebhookSender } from './helpers/factories.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -195,7 +197,6 @@ async function makeEnv(filesById: Record<string, MockTelegramFile> = {}) {
   const uploadsDir = mkdtempSync(path.join(tmpdir(), 'anymath-tg-chat-bridge-'));
   const mock = createMockTelegramFetch(filesById);
   const webhookSecret = computeTelegramWebhookSecret(BOT_TOKEN, '');
-  let updateCounter = 1000;
 
   const app = createApp({
     sql,
@@ -213,63 +214,12 @@ async function makeEnv(filesById: Record<string, MockTelegramFile> = {}) {
   });
   await app.ensureInitialized();
 
-  async function req(
-    method: string,
-    urlPath: string,
-    opts: { body?: unknown; headers?: Record<string, string>; cookie?: string } = {},
-  ) {
-    const headers: Record<string, string> = { ...(opts.headers || {}) };
-    let body: string | undefined;
-    if (opts.cookie) headers.cookie = opts.cookie;
-    if (opts.body !== undefined) {
-      headers['content-type'] = 'application/json';
-      body = JSON.stringify(opts.body);
-    }
-    const res = await app.fetch(new Request(`http://localhost${urlPath}`, { method, headers, body }));
-    const setCookie = res.headers.get('set-cookie') || '';
-    const cookie = setCookie ? setCookie.split(';')[0] : '';
-    const ct = res.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (ct.includes('application/json')) {
-      json = await res.json();
-    }
-    return { status: res.status, headers: res.headers, json, cookie };
-  }
-
-  async function sendWebhook(update: Record<string, unknown>) {
-    updateCounter += 1;
-    return req('POST', '/api/telegram/webhook', {
-      headers: { 'X-Telegram-Bot-Api-Secret-Token': webhookSecret },
-      body: { update_id: updateCounter, ...update },
-    });
-  }
-
-  async function sendText(telegramId: number, text: string, extra: Record<string, unknown> = {}) {
-    return sendWebhook({
-      message: {
-        message_id: updateCounter + 10,
-        chat: { id: telegramId, type: 'private' },
-        from: { id: telegramId, username: `user_${telegramId}` },
-        text,
-        ...extra,
-      },
-    });
-  }
-
-  async function sendCallback(telegramId: number, data: string, messageId = 42) {
-    return sendWebhook({
-      callback_query: {
-        id: `cb-${updateCounter + 1}`,
-        from: { id: telegramId, username: `user_${telegramId}` },
-        message: {
-          message_id: messageId,
-          chat: { id: telegramId, type: 'private' },
-        },
-        data,
-      },
-    });
-  }
+  const req = createRequester(app);
+  const { sendWebhook, sendText, sendCallback } = createTelegramWebhookSender(
+    req,
+    webhookSecret,
+    { initialUpdateId: 1000 },
+  );
 
   async function seedUsers() {
     const admin = await req('POST', '/api/auth/register', {

@@ -2,7 +2,7 @@ import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseMarkdown } from '../src/math/markdown.ts';
+import { parseMarkdown } from '../shared/math/markdown.ts';
 import {
   INTERACTIVE_KINDS,
   checkOrderSequence,
@@ -21,7 +21,7 @@ import {
   parseNumberInput,
   sampleExploreFunction,
   verifyCheckAnswer,
-} from '../src/math/interactive.ts';
+} from '../shared/math/interactive.ts';
 import {
   paginateTelegramHtml,
   renderMarkdownToTelegramHtml,
@@ -714,7 +714,7 @@ test('telegram: converts all 5 interactive blocks to clean readable HTML without
 
 test('invariants: zero eval, no extra dangerouslySetInnerHTML, no uppercase/gradients/exclamations', () => {
   const root = path.resolve(import.meta.dir, '..');
-  const interactiveTs = fs.readFileSync(path.join(root, 'src/math/interactive.ts'), 'utf8');
+  const interactiveTs = fs.readFileSync(path.join(root, 'shared/math/interactive.ts'), 'utf8');
   const interactiveTsx = fs.readFileSync(path.join(root, 'src/math/MathInteractive.tsx'), 'utf8');
   const markdownTsx = fs.readFileSync(path.join(root, 'src/math/MathMarkdown.tsx'), 'utf8');
   const interactiveCss = fs.readFileSync(path.join(root, 'src/math/interactive.css'), 'utf8');

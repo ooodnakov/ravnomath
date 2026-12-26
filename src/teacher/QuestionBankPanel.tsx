@@ -5,7 +5,7 @@ import { ApiError } from '../api';
 import { AppSelect } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
 import { formatAnswer, plural } from '../format';
-import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
+import { formatIntervalLatex, parseIntervalSet } from '../../shared/math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';

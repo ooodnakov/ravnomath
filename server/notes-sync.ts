@@ -7,9 +7,10 @@ import {
   humanizeSlug,
   numericPrefixOf,
   parseNoteMarkdown,
-} from '../src/math/frontmatter.ts';
+} from '../shared/math/frontmatter.ts';
 import { replaceNoteTextbooks } from './modules/textbooks.ts';
 import { resolveNotesDir } from './shared/content-paths.ts';
+import { runInTx } from './shared/http.ts';
 import type { SqlClient } from './types.ts';
 
 const SYNC_BATCH_SIZE = 50;
@@ -52,7 +53,7 @@ export interface SyncRepoNotesResult {
 }
 
 function walkMarkdownFiles(dir: string, baseDir = dir): Array<{ full: string; rel: string }> {
-  if (!existsSync(dir)) return [];
+  // A directory disappearing during traversal must invalidate the scan, not imply deletion.
   const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name, 'en'),
   );
@@ -215,6 +216,14 @@ export function noteContentHash(note: NoteHashInput): string {
     .digest('hex');
 }
 
+function isDirectory(dir: string): boolean {
+  try {
+    return existsSync(dir) && statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function readTopicOverride(dir: string): string {
   const metaPath = path.join(dir, '_topic.txt');
   if (!existsSync(metaPath)) return '';
@@ -225,60 +234,107 @@ function readTopicOverride(dir: string): string {
   }
 }
 
+export interface ScanMarkdownNotesResult {
+  notes: LoadedMarkdownNote[];
+  errors: string[];
+}
+
+/**
+ * Scans and validates all Markdown study notes from `notesDir`, collecting
+ * per-file validation/read errors instead of throwing so diagnostics (doctor)
+ * and sync can tell a complete scan from a partial/incomplete one.
+ */
+export function scanMarkdownNotes(notesDir: string): ScanMarkdownNotesResult {
+  const errors: string[] = [];
+  const notes: LoadedMarkdownNote[] = [];
+
+  if (!isDirectory(notesDir)) {
+    errors.push(`Каталог заметок не найден: ${notesDir}`);
+    return { notes, errors };
+  }
+
+  let files: Array<{ full: string; rel: string }> = [];
+  try {
+    files = walkMarkdownFiles(notesDir);
+  } catch (error) {
+    errors.push(
+      `Не удалось просканировать ${notesDir}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { notes, errors };
+  }
+
+  const ranks = buildSiblingRankMaps(files.map((f) => f.rel));
+  const seenIds = new Set<string>();
+
+  for (const { full, rel } of files) {
+    try {
+      const raw = readFileSync(full, 'utf8');
+      const dirName = path.posix.dirname(rel);
+      const fileName = path.posix.basename(rel);
+      const folder = dirName === '.' ? '' : dirName.split('/').pop() || '';
+      const fallbackOrder = computeFallbackOrder(rel, ranks);
+      const topicFromDir = folder
+        ? readTopicOverride(path.dirname(full)) || humanizeSlug(folder)
+        : '';
+
+      const parsed = parseNoteMarkdown(raw, {
+        fallbackTitle: humanizeSlug(fileName),
+        fallbackTopic: topicFromDir,
+        fallbackOrder,
+      });
+
+      const validationError = validateNote(parsed);
+      if (validationError) {
+        errors.push(`Пропущен ${rel}: ${validationError}`);
+        continue;
+      }
+
+      const clean = normalizeNote(parsed);
+      const id = parsed.id || `repo:${rel.replace(/\.md$/i, '')}`;
+      if (seenIds.has(id)) {
+        errors.push(`Дубликат id "${id}" в ${rel}`);
+      }
+      seenIds.add(id);
+      const order = clean.order ?? fallbackOrder;
+      const grade = clean.grade ?? null;
+      const subject = clean.subject ?? '';
+      const textbooks = clean.textbooks ?? [];
+      const hash = noteContentHash({ ...clean, order, grade, subject, textbooks });
+
+      notes.push({
+        id,
+        rel,
+        title: clean.title,
+        topic: clean.topic,
+        summary: clean.summary,
+        content: clean.content,
+        order,
+        grade,
+        subject,
+        textbooks,
+        hash,
+      });
+    } catch (error) {
+      errors.push(
+        `Не удалось прочитать ${rel}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  return { notes, errors };
+}
+
 /**
  * Loads and validates all Markdown study notes from `notesDir` (default `content/notes`).
  */
 export function loadMarkdownNotes(notesDir: string): LoadedMarkdownNote[] {
-  const files = walkMarkdownFiles(notesDir);
-  const ranks = buildSiblingRankMaps(files.map((f) => f.rel));
-  const loaded: LoadedMarkdownNote[] = [];
-
-  for (const { full, rel } of files) {
-    const raw = readFileSync(full, 'utf8');
-    const dirName = path.posix.dirname(rel);
-    const fileName = path.posix.basename(rel);
-    const folder = dirName === '.' ? '' : dirName.split('/').pop() || '';
-    const fallbackOrder = computeFallbackOrder(rel, ranks);
-    const topicFromDir = folder
-      ? readTopicOverride(path.dirname(full)) || humanizeSlug(folder)
-      : '';
-
-    const parsed = parseNoteMarkdown(raw, {
-      fallbackTitle: humanizeSlug(fileName),
-      fallbackTopic: topicFromDir,
-      fallbackOrder,
-    });
-
-    const validationError = validateNote(parsed);
-    if (validationError) {
-      console.warn(`[notes-sync] Пропущен ${rel}: ${validationError}`);
-      continue;
+  const { notes, errors } = scanMarkdownNotes(notesDir);
+  for (const message of errors) {
+    if (!message.startsWith('Каталог заметок не найден:')) {
+      console.warn(`[notes-sync] ${message}`);
     }
-
-    const clean = normalizeNote(parsed);
-    const id = parsed.id || `repo:${rel.replace(/\.md$/i, '')}`;
-    const order = clean.order ?? fallbackOrder;
-    const grade = clean.grade ?? null;
-    const subject = clean.subject ?? '';
-    const textbooks = clean.textbooks ?? [];
-    const hash = noteContentHash({ ...clean, order, grade, subject, textbooks });
-
-    loaded.push({
-      id,
-      rel,
-      title: clean.title,
-      topic: clean.topic,
-      summary: clean.summary,
-      content: clean.content,
-      order,
-      grade,
-      subject,
-      textbooks,
-      hash,
-    });
   }
-
-  return loaded;
+  return notes;
 }
 
 function serializeSyncBatch(batch: LoadedMarkdownNote[]): string {
@@ -350,140 +406,192 @@ async function batchDeleteRepoNotes(sql: SqlClient, ids: string[]): Promise<numb
  * - Uses 3 bulk prefetch queries + batched inserts/updates/deletes instead of per-file SQL loops.
  * - Inserts missing files (unless that exact file hash was deleted via UI/API).
  * - Updates existing `source = 'repo'` rows when `content_hash` changes.
- * - Removes stale `source = 'repo'` rows whose Markdown files were deleted after a successful directory scan.
+ * - Removes stale `source = 'repo'` rows whose Markdown files were deleted after a complete,
+ *   error-free directory scan. Incomplete scans (validation/read errors, duplicate ids, a
+ *   missing external notes directory, or failed directory scan) suppress deletes entirely so
+ *   partial scans never cascade away notes, progress, annotations, or links.
+ * - Runs all database mutations (including textbook links) in a single atomic transaction.
  * - Never overwrites or removes rows manually created/edited (`source = 'db'`).
  */
 export async function syncRepoNotes({
   sql,
   notesDir = resolveNotesDir(),
-  loadNotes = loadMarkdownNotes,
+  loadNotes,
   includeBundledNotes = false,
 }: SyncRepoNotesInput): Promise<SyncRepoNotesResult> {
-  const hasNotesDir = existsSync(notesDir) && statSync(notesDir).isDirectory();
-  const hasBundledDir =
-    includeBundledNotes && existsSync(BUNDLED_NOTES_DIR) && statSync(BUNDLED_NOTES_DIR).isDirectory();
+  const hasNotesDir = isDirectory(notesDir);
+  const hasBundledDir = includeBundledNotes && isDirectory(BUNDLED_NOTES_DIR);
 
   if (!hasNotesDir && !hasBundledDir) {
     return { scanned: 0, inserted: 0, updated: 0, deleted: 0 };
   }
 
-  const rawFiles: LoadedMarkdownNote[] = hasNotesDir ? [...loadNotes(notesDir)] : [];
-  if (hasBundledDir) {
-    const externalIds = new Set(rawFiles.map((note) => note.id));
-    rawFiles.push(...loadNotes(BUNDLED_NOTES_DIR).filter((note) => !externalIds.has(note.id)));
+  let incomplete = false;
+  const scanErrors: string[] = [];
+  const rawFiles: LoadedMarkdownNote[] = [];
+
+  if (hasNotesDir) {
+    if (loadNotes) {
+      rawFiles.push(...loadNotes(notesDir));
+    } else {
+      const scan = scanMarkdownNotes(notesDir);
+      rawFiles.push(...scan.notes);
+      if (scan.errors.length > 0) {
+        incomplete = true;
+        scanErrors.push(...scan.errors);
+      }
+    }
+  } else {
+    // External notes dir is missing even though bundled notes keep the sync alive.
+    incomplete = true;
   }
 
-  // Deduplicate by note ID so batch statements never encounter conflicting duplicate keys
+  if (includeBundledNotes) {
+    if (!hasBundledDir) {
+      incomplete = true;
+    } else {
+      const externalIds = new Set(rawFiles.map((note) => note.id));
+      if (loadNotes) {
+        rawFiles.push(
+          ...loadNotes(BUNDLED_NOTES_DIR).filter((note) => !externalIds.has(note.id)),
+        );
+      } else {
+        const bundledScan = scanMarkdownNotes(BUNDLED_NOTES_DIR);
+        if (bundledScan.errors.length > 0) {
+          incomplete = true;
+          scanErrors.push(...bundledScan.errors);
+        }
+        rawFiles.push(...bundledScan.notes.filter((note) => !externalIds.has(note.id)));
+      }
+    }
+  }
+
+  for (const message of scanErrors) {
+    console.warn(`[notes-sync] ${message}`);
+  }
+
+  // Deduplicate by note ID so batch statements never encounter conflicting duplicate keys.
+  // Duplicate IDs mean the scan cannot be trusted to represent the full notes set.
   const seenIds = new Set<string>();
   const files: LoadedMarkdownNote[] = [];
   for (const note of rawFiles) {
     if (seenIds.has(note.id)) {
       console.warn(`[notes-sync] Дубликат id "${note.id}" в ${note.rel}, пропущен`);
+      incomplete = true;
       continue;
     }
     seenIds.add(note.id);
     files.push(note);
   }
 
-  if (!files.length) {
-    const staleRepoRows = await sql<{ id: string }>`
-      SELECT id
-      FROM notes
-      WHERE source = 'repo'
-    `;
-    let deleted = 0;
-    const staleIds = staleRepoRows.map((row) => String(row.id));
-    for (let i = 0; i < staleIds.length; i += SYNC_BATCH_SIZE) {
-      deleted += await batchDeleteRepoNotes(sql, staleIds.slice(i, i + SYNC_BATCH_SIZE));
+  return runInTx(sql, async (txSql) => {
+    if (!files.length) {
+      if (incomplete) {
+        return { scanned: 0, inserted: 0, updated: 0, deleted: 0 };
+      }
+      const staleRepoRows = await txSql<{ id: string }>`
+        SELECT id
+        FROM notes
+        WHERE source = 'repo'
+      `;
+      let deleted = 0;
+      const staleIds = staleRepoRows.map((row) => String(row.id));
+      for (let i = 0; i < staleIds.length; i += SYNC_BATCH_SIZE) {
+        deleted += await batchDeleteRepoNotes(txSql, staleIds.slice(i, i + SYNC_BATCH_SIZE));
+      }
+      return { scanned: 0, inserted: 0, updated: 0, deleted };
     }
-    return { scanned: 0, inserted: 0, updated: 0, deleted };
-  }
 
-  const ids = files.map((note) => note.id);
-  const deletedKeys = ids.map((id) => `deleted_repo_note:${id}`);
+    const ids = files.map((note) => note.id);
+    const deletedKeys = ids.map((id) => `deleted_repo_note:${id}`);
 
-  const [existingRows, deletedRows, linkedRows] = await Promise.all([
-    sql<{ id: string; source: string; content_hash: string | null }>`
+    const existingRows = await txSql<{ id: string; source: string; content_hash: string | null }>`
       SELECT id, source, content_hash
       FROM notes
       WHERE id = ANY(${ids}::text[]) OR source = 'repo'
-    `,
-    sql<{ key: string; value: string }>`
+    `;
+    const deletedRows = await txSql<{ key: string; value: string }>`
       SELECT key, value
       FROM app_meta
       WHERE key = ANY(${deletedKeys}::text[])
-    `,
-    sql<{ note_id: string }>`
+    `;
+    const linkedRows = await txSql<{ note_id: string }>`
       SELECT DISTINCT note_id
       FROM note_textbooks
       WHERE note_id = ANY(${ids}::text[])
-    `,
-  ]);
+    `;
 
-  const existingById = new Map(existingRows.map((row) => [String(row.id), row]));
-  const deletedByKey = new Map(deletedRows.map((row) => [String(row.key), String(row.value)]));
-  const linkedNoteIds = new Set(linkedRows.map((row) => String(row.note_id)));
+    const existingById = new Map(existingRows.map((row) => [String(row.id), row]));
+    const deletedByKey = new Map(deletedRows.map((row) => [String(row.key), String(row.value)]));
+    const linkedNoteIds = new Set(linkedRows.map((row) => String(row.note_id)));
 
-  const toDeleteIds: string[] = [];
-  for (const row of existingRows) {
-    const rowId = String(row.id);
-    if (row.source === 'repo' && !seenIds.has(rowId)) {
-      toDeleteIds.push(rowId);
-    }
-  }
-
-  const toInsert: LoadedMarkdownNote[] = [];
-  const toUpdate: LoadedMarkdownNote[] = [];
-  const staleDeletedKeys: string[] = [];
-  const toSyncTextbooks: LoadedMarkdownNote[] = [];
-
-  for (const note of files) {
-    const existing = existingById.get(note.id);
-    if (!existing) {
-      const deletedKey = `deleted_repo_note:${note.id}`;
-      const deletedHash = deletedByKey.get(deletedKey);
-      if (deletedHash === note.hash) continue;
-      if (deletedHash !== undefined) {
-        staleDeletedKeys.push(deletedKey);
+    const toDeleteIds: string[] = [];
+    if (!incomplete) {
+      for (const row of existingRows) {
+        const rowId = String(row.id);
+        if (row.source === 'repo' && !seenIds.has(rowId)) {
+          toDeleteIds.push(rowId);
+        }
       }
-      toInsert.push(note);
-      if (note.textbooks.length > 0) {
+    }
+
+    const toInsert: LoadedMarkdownNote[] = [];
+    const toUpdate: LoadedMarkdownNote[] = [];
+    const staleDeletedKeys: string[] = [];
+    const toSyncTextbooks: LoadedMarkdownNote[] = [];
+
+    for (const note of files) {
+      const existing = existingById.get(note.id);
+      if (!existing) {
+        const deletedKey = `deleted_repo_note:${note.id}`;
+        const deletedHash = deletedByKey.get(deletedKey);
+        if (deletedHash === note.hash) continue;
+        if (deletedHash !== undefined) {
+          staleDeletedKeys.push(deletedKey);
+        }
+        toInsert.push(note);
+        if (note.textbooks.length > 0) {
+          toSyncTextbooks.push(note);
+        }
+        continue;
+      }
+
+      if (existing.source === 'repo' && existing.content_hash !== note.hash) {
+        toUpdate.push(note);
+        toSyncTextbooks.push(note);
+      } else if (
+        existing.source === 'repo' &&
+        note.textbooks.length > 0 &&
+        !linkedNoteIds.has(note.id)
+      ) {
         toSyncTextbooks.push(note);
       }
-      continue;
     }
 
-    if (existing.source === 'repo' && existing.content_hash !== note.hash) {
-      toUpdate.push(note);
-      toSyncTextbooks.push(note);
-    } else if (existing.source === 'repo' && note.textbooks.length > 0 && !linkedNoteIds.has(note.id)) {
-      toSyncTextbooks.push(note);
+    let inserted = 0;
+    let updated = 0;
+    let deleted = 0;
+
+    for (let i = 0; i < toDeleteIds.length; i += SYNC_BATCH_SIZE) {
+      deleted += await batchDeleteRepoNotes(txSql, toDeleteIds.slice(i, i + SYNC_BATCH_SIZE));
     }
-  }
 
-  let inserted = 0;
-  let updated = 0;
-  let deleted = 0;
+    for (let i = 0; i < toInsert.length; i += SYNC_BATCH_SIZE) {
+      inserted += await batchInsertRepoNotes(txSql, toInsert.slice(i, i + SYNC_BATCH_SIZE));
+    }
 
-  for (let i = 0; i < toDeleteIds.length; i += SYNC_BATCH_SIZE) {
-    deleted += await batchDeleteRepoNotes(sql, toDeleteIds.slice(i, i + SYNC_BATCH_SIZE));
-  }
+    if (staleDeletedKeys.length > 0) {
+      await txSql`DELETE FROM app_meta WHERE key = ANY(${staleDeletedKeys}::text[])`;
+    }
 
-  for (let i = 0; i < toInsert.length; i += SYNC_BATCH_SIZE) {
-    inserted += await batchInsertRepoNotes(sql, toInsert.slice(i, i + SYNC_BATCH_SIZE));
-  }
+    for (let i = 0; i < toUpdate.length; i += SYNC_BATCH_SIZE) {
+      updated += await batchUpdateRepoNotes(txSql, toUpdate.slice(i, i + SYNC_BATCH_SIZE));
+    }
 
-  if (staleDeletedKeys.length > 0) {
-    await sql`DELETE FROM app_meta WHERE key = ANY(${staleDeletedKeys}::text[])`;
-  }
+    for (const note of toSyncTextbooks) {
+      await replaceNoteTextbooks(txSql, note.id, note.textbooks);
+    }
 
-  for (let i = 0; i < toUpdate.length; i += SYNC_BATCH_SIZE) {
-    updated += await batchUpdateRepoNotes(sql, toUpdate.slice(i, i + SYNC_BATCH_SIZE));
-  }
-
-  for (const note of toSyncTextbooks) {
-    await replaceNoteTextbooks(sql, note.id, note.textbooks);
-  }
-
-  return { scanned: files.length, inserted, updated, deleted };
+    return { scanned: files.length, inserted, updated, deleted };
+  });
 }

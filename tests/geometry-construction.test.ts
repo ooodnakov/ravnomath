@@ -5,10 +5,10 @@ import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
 import assert from 'node:assert/strict';
-import { GEOMETRY_CONSTRUCTIONS, parseGeometryBlock } from '../src/math/geometry.ts';
-import { parseInteractiveBlock } from '../src/math/interactive.ts';
+import { GEOMETRY_CONSTRUCTIONS, parseGeometryBlock } from '../shared/math/geometry.ts';
+import { parseInteractiveBlock } from '../shared/math/interactive.ts';
 import { renderMarkdownToTelegramHtml } from '../server/modules/telegram/markdown.ts';
-import { parseMarkdown } from '../src/math/markdown.ts';
+import { parseMarkdown } from '../shared/math/markdown.ts';
 import { validateInteractiveBlock } from '../scripts/lessons/interactive-schema.ts';
 
 test('geometry construction: accepts the supported schema and optional prose', () => {

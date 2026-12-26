@@ -151,7 +151,7 @@ function LocalLink({
 export function TrySandboxPage({ geometry }: { geometry: boolean }) {
   const uid = useId();
   const landingHost = getDisplayLandingHost();
-  const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
+  const isLocalHost = isLocalHostname(landingHost);
 
   const [activeNoteId, setActiveNoteId] = useState<string>(SAMPLE_NOTES[0].id);
 

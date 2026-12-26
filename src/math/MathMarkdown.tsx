@@ -1,8 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { MathFormula } from './MathText';
-import { computeInteractiveBlockId, hashStringFnv1a } from './interactive';
-import { collectInteractiveIds, computeInlineInteractiveId, parseMarkdown } from './markdown';
-import type { BlockNode, QuoteVariant } from './markdown';
+import { computeInteractiveBlockId, hashStringFnv1a } from '../../shared/math/interactive';
+import { collectEquationNumbers, collectInteractiveIds, computeInlineInteractiveId, parseMarkdownDocument } from '../../shared/math/markdown';
+import { EquationContext } from './interactive-ui/shared';
+import type { BlockNode, QuoteVariant } from '../../shared/math/markdown';
 import { renderInlineNodes } from './renderInlineNodes';
 import type { RenderInlineOptions } from './renderInlineNodes';
 import './markdown.css';
@@ -310,10 +311,13 @@ export function MathMarkdown({
   headingIdPrefix,
   noteKey,
 }: MathMarkdownProps) {
-  const blocks = useMemo(
-    () => externalBlocks ?? parseMarkdown(content),
+  const { blocks, equations } = useMemo(
+    () => externalBlocks
+      ? { blocks: externalBlocks, equations: collectEquationNumbers(externalBlocks) }
+      : parseMarkdownDocument(content),
     [externalBlocks, content],
   );
+  const equationContext = useMemo(() => ({ equations, headingIdPrefix }), [equations, headingIdPrefix]);
 
   const interactiveIds = useMemo(() => collectInteractiveIds(blocks), [blocks]);
 
@@ -415,7 +419,7 @@ export function MathMarkdown({
           ) : null}
         </div>
       ) : null}
-      {renderedBlocks}
+      <EquationContext value={equationContext}>{renderedBlocks}</EquationContext>
     </div>
   );
 }

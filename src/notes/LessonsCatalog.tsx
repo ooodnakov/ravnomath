@@ -4,7 +4,7 @@ import { Check, ChevronRight, FileText, Search, X } from 'lucide-react';
 import { AppHeader } from '../components/AppHeader';
 import { formatDate, noteCountLabel, plural, sectionCountLabel } from '../format';
 import { MathText } from '../math/MathText';
-import { countMarkdownSections } from '../math/frontmatter';
+import { countMarkdownSections } from '../../shared/math/frontmatter';
 import { isPlainLeftClick } from '../navigation';
 import type { Note } from '../types';
 import {

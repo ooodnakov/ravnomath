@@ -24,12 +24,13 @@ import { createApp } from '../server/app-hono.ts';
 import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
 import { loadStarterBank, seedStarterBankIfEmpty, type StarterBankItem } from '../server/modules/bank-seed.ts';
 import { loadMarkdownNotes } from '../server/notes-sync.ts';
-import { parseNoteMarkdown } from '../src/math/frontmatter.ts';
-import { parseMarkdown } from '../src/math/markdown.ts';
+import { parseNoteMarkdown } from '../shared/math/frontmatter.ts';
+import { parseMarkdown } from '../shared/math/markdown.ts';
 import {
   extractQuestionsFromLibraryMd,
   parseLibraryMarkdown,
 } from '../scripts/import-library.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -44,19 +45,9 @@ const EXPECTED_STARTER_TOPICS = [
   'Неравенства',
 ];
 
-interface ReqOptions {
-  body?: unknown;
-  cookie?: string;
-  bearer?: string;
-  rawBody?: string;
-}
 
-interface ReqResult {
-  status: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-}
+
+
 
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
@@ -74,31 +65,7 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, cookie = '', bearer = '', rawBody = undefined }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await response.json().catch(() => null);
-    return { status: response.status, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function cleanup() {
     await db.close();

@@ -14,7 +14,7 @@ import { ApiError } from '../api';
 import { formatAnswer, formatDateTime, plural, topicOf } from '../format';
 import { ExamResultCard } from '../student/ExamResultCard';
 import { readExamSubmissionElapsed } from '../student/examResultSummary';
-import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
+import { formatIntervalLatex, parseIntervalSet } from '../../shared/math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import { QuestionSolutionBlock, QuestionVisualBlock } from '../math/QuestionVisualBlock';

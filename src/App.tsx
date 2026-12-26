@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from 'react';
 import { fetchAuthMe } from './http';
 import { decodeRouteSegment, navigate, parseStudentRoute } from './navigation';
-import { isLandingRoute } from './platform/hosts';
+import { isLandingRoute, isLocalHostname } from './platform/hosts';
 import { consumeOAuthReturnUrl, peekOAuthReturnUrl } from './platform/oauthApi';
 
 const LazyLandingPage = lazy(() =>
@@ -235,9 +235,7 @@ export function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-    const host = window.location.hostname.toLowerCase();
-    const isLocal =
-      host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+    const isLocal = isLocalHostname(window.location.hostname);
     if (isLocal) {
       navigator.serviceWorker
         .getRegistrations()

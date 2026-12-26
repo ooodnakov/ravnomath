@@ -7,6 +7,7 @@ import { createMigratedTestDb } from './helpers/db.ts';
 import { createApp } from '../server/app-hono.ts';
 import { evaluateExtractedAnswer } from '../server/modules/ocr.ts';
 import type { FlattenedQuestion } from '../lib.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -16,12 +17,7 @@ const OCR_SECRET = 'test-ocr-worker-secret-0123456789abcdef01';
 
 const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
-interface ReqOptions {
-  body?: unknown;
-  formData?: FormData;
-  cookie?: string;
-  bearer?: string;
-}
+
 
 async function makeEnv(ocrWorkerSecret: string | undefined = OCR_SECRET) {
   const { db, sql } = await createMigratedTestDb();
@@ -35,39 +31,7 @@ async function makeEnv(ocrWorkerSecret: string | undefined = OCR_SECRET) {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, formData = undefined, cookie = '', bearer = '' }: ReqOptions = {},
-  ) {
-    const headers = new Headers();
-    if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData || (body !== undefined ? JSON.stringify(body) : undefined),
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    let buffer: Buffer | null = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    } else {
-      buffer = Buffer.from(await response.arrayBuffer());
-    }
-    return { status: response.status, headers: response.headers, json, buffer, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrap() {
     const adminReg = await req('POST', '/api/auth/register', {

@@ -6,8 +6,10 @@ import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createTestContentFixtures } from './helpers/fixtures.ts';
 import { createApp } from '../server/app-hono.ts';
-import { seedInitialContent } from '../server/modules/legacy.ts';
+import { seedInitialContent } from '../server/modules/content-seed.ts';
 import { syncRepoNotes } from '../server/notes-sync.ts';
+import { createRequester, createMcpCall } from './helpers/http.ts';
+import { makeTestHomework, uploadTestFile } from './helpers/factories.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -15,21 +17,9 @@ const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
-interface ReqOptions {
-  body?: unknown;
-  formData?: FormData;
-  cookie?: string;
-  bearer?: string;
-  headers?: Record<string, string>;
-}
 
-interface ReqResult {
-  status: number;
-  headers: Headers;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-}
+
+
 
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
@@ -47,52 +37,9 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, formData = undefined, cookie = '', bearer = '', headers: extraHeaders = {} }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers(extraHeaders);
-    if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+  const req = createRequester(app);
 
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData || (body !== undefined ? JSON.stringify(body) : undefined),
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    }
-    return { status: response.status, headers: response.headers, json, cookie: nextCookie };
-  }
-
-  async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}) {
-    const response = await app.fetch(
-      new Request('http://localhost/api/mcp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      }),
-    );
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await response.json().catch(() => null);
-    return { status: response.status, json };
-  }
+  const mcpCall = createMcpCall(req);
 
   async function bootstrapUsers() {
     const adminReg = await req('POST', '/api/auth/register', {
@@ -170,16 +117,8 @@ async function makeEnv() {
   return { db, sql, app, uploadDir, fixtures, req, mcpCall, bootstrapUsers, cleanup };
 }
 
-function sampleHomework(title: string, extra: Record<string, unknown> = {}) {
-  return {
-    title,
-    description: 'Описание работы',
-    questions: [
-      { id: 'q1', type: 'number', topic: 'Уравнения', prompt: 'Решите $2x = 10$', answer: 5 },
-    ],
-    ...extra,
-  };
-}
+const sampleHomework = (title: string, extra: Record<string, unknown> = {}) =>
+  makeTestHomework({ title, ...extra });
 
 test('Homework CRUD on /api/teacher/homework and /api/admin/homework with RBAC, validation, and prac-* protection', async () => {
   const env = await makeEnv();
@@ -434,11 +373,14 @@ test('Deleting homework cascades submissions, assignments, drafts, nulls plan_it
     const planItemId = planRes.json.plan.items[0].id as string;
 
     // Upload attachment on assignment1 and submit
-    const fd1 = new FormData();
-    fd1.append('file', new File([VALID_PNG], 'sol1.png', { type: 'image/png' }));
-    fd1.append('assignmentId', assign1Id);
-    fd1.append('questionId', 'q2');
-    const att1Res = await env.req('POST', '/api/media/upload', { cookie: student1.cookie, formData: fd1 });
+    const att1Res = await uploadTestFile(env.req, {
+      cookie: student1.cookie,
+      bytes: VALID_PNG,
+      fileName: 'sol1.png',
+      mimeType: 'image/png',
+      assignmentId: assign1Id,
+      questionId: 'q2',
+    });
     assert.equal(att1Res.status, 201);
     const att1Id = att1Res.json.attachment.id as string;
 
@@ -456,11 +398,14 @@ test('Deleting homework cascades submissions, assignments, drafts, nulls plan_it
     assert.equal(sub2Res.status, 201);
 
     // Also upload an unsubmitted direct homework draft attachment (homework_id set, submission_id IS NULL) as staff
-    const fd2 = new FormData();
-    fd2.append('file', new File([VALID_PNG], 'draft-hw.png', { type: 'image/png' }));
-    fd2.append('homeworkId', hwId);
-    fd2.append('questionId', 'q2');
-    const att2Res = await env.req('POST', '/api/media/upload', { cookie: teacher1.cookie, formData: fd2 });
+    const att2Res = await uploadTestFile(env.req, {
+      cookie: teacher1.cookie,
+      bytes: VALID_PNG,
+      fileName: 'draft-hw.png',
+      mimeType: 'image/png',
+      homeworkId: hwId,
+      questionId: 'q2',
+    });
     assert.equal(att2Res.status, 201);
     const att2Id = att2Res.json.attachment.id as string;
 
@@ -804,11 +749,14 @@ test('MCP update_homework and delete_homework enforce RBAC, prac-* guard, submis
     assert.equal(planRes.status, 201);
     const planItemId = planRes.json.plan.items[0].id as string;
 
-    const fd = new FormData();
-    fd.append('file', new File([VALID_PNG], 'mcp-att.png', { type: 'image/png' }));
-    fd.append('assignmentId', assignId);
-    fd.append('questionId', 'q2');
-    const attRes = await env.req('POST', '/api/media/upload', { cookie: student1.cookie, formData: fd });
+    const attRes = await uploadTestFile(env.req, {
+      cookie: student1.cookie,
+      bytes: VALID_PNG,
+      fileName: 'mcp-att.png',
+      mimeType: 'image/png',
+      assignmentId: assignId,
+      questionId: 'q2',
+    });
     assert.equal(attRes.status, 201);
     const attId = attRes.json.attachment.id as string;
     const storageKey = (

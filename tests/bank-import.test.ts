@@ -21,6 +21,7 @@ import {
 } from '../scripts/bank/schema.ts';
 import { validateBankBatch } from '../scripts/bank/validate.ts';
 import type { StarterBankItem } from '../server/modules/bank-seed.ts';
+import { resolveDisposableSmokeConfig } from '../scripts/postgres-smoke.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..');
@@ -1037,5 +1038,171 @@ describe('Dockerfile runtime stage import completeness', () => {
       }
     }
     expect(leakedDevImports).toEqual([]);
+  });
+
+  function parseDockerignore(raw: string): string[] {
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'));
+  }
+
+  function dockerignorePatternToRegex(pattern: string): RegExp {
+    let regex = '^';
+    for (let index = 0; index < pattern.length; index += 1) {
+      const char = pattern[index];
+      if (char === '*') {
+        if (pattern[index + 1] === '*') {
+          index += 1;
+          if (pattern[index + 1] === '/') {
+            index += 1;
+            regex += '(?:[^/]+/)*';
+          } else {
+            regex += '.*';
+          }
+        } else {
+          regex += '[^/]*';
+        }
+      } else if (char === '?') {
+        regex += '[^/]';
+      } else {
+        regex += char.replace(/[.+^${}()|[\]\\|]/g, '\\$&');
+      }
+    }
+    regex += '$';
+    return new RegExp(regex);
+  }
+
+  function dockerignoreExcludes(patterns: string[], relPath: string): boolean {
+    const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+    const candidates = [normalized];
+    const segments = normalized.split('/');
+    for (let index = 1; index < segments.length; index += 1) {
+      candidates.push(segments.slice(0, index).join('/'));
+    }
+    let excluded = false;
+    for (const rawPattern of patterns) {
+      let pattern = rawPattern;
+      const negated = pattern.startsWith('!');
+      if (negated) pattern = pattern.slice(1);
+      pattern = pattern.replace(/^\//, '').replace(/\/+$/, '');
+      if (!pattern) continue;
+      const matcher = dockerignorePatternToRegex(pattern);
+      if (candidates.some((candidate) => matcher.test(candidate))) {
+        excluded = !negated;
+      }
+    }
+    return excluded;
+  }
+
+  test('bundled server lesson survives .dockerignore and Docker runtime copies', () => {
+    const lessonRel = 'server/lessons/triangle-altitudes.md';
+    const lessonPath = path.join(REPO_ROOT, lessonRel);
+    expect(existsSync(lessonPath)).toBe(true);
+    const lessonSource = readFileSync(lessonPath, 'utf8');
+    expect(lessonSource).toContain('id: repo:examples/triangle-altitudes');
+
+    const dockerfile = readFileSync(path.join(REPO_ROOT, 'Dockerfile'), 'utf8');
+    const copiedSources = extractRuntimeCopySources(dockerfile);
+    const covered = copiedSources.some(
+      (src) => lessonRel === src || lessonRel.startsWith(`${src}/`),
+    );
+    expect(covered).toBe(true);
+
+    const dockerignore = parseDockerignore(readFileSync(path.join(REPO_ROOT, '.dockerignore'), 'utf8'));
+    expect(dockerignoreExcludes(dockerignore, lessonRel)).toBe(false);
+  });
+
+  test('.dockerignore keeps production build inputs and lessons while excluding local/site artifacts', () => {
+    const patterns = parseDockerignore(readFileSync(path.join(REPO_ROOT, '.dockerignore'), 'utf8'));
+    const required = [
+      '.dockerignore',
+      'Dockerfile',
+      'package.json',
+      'bun.lock',
+      'index.html',
+      'vite.config.ts',
+      'lib.ts',
+      'tsconfig.json',
+      'tsconfig.server.json',
+      'server/app.ts',
+      'server/lessons/triangle-altitudes.md',
+      'server/lessons/deep/nested-lesson.md',
+      'scripts/schema.sql',
+      'scripts/seed-bank.ts',
+      'scripts/postgres-smoke.ts',
+      'shared/math/frontmatter.ts',
+      'shared/homework/types.ts',
+      'dev/dev-api.ts',
+      'public/sw.js',
+      'README.md',
+      'AGENTS.md',
+    ];
+    for (const rel of required) {
+      expect(dockerignoreExcludes(patterns, rel)).toBe(false);
+    }
+
+    const excluded = [
+      '.env.local',
+      '.env.production',
+      '.git/config',
+      'node_modules/pg/package.json',
+      'dist/index.html',
+      'site/index.md',
+      'site/.vitepress/cache/data.json',
+      '.playwright-cli/trace.zip',
+      'docs/architecture.md',
+      'deploy/health-check.sh',
+      'content/notes/lesson.md',
+      'library/book.pdf',
+      'tests/bank-import.test.ts',
+      'scripts/ocr-worker/worker.py',
+      'coverage/lcov.info',
+      'debug.log',
+      'tsconfig.tsbuildinfo',
+      'DESIGN.md',
+      '.agents/plugins/x.md',
+      '.config/wt.toml',
+      '.github/workflows/runtime.yml',
+    ];
+    for (const rel of excluded) {
+      expect(dockerignoreExcludes(patterns, rel)).toBe(true);
+    }
+  });
+
+  test('postgres smoke test refuses to run without disposable loopback configuration', () => {
+    const validUrl = 'postgresql://ci:pass@127.0.0.1:5432/postgres';
+
+    expect(() => resolveDisposableSmokeConfig({ POSTGRES_SMOKE_ADMIN_URL: validUrl })).toThrow(
+      /POSTGRES_SMOKE_ALLOW_DISPOSABLE/,
+    );
+    expect(() =>
+      resolveDisposableSmokeConfig({ POSTGRES_SMOKE_ALLOW_DISPOSABLE: '1' }),
+    ).toThrow(/POSTGRES_SMOKE_ADMIN_URL/);
+    expect(() =>
+      resolveDisposableSmokeConfig({
+        POSTGRES_SMOKE_ALLOW_DISPOSABLE: '1',
+        POSTGRES_SMOKE_ADMIN_URL: 'postgresql://ci:pass@db.prod.example.com:5432/postgres',
+      }),
+    ).toThrow(/non-loopback/);
+    expect(() =>
+      resolveDisposableSmokeConfig({
+        POSTGRES_SMOKE_ALLOW_DISPOSABLE: '1',
+        POSTGRES_SMOKE_ADMIN_URL: 'mysql://ci:pass@127.0.0.1:3306/postgres',
+      }),
+    ).toThrow(/postgres:\/\/ or postgresql:\/\//);
+
+    const config = resolveDisposableSmokeConfig({
+      POSTGRES_SMOKE_ALLOW_DISPOSABLE: '1',
+      POSTGRES_SMOKE_ADMIN_URL: validUrl,
+    });
+    expect(config.adminUrl.hostname).toBe('127.0.0.1');
+    expect(config.adminUrl.pathname).toBe('/postgres');
+
+    const localhostConfig = resolveDisposableSmokeConfig({
+      POSTGRES_SMOKE_ALLOW_DISPOSABLE: '1',
+      POSTGRES_SMOKE_ADMIN_URL: 'postgres://ci:pass@localhost:5432/postgres',
+    });
+    expect(localhostConfig.adminUrl.port).toBe('5432');
   });
 });

@@ -1,5 +1,5 @@
-import { parseExpression } from '../../math/expression.ts';
-import { parseIntervalSet } from '../../math/interval.ts';
+import { parseExpression } from '../../../shared/math/expression.ts';
+import { parseIntervalSet } from '../../../shared/math/interval.ts';
 import { parseNumberSetInput } from '../../questions.ts';
 import type { HomeworkFormat } from '../../questions.ts';
 import type { GradingMode } from '../../types.ts';

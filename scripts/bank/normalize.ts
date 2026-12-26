@@ -1,9 +1,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { AnswerValue, LeafQuestion, QuestionType, QuestionVisual } from '../../lib.ts';
-import { isDiagramKind, parseDiagram } from '../../src/math/diagram.ts';
-import { expressionsEquivalent, parseExpression } from '../../src/math/expression.ts';
-import { intervalsEquivalent, parseIntervalSet } from '../../src/math/interval.ts';
+import { isDiagramKind, parseDiagram } from '../../shared/math/diagram.ts';
+import { expressionsEquivalent, parseExpression } from '../../shared/math/expression.ts';
+import { intervalsEquivalent, parseIntervalSet } from '../../shared/math/interval.ts';
 import { loadLessonEnv, type EnvRecord } from '../lessons/env.ts';
 import {
   buildDeterministicBankId,

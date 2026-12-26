@@ -204,7 +204,7 @@ SYSTEM_PROMPT = """Ты конвертер школьных математиче
 """
 
 DEFAULT_BUN_VALIDATOR_CODE = (
-    "import { parseDiagram } from './src/math/diagram.ts';"
+    "import { parseDiagram } from './shared/math/diagram.ts';"
     "const raw = await new Response(Bun.stdin.stream()).text();"
     "const { kind, spec } = JSON.parse(raw);"
     "const res = parseDiagram(kind, spec);"

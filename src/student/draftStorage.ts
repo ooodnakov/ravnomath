@@ -1,5 +1,5 @@
-import { parseExpression } from '../math/expression';
-import { parseIntervalSet } from '../math/interval';
+import { parseExpression } from '../../shared/math/expression';
+import { parseIntervalSet } from '../../shared/math/interval';
 import { formatNumberSetValue, parseNumberSetInput } from '../questions';
 import type { Answers, SelfCheck } from '../types';
 import type {

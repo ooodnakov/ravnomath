@@ -1,9 +1,8 @@
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createMcpServer } from '../server/mcp.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { connectTestMcpClient } from './helpers/mcp.ts';
 
 const STAFF_PROMPTS = ['explain-mistakes', 'plan-week', 'review-photo-homework', 'write-lesson'];
 const STUDENT_PROMPTS = ['homework-help', 'lesson-review'];
@@ -25,17 +24,12 @@ test('MCP prompts are role-scoped and shared resources are readable in both mode
   const clients: Client[] = [];
   try {
     async function connect(role: 'teacher' | 'student'): Promise<Client> {
-      const server = createMcpServer({
+      const client = await connectTestMcpClient({
         sql,
-        mcpActor: {
-          isTutorSecret: false,
-          role,
-          userId: role === 'student' ? 'student-prompts-test' : 'teacher-prompts-test',
-        },
+        role,
+        userId: role === 'student' ? 'student-prompts-test' : 'teacher-prompts-test',
+        name: `mcp-${role}-test`,
       });
-      const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: `mcp-${role}-test`, version: '1.0.0' });
-      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
       clients.push(client);
       return client;
     }
@@ -109,17 +103,13 @@ test('MCP validate_note and publish_note enforce lesson markup extensions safely
   const clients: Client[] = [];
   try {
     async function connect(role: 'admin' | 'teacher' | 'student'): Promise<Client> {
-      const server = createMcpServer({
+      const client = await connectTestMcpClient({
         sql,
-        mcpActor: {
-          isTutorSecret: role === 'admin',
-          role,
-          userId: role === 'admin' ? null : `${role}-lesson-test`,
-        },
+        role,
+        userId: role === 'admin' ? undefined : `${role}-lesson-test`,
+        tutorSecret: role === 'admin',
+        name: `mcp-${role}-lesson-test`,
       });
-      const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: `mcp-${role}-lesson-test`, version: '1.0.0' });
-      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
       clients.push(client);
       return client;
     }
@@ -150,6 +140,7 @@ test('MCP validate_note and publish_note enforce lesson markup extensions safely
       '```reactive',
       JSON.stringify({
         title: 'Знак дискриминанта',
+        prompt: 'Проверьте **@eq:quad** для разных значений коэффициента.',
         sliders: [{ name: 'c', label: '$c$', min: 0, max: 6, step: 1, default: 3 }],
         template: 'При $c = {{c}}$ дискриминант равен $D = 16 - 4 \\cdot {{c}} = {{16 - 4*c}}$.',
         cases: [

@@ -7,28 +7,16 @@ import path from 'node:path';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createApp } from '../server/app-hono.ts';
 import { resolveHostAction } from '../server/shared/host-routing.ts';
+import { createRequester, createMcpCall } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-interface ReqOptions {
-  body?: unknown;
-  form?: Record<string, string>;
-  cookie?: string;
-  bearer?: string;
-  basic?: { clientId: string; clientSecret: string } | null;
-  headers?: Record<string, string>;
-}
 
-interface ReqResult {
-  status: number;
-  headers: Headers;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-}
+
+
 
 function makePkce() {
   const verifier = randomBytes(32).toString('base64url');
@@ -48,88 +36,9 @@ async function makeEnv(appOptions: Record<string, unknown> = {}) {
     ...appOptions,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      form = undefined,
-      cookie = '',
-      bearer = '',
-      basic = null,
-      headers: extraHeaders = {},
-    }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers(extraHeaders);
-    let rawBody: string | undefined;
-    if (form !== undefined) {
-      headers.set('Content-Type', 'application/x-www-form-urlencoded');
-      rawBody = new URLSearchParams(form).toString();
-    } else if (body !== undefined) {
-      headers.set('Content-Type', 'application/json');
-      rawBody = JSON.stringify(body);
-    }
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-    if (basic) {
-      const encoded = Buffer.from(`${basic.clientId}:${basic.clientSecret}`).toString('base64');
-      headers.set('Authorization', `Basic ${encoded}`);
-    }
+  const req = createRequester(app, { baseUrl: 'https://app.example.com' });
 
-    const response = await app.fetch(
-      new Request(`https://app.example.com${urlPath}`, {
-        method,
-        headers,
-        body: rawBody,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      try {
-        json = await response.json();
-      } catch {
-        json = null;
-      }
-    }
-
-    return {
-      status: response.status,
-      headers: response.headers,
-      json,
-      cookie: nextCookie,
-    };
-  }
-
-  async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}) {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    };
-    if (token) headers.Authorization = `Bearer ${token}`;
-
-    const response = await app.fetch(
-      new Request('https://app.example.com/api/mcp', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method,
-          params,
-        }),
-      }),
-    );
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await response.json().catch(() => null);
-    return { status: response.status, headers: response.headers, json };
-  }
+  const mcpCall = createMcpCall(req);
 
   async function seedUsers() {
     const adminReg = await req('POST', '/api/auth/register', {

@@ -50,7 +50,11 @@ services:
       S3_REGION: "${S3_REGION:-us-east-1}"
       S3_PREFIX: "${S3_PREFIX:-}"
       S3_VIRTUAL_HOSTED_STYLE: "${S3_VIRTUAL_HOSTED_STYLE:-false}"
-      PG_POOL_MAX: "10"
+      PG_POOL_MAX: "${PG_POOL_MAX:-10}"
+      TELEGRAM_CHAT_NOTIFY_DELAY_SEC: "${TELEGRAM_CHAT_NOTIFY_DELAY_SEC:-25}"
+      VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"
+      VAPID_PRIVATE_KEY: "${VAPID_PRIVATE_KEY:-}"
+      VAPID_SUBJECT: "${VAPID_SUBJECT:-}"
     volumes:
       - anymath_uploads:/data/uploads
       - ${CONTENT_HOST_DIR:-./content}:/app/content:ro

@@ -31,26 +31,16 @@ import { checkAccess } from '../server/shared/entitlements.ts';
 import { extractClientIp, rateLimit } from '../server/shared/rate-limit.ts';
 import { createApp } from '../server/app-hono.ts';
 import type { AppContext, AppDeps, AppEnv } from '../server/types.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-interface ReqOptions {
-  body?: unknown;
-  cookie?: string;
-  bearer?: string;
-}
 
-interface ReqResult {
-  status: number;
-  headers: Headers;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-  setCookieHeader: string;
-}
+
+
 
 async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
   const { db, sql } = await createMigratedTestDb();
@@ -68,34 +58,7 @@ async function makeTestEnv({ isDev = false }: { isDev?: boolean } = {}) {
     isDev,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, cookie = '', bearer = '' }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    try {
-      json = await response.json();
-    } catch {
-      json = null;
-    }
-    return { status: response.status, headers: response.headers, json, cookie: nextCookie, setCookieHeader };
-  }
+  const req = createRequester(app);
 
   async function cleanup() {
     await db.close();

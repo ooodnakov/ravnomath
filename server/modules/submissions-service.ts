@@ -1,20 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import {
-  buildHomeworkSnapshot,
-  flattenQuestions,
-  grade,
-  knownHintIds,
   resolveSubmissionHomework,
   shouldAutoFinalizeSubmission,
-  type HomeworkData,
+  type HomeworkLike,
   type QuestionResult,
 } from '../../lib.ts';
-import { runInTx, sanitizeIds, sanitizeSelfChecks } from '../shared/http.ts';
+import { runInTx } from '../shared/http.ts';
 import type { DbRow, JobQueue, SqlClient, StorageProvider } from '../types.ts';
-import { updateTopicMastery, type MasteryOutcome } from './mastery.ts';
 import { createNotification } from './notifications.ts';
 import { enqueueSubmissionOcr } from './ocr.ts';
+import {
+  applyAutoMasteryOutcomes,
+  normalizeAttachmentIds,
+  prepareSubmissionGrading,
+  resolveVerifiedAttachments,
+  type SubmissionAttachmentRef,
+} from './submission-grading.ts';
 
 export type SubmitTxResult =
   | {
@@ -156,20 +158,10 @@ export async function submitAssignmentCore({
       return { error: 'Превышено максимальное число попыток', status: 400 };
     }
 
-    const hw = assignment.homework_data as HomeworkData;
-    const questions = flattenQuestions(hw);
-    const ids = new Set(questions.map((q) => q.id));
-    const hintIds = knownHintIds(hw);
-
-    const skipped = sanitizeIds(body.skipped, ids);
-    const hintsOpened = sanitizeIds(body.hintsOpened, hintIds);
-    const selfChecks = sanitizeSelfChecks(body.selfChecks, ids);
-
-    // Resolve optional draft attachments linked to this submission
-    const rawAttachmentIds = Array.isArray(body.attachmentIds)
-      ? [...new Set(body.attachmentIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())))]
-      : [];
-    let verifiedAttachments: Array<{ id: string; question_id: string }> = [];
+    const hw = assignment.homework_data as HomeworkLike;
+    const gradingMode = typeof assignment.grading_mode === 'string' ? assignment.grading_mode : null;
+    const rawAttachmentIds = normalizeAttachmentIds(body.attachmentIds);
+    let verifiedAttachments: SubmissionAttachmentRef[] = [];
     if (rawAttachmentIds.length) {
       const existingAtts = await txSql<{ id: string; question_id: string }>`
         SELECT id, question_id FROM submission_attachments
@@ -177,58 +169,32 @@ export async function submitAssignmentCore({
           AND uploader_id = ${actor.id}
           AND submission_id IS NULL
       `;
-      const allowedAttMap = new Map(existingAtts.map((a) => [a.id, a]));
-      verifiedAttachments = rawAttachmentIds
-        .map((attId) => allowedAttMap.get(attId))
-        .filter((a): a is { id: string; question_id: string } => Boolean(a));
+      verifiedAttachments = resolveVerifiedAttachments(rawAttachmentIds, existingAtts);
     }
 
-    // Allow photo-backed submissions to leave individual answer fields blank for OCR/manual review
-    const answersForGrading: Record<string, unknown> = { ...(body.answers as Record<string, unknown>) };
-    const skipSet = new Set(skipped);
-    const hasAnyAttachment = verifiedAttachments.length > 0;
-    const attQuestionIds = new Set(verifiedAttachments.map((a) => a.question_id));
-    const hasWholeWorkAttachment = attQuestionIds.has('');
-    for (const q of questions) {
-      if (
-        q.type === 'open' &&
-        !skipSet.has(q.id) &&
-        answersForGrading[q.id] === undefined &&
-        (attQuestionIds.has(q.id) || hasWholeWorkAttachment)
-      ) {
-        answersForGrading[q.id] = '';
-      }
-    }
-
-    const graded = grade(hw, answersForGrading, skipped, { allowBlank: hasAnyAttachment });
-    if (graded.error !== undefined) return { error: graded.error, status: 400 };
-    if (graded.skipped.length >= questions.length && !hasAnyAttachment) {
-      return { error: 'Ответьте хотя бы на одно задание перед отправкой', status: 400 };
-    }
-
-    let autoScore = 0;
-    let maxScore = 0;
-    for (const q of questions) {
-      const qMax = typeof q.maxPoints === 'number' && Number.isInteger(q.maxPoints) ? q.maxPoints : 1;
-      maxScore += qMax;
-      if (graded.results[q.id] === true) autoScore += qMax;
-    }
+    const grading = prepareSubmissionGrading({
+      hw,
+      body,
+      verifiedAttachments,
+      homeworkTitle: typeof assignment.homework_title === 'string' ? assignment.homework_title : '',
+      gradingMode,
+    });
+    if (grading.error !== undefined) return { error: grading.error, status: grading.status };
+    const {
+      questions,
+      hintsOpened,
+      selfChecks,
+      graded,
+      autoScore,
+      maxScore,
+      autoFinalized,
+      status,
+      manualScore,
+      hwSnapshot,
+    } = grading.prepared;
 
     const submissionId = randomUUID();
     const attemptNo = Math.max(attemptsUsed, maxAttempt) + 1;
-    const autoFinalized = shouldAutoFinalizeSubmission({
-      hw,
-      gradingMode: typeof assignment.grading_mode === 'string' ? assignment.grading_mode : null,
-      attachmentCount: verifiedAttachments.length,
-    });
-    const status = autoFinalized ? 'reviewed' : 'submitted';
-    const manualScore = autoFinalized ? autoScore : null;
-
-    const hwSnapshot = buildHomeworkSnapshot(
-      hw,
-      typeof assignment.homework_title === 'string' ? assignment.homework_title : '',
-      typeof assignment.grading_mode === 'string' ? assignment.grading_mode : null,
-    );
 
     const inserted = await txSql<{ id: string; created_at: string | Date; reviewed_at: string | Date | null }>`
       INSERT INTO submissions (
@@ -282,16 +248,13 @@ export async function submitAssignmentCore({
       await enqueueSubmissionOcr({ sql: txSql, jobs, submissionId });
     }
 
-    const masteryOutcomes: MasteryOutcome[] = [];
-    for (const q of questions) {
-      const res = graded.results[q.id];
-      if (res === true || res === false) {
-        masteryOutcomes.push({ topic: q.topic || 'Без темы', correct: res === true, selfCheck: selfChecks[q.id] });
-      }
-    }
-    if (masteryOutcomes.length) {
-      await updateTopicMastery({ sql: txSql, studentId: actor.id, outcomes: masteryOutcomes });
-    }
+    await applyAutoMasteryOutcomes({
+      sql: txSql,
+      studentId: actor.id,
+      questions,
+      results: graded.results,
+      selfChecks,
+    });
 
     const showAnswersToStudent = autoFinalized && assignment.show_answers_after_review !== false;
 

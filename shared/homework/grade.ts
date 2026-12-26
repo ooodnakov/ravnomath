@@ -1,5 +1,5 @@
-import { expressionsEquivalent } from '../../src/math/expression.ts';
-import { intervalsEquivalent } from '../../src/math/interval.ts';
+import { expressionsEquivalent } from '../math/expression.ts';
+import { intervalsEquivalent } from '../math/interval.ts';
 import { flattenQuestions } from './sanitize.ts';
 import {
   isRecord,

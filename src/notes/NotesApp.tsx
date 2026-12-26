@@ -19,7 +19,7 @@ import { AppHeader } from '../components/AppHeader';
 import { plural } from '../format';
 import { MathMarkdown, renderInlineNodes } from '../math/MathMarkdown';
 import { MathText } from '../math/MathText';
-import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../math/markdown';
+import { extractHeadings, parseMarkdown, stripDuplicateTextbooksSection } from '../../shared/math/markdown';
 import { isPlainLeftClick, navigate } from '../navigation';
 import { buildChatLink } from '../platform/chat/chatFormat';
 import { fetchTextbookSections, generatePractice } from '../platform/practiceApi';

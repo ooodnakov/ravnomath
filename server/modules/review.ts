@@ -1,8 +1,5 @@
 import type { Hono } from 'hono';
-import { flattenQuestions, type HomeworkLike } from '../../lib.ts';
 import {
-  toIso,
-  toIsoOrNull,
   type AssertSatisfies,
   type ExtractHonoSchema,
 } from '../../shared/contracts/common.ts';
@@ -14,10 +11,7 @@ import {
   getReviewQueueRoute,
   getSubmissionDetailRoute,
   upsertSubmissionReviewRoute,
-  type OcrRunStatus,
-  type ReviewQueueItem,
   type ReviewRpcApp,
-  type SubmissionStatus,
 } from '../../shared/contracts/review.ts';
 import { deleteStorageKeys, runInTx } from '../shared/http.ts';
 import { createOpenApiSubApp } from '../shared/openapi.ts';
@@ -30,28 +24,7 @@ import {
   loadDetailedSubmission,
   upsertSubmissionReview,
 } from './review-service.ts';
-
-const NO_TOPIC = 'Без темы';
-
-function normalizeSubmissionStatus(raw: unknown): SubmissionStatus {
-  if (raw === 'in_review' || raw === 'needs_revision' || raw === 'reviewed') return raw;
-  return 'submitted';
-}
-
-function normalizeOcrStatus(raw: unknown): OcrRunStatus | null {
-  if (raw === 'queued' || raw === 'processing' || raw === 'done' || raw === 'failed') return raw;
-  return null;
-}
-
-function extractTopics(homeworkData: HomeworkLike | null | undefined): string[] {
-  const questions = flattenQuestions(homeworkData);
-  const seen = new Set<string>();
-  for (const q of questions) {
-    const label = typeof q?.topic === 'string' && q.topic.trim() ? q.topic.trim() : NO_TOPIC;
-    seen.add(label);
-  }
-  return [...seen];
-}
+import { queryReviewQueue, REVIEW_QUEUE_DEFAULT_LIMIT } from './review-queue.ts';
 
 async function canAccessSubmissionRow(
   sql: SqlClient,
@@ -79,9 +52,7 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
       const isAdmin = isAdminSecret || user?.role === 'admin';
       const query = c.req.valid('query');
 
-      const statusParam = (query.status || '').trim();
       const studentId = (query.studentId || '').trim();
-      const topicParam = (query.topic || '').trim().toLowerCase();
 
       if (studentId) {
         const allowed = await canAccessStudent(sql, user, studentId, { isAdminSecret });
@@ -90,112 +61,17 @@ export function registerReviewRoutes(app: Hono<AppEnv>, deps: AppDeps): void {
         }
       }
 
-      let statusList: string[] | null = null;
-      if (statusParam) {
-        const parts = statusParam
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const expanded = new Set<string>();
-        for (const p of parts) {
-          if (p === 'pending') {
-            expanded.add('submitted');
-            expanded.add('in_review');
-          } else {
-            expanded.add(p);
-          }
-        }
-        if (expanded.size > 0) statusList = [...expanded];
-      }
-
       if (!isAdmin && !user) {
         return c.json({ error: 'Нет доступа' }, 403);
       }
 
-      const filterStudent = studentId || null;
-      const rows = isAdmin
-        ? await sql`
-            SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
-                   s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
-                   COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
-                   COALESCE(s.homework_snapshot, h.data) AS homework_data,
-                   a.title_override,
-                   u.full_name AS student_name, u.email AS student_email,
-                   u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
-                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count,
-                   (SELECT r.status FROM submission_ocr_runs r WHERE r.submission_id = s.id ORDER BY r.created_at DESC LIMIT 1) AS ocr_status
-            FROM submissions s
-            JOIN homework h ON h.id = s.homework_id
-            LEFT JOIN assignments a ON a.id = s.assignment_id
-            LEFT JOIN users u ON u.id = s.student_id
-            WHERE (${filterStudent}::text IS NULL OR s.student_id = ${filterStudent})
-              AND (${statusList}::text[] IS NULL OR s.status = ANY(${statusList}::text[]))
-            ORDER BY
-              CASE
-                WHEN s.status IN ('submitted', 'in_review') THEN 0
-                WHEN s.status = 'needs_revision' THEN 1
-                ELSE 2
-              END ASC,
-              s.created_at DESC
-            LIMIT 200
-          `
-        : await sql`
-            SELECT s.id, s.assignment_id, s.homework_id, s.student_id, s.attempt_no, s.status,
-                   s.auto_score, s.manual_score, s.max_score, s.created_at, s.reviewed_at,
-                   COALESCE(NULLIF(s.homework_snapshot->>'title', ''), h.title) AS homework_title,
-                   COALESCE(s.homework_snapshot, h.data) AS homework_data,
-                   a.title_override,
-                   u.full_name AS student_name, u.email AS student_email,
-                   u.grammatical_gender AS student_grammatical_gender, u.grade AS student_grade,
-                   (SELECT COUNT(*)::int FROM submission_attachments sa WHERE sa.submission_id = s.id) AS attachment_count,
-                   (SELECT r.status FROM submission_ocr_runs r WHERE r.submission_id = s.id ORDER BY r.created_at DESC LIMIT 1) AS ocr_status
-            FROM submissions s
-            JOIN teacher_students ts ON ts.student_id = s.student_id AND ts.teacher_id = ${user!.id}
-            JOIN homework h ON h.id = s.homework_id
-            LEFT JOIN assignments a ON a.id = s.assignment_id
-            LEFT JOIN users u ON u.id = s.student_id
-            WHERE (${filterStudent}::text IS NULL OR s.student_id = ${filterStudent})
-              AND (${statusList}::text[] IS NULL OR s.status = ANY(${statusList}::text[]))
-            ORDER BY
-              CASE
-                WHEN s.status IN ('submitted', 'in_review') THEN 0
-                WHEN s.status = 'needs_revision' THEN 1
-                ELSE 2
-              END ASC,
-              s.created_at DESC
-            LIMIT 200
-          `;
-
-      const items: ReviewQueueItem[] = [];
-      for (const row of rows) {
-        const topics = extractTopics(row.homework_data);
-        if (topicParam && !topics.some((t) => t.toLowerCase() === topicParam)) continue;
-
-        items.push({
-          id: String(row.id),
-          assignmentId: row.assignment_id ? String(row.assignment_id) : null,
-          homeworkId: String(row.homework_id),
-          homeworkTitle: String(row.title_override || row.homework_title || ''),
-          studentId: row.student_id ? String(row.student_id) : null,
-          studentName: typeof row.student_name === 'string' ? row.student_name : '',
-          studentEmail: typeof row.student_email === 'string' ? row.student_email : '',
-          studentGrammaticalGender:
-            typeof row.student_grammatical_gender === 'string' && row.student_grammatical_gender
-              ? row.student_grammatical_gender
-              : 'neutral',
-          studentGrade: typeof row.student_grade === 'string' ? row.student_grade : '',
-          attemptNo: Number(row.attempt_no || 1),
-          status: normalizeSubmissionStatus(row.status),
-          autoScore: row.auto_score !== null && row.auto_score !== undefined ? Number(row.auto_score) : null,
-          manualScore: row.manual_score !== null && row.manual_score !== undefined ? Number(row.manual_score) : null,
-          maxScore: row.max_score !== null && row.max_score !== undefined ? Number(row.max_score) : null,
-          attachmentCount: Number(row.attachment_count || 0),
-          ocrStatus: normalizeOcrStatus(row.ocr_status),
-          submittedAt: toIso(row.created_at),
-          reviewedAt: toIsoOrNull(row.reviewed_at),
-          topics,
-        });
-      }
+      const items = await queryReviewQueue(sql, {
+        actor: { isAdmin, teacherId: user?.id || null },
+        status: query.status,
+        studentId,
+        topic: query.topic,
+        limit: REVIEW_QUEUE_DEFAULT_LIMIT,
+      });
 
       return c.json({ items }, 200);
     })

@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import type { ReactNode } from 'react';
-import type { InlineBlankNode, InlineChoiceNode, InlineNode } from './markdown';
+import type { InlineBlankNode, InlineChoiceNode, InlineNode } from '../../shared/math/markdown';
 import { InlineBlank } from './InlineBlank';
 import { MathFormula } from './MathText';
 

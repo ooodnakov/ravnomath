@@ -8,6 +8,7 @@ import { createPgliteSql } from '../server/db.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createApp } from '../server/app-hono.ts';
 import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -20,21 +21,9 @@ const VALID_WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 
 const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
 const FAKE_HTML_AS_JPG = Buffer.from('<html><script>alert(1)</script></html>');
 
-interface ReqOptions {
-  body?: unknown;
-  formData?: FormData;
-  cookie?: string;
-  bearer?: string;
-}
 
-interface ReqResult {
-  status: number;
-  headers: Headers;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  buffer: Buffer | null;
-  cookie: string;
-}
+
+
 
 async function makeEnv({ freshDb = false }: { freshDb?: boolean } = {}) {
   const { db, sql } = freshDb
@@ -53,39 +42,7 @@ async function makeEnv({ freshDb = false }: { freshDb?: boolean } = {}) {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, formData = undefined, cookie = '', bearer = '' }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers();
-    if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData || (body !== undefined ? JSON.stringify(body) : undefined),
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    let buffer: Buffer | null = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    } else {
-      buffer = Buffer.from(await response.arrayBuffer());
-    }
-    return { status: response.status, headers: response.headers, json, buffer, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrap() {
     const adminReg = await req('POST', '/api/auth/register', {

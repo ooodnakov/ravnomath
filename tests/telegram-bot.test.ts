@@ -16,6 +16,7 @@ import { createMailer } from '../server/shared/mailer.ts';
 import { computeTelegramWebhookSecret } from '../server/modules/telegram-bot.ts';
 import { enqueueDueReminders, formatIsoWeekRef } from '../server/modules/reminders.ts';
 import type { FetchLike, SendMailInput } from '../server/types.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -58,21 +59,9 @@ interface MockCallbackAnswer {
   text?: string;
 }
 
-interface ReqOptions {
-  body?: unknown;
-  headers?: Record<string, string>;
-  cookie?: string;
-  bearer?: string;
-}
 
-interface ReqResult {
-  status: number;
-  headers: Headers;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  buffer: Buffer | null;
-  cookie: string;
-}
+
+
 
 interface MakeEnvOptions {
   botToken?: string;
@@ -452,39 +441,7 @@ async function makeEnv({
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, headers: extra = {}, cookie = '', bearer = '' }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers(extra);
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    let buffer: Buffer | null = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    } else {
-      buffer = Buffer.from(await response.arrayBuffer());
-    }
-    return { status: response.status, headers: response.headers, json, buffer, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrap() {
     const admin = await req('POST', '/api/auth/register', {

@@ -14,6 +14,7 @@ import { enqueueSubmissionOcr, OCR_QUEUE } from '../server/modules/ocr.ts';
 import { createJobQueue } from '../server/shared/jobs.ts';
 import { createMailer, type SendRawEmailPayload } from '../server/shared/mailer.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -25,11 +26,7 @@ function sha256Hex(raw: string): string {
   return createHash('sha256').update(raw).digest('hex');
 }
 
-function extractCookie(headers: Headers, name: string): string {
-  const raw = headers.get('set-cookie') || '';
-  const m = new RegExp(`(${name}=[^;]+)`).exec(raw);
-  return m ? m[1] : '';
-}
+
 
 async function introspectSchema(db: PGlite) {
   const tables = (
@@ -438,32 +435,7 @@ test('Auth, notifications, submissions & MCP: hasUsers, token/push revocation on
       mailer,
     });
 
-    async function req(
-      method: string,
-      urlPath: string,
-      opts: { body?: unknown; cookie?: string; bearer?: string; accept?: string } = {},
-    ) {
-      const headers: Record<string, string> = {};
-      if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-      if (opts.cookie) headers.Cookie = opts.cookie;
-      if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
-      if (opts.accept) headers.Accept = opts.accept;
-      const res = await app.fetch(
-        new Request(`http://local${urlPath}`, {
-          method,
-          headers,
-          body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-        }),
-      );
-      const text = await res.text();
-      let json: any = null;
-      try {
-        json = JSON.parse(text);
-      } catch {
-        // non-JSON
-      }
-      return { status: res.status, headers: res.headers, json, cookie: extractCookie(res.headers, 'math_session') };
-    }
+    const req = createRequester(app, { baseUrl: 'http://local' });
 
     // 1. GET /api/auth/me on empty DB returns hasUsers: false
     const emptyMe = await req('GET', '/api/auth/me');

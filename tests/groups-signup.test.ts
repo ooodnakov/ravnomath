@@ -8,25 +8,16 @@ import { createApp } from '../server/app-hono.ts';
 import { createMailer } from '../server/shared/mailer.ts';
 import { resolveHostAction } from '../server/shared/host-routing.ts';
 import type { SendMailInput } from '../server/types.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef012345';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef012345';
 
-interface ReqOptions {
-  body?: unknown;
-  cookie?: string;
-  bearer?: string;
-}
 
-interface ReqResult {
-  status: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-  rawCookie: string;
-}
+
+
 
 async function makeEnv(appOptions: Record<string, unknown> = {}) {
   const { db, sql } = await createMigratedTestDb();
@@ -40,46 +31,7 @@ async function makeEnv(appOptions: Record<string, unknown> = {}) {
     ...appOptions,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    { body = undefined, cookie = '', bearer = '' }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      try {
-        json = await response.json();
-      } catch {
-        json = null;
-      }
-    }
-
-    return {
-      status: response.status,
-      json,
-      cookie: nextCookie,
-      rawCookie: setCookieHeader,
-    };
-  }
+  const req = createRequester(app);
 
   async function cleanup() {
     await db.close();

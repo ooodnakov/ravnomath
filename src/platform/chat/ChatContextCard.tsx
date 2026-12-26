@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { isPlainLeftClick } from '../../navigation';
 import type { ChatContextRef, ChatContextRefType } from '../chatApi';
+import { formatHomeworkExamTypeLabel } from '../../../shared/homework/examLabels.ts';
 import { resolveContextRefUrl } from './chatFormat';
 
 const TYPE_LABELS: Record<ChatContextRefType, string> = {
@@ -66,10 +67,12 @@ export function formatContextRefMeta(ref: ChatContextRef): string {
         parts.push(SUBMISSION_STATUS_LABELS[ref.status] ?? ref.status);
       }
       break;
-    case 'exam_variant':
-      if (ref.examType) parts.push(ref.examType);
+    case 'exam_variant': {
+      const examLabel = formatHomeworkExamTypeLabel(ref.examType);
+      if (examLabel) parts.push(examLabel);
       if (ref.taskNumber !== undefined) parts.push(`Задание ${ref.taskNumber}`);
       break;
+    }
     case 'whiteboard':
       break;
   }

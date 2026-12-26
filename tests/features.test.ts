@@ -10,6 +10,7 @@ import { createApp } from '../server/app-hono.ts';
 import { createMailer, type SendRawEmailPayload } from '../server/shared/mailer.ts';
 import { detectAllowedMedia } from '../server/modules/media.ts';
 import type { FetchLike } from '../server/types.ts';
+import { createRequester, createMcpCall, extractCookie } from './helpers/http.ts';
 
 interface MasteryTopicRow {
   topic: string;
@@ -35,22 +36,9 @@ const VALID_PDF = Buffer.from('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF');
 const FAKE_HTML_AS_JPG = Buffer.from('<html><script>alert(1)</script></html>');
 const FAKE_TXT_AS_JPG = Buffer.from('just plain text pretending to be a jpeg');
 
-interface ReqOptions {
-  body?: unknown;
-  formData?: FormData;
-  cookie?: string;
-  bearer?: string;
-  headers?: Record<string, string>;
-}
 
-interface ReqResult {
-  status: number;
-  headers: Headers;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  buffer: Buffer | null;
-  cookie: string;
-}
+
+
 
 async function makeEnv(appOptions: Record<string, unknown> = {}) {
   const { db, sql } = await createMigratedTestDb();
@@ -69,72 +57,9 @@ async function makeEnv(appOptions: Record<string, unknown> = {}) {
     ...appOptions,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      formData = undefined,
-      cookie = '',
-      bearer = '',
-      headers: extraHeaders = {},
-    }: ReqOptions = {},
-  ): Promise<ReqResult> {
-    const headers = new Headers(extraHeaders);
-    if (body !== undefined && !formData) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+  const req = createRequester(app);
 
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData || (body !== undefined ? JSON.stringify(body) : undefined),
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    let buffer: Buffer | null = null;
-    if (contentType.includes('application/json')) {
-      try {
-        json = await response.json();
-      } catch {
-        json = null;
-      }
-    } else {
-      buffer = Buffer.from(await response.arrayBuffer());
-    }
-
-    return { status: response.status, headers: response.headers, json, buffer, cookie: nextCookie };
-  }
-
-  async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}) {
-    const response = await app.fetch(
-      new Request('http://localhost/api/mcp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method,
-          params,
-        }),
-      }),
-    );
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await response.json().catch(() => null);
-    return { status: response.status, json };
-  }
+  const mcpCall = createMcpCall(req);
 
   async function bootstrapUsers() {
     // 1. First user -> Admin
@@ -300,7 +225,7 @@ test('Media uploads reject spoofed magic bytes, enforce limits, serve signed URL
 
     // 4. Upload valid PNG, JPEG, WebP, and PDF as Student A
     const uploaded = [];
-    const uploadSamples: ReadonlyArray<[Buffer, string, string]> = [
+    const uploadSamples: ReadonlyArray<[Buffer<ArrayBuffer>, string, string]> = [
       [VALID_PNG, 'page1.png', 'image/png'],
       [VALID_JPEG, 'page2.jpg', 'image/jpeg'],
       [VALID_WEBP, 'page3.webp', 'image/webp'],
@@ -1723,11 +1648,7 @@ test('Telegram OIDC (PKCE + RS256 JWKS): link, login, invite register, replay/CS
     fetchImpl: mockFetch,
   });
 
-  function extractCookie(headers: Headers, name: string): string {
-    const raw = headers.get('set-cookie') || '';
-    const m = new RegExp(`(${name}=[^;]+)`).exec(raw);
-    return m ? m[1] : '';
-  }
+  
 
   try {
     const { teacher1, studentA, studentB } = await env.bootstrapUsers();

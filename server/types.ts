@@ -165,7 +165,7 @@ export interface FailJobOptions extends JobClaimMatchOptions {
 export type JobHandler = (payload: DbRow, job: JobRecord) => Promise<void> | void;
 
 export interface JobWorkerHandle {
-  stop(): void;
+  stop(): Promise<void> | void;
 }
 
 export interface StartWorkerOptions {

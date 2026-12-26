@@ -1,6 +1,6 @@
 import { ChevronDown } from 'lucide-react';
 import type { QuestionVisual } from '../types';
-import { isDiagramKind, parseDiagram } from './diagram';
+import { isDiagramKind, parseDiagram } from '../../shared/math/diagram';
 import { MathDiagram } from './MathDiagram';
 import { MathText } from './MathText';
 import './question-visual.css';

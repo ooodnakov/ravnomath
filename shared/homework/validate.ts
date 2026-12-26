@@ -1,6 +1,6 @@
-import { isDiagramKind, parseDiagram } from '../../src/math/diagram.ts';
-import { parseExpression } from '../../src/math/expression.ts';
-import { parseIntervalSet } from '../../src/math/interval.ts';
+import { isDiagramKind, parseDiagram } from '../math/diagram.ts';
+import { parseExpression } from '../math/expression.ts';
+import { parseIntervalSet } from '../math/interval.ts';
 import {
   isQuestionGroup,
   isRecord,

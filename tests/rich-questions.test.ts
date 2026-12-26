@@ -11,12 +11,12 @@ import {
   expressionToLatex,
   expressionsEquivalent,
   parseExpression,
-} from '../src/math/expression.ts';
+} from '../shared/math/expression.ts';
 import {
   formatIntervalLatex,
   intervalsEquivalent,
   parseIntervalSet,
-} from '../src/math/interval.ts';
+} from '../shared/math/interval.ts';
 import { formatAnswer } from '../src/format.ts';
 import {
   flattenQuestions,
@@ -32,6 +32,7 @@ import { runMigrations, splitSqlStatements } from '../server/migrate.ts';
 import { loadStarterBank, seedStarterBankIfEmpty } from '../server/modules/bank-seed.ts';
 import { generatePracticeWorkoutForUser } from '../server/modules/mastery.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester, createMcpCall } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -49,54 +50,9 @@ async function makeApiEnv() {
     isDev: false,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      cookie = '',
-      bearer = '',
-      headers: extraHeaders = {},
-    }: {
-      body?: unknown;
-      cookie?: string;
-      bearer?: string;
-      headers?: Record<string, string>;
-    } = {},
-  ) {
-    const headers = new Headers(extraHeaders);
-    if (body !== undefined && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+  const req = createRequester(app);
 
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const json: any = await response.json().catch(() => null);
-    return { status: response.status, json, cookie: nextCookie };
-  }
-
-  async function mcpCall(bearer: string, method: string, params: Record<string, unknown> = {}) {
-    return req('POST', '/api/mcp', {
-      bearer,
-      headers: {
-        Accept: 'application/json, text/event-stream',
-        'Content-Type': 'application/json',
-      },
-      body: { jsonrpc: '2.0', id: 1, method, params },
-    });
-  }
+  const mcpCall = createMcpCall(req);
 
   async function cleanup() {
     await db.close();

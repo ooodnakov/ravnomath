@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { MathFormula } from './MathText';
-import { splitMath } from './parse';
-import { computeDeterministicShuffle } from './interactive/yamlMini.ts';
-import { verifyInlineBlankAnswer } from './markdown';
-import type { InlineBlankAnswerType, InlineBlankNode, InlineChoiceNode } from './markdown';
+import { splitMath } from '../../shared/math/parse';
+import { computeDeterministicShuffle } from '../../shared/math/interactive/yamlMini.ts';
+import { verifyInlineBlankAnswer } from '../../shared/math/markdown';
+import type { InlineBlankAnswerType, InlineBlankNode, InlineChoiceNode } from '../../shared/math/markdown';
 
 function InlineMathLabel({ text }: { text: string }) {
   const parts = useMemo(() => splitMath(text), [text]);

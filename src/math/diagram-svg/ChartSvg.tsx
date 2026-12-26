@@ -1,5 +1,5 @@
-import { formatTickNumber } from '../diagram/shared.ts';
-import type { ParsedChartDiagram } from '../diagram/shared.ts';
+import { formatTickNumber } from '../../../shared/math/diagram/shared.ts';
+import type { ParsedChartDiagram } from '../../../shared/math/diagram/shared.ts';
 import { MathText } from '../MathText';
 import { SvgMathLabel } from './SvgMathLabel';
 import { formatMathLabelForKaTeX } from './svgMathFormat.ts';

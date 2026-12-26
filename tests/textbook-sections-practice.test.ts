@@ -7,16 +7,13 @@ import { createApp } from '../server/app-hono.ts';
 import { compareTextbookSections } from '../server/modules/textbooks.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createTestContentFixtures } from './helpers/fixtures.ts';
+import { createRequester } from './helpers/http.ts';
+import { registerUser as registerTestUser } from './helpers/factories.ts';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef0123456789';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef0123456789';
 
-interface ReqOptions {
-  body?: unknown;
-  cookie?: string;
-  bearer?: string;
-  headers?: Record<string, string>;
-}
+
 
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
@@ -35,43 +32,9 @@ async function makeEnv() {
     isDev: false,
   });
 
-  async function req(method: string, urlPath: string, opts: ReqOptions = {}) {
-    const headers = new Headers(opts.headers);
-    if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
-    if (opts.cookie) headers.set('Cookie', opts.cookie);
-    if (opts.bearer) headers.set('Authorization', `Bearer ${opts.bearer}`);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      }),
-    );
-    const text = await res.text();
-    let json: any = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
-    return { status: res.status, headers: res.headers, json, text };
-  }
+  const req = createRequester(app);
 
-  async function registerUser(
-    email: string,
-    password: string,
-    fullName: string,
-    inviteCode?: string,
-  ) {
-    const res = await req('POST', '/api/auth/register', {
-      body: { email, password, fullName, ...(inviteCode ? { inviteCode } : {}) },
-    });
-    assert.equal(res.status, 201, `Register failed for ${email}: ${res.text}`);
-    const setCookie = res.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookie);
-    const cookie = sessionMatch ? sessionMatch[1] : setCookie.split(';')[0];
-    return { user: res.json.user as { id: string; role: string }, cookie };
-  }
+  const registerUser = (email: string, password: string, fullName: string, inviteCode?: string) => registerTestUser(req, email, password, fullName, inviteCode);
 
   return {
     db,

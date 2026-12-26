@@ -1,6 +1,11 @@
 node_modules/
 dist/
 .dev/
+.dev-*/
+playwright-report/
+test-results/
+blob-report/
+*.tsbuildinfo
 .env*
 !.env.example
 .vercel/

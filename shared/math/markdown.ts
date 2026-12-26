@@ -1005,7 +1005,7 @@ function parseBlocks(lines: string[], state: ParseState): BlockNode[] {
   return blocks;
 }
 
-function numberLabeledEquations(blocks: BlockNode[]): Map<string, number> {
+function indexEquations(blocks: BlockNode[], assignNumbers: boolean): Map<string, number> {
   const eqMap = new Map<string, number>();
   let seq = 0;
 
@@ -1013,9 +1013,9 @@ function numberLabeledEquations(blocks: BlockNode[]): Map<string, number> {
     for (const block of list) {
       if (block.type === 'math_block' && block.label) {
         seq += 1;
-        block.eqNumber = seq;
+        if (assignNumbers) block.eqNumber = seq;
         if (!eqMap.has(block.label)) {
-          eqMap.set(block.label, seq);
+          eqMap.set(block.label, block.eqNumber ?? seq);
         }
       } else if (block.type === 'blockquote') {
         walk(block.blocks);
@@ -1031,7 +1031,12 @@ function numberLabeledEquations(blocks: BlockNode[]): Map<string, number> {
   return eqMap;
 }
 
-function resolveInlineEqRefs(nodes: InlineNode[], eqMap: ReadonlyMap<string, number>): void {
+/** Preserve the original numbers when the reader hides sections of a parsed lesson. */
+export function collectEquationNumbers(blocks: BlockNode[]): ReadonlyMap<string, number> {
+  return indexEquations(blocks, false);
+}
+
+export function resolveInlineEqRefs(nodes: InlineNode[], eqMap: ReadonlyMap<string, number>): void {
   for (const node of nodes) {
     if (node.type === 'eq_ref') {
       node.eqNumber = eqMap.get(node.label) ?? null;
@@ -1174,13 +1179,17 @@ export function verifyInlineBlankAnswer(
   return verifyCheckAnswer(spec, userInput);
 }
 
-export function parseMarkdown(input: string): BlockNode[] {
-  if (typeof input !== 'string' || !input.trim()) return [];
+export function parseMarkdownDocument(input: string) {
+  if (typeof input !== 'string' || !input.trim()) return { blocks: [], equations: new Map<string, number>() };
   const lines = input.replace(/\r\n?/g, '\n').split('\n');
   const blocks = parseBlocks(lines, { headingCount: 0 });
-  const eqMap = numberLabeledEquations(blocks);
-  resolveBlockEqRefs(blocks, eqMap);
-  return blocks;
+  const equations = indexEquations(blocks, true);
+  resolveBlockEqRefs(blocks, equations);
+  return { blocks, equations };
+}
+
+export function parseMarkdown(input: string): BlockNode[] {
+  return parseMarkdownDocument(input).blocks;
 }
 
 const TEXTBOOKS_HEADING_RE = /^(?:по\s+учебникам|учебники\s+и\s+источники)\s*\.?$/i;

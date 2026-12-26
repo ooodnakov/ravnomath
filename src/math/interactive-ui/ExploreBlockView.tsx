@@ -18,8 +18,8 @@ import {
   formatExploreTick,
   getDefaultSliderValues,
   sampleExploreFunction,
-} from '../interactive/exploreEngine.ts';
-import type { ParsedExploreBlock } from '../interactive/types.ts';
+} from '../../../shared/math/interactive/exploreEngine.ts';
+import type { ParsedExploreBlock } from '../../../shared/math/interactive/types.ts';
 import { MathText } from '../MathText';
 import { KIND_LABELS, RichMathText } from './shared';
 

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { formatTickNumber } from '../diagram/shared.ts';
-import type { ParsedPlotDiagram } from '../diagram/shared.ts';
+import { formatTickNumber } from '../../../shared/math/diagram/shared.ts';
+import type { ParsedPlotDiagram } from '../../../shared/math/diagram/shared.ts';
 import { diagramColor } from '../diagramColors';
 import { MathText } from '../MathText';
 import {

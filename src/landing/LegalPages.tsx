@@ -72,7 +72,7 @@ function LegalShell({
   children: ReactNode;
 }) {
   const landingHost = getDisplayLandingHost();
-  const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
+  const isLocalHost = isLocalHostname(landingHost);
 
   useEffect(() => {
     document.title = `${title} — Математика`;
@@ -168,7 +168,7 @@ function buildPublicHostsLabel(landingHost: string, appHost: string): ReactNode 
   const publicHosts = Array.from(
     new Set(
       [landingHost, appHost].filter(
-        (host) => Boolean(host) && !isLocalHostname(host.split(':')[0] || ''),
+        (host) => Boolean(host) && !isLocalHostname(host),
       ),
     ),
   );
@@ -301,7 +301,7 @@ export function TermsOfUsePage() {
   const landingHost = getDisplayLandingHost();
   const appHost = getConfiguredAppHost();
   const supportEmail = getConfiguredSupportEmail();
-  const isLocalHost = isLocalHostname(landingHost.split(':')[0] || '');
+  const isLocalHost = isLocalHostname(landingHost);
   const hostsLabel = buildPublicHostsLabel(landingHost, appHost);
 
   return (

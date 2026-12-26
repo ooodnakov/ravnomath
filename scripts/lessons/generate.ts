@@ -6,7 +6,7 @@ import {
   type CurriculumLesson,
 } from './curriculum.ts';
 import type { InteractiveKind } from './interactive-schema.ts';
-import { GEOMETRY_CONSTRUCTIONS } from '../../src/math/geometry.ts';
+import { GEOMETRY_CONSTRUCTIONS } from '../../shared/math/geometry.ts';
 import type { ChatMessage, LlmProvider } from './providers.ts';
 import {
   formatRetrievedContext,

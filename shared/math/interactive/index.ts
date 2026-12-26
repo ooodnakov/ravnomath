@@ -3,7 +3,7 @@
  * exploration evaluator for Brilliant-style interactive Markdown blocks:
  * `check`, `steps`, `explore`, `reactive`, `order`, `match`, and `geometry-interactive`.
  *
- * ZERO `eval` / `new Function` — all algebraic evaluation uses `src/math/expression.ts`.
+ * ZERO `eval` / `new Function` — all algebraic evaluation uses `shared/math/expression.ts`.
  */
 
 import { parseGeometryBlock } from '../geometry.ts';

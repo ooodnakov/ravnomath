@@ -44,6 +44,7 @@ import type {
   QuestionResult,
   SelfCheck,
 } from '../types';
+import { formatHomeworkExamTypeLabel } from '../../shared/homework/examLabels.ts';
 import { ExamResultCard } from './ExamResultCard';
 import { ExamTimerBar } from './ExamTimerBar';
 import { ExamVariantGenerator } from './ExamVariantGenerator';
@@ -134,13 +135,6 @@ interface ListState {
   homeworks: Homework[];
   message: string;
 }
-
-const EXAM_KIND_LABELS: Record<string, string> = {
-  oge: 'ОГЭ',
-  ege_base: 'ЕГЭ база',
-  ege_prof: 'ЕГЭ профиль',
-  vpr: 'ВПР',
-};
 
 function submissionStatusLabel(status: SubmissionStatus): string {
   switch (status) {
@@ -389,9 +383,8 @@ export function ExerciseSheet({
 
   const discussChatHref = useMemo(() => {
     if (!signedIn) return null;
-    const hwRecord = homework as PlatformHomework & { examMeta?: { exam?: string } };
     const rawExam =
-      typeof hwRecord.examMeta?.exam === 'string' ? hwRecord.examMeta.exam.trim() : '';
+      typeof homework.examMeta?.exam === 'string' ? homework.examMeta.exam.trim() : '';
     const isExamVariant = Boolean(rawExam) || homework.id.startsWith('prac-exam-');
     const targetUrl = assignmentId
       ? `/assignment/${encodeURIComponent(assignmentId)}`
@@ -399,7 +392,7 @@ export function ExerciseSheet({
 
     let contextRef: ChatContextRef;
     if (isExamVariant) {
-      const examLabel = (rawExam && EXAM_KIND_LABELS[rawExam]) || rawExam || undefined;
+      const examLabel = rawExam ? formatHomeworkExamTypeLabel(rawExam) : undefined;
       const parsedTaskNum = activeQuestionMeta
         ? Number.parseInt(activeQuestionMeta.label, 10)
         : NaN;
@@ -615,11 +608,13 @@ export function ExerciseSheet({
       return () => cancelPendingDraftSync();
     }
 
+    // Both storage helpers synchronously notify all panes, including this one.
+    // Mark our write first so our listener cannot replace the draft and cancel its PUT.
+    lastSerializedRef.current = contentSig;
     if (contentSig === null) {
-      lastSerializedRef.current = null;
       clearDraft(storageId, draftScope);
     } else {
-      lastSerializedRef.current = saveDraft(storageId, draft, draftScope);
+      saveDraft(storageId, draft, draftScope);
     }
 
     if (!assignmentId || submitted || attemptsExhausted || submittingRef.current) {

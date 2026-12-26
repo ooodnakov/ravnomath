@@ -1,4 +1,4 @@
-import { splitMath } from '../../math/parse';
+import { splitMath } from '../../../shared/math/parse';
 import type {
   ChatAttachment,
   ChatContextRef,

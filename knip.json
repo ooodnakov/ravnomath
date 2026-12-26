@@ -1,0 +1,61 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/main.tsx",
+    "server/modules/chat.ts",
+    "server/modules/ocr.ts",
+    "lib.ts",
+    "shared/contracts/*.ts",
+    "shared/math/**/*.{ts,tsx}",
+    "scripts/*.ts",
+    "scripts/**/cli.ts",
+    "tests/**/*.{test,spec}.{ts,tsx}",
+    "e2e/**/*.ts",
+    "src/notes/NotesApp.tsx",
+    "src/student/StudentApp.tsx"
+  ],
+  "project": [
+    "*.{ts,tsx}",
+    "src/**/*.{ts,tsx}",
+    "server/**/*.ts",
+    "shared/**/*.{ts,tsx}",
+    "scripts/**/*.ts",
+    "dev/**/*.ts",
+    "tests/**/*.{ts,tsx}",
+    "e2e/**/*.ts"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": [
+    "@fontsource-variable/golos-text",
+    "@fontsource-variable/literata"
+  ],
+  "ignoreIssues": {
+    "shared/contracts/assignments.ts": [
+      "duplicates"
+    ],
+    "scripts/lessons/env.ts": [
+      "duplicates"
+    ],
+    "src/components/OnboardingGuide.tsx": [
+      "duplicates"
+    ],
+    "src/math/QuestionVisualBlock.tsx": [
+      "exports"
+    ]
+  },
+  "rules": {
+    "exports": "warn",
+    "types": "warn",
+    "nsExports": "warn",
+    "nsTypes": "warn",
+    "duplicates": "warn",
+    "enumMembers": "warn",
+    "namespaceMembers": "warn",
+    "files": "error",
+    "dependencies": "error",
+    "devDependencies": "error",
+    "unlisted": "error",
+    "binaries": "error",
+    "unresolved": "error"
+  }
+}

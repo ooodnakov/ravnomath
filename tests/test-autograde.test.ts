@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createApp } from '../server/app-hono.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createTestContentFixtures } from './helpers/fixtures.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -17,19 +18,9 @@ const VALID_PNG = Buffer.from(
   'base64',
 );
 
-interface ReqOptions {
-  body?: unknown;
-  formData?: FormData;
-  cookie?: string;
-  bearer?: string;
-}
 
-interface ReqResult {
-  status: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  json: any;
-  cookie: string;
-}
+
+
 
 async function makeEnv() {
   const { db, sql } = await createMigratedTestDb();
@@ -48,32 +39,7 @@ async function makeEnv() {
     textbooksPath: fixtures.textbooksPath,
   });
 
-  async function req(method: string, urlPath: string, opts: ReqOptions = {}): Promise<ReqResult> {
-    const headers: Record<string, string> = {};
-    let body: string | FormData | undefined;
-    if (opts.formData) {
-      body = opts.formData;
-    } else if (opts.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      body = JSON.stringify(opts.body);
-    }
-    if (opts.cookie) headers.Cookie = opts.cookie;
-    if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
-
-    const res = await app.fetch(new Request(`http://localhost${urlPath}`, { method, headers, body }));
-    const raw = await res.text();
-    let json: unknown = null;
-    if (raw) {
-      try {
-        json = JSON.parse(raw);
-      } catch {
-        json = raw;
-      }
-    }
-    const setCookie = res.headers.get('set-cookie') || '';
-    const cookie = setCookie ? setCookie.split(';')[0] : '';
-    return { status: res.status, json, cookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrap() {
     const admin = await req('POST', '/api/auth/register', {

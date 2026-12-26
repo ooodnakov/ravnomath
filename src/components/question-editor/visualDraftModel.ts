@@ -1,5 +1,5 @@
-import { isDiagramKind, parseDiagram } from '../../math/diagram.ts';
-import type { DiagramKind } from '../../math/diagram.ts';
+import { isDiagramKind, parseDiagram } from '../../../shared/math/diagram.ts';
+import type { DiagramKind } from '../../../shared/math/diagram.ts';
 import type { QuestionVisual } from '../../types.ts';
 
 export const MAX_VISUAL_SPEC_LEN = 8000;

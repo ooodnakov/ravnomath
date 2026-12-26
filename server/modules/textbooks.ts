@@ -25,7 +25,7 @@ import {
   type TextbookWriteBody,
   type TextbooksRpcApp,
 } from '../../shared/contracts/textbooks.ts';
-import { slugifyFilename } from '../../src/math/frontmatter.ts';
+import { slugifyFilename } from '../../shared/math/frontmatter.ts';
 import { resolveTextbooksPath } from '../shared/content-paths.ts';
 import { getAccessibleLessonIds, type LessonAccessCandidate } from '../shared/entitlements.ts';
 import { runInTx } from '../shared/http.ts';

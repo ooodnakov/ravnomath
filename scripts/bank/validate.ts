@@ -6,9 +6,9 @@ import {
   type LeafQuestion,
   type QuestionVisual,
 } from '../../lib.ts';
-import { isDiagramKind, parseDiagram } from '../../src/math/diagram.ts';
-import { expressionsEquivalent, parseExpression } from '../../src/math/expression.ts';
-import { intervalsEquivalent, parseIntervalSet } from '../../src/math/interval.ts';
+import { isDiagramKind, parseDiagram } from '../../shared/math/diagram.ts';
+import { expressionsEquivalent, parseExpression } from '../../shared/math/expression.ts';
+import { intervalsEquivalent, parseIntervalSet } from '../../shared/math/interval.ts';
 import {
   computePromptFingerprint,
   isEnrichedBankRecord,

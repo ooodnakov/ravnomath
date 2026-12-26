@@ -10,6 +10,7 @@ import { createApp } from '../server/app-hono.ts';
 import type { CoursesRpcApp } from '../shared/contracts/courses.ts';
 import type { GroupsRpcApp } from '../shared/contracts/groups.ts';
 import type { LessonNotesRpcApp } from '../shared/contracts/lesson-notes.ts';
+import { createRequester, createAuthorizedFetch } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -32,43 +33,7 @@ async function makeEnv({ isDev = false } = {}) {
     isDev,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      cookie = '',
-      bearer = '',
-    }: {
-      body?: unknown;
-      cookie?: string;
-      bearer?: string;
-    } = {},
-  ) {
-    const headers = new Headers();
-    if (body !== undefined) headers.set('Content-Type', 'application/json');
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    }
-    return { status: response.status, json, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrapUsers() {
     const adminReg = await req('POST', '/api/auth/register', {
@@ -139,19 +104,7 @@ async function makeEnv({ isDev = false } = {}) {
     };
   }
 
-  function makeFetch(authHeaders: Record<string, string> = {}) {
-    return (input: string | URL | Request, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      for (const [k, v] of Object.entries(authHeaders)) {
-        if (!headers.has(k)) headers.set(k, v);
-      }
-      const reqObj =
-        input instanceof Request
-          ? new Request(input, { ...init, headers })
-          : new Request(String(input), { ...init, headers });
-      return app.fetch(reqObj);
-    };
-  }
+  const makeFetch = (authHeaders: Record<string, string> = {}) => createAuthorizedFetch(app, authHeaders);
 
   async function cleanup() {
     await db.close();

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { resolveNotesDir, resolveStarterBankPath } from '../../server/shared/content-paths.ts';
-import { parseNoteMarkdown } from '../../src/math/frontmatter.ts';
+import { parseNoteMarkdown } from '../../shared/math/frontmatter.ts';
 import { DEFAULT_CURRICULUM_PATH, loadCurriculum } from '../lessons/curriculum.ts';
 
 export interface CanonicalTopicEntry {

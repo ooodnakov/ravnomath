@@ -22,7 +22,7 @@ import {
   sectionCountLabel,
   textbookCountLabel,
 } from '../format';
-import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../math/frontmatter';
+import { humanizeSlug, numericPrefixOf, parseNoteMarkdown } from '../../shared/math/frontmatter';
 import { MathText } from '../math/MathText';
 import type { Note, NoteInput, TextbookItem, TextbookWriteBody } from '../types';
 import { LessonEditorForm } from './LessonEditorForm';

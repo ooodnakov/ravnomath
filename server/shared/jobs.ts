@@ -559,27 +559,31 @@ export function createJobQueue({
   }
 
   function startWorker({ intervalMs = 5000, handlers = {} }: StartWorkerOptions = {}): JobWorkerHandle {
-    let busy = false;
+    let running: Promise<void> | null = null;
+    let stopped = false;
     const timer = setInterval(() => {
-      if (busy) return;
-      busy = true;
-      void (async () => {
+      if (running || stopped) return;
+      running = (async () => {
         try {
-          while (await processNext(handlers)) {
-            // drain due jobs
+          while (!stopped && await processNext(handlers)) {
+            // Drain due jobs, but don't claim another one during shutdown.
           }
         } catch (error) {
           logger?.error?.('job_worker_error', {
             error: error instanceof Error ? error.message : String(error),
           });
         } finally {
-          busy = false;
+          running = null;
         }
       })();
     }, intervalMs);
-    if (typeof timer.unref === 'function') timer.unref();
+    timer.unref?.();
     return {
-      stop: () => clearInterval(timer),
+      stop() {
+        stopped = true;
+        clearInterval(timer);
+        return running ?? undefined;
+      },
     };
   }
 

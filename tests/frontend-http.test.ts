@@ -45,18 +45,12 @@ function mockFetch(
   globalThis.fetch = fn as unknown as typeof fetch;
 }
 
-async function loadModule<T>(relPath: string): Promise<T> {
-  return (await import(relPath)) as T;
-}
-
 describe('src/http.ts: unified ApiError and fetchAuthMe identity', () => {
   test('every frontend API module shares the exact same ApiError class', async () => {
     const [studentApi, oauthApi, pushApi] = await Promise.all([
-      loadModule<{ ApiError: typeof ApiError; fetchAuthMe: typeof fetchAuthMe }>(
-        '../src/platform/studentApi.ts',
-      ),
-      loadModule<{ ApiError: typeof ApiError }>('../src/platform/oauthApi.ts'),
-      loadModule<{ ApiError: typeof ApiError }>('../src/platform/pushApi.ts'),
+      import('../src/platform/studentApi.ts'),
+      import('../src/platform/oauthApi.ts'),
+      import('../src/platform/pushApi.ts'),
     ]);
 
     const classes = [
@@ -85,9 +79,7 @@ describe('src/http.ts: unified ApiError and fetchAuthMe identity', () => {
   });
 
   test('studentApi and teacherApi re-export the unified fetchAuthMe helper', async () => {
-    const studentApi = await loadModule<{ fetchAuthMe: typeof fetchAuthMe }>(
-      '../src/platform/studentApi.ts',
-    );
+    const studentApi = await import('../src/platform/studentApi.ts');
     expect(studentApi.fetchAuthMe).toBe(fetchAuthMe);
     expect(teacherFetchAuthMe).toBe(fetchAuthMe);
   });

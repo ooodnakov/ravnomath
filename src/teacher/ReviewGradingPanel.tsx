@@ -1,6 +1,6 @@
 import { Check, Clock, Minus, RotateCcw, Save, X } from 'lucide-react';
 import { formatAnswer } from '../format';
-import { formatIntervalLatex, parseIntervalSet } from '../math/interval';
+import { formatIntervalLatex, parseIntervalSet } from '../../shared/math/interval';
 import { MathMarkdown } from '../math/MathMarkdown';
 import { MathFormula, MathText } from '../math/MathText';
 import type { QuestionResult } from '../types';

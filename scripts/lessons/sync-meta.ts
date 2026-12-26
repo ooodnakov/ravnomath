@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { validateNote } from '../../lib.ts';
-import { parseNoteMarkdown } from '../../src/math/frontmatter.ts';
+import { parseNoteMarkdown } from '../../shared/math/frontmatter.ts';
 import type { CurriculumLesson } from './curriculum.ts';
 
 export interface CurriculumMetaFields {

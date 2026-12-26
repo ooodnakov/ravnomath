@@ -1,6 +1,6 @@
 import { describe, test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { parseMarkdown } from '../src/math/markdown.ts';
+import { parseMarkdown } from '../shared/math/markdown.ts';
 import {
   INTERACTIVE_KINDS,
   evaluateExploreCircle,
@@ -16,7 +16,7 @@ import {
   parseReactiveBlock,
   parseReactiveTemplate,
   renderReactiveTemplate,
-} from '../src/math/interactive.ts';
+} from '../shared/math/interactive.ts';
 import { renderMarkdownToTelegramHtml } from '../server/modules/telegram/markdown.ts';
 
 // ---------------------------------------------------------------------------

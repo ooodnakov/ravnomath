@@ -9,8 +9,7 @@ function trimTrailingSlash(url: string): string {
 }
 
 export function isLocalHostname(hostname: string): boolean {
-  const clean = hostname.trim().toLowerCase();
-  return clean === 'localhost' || clean === '127.0.0.1' || clean === '::1';
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$|^::1$/i.test(hostname.trim());
 }
 
 export function getConfiguredLandingHost(): string {

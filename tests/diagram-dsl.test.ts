@@ -20,8 +20,8 @@ import {
   parseNumberLineDiagram,
   parsePlotDiagram,
   type DiagramKind,
-} from '../src/math/diagram.ts';
-import { parseMarkdown } from '../src/math/markdown.ts';
+} from '../shared/math/diagram.ts';
+import { parseMarkdown } from '../shared/math/markdown.ts';
 import type { QuestionVisual } from '../lib.ts';
 
 async function loadMathDiagramComponent(): Promise<

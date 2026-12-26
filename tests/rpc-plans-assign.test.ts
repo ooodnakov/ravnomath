@@ -10,6 +10,7 @@ import { createApp } from '../server/app-hono.ts';
 import type { AssignmentsRpcApp } from '../shared/contracts/assignments.ts';
 import type { HomeworkRpcApp } from '../shared/contracts/homework.ts';
 import type { PlansRpcApp } from '../shared/contracts/plans.ts';
+import { createRequester, createAuthorizedFetch } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -32,52 +33,7 @@ async function makeEnv({ isDev = false } = {}) {
     isDev,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      rawBody = undefined,
-      cookie = '',
-      bearer = '',
-      headers: extraHeaders = {},
-    }: {
-      body?: unknown;
-      rawBody?: string;
-      cookie?: string;
-      bearer?: string;
-      headers?: Record<string, string>;
-    } = {},
-  ) {
-    const headers = new Headers(extraHeaders);
-    if (body !== undefined && rawBody === undefined && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
-
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: rawBody !== undefined ? rawBody : body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    let text = '';
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    } else {
-      text = await response.text();
-    }
-    return { status: response.status, headers: response.headers, json, text, cookie: nextCookie };
-  }
+  const req = createRequester(app);
 
   async function bootstrapUsers() {
     const adminReg = await req('POST', '/api/auth/register', {
@@ -146,19 +102,7 @@ async function makeEnv({ isDev = false } = {}) {
     };
   }
 
-  function makeFetch(authHeaders: Record<string, string>) {
-    return (input: string | URL | Request, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      for (const [k, v] of Object.entries(authHeaders)) {
-        if (!headers.has(k)) headers.set(k, v);
-      }
-      const reqObj =
-        input instanceof Request
-          ? new Request(input, { ...init, headers })
-          : new Request(String(input), { ...init, headers });
-      return app.fetch(reqObj);
-    };
-  }
+  const makeFetch = (authHeaders: Record<string, string> = {}) => createAuthorizedFetch(app, authHeaders);
 
   async function cleanup() {
     await db.close();

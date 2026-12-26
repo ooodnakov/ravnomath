@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, RotateCcw } from 'lucide-react';
-import type { ParsedStepsBlock } from '../interactive/types.ts';
+import type { ParsedStepsBlock } from '../../../shared/math/interactive/types.ts';
 import { MathText } from '../MathText';
 import { CheckWidget } from './CheckBlockView';
 import { KIND_LABELS, RichMathText } from './shared';

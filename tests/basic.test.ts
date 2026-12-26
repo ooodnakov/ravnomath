@@ -14,9 +14,9 @@ import {
   isQuestionGroup,
   type HomeworkData,
 } from '../lib.ts';
-import { splitMath, hasMath } from '../src/math/parse.ts';
+import { splitMath, hasMath } from '../shared/math/parse.ts';
 import { loadMarkdownNotes } from '../server/notes-sync.ts';
-import { loadInitialHomework } from '../server/modules/legacy.ts';
+import { loadInitialHomework } from '../server/modules/content-seed.ts';
 import { createTestContentFixtures, SYNTHETIC_NOTES } from './helpers/fixtures.ts';
 import {
   formatNoteMarkdown,
@@ -25,13 +25,13 @@ import {
   parseNoteMarkdown,
   slugifyFilename,
   stripNumericPrefix,
-} from '../src/math/frontmatter.ts';
+} from '../shared/math/frontmatter.ts';
 import {
   parseMarkdown,
   parseInline,
   extractHeadings,
   stripDuplicateTextbooksSection,
-} from '../src/math/markdown.ts';
+} from '../shared/math/markdown.ts';
 
 const h: HomeworkData = {
   title: 'Проверка',

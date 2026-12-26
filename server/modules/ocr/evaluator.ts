@@ -1,5 +1,5 @@
 import type { FlattenedQuestion } from '../../../lib.ts';
-import { expressionsEquivalent } from '../../../src/math/expression.ts';
+import { expressionsEquivalent } from '../../../shared/math/expression.ts';
 
 const PLAIN_MIXED_FRAC_RE = /^([+-])?\s*(\d+)\s+(\d+)\s*\/\s*(\d+)$/;
 const LATEX_MIXED_FRAC_RE =

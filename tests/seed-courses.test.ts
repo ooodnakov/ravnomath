@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import {
   buildCourseDescription,
@@ -19,6 +16,8 @@ import type { SqlClient } from '../server/types.ts';
 import type { Course, CourseDetail } from '../shared/contracts/courses.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createTestContentFixtures } from './helpers/fixtures.ts';
+import { createTempDir, removeTempDir } from './helpers/env.ts';
+import { createRequester } from './helpers/http.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -29,17 +28,14 @@ const EMOJI_RE = /[\p{Extended_Pictographic}\u2600-\u27BF\uFE0F\u200D]/u;
 const tempDirs: string[] = [];
 
 function makeTempDir(prefix = 'anymath-seed-courses-'): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  const dir = createTempDir(prefix);
   tempDirs.push(dir);
   return dir;
 }
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    if (dir && existsSync(dir)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    removeTempDir(tempDirs.pop());
   }
 });
 
@@ -485,26 +481,7 @@ describe('seedGradeCourses (PGlite + Courses API)', () => {
         isDev: false,
       });
 
-      const req = async <T = Record<string, unknown>>(
-        method: string,
-        urlPath: string,
-        opts: { body?: unknown; cookie?: string } = {},
-      ) => {
-        const headers = new Headers();
-        if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
-        if (opts.cookie) headers.set('Cookie', opts.cookie);
-        const res = await app.fetch(
-          new Request(`http://localhost${urlPath}`, {
-            method,
-            headers,
-            body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-          }),
-        );
-        const setCookie = res.headers.get('set-cookie') || '';
-        const cookieMatch = /(math_session=[^;]+)/.exec(setCookie);
-        const json = (await res.json().catch(() => null)) as T;
-        return { status: res.status, json, cookie: cookieMatch ? cookieMatch[1] : opts.cookie || '' };
-      };
+      const req = createRequester(app);
 
       // First registered user becomes admin
       const adminReg = await req<{ user: { id: string } }>('POST', '/api/auth/register', {

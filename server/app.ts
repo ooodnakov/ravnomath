@@ -3,16 +3,18 @@ import { basename, extname, join, normalize, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { createApp } from './app-hono.ts';
+import { readConfig } from './shared/config.ts';
 import { createPool, createSql } from './db.ts';
-import { seedStarterBankIfEmpty } from './modules/bank-seed.ts';
 import { authorizeChatWsRequest, matchChatWsPath, type ChatConnectionMeta, type ChatWsUser } from './modules/chat.ts';
-import { createMediaStorageCleanupHandler, MEDIA_STORAGE_CLEANUP_QUEUE } from './modules/media.ts';
-import { enqueueDueReminders } from './modules/reminders.ts';
 import { authorizeWhiteboardWsRequest, matchWhiteboardWsPath } from './modules/whiteboards.ts';
 import type { WhiteboardConnectionMeta, WhiteboardPeerUser, WhiteboardSceneData } from './modules/whiteboards-ws.ts';
+import { runServerStartup, startBackgroundServices, type BackgroundServicesHandle } from './runtime.ts';
 import { isStaticAssetPath, renderHtmlForMode, resolveHostAction } from './shared/host-routing.ts';
 import { createLogger } from './shared/logger.ts';
-import type { AnyMathApp, AppLogger, JobWorkerHandle, SqlClient } from './types.ts';
+import type { AppLogger } from './types.ts';
+
+export { runServerStartup };
+export type { ServerStartupDeps } from './runtime.ts';
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -33,45 +35,6 @@ const MIME: Record<string, string> = {
 
 const defaultLogger = createLogger({ service: 'anymath-server' });
 
-export interface ServerStartupDeps {
-  app: Pick<AnyMathApp, 'ensureInitialized'>;
-  sql: SqlClient;
-  logger: AppLogger;
-  seedBank?: (sql: SqlClient) => Promise<{ seeded: boolean; inserted: number; total: number }>;
-  onSuccess: () => void | Promise<void>;
-  onFailure: (error: unknown) => void | Promise<void>;
-}
-
-/**
- * Runs startup migrations/seeds and invokes `onSuccess` only after initialization
- * succeeds, or logs and invokes `onFailure` so callers fail fast with a non-zero exit.
- */
-export async function runServerStartup({
-  app,
-  sql,
-  logger,
-  seedBank = seedStarterBankIfEmpty,
-  onSuccess,
-  onFailure,
-}: ServerStartupDeps): Promise<boolean> {
-  try {
-    await app.ensureInitialized();
-    const bankSeed = await seedBank(sql);
-    if (bankSeed.seeded && bankSeed.inserted > 0) {
-      logger.info('starter_bank_seeded', { inserted: bankSeed.inserted, total: bankSeed.total });
-    }
-  } catch (error: unknown) {
-    logger.error('startup_init_failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-    await onFailure(error);
-    return false;
-  }
-
-  await onSuccess();
-  return true;
-}
-
 function requireEnv(name: string, logger: AppLogger): string {
   const value = process.env[name];
   if (!value) {
@@ -82,19 +45,24 @@ function requireEnv(name: string, logger: AppLogger): string {
 }
 
 async function bootstrapMain(): Promise<void> {
+  const config = readConfig(process.env, 'production');
+  // Existing adapters read these scalars from process.env. Keep the same canonical values.
+  for (const key of ['PG_POOL_MAX', 'PUBLIC_SIGNUP_ENABLED', 'S3_VIRTUAL_HOSTED_STYLE', 'TELEGRAM_CHAT_NOTIFY_DELAY_SEC']) {
+    process.env[key] = config[key];
+  }
   const logger = defaultLogger;
-  const staticRoot = resolve(process.env.STATIC_DIR || 'dist');
+  const staticRoot = resolve(config.STATIC_DIR);
   const indexHtmlPath = join(staticRoot, 'index.html');
   if (!existsSync(indexHtmlPath)) {
     logger.error('startup_missing_dist', { staticRoot });
     process.exit(1);
   }
 
-  const landingHost = process.env.LANDING_HOST || '';
-  const appUrl = process.env.APP_URL || '';
-  const landingUrl = process.env.LANDING_URL || '';
-  const supportEmail = process.env.SUPPORT_EMAIL || process.env.SMTP_USER || '';
-  const telegramBotHandle = process.env.TELEGRAM_BOT_HANDLE || '';
+  const landingHost = config.LANDING_HOST;
+  const appUrl = config.APP_URL;
+  const landingUrl = config.LANDING_URL;
+  const supportEmail = config.SUPPORT_EMAIL || config.SMTP_USER;
+  const telegramBotHandle = config.TELEGRAM_BOT_HANDLE;
 
   const indexHtmlRaw = readFileSync(indexHtmlPath, 'utf8');
   const htmlBuffers = {
@@ -129,7 +97,7 @@ async function bootstrapMain(): Promise<void> {
     adminSecret: process.env.ADMIN_SECRET,
     tutorSecret: process.env.TUTOR_SECRET,
     telegramBotHandle,
-    telegramBotMode: process.env.TELEGRAM_BOT_MODE,
+    telegramBotMode: config.TELEGRAM_BOT_MODE,
     logger,
     isDev: false,
     includeBundledNotes: true,
@@ -248,50 +216,25 @@ async function bootstrapMain(): Promise<void> {
     return serveStatic(request.method, url.pathname);
   }
 
-  const port = Number(process.env.PORT || 8095);
-  const host = process.env.HOST || '0.0.0.0';
-  const REMINDER_INTERVAL_MS = 15 * 60 * 1000;
-  let jobWorker: JobWorkerHandle | null = null;
-  let reminderTimer: ReturnType<typeof setInterval> | null = null;
-  let reminderBusy = false;
+  const port = Number(config.PORT);
+  const host = config.HOST;
+  let background: BackgroundServicesHandle | null = null;
   let shuttingDown = false;
   let stopServer: () => Promise<void> = async () => {};
-
-  async function runRemindersTick(): Promise<void> {
-    if (shuttingDown || reminderBusy) return;
-    reminderBusy = true;
-    try {
-      const summary = await enqueueDueReminders({
-        sql,
-        jobs: app.deps.jobs,
-        mailer: app.deps.mailer,
-        appUrl,
-        logger,
-      });
-      if (summary.deadlineCount > 0 || summary.fsrsCount > 0) {
-        logger.info('reminders_enqueued', { ...summary });
-      }
-    } catch (error) {
-      logger.error('reminders_tick_failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      reminderBusy = false;
-    }
-  }
 
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     process.on(signal, async () => {
       shuttingDown = true;
       logger.info('server_stopping', { signal });
-      jobWorker?.stop();
-      if (reminderTimer) {
-        clearInterval(reminderTimer);
-        reminderTimer = null;
+      const running = background;
+      background = null;
+      if (running) {
+        await running.stop();
+      } else {
+        await app.telegramBot.stopPolling().catch(() => {});
+        await app.whiteboardHub.closeAll().catch(() => {});
+        await app.chatHub.closeAll().catch(() => {});
       }
-      await app.telegramBot.stopPolling().catch(() => {});
-      await app.whiteboardHub.closeAll().catch(() => {});
-      await app.chatHub.closeAll().catch(() => {});
       try {
         await stopServer();
       } finally {
@@ -461,23 +404,11 @@ async function bootstrapMain(): Promise<void> {
       }
 
       if (!shuttingDown) {
-        jobWorker = app.deps.jobs.startWorker({
-          intervalMs: 10_000,
-          handlers: {
-            [MEDIA_STORAGE_CLEANUP_QUEUE]: createMediaStorageCleanupHandler({
-              sql: app.deps.sql,
-              storage: app.deps.storage,
-            }),
-          },
-        });
-        reminderTimer = setInterval(() => {
-          void runRemindersTick();
-        }, REMINDER_INTERVAL_MS);
-        if (typeof reminderTimer.unref === 'function') reminderTimer.unref();
-        void app.telegramBot.startPolling().catch((error: unknown) => {
-          logger.error('telegram_polling_start_failed', {
-            error: error instanceof Error ? error.message : String(error),
-          });
+        background = startBackgroundServices({
+          app,
+          sql,
+          logger,
+          appUrl,
         });
       }
     },

@@ -1,6 +1,6 @@
 import katex from 'katex';
-import { parseDiagram } from '../../src/math/diagram.ts';
-import { parseExpression } from '../../src/math/expression.ts';
+import { parseDiagram } from '../../shared/math/diagram.ts';
+import { parseExpression } from '../../shared/math/expression.ts';
 import {
   getDefaultSliderValues,
   parseFractionInput,
@@ -8,8 +8,8 @@ import {
   parseNumberInput,
   renderReactiveTemplate,
   type InteractiveKind,
-} from '../../src/math/interactive.ts';
-import { parseInline, parseMarkdown, type BlockNode, type InlineNode } from '../../src/math/markdown.ts';
+} from '../../shared/math/interactive.ts';
+import { parseInline, parseMarkdownDocument, type BlockNode, type InlineNode } from '../../shared/math/markdown.ts';
 
 export interface NoteMarkupIssue {
   severity: 'error' | 'warning';
@@ -245,7 +245,7 @@ export function validateNoteMarkup(input: ValidateNoteMarkupInput): NoteMarkupVa
   }
   checkRawMathDelimiters(nonFenceLines, errors);
 
-  const blocks = parseMarkdown(content);
+  const { blocks, equations } = parseMarkdownDocument(content);
   const proseChunks: string[] = [];
   let exclamationReported = false;
 
@@ -313,7 +313,7 @@ export function validateNoteMarkup(input: ValidateNoteMarkupInput): NoteMarkupVa
           proseChunks.push(node.value);
           break;
         case 'eq_ref':
-          if (node.eqNumber === null) {
+          if (node.eqNumber === null && !equations.has(node.label)) {
             errors.push({
               severity: 'error',
               code: 'unresolved_eq_ref',

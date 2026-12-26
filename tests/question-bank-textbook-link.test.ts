@@ -22,16 +22,13 @@ import {
 import type { QuestionBankItem } from '../src/teacher/teacherTypes.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
 import { createTestContentFixtures } from './helpers/fixtures.ts';
+import { createRequester, createMcpCall } from './helpers/http.ts';
+import { registerUser as registerTestUser } from './helpers/factories.ts';
 
 const ADMIN_SECRET = 'test-admin-secret-0123456789abcdef0123456789';
 const TUTOR_SECRET = 'test-tutor-secret-0123456789abcdef0123456789';
 
-interface ReqOptions {
-  body?: unknown;
-  cookie?: string;
-  bearer?: string;
-  headers?: Record<string, string>;
-}
+
 
 async function makeEnv(options: { useFixtures?: boolean } = {}) {
   const { db, sql } = await createMigratedTestDb();
@@ -55,70 +52,11 @@ async function makeEnv(options: { useFixtures?: boolean } = {}) {
     isDev: false,
   });
 
-  async function req(method: string, urlPath: string, opts: ReqOptions = {}) {
-    const headers = new Headers(opts.headers);
-    if (opts.body !== undefined) headers.set('Content-Type', 'application/json');
-    if (opts.cookie) headers.set('Cookie', opts.cookie);
-    if (opts.bearer) headers.set('Authorization', `Bearer ${opts.bearer}`);
-    const res = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      }),
-    );
-    const text = await res.text();
-    let json: any = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      json = null;
-    }
-    return { status: res.status, headers: res.headers, json, text };
-  }
+  const req = createRequester(app);
 
-  async function registerUser(
-    email: string,
-    password: string,
-    fullName: string,
-    inviteCode?: string,
-  ) {
-    const res = await req('POST', '/api/auth/register', {
-      body: { email, password, fullName, ...(inviteCode ? { inviteCode } : {}) },
-    });
-    assert.equal(res.status, 201, `Register failed for ${email}: ${res.text}`);
-    const setCookie = res.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookie);
-    const cookie = sessionMatch ? sessionMatch[1] : setCookie.split(';')[0];
-    return { user: res.json.user as { id: string; role: string }, cookie };
-  }
+  const registerUser = (email: string, password: string, fullName: string, inviteCode?: string) => registerTestUser(req, email, password, fullName, inviteCode);
 
-  async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}) {
-    const res = await app.fetch(
-      new Request('http://localhost/api/mcp', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      }),
-    );
-    const text = await res.text();
-    let json: any = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      const dataLine = text
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trim())
-        .pop();
-      if (dataLine) json = JSON.parse(dataLine);
-    }
-    return { status: res.status, json, text };
-  }
+  const mcpCall = createMcpCall(req);
 
   return {
     db,

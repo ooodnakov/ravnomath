@@ -1,16 +1,35 @@
 node_modules
 dist
 .dev
+.dev-*
 .vercel
 .git
 .gitignore
+# Root markdown only; bundled runtime lessons are re-included explicitly below.
 *.md
 !README.md
 !AGENTS.md
+# server/lessons/**/*.md is seeded into Postgres at boot (includeBundledNotes)
+!server/lessons/*.md
+!server/lessons/**/*.md
 .env*
 docker-compose.yml
 deploy
 docs
+site
 content
 library
 .venv
+.github
+.playwright-cli
+.agents
+.config
+.worktreeinclude
+tests
+e2e
+test-results
+playwright-report
+coverage
+scripts/ocr-worker
+*.log
+*.tsbuildinfo

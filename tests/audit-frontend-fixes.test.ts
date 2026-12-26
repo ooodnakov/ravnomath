@@ -7,7 +7,7 @@ import {
   expressionToLatex,
   expressionsEquivalent,
   parseExpression,
-} from '../src/math/expression.ts';
+} from '../shared/math/expression.ts';
 import { ApiError, fetchHomeworks } from '../src/api.ts';
 
 const ROOT = path.resolve(import.meta.dir, '..');

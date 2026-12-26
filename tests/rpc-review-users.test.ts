@@ -8,6 +8,8 @@ import { createApp } from '../server/app-hono.ts';
 import type { AuthAdminRpcApp } from '../shared/contracts/auth-admin.ts';
 import type { ReviewRpcApp } from '../shared/contracts/review.ts';
 import { createMigratedTestDb } from './helpers/db.ts';
+import { createRequester, createAuthorizedFetch } from './helpers/http.ts';
+import { uploadTestFile } from './helpers/factories.ts';
 
 process.env.NODE_ENV = 'test';
 
@@ -26,66 +28,9 @@ async function makeEnv({ isDev = false } = {}) {
     isDev,
   });
 
-  async function req(
-    method: string,
-    urlPath: string,
-    {
-      body = undefined,
-      formData = undefined,
-      cookie = '',
-      bearer = '',
-      headers: extraHeaders = {},
-    }: {
-      body?: unknown;
-      formData?: FormData;
-      cookie?: string;
-      bearer?: string;
-      headers?: Record<string, string>;
-    } = {},
-  ) {
-    const headers = new Headers(extraHeaders);
-    if (body !== undefined && formData === undefined && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    if (cookie) headers.set('Cookie', cookie);
-    if (bearer) headers.set('Authorization', `Bearer ${bearer}`);
+  const req = createRequester(app);
 
-    const response = await app.fetch(
-      new Request(`http://localhost${urlPath}`, {
-        method,
-        headers,
-        body: formData !== undefined ? formData : body !== undefined ? JSON.stringify(body) : undefined,
-      }),
-    );
-
-    const setCookieHeader = response.headers.get('set-cookie') || '';
-    const sessionMatch = /(math_session=[^;]+)/.exec(setCookieHeader);
-    const nextCookie = sessionMatch ? sessionMatch[1] : cookie;
-    const contentType = response.headers.get('content-type') || '';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let json: any = null;
-    let text = '';
-    if (contentType.includes('application/json')) {
-      json = await response.json().catch(() => null);
-    } else {
-      text = await response.text();
-    }
-    return { status: response.status, headers: response.headers, json, text, cookie: nextCookie };
-  }
-
-  function makeFetch(authHeaders: Record<string, string>) {
-    return (input: string | URL | Request, init?: RequestInit) => {
-      const headers = new Headers(init?.headers);
-      for (const [k, v] of Object.entries(authHeaders)) {
-        if (!headers.has(k)) headers.set(k, v);
-      }
-      const reqObj =
-        input instanceof Request
-          ? new Request(input, { ...init, headers })
-          : new Request(String(input), { ...init, headers });
-      return app.fetch(reqObj);
-    };
-  }
+  const makeFetch = (authHeaders: Record<string, string> = {}) => createAuthorizedFetch(app, authHeaders);
 
   async function bootstrapActors() {
     const adminReg = await req('POST', '/api/auth/register', {
@@ -202,11 +147,14 @@ test('DELETE /api/teacher/submissions/:id enforces RBAC, cleans storage, audits,
     assert.equal((await env.req('DELETE', '/api/teacher/submissions/any-id')).status, 401);
 
     // Upload attachment for attempt 1 and submit
-    const fd1 = new FormData();
-    fd1.append('file', new File([VALID_PNG], 'attempt1.png', { type: 'image/png' }));
-    fd1.append('assignmentId', assignmentId);
-    fd1.append('questionId', 'q2');
-    const up1 = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd1 });
+    const up1 = await uploadTestFile(env.req, {
+      cookie: studentA.cookie,
+      bytes: VALID_PNG,
+      fileName: 'attempt1.png',
+      mimeType: 'image/png',
+      assignmentId,
+      questionId: 'q2',
+    });
     assert.equal(up1.status, 201);
     const att1Id: string = up1.json.attachment.id;
 
@@ -221,11 +169,14 @@ test('DELETE /api/teacher/submissions/:id enforces RBAC, cleans storage, audits,
     const sub1Id: string = sub1Res.json.submission.id;
 
     // Upload attachment for attempt 2 and submit
-    const fd2 = new FormData();
-    fd2.append('file', new File([VALID_PNG], 'attempt2.png', { type: 'image/png' }));
-    fd2.append('assignmentId', assignmentId);
-    fd2.append('questionId', 'q2');
-    const up2 = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd2 });
+    const up2 = await uploadTestFile(env.req, {
+      cookie: studentA.cookie,
+      bytes: VALID_PNG,
+      fileName: 'attempt2.png',
+      mimeType: 'image/png',
+      assignmentId,
+      questionId: 'q2',
+    });
     assert.equal(up2.status, 201);
     const att2Id: string = up2.json.attachment.id;
 
@@ -353,11 +304,14 @@ test('Typed Hono RPC hc clients execute end-to-end ReviewRpcApp and AuthAdminRpc
     );
 
     // 1. ReviewRpcApp end-to-end: upload -> submit -> review-queue -> detail -> annotations -> review -> finalize -> delete
-    const fd = new FormData();
-    fd.append('file', new File([VALID_PNG], 'work.png', { type: 'image/png' }));
-    fd.append('assignmentId', assignmentId);
-    fd.append('questionId', 'q2');
-    const up = await env.req('POST', '/api/media/upload', { cookie: studentA.cookie, formData: fd });
+    const up = await uploadTestFile(env.req, {
+      cookie: studentA.cookie,
+      bytes: VALID_PNG,
+      fileName: 'work.png',
+      mimeType: 'image/png',
+      assignmentId,
+      questionId: 'q2',
+    });
     assert.equal(up.status, 201);
     const attId: string = up.json.attachment.id;
 

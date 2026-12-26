@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { GetPromptResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { GEOMETRY_CONSTRUCTIONS } from '../src/math/geometry.ts';
+import { GEOMETRY_CONSTRUCTIONS } from '../shared/math/geometry.ts';
 
 function promptResult(text: string): GetPromptResult {
   return { messages: [{ role: 'user', content: { type: 'text', text } }] };

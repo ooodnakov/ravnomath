@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import { computeGeometryMetrics } from '../diagram/geometry.ts';
-import type { ParsedGeometryDiagram } from '../diagram/shared.ts';
+import { computeGeometryMetrics } from '../../../shared/math/diagram/geometry.ts';
+import type { ParsedGeometryDiagram } from '../../../shared/math/diagram/shared.ts';
 import { MathText } from '../MathText';
 import {
   buildClampedCandidate,

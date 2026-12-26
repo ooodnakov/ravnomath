@@ -4,7 +4,7 @@ import path from 'node:path';
 import { validateNote, normalizeNote, type NormalizedNoteTextbookRef } from '../lib.ts';
 import { computeFallbackOrder, loadMarkdownNotes } from '../server/notes-sync.ts';
 import { resolveNotesDir } from '../server/shared/content-paths.ts';
-import { formatNoteMarkdown, humanizeSlug, parseNoteMarkdown, slugifyFilename } from '../src/math/frontmatter.ts';
+import { formatNoteMarkdown, humanizeSlug, parseNoteMarkdown, slugifyFilename } from '../shared/math/frontmatter.ts';
 import { loadEnv } from './lessons/env.ts';
 
 const DEFAULT_SITE = 'http://localhost:5173';

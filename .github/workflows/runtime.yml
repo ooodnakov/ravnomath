@@ -1,0 +1,161 @@
+name: Runtime
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  docker-runtime:
+    name: Docker runtime with isolated postgres:16
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: anymath_ci
+          POSTGRES_PASSWORD: anymath_ci_ephemeral_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U anymath_ci -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      PGPASSWORD: anymath_ci_ephemeral_password
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: anymath_ci
+      RUNTIME_IMAGE: anymath:runtime-ci
+      RUNTIME_CONTAINER: anymath-runtime-ci
+      RUNTIME_PORT: "8095"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build production Docker image
+        run: docker build --tag "$RUNTIME_IMAGE" .
+
+      - name: Create temporary CI database for production image
+        run: |
+          set -euo pipefail
+          db_name="anymath_runtime_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          case "$db_name" in
+            anymath_runtime_*) ;;
+            *) echo "Unexpected temporary database name: $db_name" >&2; exit 1 ;;
+          esac
+          echo "RUNTIME_DB=${db_name}" >> "$GITHUB_ENV"
+          docker run --rm --network host -e PGPASSWORD="$PGPASSWORD" postgres:16 \
+            psql -v ON_ERROR_STOP=1 \
+              -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d postgres \
+              -c "CREATE DATABASE \"${db_name}\""
+
+      - name: Run real two-connection Postgres migration and queue smoke test
+        env:
+          POSTGRES_SMOKE_ALLOW_DISPOSABLE: "1"
+          POSTGRES_SMOKE_ADMIN_URL: postgresql://anymath_ci:anymath_ci_ephemeral_password@127.0.0.1:5432/postgres
+        run: bun scripts/postgres-smoke.ts
+
+      - name: Boot production image against isolated postgres:16
+        run: |
+          set -euo pipefail
+          docker run -d \
+            --name "$RUNTIME_CONTAINER" \
+            --network host \
+            -e PORT="$RUNTIME_PORT" \
+            -e HOST=127.0.0.1 \
+            -e NODE_ENV=production \
+            -e STATIC_DIR=/app/dist \
+            -e UPLOAD_DIR=/data/uploads \
+            -e CONTENT_DIR=/app/content \
+            -e DATABASE_URL="postgresql://${POSTGRES_USER}:${PGPASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${RUNTIME_DB}" \
+            -e ADMIN_SECRET=ci-runtime-admin-secret-0123456789abcdef0123456789 \
+            -e TUTOR_SECRET=ci-runtime-tutor-secret-0123456789abcdef0123456789 \
+            -e MEDIA_SIGNING_SECRET=ci-runtime-media-secret-0123456789abcdef0123456789 \
+            -e PUBLIC_SIGNUP_ENABLED=false \
+            "$RUNTIME_IMAGE"
+
+      - name: Wait for health and verify bundled lesson
+        run: |
+          set -euo pipefail
+          health=""
+          ready="false"
+          for _ in $(seq 1 60); do
+            running="$(docker inspect -f '{{.State.Running}}' "$RUNTIME_CONTAINER" 2>/dev/null || echo false)"
+            if [ "$running" != "true" ]; then
+              echo "Production container exited before becoming ready" >&2
+              docker logs "$RUNTIME_CONTAINER" || true
+              exit 1
+            fi
+            health="$(curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/health" 2>/dev/null || true)"
+            if [ -n "$health" ] && echo "$health" | jq -e \
+              '.ok == true and .db == "ok" and .migrations.ready == true and .migrations.status == "ready"' \
+              >/dev/null 2>&1; then
+              ready="true"
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "true" ]; then
+            echo "Health check did not become ready: ${health:-<no response>}" >&2
+            docker logs "$RUNTIME_CONTAINER" || true
+            exit 1
+          fi
+          echo "Health ready: $health"
+
+          # The image must seed server/lessons/**/*.md into notes at boot.
+          notes_json="$(curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/notes")"
+          note_count="$(echo "$notes_json" | jq \
+            '[.notes[] | select(.id == "repo:examples/triangle-altitudes" and .source == "repo" and (.title | length > 0) and (.content | length > 0))] | length')"
+          if [ "$note_count" != "1" ]; then
+            echo "Bundled lesson repo:examples/triangle-altitudes is missing from the production image" >&2
+            echo "$notes_json" | jq -r '.notes[].id' >&2 || true
+            docker logs "$RUNTIME_CONTAINER" || true
+            exit 1
+          fi
+          lesson_title="$(echo "$notes_json" | jq -r \
+            '[.notes[] | select(.id == "repo:examples/triangle-altitudes") | .title][0] // ""')"
+          echo "Bundled lesson verified: ${lesson_title}"
+
+      - name: Show production container logs on failure
+        if: failure()
+        run: docker logs "$RUNTIME_CONTAINER" || true
+
+      - name: Stop container and drop temporary CI database
+        if: always()
+        run: |
+          set -euo pipefail
+          docker rm -f "$RUNTIME_CONTAINER" >/dev/null 2>&1 || true
+          case "${RUNTIME_DB:-}" in
+            anymath_runtime_*) ;;
+            *) RUNTIME_DB="" ;;
+          esac
+          if [ -n "${RUNTIME_DB:-}" ]; then
+            docker run --rm --network host -e PGPASSWORD="$PGPASSWORD" postgres:16 \
+              psql -v ON_ERROR_STOP=1 \
+                -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d postgres \
+                -c "DROP DATABASE IF EXISTS \"${RUNTIME_DB}\" WITH (FORCE)" || true
+          fi
