@@ -8,7 +8,7 @@
  *   (e.g. postgresql://user:pass@127.0.0.1:5432/postgres).
  * - Never touches the database named in the URL. It always creates its own
  *   uniquely named `anymath_smoke_*` database, runs all checks there, and drops
- *   it (WITH FORCE) in a finally block.
+ *   it after both worker pools have drained.
  *
  * Checks:
  * 1. Two independent PostgreSQL connections run migrations; the second run is
@@ -37,9 +37,7 @@ export interface DisposableSmokeConfig {
   adminUrl: URL;
 }
 
-export function resolveDisposableSmokeConfig(
-  env: Record<string, string | undefined>,
-): DisposableSmokeConfig {
+export function resolveDisposableSmokeConfig(env: Record<string, string | undefined>): DisposableSmokeConfig {
   if (env.POSTGRES_SMOKE_ALLOW_DISPOSABLE !== '1') {
     throw new Error(
       'Refusing to run Postgres smoke test: set POSTGRES_SMOKE_ALLOW_DISPOSABLE=1 to confirm a disposable local/CI PostgreSQL instance.',
@@ -47,9 +45,7 @@ export function resolveDisposableSmokeConfig(
   }
   const rawUrl = env.POSTGRES_SMOKE_ADMIN_URL?.trim();
   if (!rawUrl) {
-    throw new Error(
-      'POSTGRES_SMOKE_ADMIN_URL is required, e.g. postgresql://user:pass@127.0.0.1:5432/postgres',
-    );
+    throw new Error('POSTGRES_SMOKE_ADMIN_URL is required, e.g. postgresql://user:pass@127.0.0.1:5432/postgres');
   }
   let adminUrl: URL;
   try {
@@ -58,11 +54,10 @@ export function resolveDisposableSmokeConfig(
     throw new Error('POSTGRES_SMOKE_ADMIN_URL is not a valid URL.');
   }
   if (adminUrl.protocol !== 'postgres:' && adminUrl.protocol !== 'postgresql:') {
-    throw new Error(
-      `POSTGRES_SMOKE_ADMIN_URL must use postgres:// or postgresql:// (got "${adminUrl.protocol}").`,
-    );
+    throw new Error(`POSTGRES_SMOKE_ADMIN_URL must use postgres:// or postgresql:// (got "${adminUrl.protocol}").`);
   }
-  if (adminUrl.search || adminUrl.hash) throw new Error('POSTGRES_SMOKE_ADMIN_URL must not override connection options');
+  if (adminUrl.search || adminUrl.hash)
+    throw new Error('POSTGRES_SMOKE_ADMIN_URL must not override connection options');
   if (!Object.hasOwn(LOOPBACK_HOSTS, adminUrl.hostname.toLowerCase())) {
     throw new Error(
       `Refusing to run Postgres smoke test against non-loopback host "${adminUrl.hostname}"; only disposable local/CI PostgreSQL is allowed.`,
@@ -92,10 +87,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 
 function claimMatch(job: JobRecord): { claimToken: string; attempt: number } {
   const claimToken = job.claim_token;
-  assert.ok(
-    typeof claimToken === 'string' && claimToken.length > 0,
-    'claimed job must carry a claim_token',
-  );
+  assert.ok(typeof claimToken === 'string' && claimToken.length > 0, 'claimed job must carry a claim_token');
   return { claimToken, attempt: job.attempts };
 }
 
@@ -111,6 +103,7 @@ async function main(): Promise<void> {
   let poolA: Pool | null = null;
   let poolB: Pool | null = null;
   let created = false;
+  let closed: PromiseSettledResult<void | undefined>[];
 
   try {
     await adminPool.query(`CREATE DATABASE "${tempDbName}"`);
@@ -147,11 +140,7 @@ async function main(): Promise<void> {
     );
 
     const secondRun = await runMigrations(sqlB);
-    assert.deepEqual(
-      secondRun.applied,
-      [],
-      'second migration run from connection B must apply nothing',
-    );
+    assert.deepEqual(secondRun.applied, [], 'second migration run from connection B must apply nothing');
     assert.equal(secondRun.total, firstRun.total, 'migration total must stay stable across runs');
 
     const appliedA = await sqlA<{ version: string }>`
@@ -203,16 +192,10 @@ async function main(): Promise<void> {
     try {
       await locker.query('BEGIN');
       lockerInTx = true;
-      const locked = await locker.query('SELECT id FROM jobs WHERE id = $1 FOR UPDATE', [
-        firstJob.id,
-      ]);
+      const locked = await locker.query('SELECT id FROM jobs WHERE id = $1 FOR UPDATE', [firstJob.id]);
       assert.equal(locked.rowCount, 1, 'locker must lock the oldest job row');
 
-      claimedSecond = await withTimeout(
-        jobsB.claimNextJob(queue),
-        8_000,
-        'SKIP LOCKED claim blocked on a locked row',
-      );
+      claimedSecond = await withTimeout(jobsB.claimNextJob(queue), 8_000, 'SKIP LOCKED claim blocked on a locked row');
       assert.ok(claimedSecond, 'connection B must claim the second job while the first is locked');
       assert.equal(claimedSecond.id, secondJob.id);
       assert.equal(claimedSecond.status, 'running');
@@ -239,11 +222,7 @@ async function main(): Promise<void> {
     assert.ok(doneSecond, 'claimed second job must complete');
     assert.equal(doneSecond.status, 'done');
 
-    const claimedFirst = await withTimeout(
-      jobsA.claimNextJob(queue),
-      8_000,
-      'claiming first job after lock release',
-    );
+    const claimedFirst = await withTimeout(jobsA.claimNextJob(queue), 8_000, 'claiming first job after lock release');
     assert.ok(claimedFirst, 'connection A must claim the oldest job after the lock is released');
     assert.equal(claimedFirst.id, firstJob.id);
     assert.equal(claimedFirst.status, 'running');
@@ -258,11 +237,7 @@ async function main(): Promise<void> {
     assert.equal(retried.attempts, 1);
     await Bun.sleep(25);
 
-    const reclaimedFirst = await withTimeout(
-      jobsB.claimNextJob(queue),
-      8_000,
-      'reclaiming retried job',
-    );
+    const reclaimedFirst = await withTimeout(jobsB.claimNextJob(queue), 8_000, 'reclaiming retried job');
     assert.ok(reclaimedFirst, 'connection B must reclaim the retried job');
     assert.equal(reclaimedFirst.id, firstJob.id);
     assert.equal(reclaimedFirst.attempts, 2);
@@ -318,22 +293,23 @@ async function main(): Promise<void> {
       `[postgres-smoke] Queue: skipped locked row on connection B, retried and completed job on connection A, ${batchSize} concurrent claims were unique`,
     );
   } finally {
-    await Promise.allSettled([poolA?.end(), poolB?.end()]);
+    closed = await Promise.allSettled([poolA?.end(), poolB?.end()]);
     try {
-      if (created) await adminPool.query(`DROP DATABASE IF EXISTS "${tempDbName}" WITH (FORCE)`);
+      // pg-pool can finish draining before its TCP sockets have closed. A normal
+      // DROP waits for disconnects; FORCE races them and emits fatal 57P01 errors.
+      if (created) await adminPool.query(`DROP DATABASE IF EXISTS "${tempDbName}"`);
     } finally {
       await adminPool.end();
     }
   }
 
+  for (const result of closed) if (result.status === 'rejected') throw result.reason;
   console.log('[postgres-smoke] PASS');
 }
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
-    console.error(
-      `[postgres-smoke] FAILED: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    console.error(`[postgres-smoke] FAILED: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   });
 }
