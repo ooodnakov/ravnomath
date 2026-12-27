@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test';
 import type { APIRequestContext, BrowserContext, Page } from '@playwright/test';
+import type { WhiteboardDetail } from '../../src/whiteboard/whiteboardApi.ts';
 
 type E2ERole = 'teacher' | 'student' | 'student2';
 
@@ -37,10 +38,7 @@ export async function markOnboardingDone(context: BrowserContext): Promise<void>
   });
 }
 
-async function authCookies(
-  request: APIRequestContext,
-  role: E2ERole,
-): Promise<E2EStorageCookie[]> {
+async function authCookies(request: APIRequestContext, role: E2ERole): Promise<E2EStorageCookie[]> {
   const cached = cookieCache.get(role);
   if (cached) return cached;
 
@@ -57,13 +55,27 @@ async function authCookies(
   return state.cookies;
 }
 
-export async function applyAuth(
-  context: BrowserContext,
-  request: APIRequestContext,
-  role: E2ERole,
-): Promise<void> {
+export async function applyAuth(context: BrowserContext, request: APIRequestContext, role: E2ERole): Promise<void> {
   await markOnboardingDone(context);
   await context.addCookies(await authCookies(request, role));
+}
+
+export async function createPrivateStudentBoard(page: Page, request: APIRequestContext): Promise<string> {
+  await applyAuth(page.context(), request, 'student');
+  // The page request context also has the session when applyAuth reused a cached cookie.
+  const response = await page.request.post('/api/whiteboards', {
+    data: { title: 'E2E личная доска', shareWithTeacher: false },
+  });
+  expect(response.status()).toBe(201);
+  const { board } = (await response.json()) as { board: WhiteboardDetail };
+  expect(board).toMatchObject({
+    ownerId: ACCOUNTS.student.userId,
+    teacherId: null,
+    isShared: false,
+    sceneData: { elements: [] },
+  });
+  expect(board.id).toBeTruthy();
+  return board.id;
 }
 
 export async function loginTeacherViaUi(page: Page): Promise<void> {
@@ -71,10 +83,9 @@ export async function loginTeacherViaUi(page: Page): Promise<void> {
   await page.getByLabel('Электронная почта').fill(ACCOUNTS.teacher.email);
   await page.getByLabel('Пароль').fill(ACCOUNTS.teacher.password);
   await page.getByRole('button', { name: 'Войти в кабинет' }).click();
-  await expect(page.getByRole('link', { name: 'Открыть профиль и настройки' })).toContainText(
-    'Мария Петровна',
-    { timeout: 15_000 },
-  );
+  await expect(page.getByRole('link', { name: 'Открыть профиль и настройки' })).toContainText('Мария Петровна', {
+    timeout: 15_000,
+  });
 }
 
 export const MINIMAL_PDF = [

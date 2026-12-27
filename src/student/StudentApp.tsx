@@ -36,23 +36,12 @@ import type {
   SubmissionAttachment,
   SubmissionStatus,
 } from '../platform/studentTypes';
-import type {
-  AdminQuestion,
-  Answers,
-  GrammaticalGender,
-  Homework,
-  QuestionResult,
-  SelfCheck,
-} from '../types';
+import type { AdminQuestion, Answers, GrammaticalGender, Homework, QuestionResult, SelfCheck } from '../types';
 import { formatHomeworkExamTypeLabel } from '../../shared/homework/examLabels.ts';
 import { ExamResultCard } from './ExamResultCard';
 import { ExamTimerBar } from './ExamTimerBar';
 import { ExamVariantGenerator } from './ExamVariantGenerator';
-import {
-  clearExamTimerState,
-  getExamTimerElapsedSeconds,
-  saveExamSubmissionElapsed,
-} from './examResultSummary';
+import { clearExamTimerState, getExamTimerElapsedSeconds, saveExamSubmissionElapsed } from './examResultSummary';
 import { HomeworkCatalog } from './HomeworkCatalog';
 import { QuestionCard } from './QuestionCard';
 import {
@@ -90,10 +79,7 @@ const SERVER_DRAFT_DEBOUNCE_MS = 1500;
 
 const inFlightHomeworkDraftAttachments = new Map<string, Promise<SubmissionAttachment[]>>();
 
-function loadHomeworkDraftAttachments(
-  scopeKey: string,
-  homeworkId: string,
-): Promise<SubmissionAttachment[]> {
+function loadHomeworkDraftAttachments(scopeKey: string, homeworkId: string): Promise<SubmissionAttachment[]> {
   const key = `${scopeKey}:${homeworkId}`;
   const existing = inFlightHomeworkDraftAttachments.get(key);
   if (existing) return existing;
@@ -170,15 +156,7 @@ export interface ExerciseSheetProps {
   onOpenSubmission?: (submissionId: string) => void;
 }
 
-function GroupHint({
-  hint,
-  hintOpened,
-  onOpen,
-}: {
-  hint: string;
-  hintOpened: boolean;
-  onOpen: () => void;
-}) {
+function GroupHint({ hint, hintOpened, onOpen }: { hint: string; hintOpened: boolean; onOpen: () => void }) {
   const [open, setOpen] = useState(hintOpened);
   useEffect(() => {
     if (hintOpened) setOpen(true);
@@ -281,29 +259,18 @@ export function ExerciseSheet({
   } | null>(null);
   if (!initialResolutionRef.current) {
     initialResolutionRef.current = draftScopeReady
-      ? resolveInitialDraft(
-          storageId,
-          initialDraft,
-          revisionContext,
-          initialDraftUpdatedAt,
-          draftScope,
-        )
+      ? resolveInitialDraft(storageId, initialDraft, revisionContext, initialDraftUpdatedAt, draftScope)
       : { draft: emptyDraft(), shouldClearLocal: false };
   }
 
   const [draft, setDraft] = useState<Draft>(() => initialResolutionRef.current!.draft);
-  const [attachments, setAttachments] = useState<SubmissionAttachment[]>(
-    () => initialAttachments ?? [],
-  );
+  const [attachments, setAttachments] = useState<SubmissionAttachment[]>(() => initialAttachments ?? []);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
-  const handleAttachmentsChange = useCallback(
-    (updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[]) => {
-      setAttachments(updater);
-      setFormMessage(null);
-      setErrors({});
-    },
-    [],
-  );
+  const handleAttachmentsChange = useCallback((updater: (prev: SubmissionAttachment[]) => SubmissionAttachment[]) => {
+    setAttachments(updater);
+    setFormMessage(null);
+    setErrors({});
+  }, []);
   const [syncState, setSyncState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState<string | null>(null);
@@ -334,24 +301,21 @@ export function ExerciseSheet({
   const [activeQuestionId, setActiveQuestionId] = useState<string | null>(null);
 
   const controlRefs = useRef<Record<string, HTMLElement | null>>({});
-  const lastSerializedRef = useRef<string | null>(
-    isDraftEmpty(draft) ? null : serializeDraftContent(draft),
-  );
+  const lastSerializedRef = useRef<string | null>(isDraftEmpty(draft) ? null : serializeDraftContent(draft));
   const userEditedRef = useRef(false);
   const draftSaveTimerRef = useRef<number | null>(null);
   const draftSaveAbortRef = useRef<AbortController | null>(null);
   const submittingRef = useRef(false);
+  const pendingSubmitRef = useRef<{
+    signature: string;
+    key: string;
+    elapsedSeconds: number | null;
+  } | null>(null);
   const prevDraftKeyRef = useRef<string | null>(activeDraftKey);
 
-  const revisionQuestionSet = useMemo(
-    () => new Set(revisionContext?.revisionQuestionIds ?? []),
-    [revisionContext],
-  );
+  const revisionQuestionSet = useMemo(() => new Set(revisionContext?.revisionQuestionIds ?? []), [revisionContext]);
 
-  const flatQuestions = useMemo(
-    () => flattenQuestions(homework.questions),
-    [homework.questions],
-  );
+  const flatQuestions = useMemo(() => flattenQuestions(homework.questions), [homework.questions]);
 
   const activeQuestionMeta = useMemo(() => {
     if (!activeQuestionId) return null;
@@ -383,8 +347,7 @@ export function ExerciseSheet({
 
   const discussChatHref = useMemo(() => {
     if (!signedIn) return null;
-    const rawExam =
-      typeof homework.examMeta?.exam === 'string' ? homework.examMeta.exam.trim() : '';
+    const rawExam = typeof homework.examMeta?.exam === 'string' ? homework.examMeta.exam.trim() : '';
     const isExamVariant = Boolean(rawExam) || homework.id.startsWith('prac-exam-');
     const targetUrl = assignmentId
       ? `/assignment/${encodeURIComponent(assignmentId)}`
@@ -393,17 +356,13 @@ export function ExerciseSheet({
     let contextRef: ChatContextRef;
     if (isExamVariant) {
       const examLabel = rawExam ? formatHomeworkExamTypeLabel(rawExam) : undefined;
-      const parsedTaskNum = activeQuestionMeta
-        ? Number.parseInt(activeQuestionMeta.label, 10)
-        : NaN;
+      const parsedTaskNum = activeQuestionMeta ? Number.parseInt(activeQuestionMeta.label, 10) : NaN;
       contextRef = {
         type: 'exam_variant',
         id: assignmentId || homework.id,
         ...(examLabel ? { examType: examLabel } : {}),
         title: homework.title,
-        ...(Number.isFinite(parsedTaskNum) && parsedTaskNum >= 0
-          ? { taskNumber: parsedTaskNum }
-          : {}),
+        ...(Number.isFinite(parsedTaskNum) && parsedTaskNum >= 0 ? { taskNumber: parsedTaskNum } : {}),
         url: targetUrl,
       };
     } else {
@@ -436,12 +395,8 @@ export function ExerciseSheet({
       }),
     [effectiveGradingMode, hwAllowsAttachments, homework.questions],
   );
-  const hasOpenQuestion = useMemo(
-    () => flatQuestions.some((q) => q.type === 'open'),
-    [flatQuestions],
-  );
-  const willAutoGradeOnSubmit =
-    !hasOpenQuestion && effectiveGradingMode !== 'manual' && attachments.length === 0;
+  const hasOpenQuestion = useMemo(() => flatQuestions.some((q) => q.type === 'open'), [flatQuestions]);
+  const willAutoGradeOnSubmit = !hasOpenQuestion && effectiveGradingMode !== 'manual' && attachments.length === 0;
 
   const handleReportOffTopic = async (questionId: string) => {
     if (!isPracticeHomework || !signedIn || offTopicBusyId || offTopicIds.has(questionId)) return;
@@ -465,10 +420,7 @@ export function ExerciseSheet({
     }
   };
 
-  const wholeWorkAttachmentCount = useMemo(
-    () => attachments.filter((att) => !att.questionId).length,
-    [attachments],
-  );
+  const wholeWorkAttachmentCount = useMemo(() => attachments.filter((att) => !att.questionId).length, [attachments]);
 
   const attachmentsCountByQuestion = useMemo(() => {
     const map = new Map<string, number>();
@@ -514,18 +466,12 @@ export function ExerciseSheet({
 
   const total = flatQuestions.length;
   const skippedSet = new Set(draft.skipped);
-  const skippedCount = flatQuestions.filter((question) =>
-    skippedSet.has(question.id),
-  ).length;
+  const skippedCount = flatQuestions.filter((question) => skippedSet.has(question.id)).length;
   const answered = flatQuestions.filter(
-    (question) =>
-      !skippedSet.has(question.id) &&
-      hasAnswer(question, draft.answers, attachmentsCountByQuestion),
+    (question) => !skippedSet.has(question.id) && hasAnswer(question, draft.answers, attachmentsCountByQuestion),
   ).length;
 
-  const attemptsExhausted = Boolean(
-    assignment && assignment.attemptsUsed >= assignment.maxAttempts,
-  );
+  const attemptsExhausted = Boolean(assignment && assignment.attemptsUsed >= assignment.maxAttempts);
 
   useEffect(() => {
     if (embedded) return;
@@ -535,7 +481,7 @@ export function ExerciseSheet({
     };
   }, [embedded, homework.title]);
 
-  const cancelPendingDraftSync = () => {
+  const cancelPendingDraftSync = useCallback(() => {
     if (draftSaveTimerRef.current !== null) {
       window.clearTimeout(draftSaveTimerRef.current);
       draftSaveTimerRef.current = null;
@@ -544,7 +490,43 @@ export function ExerciseSheet({
       draftSaveAbortRef.current.abort();
       draftSaveAbortRef.current = null;
     }
-  };
+  }, []);
+
+  useEffect(
+    () => cancelPendingDraftSync,
+    [cancelPendingDraftSync, activeDraftKey, assignmentId, attemptsExhausted, submitted],
+  );
+
+  const syncDraft = useCallback(async () => {
+    if (
+      !assignmentId ||
+      !draftScopeReady ||
+      !userEditedRef.current ||
+      attemptsExhausted ||
+      submitted ||
+      submittingRef.current ||
+      draftSaveAbortRef.current
+    )
+      return;
+
+    const controller = new AbortController();
+    draftSaveAbortRef.current = controller;
+    setSyncState('saving');
+    try {
+      await saveAssignmentDraft(assignmentId, draft, controller.signal);
+      if (!controller.signal.aborted) setSyncState('saved');
+    } catch {
+      if (!controller.signal.aborted) setSyncState('error');
+    } finally {
+      if (draftSaveAbortRef.current === controller) draftSaveAbortRef.current = null;
+    }
+  }, [assignmentId, draftScopeReady, attemptsExhausted, submitted, draft]);
+
+  useEffect(() => {
+    if (syncState !== 'error') return;
+    window.addEventListener('online', syncDraft);
+    return () => window.removeEventListener('online', syncDraft);
+  }, [syncState, syncDraft]);
 
   useEffect(() => {
     if (!uploadingAttachments) {
@@ -563,7 +545,7 @@ export function ExerciseSheet({
       return;
     }
     prevDraftKeyRef.current = activeDraftKey;
-    cancelPendingDraftSync();
+    pendingSubmitRef.current = null;
     userEditedRef.current = false;
     setErrors({});
     setFormMessage(null);
@@ -574,39 +556,20 @@ export function ExerciseSheet({
       setDraft(emptyDraft());
       return;
     }
-    const resolved = resolveInitialDraft(
-      storageId,
-      initialDraft,
-      revisionContext,
-      initialDraftUpdatedAt,
-      draftScope,
-    );
-    lastSerializedRef.current = isDraftEmpty(resolved.draft)
-      ? null
-      : serializeDraftContent(resolved.draft);
+    const resolved = resolveInitialDraft(storageId, initialDraft, revisionContext, initialDraftUpdatedAt, draftScope);
+    lastSerializedRef.current = isDraftEmpty(resolved.draft) ? null : serializeDraftContent(resolved.draft);
     setDraft(resolved.draft);
     if (resolved.shouldClearLocal) {
       clearDraft(storageId, draftScope, initialDraftUpdatedAt ?? undefined);
     }
-  }, [
-    activeDraftKey,
-    storageId,
-    draftScope,
-    initialDraft,
-    revisionContext,
-    initialDraftUpdatedAt,
-  ]);
+  }, [activeDraftKey, storageId, draftScope, initialDraft, revisionContext, initialDraftUpdatedAt]);
 
   // Save draft to localStorage + debounced server sync (1500ms) for assignments.
   // Gated by userEditedRef + content equality so React StrictMode remounts never fire PUT /draft.
   useEffect(() => {
-    if (!draftScopeReady) {
-      return () => cancelPendingDraftSync();
-    }
+    if (!draftScopeReady || !userEditedRef.current) return;
     const contentSig = isDraftEmpty(draft) ? null : serializeDraftContent(draft);
-    if (!userEditedRef.current || contentSig === lastSerializedRef.current) {
-      return () => cancelPendingDraftSync();
-    }
+    if (contentSig === lastSerializedRef.current) return;
 
     // Both storage helpers synchronously notify all panes, including this one.
     // Mark our write first so our listener cannot replace the draft and cancel its PUT.
@@ -617,38 +580,25 @@ export function ExerciseSheet({
       saveDraft(storageId, draft, draftScope);
     }
 
-    if (!assignmentId || submitted || attemptsExhausted || submittingRef.current) {
-      return () => cancelPendingDraftSync();
-    }
+    if (!assignmentId || submitted || attemptsExhausted || submittingRef.current) return;
 
     cancelPendingDraftSync();
     setSyncState('saving');
-    const controller = new AbortController();
-    draftSaveAbortRef.current = controller;
-
     draftSaveTimerRef.current = window.setTimeout(() => {
       draftSaveTimerRef.current = null;
-      if (controller.signal.aborted || submittingRef.current) return;
-      saveAssignmentDraft(assignmentId, draft, controller.signal)
-        .then(() => {
-          if (!controller.signal.aborted && !submittingRef.current) {
-            setSyncState('saved');
-          }
-        })
-        .catch((err: unknown) => {
-          if (
-            controller.signal.aborted ||
-            submittingRef.current ||
-            (err instanceof DOMException && err.name === 'AbortError')
-          ) {
-            return;
-          }
-          setSyncState('error');
-        });
+      void syncDraft();
     }, SERVER_DRAFT_DEBOUNCE_MS);
-
-    return () => cancelPendingDraftSync();
-  }, [storageId, draftScope, draftScopeReady, assignmentId, draft, submitted, attemptsExhausted]);
+  }, [
+    storageId,
+    draftScope,
+    draftScopeReady,
+    assignmentId,
+    draft,
+    submitted,
+    attemptsExhausted,
+    cancelPendingDraftSync,
+    syncDraft,
+  ]);
 
   useEffect(() => {
     if (!draftScopeReady || !activeDraftKey) return;
@@ -661,6 +611,8 @@ export function ExerciseSheet({
         const nextDraft = readDraft(storageId, draftScope);
         const nextSig = isDraftEmpty(nextDraft) ? null : serializeDraftContent(nextDraft);
         if (nextSig === lastSerializedRef.current) return;
+        cancelPendingDraftSync();
+        setSyncState('idle');
         lastSerializedRef.current = nextSig;
         userEditedRef.current = false;
         setDraft(nextDraft);
@@ -674,7 +626,7 @@ export function ExerciseSheet({
       window.removeEventListener(DRAFT_CHANGE_EVENT, syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
-  }, [storageId, draftScope, draftScopeReady, activeDraftKey]);
+  }, [storageId, draftScope, draftScopeReady, activeDraftKey, cancelPendingDraftSync]);
 
   const clearQuestionError = (questionId: string) => {
     setErrors((current) => {
@@ -701,11 +653,7 @@ export function ExerciseSheet({
     setFormMessage(null);
   };
 
-  const handleFractionChange = (
-    questionId: string,
-    part: 'numerator' | 'denominator',
-    raw: string,
-  ) => {
+  const handleFractionChange = (questionId: string, part: 'numerator' | 'denominator', raw: string) => {
     userEditedRef.current = true;
     setActiveQuestionId(questionId);
     const value = raw.replace(/\//g, '');
@@ -788,7 +736,7 @@ export function ExerciseSheet({
 
   const handleSubmit = async (event?: FormEvent<HTMLFormElement>) => {
     event?.preventDefault();
-    if (submitBlocked) {
+    if (submittingRef.current || submitBlocked) {
       if (uploadingAttachments) {
         setFormMessage(UPLOADING_WAIT_MESSAGE);
       }
@@ -800,24 +748,18 @@ export function ExerciseSheet({
     const skipped = draft.skipped.filter((id) => knownIds.has(id));
     const skippedIds = new Set(skipped);
 
-    const allSkipped =
-      flatQuestions.length === 0 || skipped.length === flatQuestions.length;
+    const allSkipped = flatQuestions.length === 0 || skipped.length === flatQuestions.length;
     const hasAttachments = attachments.length > 0;
-    const canSubmitAttachmentsOnly =
-      hasAttachments && flatQuestions.length > 0;
+    const canSubmitAttachmentsOnly = hasAttachments && flatQuestions.length > 0;
     if (allSkipped && !canSubmitAttachmentsOnly) {
       setErrors({});
       setFormMessage(NO_ANSWER_ERROR);
       return;
     }
 
-    const result = validateAnswers(
-      flatQuestions,
-      draft.answers,
-      skippedIds,
-      attachmentsCountByQuestion,
-      { allowBlank: hasAttachments },
-    );
+    const result = validateAnswers(flatQuestions, draft.answers, skippedIds, attachmentsCountByQuestion, {
+      allowBlank: hasAttachments,
+    });
     if (Object.keys(result.errors).length > 0) {
       setFormMessage(null);
       setErrors(result.errors);
@@ -831,26 +773,33 @@ export function ExerciseSheet({
     }
     const hintsOpened = draft.hintsOpened.filter((id) => knownHintIds.has(id));
 
-    cancelPendingDraftSync();
     submittingRef.current = true;
+    cancelPendingDraftSync();
+    // A lost POST response may already have cleared the server draft. Never replay its PUT.
+    setSyncState('idle');
     setErrors({});
     setFormMessage(null);
     setSubmitError(null);
     setSending(true);
     const examTimerScopeId = assignmentId ?? homework.id;
-    const elapsedBeforeSubmit = homework.examMeta
-      ? getExamTimerElapsedSeconds(examTimerScopeId)
-      : null;
 
     try {
+      const payload = { answers: result.answers, skipped, selfChecks, hintsOpened };
+      const attachmentIds = attachments.map((att) => att.id);
+      const signature = JSON.stringify([activeDraftKey, signedIn, assignmentId, homework.id, payload, attachmentIds]);
+      if (pendingSubmitRef.current?.signature !== signature) {
+        // Keep answers and identity in memory only. Anonymous replay requires at least 24 characters.
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        pendingSubmitRef.current = {
+          signature,
+          key: Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(''),
+          elapsedSeconds: homework.examMeta ? getExamTimerElapsedSeconds(examTimerScopeId) : null,
+        };
+      }
+      const { key, elapsedSeconds: elapsedBeforeSubmit } = pendingSubmitRef.current;
       if (assignmentId) {
-        const res = await submitAssignment(assignmentId, {
-          answers: result.answers,
-          skipped,
-          selfChecks,
-          hintsOpened,
-          attachmentIds: attachments.map((att) => att.id),
-        });
+        const res = await submitAssignment(assignmentId, { ...payload, attachmentIds }, key);
+        pendingSubmitRef.current = null;
         const attachedNow = attachments.length;
         userEditedRef.current = false;
         lastSerializedRef.current = null;
@@ -882,16 +831,15 @@ export function ExerciseSheet({
           autoGraded: Boolean(res.submission.autoGraded),
         });
       } else {
-        const res = await submitHomework({
-          homeworkId: homework.id,
-          answers: result.answers,
-          skipped,
-          selfChecks,
-          hintsOpened,
-          ...(attachments.length > 0
-            ? { attachmentIds: attachments.map((att) => att.id) }
-            : {}),
-        });
+        const res = await submitHomework(
+          {
+            homeworkId: homework.id,
+            ...payload,
+            ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
+          },
+          key,
+        );
+        pendingSubmitRef.current = null;
         userEditedRef.current = false;
         lastSerializedRef.current = null;
         clearDraft(storageId, draftScope);
@@ -904,7 +852,7 @@ export function ExerciseSheet({
         setDraft(emptyDraft());
         setAttachments([]);
         setSubmittedAttachedCount(res.attachedCount ?? 0);
-        setSubmittedId(isAuthenticated ? res.submissionId ?? null : null);
+        setSubmittedId(isAuthenticated ? (res.submissionId ?? null) : null);
         if (res.autoGraded && res.results && res.homework) {
           setStandaloneTestResult({
             autoScore: res.autoScore ?? 0,
@@ -933,8 +881,14 @@ export function ExerciseSheet({
 
   if (submitted) {
     if (standaloneTestResult) {
-      const { autoScore, maxScore, results, answers: gradedAnswers, skipped: gradedSkipped, questions: gradedQuestions } =
-        standaloneTestResult;
+      const {
+        autoScore,
+        maxScore,
+        results,
+        answers: gradedAnswers,
+        skipped: gradedSkipped,
+        questions: gradedQuestions,
+      } = standaloneTestResult;
       const flatGraded = flattenQuestions(gradedQuestions as PlatformHomework['questions']);
       const skipSet = new Set(gradedSkipped);
       let correctCount = 0;
@@ -1008,9 +962,7 @@ export function ExerciseSheet({
                 {question.answer !== undefined ? (
                   <div className="review-answer-box review-answer-box--ref">
                     <span className="review-answer-box__label meta">Эталонный ответ</span>
-                    <div className="review-answer-box__val">
-                      {renderTypedAnswer(question.type, question.answer)}
-                    </div>
+                    <div className="review-answer-box__val">{renderTypedAnswer(question.type, question.answer)}</div>
                   </div>
                 ) : null}
               </div>
@@ -1082,16 +1034,11 @@ export function ExerciseSheet({
                         </div>
                         <div className="question-group__stem">
                           {item.topic?.trim() ? (
-                            <span className="topic-tag question-group__topic">
-                              {item.topic.trim()}
-                            </span>
+                            <span className="topic-tag question-group__topic">{item.topic.trim()}</span>
                           ) : null}
                           {groupHasDiagram ? (
                             <div className="question__prompt question-group__prompt">
-                              <MathMarkdown
-                                content={item.prompt}
-                                className="question__prompt-md"
-                              />
+                              <MathMarkdown content={item.prompt} className="question__prompt-md" />
                             </div>
                           ) : (
                             <p className="question__prompt question-group__prompt">
@@ -1134,11 +1081,12 @@ export function ExerciseSheet({
       );
     }
 
-    const openSubmittedWork = submittedId && onOpenSubmission
-      ? () => onOpenSubmission(submittedId)
-      : submittedId && isAuthenticated && onNavigate
-        ? () => onNavigate(studentRoutePath({ view: 'submission', id: submittedId }))
-        : null;
+    const openSubmittedWork =
+      submittedId && onOpenSubmission
+        ? () => onOpenSubmission(submittedId)
+        : submittedId && isAuthenticated && onNavigate
+          ? () => onNavigate(studentRoutePath({ view: 'submission', id: submittedId }))
+          : null;
     const returnButtonClass = openSubmittedWork ? 'btn btn--secondary' : 'btn';
 
     const successBody = (
@@ -1171,10 +1119,7 @@ export function ExerciseSheet({
               </span>
               {submittedAutoResult.maxScore > 0 ? (
                 <span className="review-score-pct num">
-                  {Math.round(
-                    (submittedAutoResult.autoScore / submittedAutoResult.maxScore) * 100,
-                  )}
-                  %
+                  {Math.round((submittedAutoResult.autoScore / submittedAutoResult.maxScore) * 100)}%
                 </span>
               ) : null}
             </div>
@@ -1187,9 +1132,7 @@ export function ExerciseSheet({
               : openSubmittedWork
                 ? 'Работа на проверке. После проверки откройте её снова, чтобы увидеть результат.'
                 : 'Работа отправлена на проверку.'}
-            {submittedAttachedCount > 0
-              ? ` Прикреплено файлов: ${submittedAttachedCount}.`
-              : ''}
+            {submittedAttachedCount > 0 ? ` Прикреплено файлов: ${submittedAttachedCount}.` : ''}
           </p>
           <div className="student-success__actions review-next-actions" role="group" aria-label="Следующий шаг">
             {openSubmittedWork ? (
@@ -1245,12 +1188,8 @@ export function ExerciseSheet({
         <header className="student-head">
           <div className="student-head__top">
             <HeadingTag className="student-head__title">{homework.title}</HeadingTag>
-            <span
-              className={`hw-format-tag${homeworkFormat === 'test' ? ' hw-format-tag--test' : ''}`}
-            >
-              {homeworkFormat === 'test'
-                ? 'Тест · автопроверка'
-                : HOMEWORK_FORMAT_LABELS[homeworkFormat]}
+            <span className={`hw-format-tag${homeworkFormat === 'test' ? ' hw-format-tag--test' : ''}`}>
+              {homeworkFormat === 'test' ? 'Тест · автопроверка' : HOMEWORK_FORMAT_LABELS[homeworkFormat]}
             </span>
             {discussChatHref ? (
               <a
@@ -1277,8 +1216,7 @@ export function ExerciseSheet({
           {assignment ? (
             <div className="student-assignment-meta meta num">
               <span>
-                Попытка {Math.min(assignment.attemptsUsed + 1, assignment.maxAttempts)} из{' '}
-                {assignment.maxAttempts}
+                Попытка {Math.min(assignment.attemptsUsed + 1, assignment.maxAttempts)} из {assignment.maxAttempts}
               </span>
               {assignment.dueAt ? <span>Срок до {formatDate(assignment.dueAt)}</span> : null}
             </div>
@@ -1308,12 +1246,7 @@ export function ExerciseSheet({
             <span className="student-progress-text num">
               {answered} из {total}
             </span>
-            <Progress.Root
-              className="student-progress"
-              value={answered}
-              max={total || 1}
-              aria-label="Отвечено заданий"
-            >
+            <Progress.Root className="student-progress" value={answered} max={total || 1} aria-label="Отвечено заданий">
               <Progress.Track className="student-progress__track">
                 <Progress.Indicator className="student-progress__indicator" />
               </Progress.Track>
@@ -1356,8 +1289,7 @@ export function ExerciseSheet({
 
         {errorCount > 0 ? (
           <p className="notice notice--error student-summary" aria-live="polite">
-            Проверьте ответы: {errorCount}{' '}
-            {plural(errorCount, ['задание', 'задания', 'заданий'])}.
+            Проверьте ответы: {errorCount} {plural(errorCount, ['задание', 'задания', 'заданий'])}.
           </p>
         ) : null}
 
@@ -1369,20 +1301,14 @@ export function ExerciseSheet({
               const hasDiagram = /```(?:plot|geometry)\b/i.test(question.prompt);
               const groupHintOpen = draft.hintsOpened.includes(question.id);
               return (
-                <section
-                  key={question.id}
-                  className="question-group"
-                  data-group-id={question.id}
-                >
+                <section key={question.id} className="question-group" data-group-id={question.id}>
                   <div className="question-group__head">
                     <div className="question__gutter question-group__gutter num" aria-hidden="true">
                       {topNumber}
                     </div>
                     <div className="question-group__stem">
                       {question.topic?.trim() ? (
-                        <span className="topic-tag question-group__topic">
-                          {question.topic.trim()}
-                        </span>
+                        <span className="topic-tag question-group__topic">{question.topic.trim()}</span>
                       ) : null}
                       {hasDiagram ? (
                         <div className="question__prompt question-group__prompt">
@@ -1401,9 +1327,7 @@ export function ExerciseSheet({
                           onOpen={() => handleGroupHintOpen(question.id)}
                         />
                       ) : null}
-                      {question.solution ? (
-                        <QuestionSolutionBlock solution={question.solution} />
-                      ) : null}
+                      {question.solution ? <QuestionSolutionBlock solution={question.solution} /> : null}
                     </div>
                   </div>
 
@@ -1435,9 +1359,7 @@ export function ExerciseSheet({
                           offTopicFlagged={offTopicIds.has(sub.id)}
                           offTopicBusy={offTopicBusyId === sub.id}
                           onReportOffTopic={
-                            isPracticeHomework && signedIn
-                              ? (qId) => void handleReportOffTopic(qId)
-                              : undefined
+                            isPracticeHomework && signedIn ? (qId) => void handleReportOffTopic(qId) : undefined
                           }
                           registerControl={(element) => {
                             controlRefs.current[sub.id] = element;
@@ -1472,11 +1394,7 @@ export function ExerciseSheet({
                 onToggleSkip={handleToggleSkip}
                 offTopicFlagged={offTopicIds.has(question.id)}
                 offTopicBusy={offTopicBusyId === question.id}
-                onReportOffTopic={
-                  isPracticeHomework && signedIn
-                    ? (qId) => void handleReportOffTopic(qId)
-                    : undefined
-                }
+                onReportOffTopic={isPracticeHomework && signedIn ? (qId) => void handleReportOffTopic(qId) : undefined}
                 registerControl={(element) => {
                   controlRefs.current[question.id] = element;
                 }}
@@ -1486,10 +1404,7 @@ export function ExerciseSheet({
         </div>
 
         {allowAttachments ? (
-          <section
-            className="sheet solution-upload-card"
-            aria-labelledby={`${paneUid}-upload-heading`}
-          >
+          <section className="sheet solution-upload-card" aria-labelledby={`${paneUid}-upload-heading`}>
             <div className="solution-upload-card__head">
               <div className="solution-upload-card__title-group">
                 <span className="solution-upload-card__icon" aria-hidden="true">
@@ -1500,16 +1415,13 @@ export function ExerciseSheet({
                     Фото или PDF всей работы
                   </h2>
                   <p className="meta solution-upload-card__desc">
-                    Прикрепите все страницы тетради или PDF одним набором — номера заданий,
-                    решения и ответы распознаются автоматически. Если решения на фото, поля выше
-                    можно оставить пустыми.
+                    Прикрепите все страницы тетради или PDF одним набором — номера заданий, решения и ответы
+                    распознаются автоматически. Если решения на фото, поля выше можно оставить пустыми.
                   </p>
                 </div>
               </div>
               {attachments.length > 0 ? (
-                <span className="solution-upload-card__badge num">
-                  Файлов: {attachments.length}
-                </span>
+                <span className="solution-upload-card__badge num">Файлов: {attachments.length}</span>
               ) : null}
             </div>
 
@@ -1539,8 +1451,7 @@ export function ExerciseSheet({
                     Фото или PDF решения
                   </h2>
                   <p className="meta solution-upload-card__desc">
-                    Прикреплять фото тетради, PDF и снимать с телефона по QR можно после входа в
-                    аккаунт.
+                    Прикреплять фото тетради, PDF и снимать с телефона по QR можно после входа в аккаунт.
                   </p>
                 </div>
               </div>
@@ -1611,21 +1522,24 @@ export function ExerciseSheet({
               <span className="student-draft-sync meta" role="status" aria-live="polite">
                 Загружаем файлы, отправка откроется после завершения…
               </span>
-            ) : assignmentId && syncState !== 'idle' ? (
-              <span className="student-draft-sync meta" aria-live="polite">
-                {syncState === 'saving'
-                  ? 'Сохраняем черновик…'
-                  : syncState === 'saved'
-                    ? 'Черновик сохранён'
-                    : 'Сохранено на устройстве'}
-              </span>
+            ) : assignmentId && !attemptsExhausted && syncState !== 'idle' ? (
+              <>
+                <span className="student-draft-sync meta" role="status">
+                  {syncState === 'saving'
+                    ? 'Сохраняем черновик…'
+                    : syncState === 'saved'
+                      ? 'Черновик сохранён'
+                      : 'Черновик не синхронизирован. Повторим при подключении.'}
+                </span>
+                {syncState === 'error' ? (
+                  <button type="button" className="btn btn--quiet" onClick={syncDraft}>
+                    Повторить сохранение
+                  </button>
+                ) : null}
+              </>
             ) : null}
           </div>
-          <button
-            type="submit"
-            className="btn"
-            disabled={submitBlocked}
-          >
+          <button type="submit" className="btn" disabled={submitBlocked}>
             {uploadingAttachments
               ? 'Загружаем файлы…'
               : sending
@@ -1644,11 +1558,7 @@ export function ExerciseSheet({
   );
 
   if (embedded) {
-    return (
-      <div className="page student-exercise student-exercise--embedded">
-        {formContent}
-      </div>
-    );
+    return <div className="page student-exercise student-exercise--embedded">{formContent}</div>;
   }
 
   return (
@@ -1695,9 +1605,7 @@ export function StudentApp() {
         <main className="page page-enter">
           <div className="wrap">
             <ExamVariantGenerator
-              onOpenAssignment={(assignmentId) =>
-                navigate(`/assignment/${encodeURIComponent(assignmentId)}`)
-              }
+              onOpenAssignment={(assignmentId) => navigate(`/assignment/${encodeURIComponent(assignmentId)}`)}
             />
           </div>
           <HomeworkCatalog
@@ -1713,7 +1621,5 @@ export function StudentApp() {
     );
   }
 
-  return (
-    <ExerciseSheet key={active.id} homework={active} onBack={() => setActive(null)} />
-  );
+  return <ExerciseSheet key={active.id} homework={active} onBack={() => setActive(null)} />;
 }

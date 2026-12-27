@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   playwright:
-    name: Browser journeys (1440x900 and 390x844)
+    name: Chromium journeys and cross-browser production smoke
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -36,11 +36,22 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Chromium
-        run: bunx playwright install --with-deps chromium
+      - name: Install browsers
+        run: bunx playwright install --with-deps chromium webkit firefox
 
       - name: Run browser journey tests
-        run: bun run test:e2e
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/dev
+        run: bun run test:e2e --output=test-results/dev
+
+      - name: Build production client
+        run: bun run build:client
+
+      - name: Exercise built client on Chromium, WebKit and Firefox
+        env:
+          ANYMATH_E2E_PRODUCTION: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/production
+        run: bun run test:e2e production.e2e.ts --output=test-results/production
 
       - name: Upload Playwright report
         if: always()

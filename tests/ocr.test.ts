@@ -17,8 +17,6 @@ const OCR_SECRET = 'test-ocr-worker-secret-0123456789abcdef01';
 
 const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
-
-
 async function makeEnv(ocrWorkerSecret: string | undefined = OCR_SECRET) {
   const { db, sql } = await createMigratedTestDb();
   const uploadDir = mkdtempSync(path.join(tmpdir(), 'anymath-ocr-test-'));
@@ -82,7 +80,14 @@ async function makeEnv(ocrWorkerSecret: string | undefined = OCR_SECRET) {
           { id: 'q1', type: 'number', prompt: 'Вычислите $2 + 3$', answer: 5, topic: 'Сложение' },
           { id: 'q2', type: 'fraction', prompt: 'Сократите $\\frac{4}{8}$', answer: '1/2', topic: 'Дроби' },
           { id: 'q3', type: 'expression', prompt: 'Упростите $x + x + 4$', answer: '2(x + 2)', topic: 'Алгебра' },
-          { id: 'q4', type: 'open', prompt: 'Докажите неравенство', maxPoints: 2, rubric: 'Полный балл за строгое доказательство', topic: 'Неравенства' },
+          {
+            id: 'q4',
+            type: 'open',
+            prompt: 'Докажите неравенство',
+            maxPoints: 2,
+            rubric: 'Полный балл за строгое доказательство',
+            topic: 'Неравенства',
+          },
         ],
       },
     });
@@ -119,7 +124,14 @@ async function makeEnv(ocrWorkerSecret: string | undefined = OCR_SECRET) {
 }
 
 test('evaluateExtractedAnswer checks number, fraction, expression, choice, and open accurately', () => {
-  const qNum: FlattenedQuestion = { id: '1', type: 'number', prompt: 'p', answer: 2.5, number: '1', displayNumber: '1' };
+  const qNum: FlattenedQuestion = {
+    id: '1',
+    type: 'number',
+    prompt: 'p',
+    answer: 2.5,
+    number: '1',
+    displayNumber: '1',
+  };
   assert.equal(evaluateExtractedAnswer(qNum, '2,5'), true);
   assert.equal(evaluateExtractedAnswer(qNum, '$\\frac{5}{2}$'), true);
   assert.equal(evaluateExtractedAnswer(qNum, '2 1/2'), true);
@@ -129,36 +141,78 @@ test('evaluateExtractedAnswer checks number, fraction, expression, choice, and o
   assert.equal(evaluateExtractedAnswer(qNum, '3'), false);
   assert.equal(evaluateExtractedAnswer(qNum, null), null);
 
-  const qBigNum: FlattenedQuestion = { id: '1b', type: 'number', prompt: 'p', answer: 1200, number: '1б', displayNumber: '1б' };
+  const qBigNum: FlattenedQuestion = {
+    id: '1b',
+    type: 'number',
+    prompt: 'p',
+    answer: 1200,
+    number: '1б',
+    displayNumber: '1б',
+  };
   assert.equal(evaluateExtractedAnswer(qBigNum, '1 200'), true);
   assert.equal(evaluateExtractedAnswer(qBigNum, '$1\\,200$'), true);
   assert.equal(evaluateExtractedAnswer(qBigNum, '$1\\ 200$'), true);
   assert.equal(evaluateExtractedAnswer(qBigNum, 'Ответ: 1\u00a0200'), true);
 
-  const qNegNum: FlattenedQuestion = { id: '1c', type: 'number', prompt: 'p', answer: -2.75, number: '1в', displayNumber: '1в' };
+  const qNegNum: FlattenedQuestion = {
+    id: '1c',
+    type: 'number',
+    prompt: 'p',
+    answer: -2.75,
+    number: '1в',
+    displayNumber: '1в',
+  };
   assert.equal(evaluateExtractedAnswer(qNegNum, '-2 3/4'), true);
   assert.equal(evaluateExtractedAnswer(qNegNum, '$-2\\dfrac{3}{4}$'), true);
   assert.equal(evaluateExtractedAnswer(qNegNum, 'x = \u22122 3/4'), true);
   assert.equal(evaluateExtractedAnswer(qNegNum, '-1 1/4'), false);
 
-  const qFrac: FlattenedQuestion = { id: '2', type: 'fraction', prompt: 'p', answer: '1/2', number: '2', displayNumber: '2' };
+  const qFrac: FlattenedQuestion = {
+    id: '2',
+    type: 'fraction',
+    prompt: 'p',
+    answer: '1/2',
+    number: '2',
+    displayNumber: '2',
+  };
   assert.equal(evaluateExtractedAnswer(qFrac, '$\\frac{2}{4}$'), true);
   assert.equal(evaluateExtractedAnswer(qFrac, '3/6'), true);
   assert.equal(evaluateExtractedAnswer(qFrac, 'x = 2/4'), true);
   assert.equal(evaluateExtractedAnswer(qFrac, '1/3'), false);
 
-  const qMixedFrac: FlattenedQuestion = { id: '2b', type: 'fraction', prompt: 'p', answer: '7/3', number: '2б', displayNumber: '2б' };
+  const qMixedFrac: FlattenedQuestion = {
+    id: '2b',
+    type: 'fraction',
+    prompt: 'p',
+    answer: '7/3',
+    number: '2б',
+    displayNumber: '2б',
+  };
   assert.equal(evaluateExtractedAnswer(qMixedFrac, '2 1/3'), true);
   assert.equal(evaluateExtractedAnswer(qMixedFrac, '$2\\frac{1}{3}$'), true);
   assert.equal(evaluateExtractedAnswer(qMixedFrac, 'Ответ: $x = 2\\dfrac{2}{6}$'), true);
   assert.equal(evaluateExtractedAnswer(qMixedFrac, '-2 1/3'), false);
 
-  const qNegMixedFrac: FlattenedQuestion = { id: '2c', type: 'fraction', prompt: 'p', answer: '-7/5', number: '2в', displayNumber: '2в' };
+  const qNegMixedFrac: FlattenedQuestion = {
+    id: '2c',
+    type: 'fraction',
+    prompt: 'p',
+    answer: '-7/5',
+    number: '2в',
+    displayNumber: '2в',
+  };
   assert.equal(evaluateExtractedAnswer(qNegMixedFrac, '-1 2/5'), true);
   assert.equal(evaluateExtractedAnswer(qNegMixedFrac, '$-1\\dfrac{2}{5}$'), true);
   assert.equal(evaluateExtractedAnswer(qNegMixedFrac, '1 2/5'), false);
 
-  const qExpr: FlattenedQuestion = { id: '3', type: 'expression', prompt: 'p', answer: '2(x + 2)', number: '3', displayNumber: '3' };
+  const qExpr: FlattenedQuestion = {
+    id: '3',
+    type: 'expression',
+    prompt: 'p',
+    answer: '2(x + 2)',
+    number: '3',
+    displayNumber: '3',
+  };
   assert.equal(evaluateExtractedAnswer(qExpr, '$2x + 4$'), true);
   assert.equal(evaluateExtractedAnswer(qExpr, '2x + 5'), false);
   // Variable prefix stripping must NOT alter expression grading
@@ -559,6 +613,254 @@ test('multi-worker OCR status tracks multiple workers, gpu_busy ping, aggregates
     assert.equal(w1.stats.doneCount, 1);
     assert.equal(w1.stats.pagesProcessed, 1);
     assert.equal(w1.stats.avgDurationMs, 9200);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test('stale OCR heartbeat and terminal updates are rejected after a re-claim while legacy clients keep working', async () => {
+  const env = await makeEnv();
+  try {
+    const { student, assignmentId } = await env.bootstrap();
+    const fd = new FormData();
+    fd.set('assignmentId', assignmentId);
+    fd.set('questionId', '');
+    fd.set('file', new File([VALID_PNG], 'claim-sheet.png', { type: 'image/png' }));
+    const up = await env.req('POST', '/api/media/upload', { cookie: student.cookie, formData: fd });
+    assert.equal(up.status, 201);
+    const subRes = await env.req('POST', `/api/assignments/${assignmentId}/submit`, {
+      cookie: student.cookie,
+      body: { answers: {}, skipped: [], attachmentIds: [up.json.attachment.id] },
+    });
+    assert.equal(subRes.status, 201);
+
+    const claim1 = await env.req('POST', '/api/worker/ocr/claim', {
+      bearer: OCR_SECRET,
+      body: { workerId: 'worker-old', model: 'vision-vlm-test' },
+    });
+    assert.equal(claim1.status, 200);
+    const oldClaim = claim1.json.job;
+    assert.ok(oldClaim);
+    assert.ok(oldClaim.claimToken);
+    assert.equal(oldClaim.attempt, 1);
+
+    // Expire the old lock so the same OCR job is claimed again as a new attempt.
+    await env.sql`
+      UPDATE jobs SET locked_at = now() - interval '10 minutes' WHERE id = ${oldClaim.id}
+    `;
+    const claim2 = await env.req('POST', '/api/worker/ocr/claim', {
+      bearer: OCR_SECRET,
+      body: { workerId: 'worker-new', model: 'vision-vlm-test' },
+    });
+    assert.equal(claim2.status, 200);
+    const newClaim = claim2.json.job;
+    assert.ok(newClaim);
+    assert.equal(newClaim.id, oldClaim.id);
+    assert.equal(newClaim.attempt, 2);
+    assert.ok(newClaim.claimToken);
+    assert.notEqual(newClaim.claimToken, oldClaim.claimToken);
+
+    const pinnedLockedAtIso = '2020-01-01T00:00:00Z';
+    const pinnedLockedAtMs = Date.parse(pinnedLockedAtIso);
+    await env.sql`
+      UPDATE jobs SET locked_at = '2020-01-01T00:00:00Z'::timestamptz WHERE id = ${oldClaim.id}
+    `;
+    const lockedAtMs = async (): Promise<number | null> => {
+      const [row] = await env.sql<{ locked_at: string | Date | null }>`
+        SELECT locked_at FROM jobs WHERE id = ${oldClaim.id}
+      `;
+      return row?.locked_at ? new Date(row.locked_at).getTime() : null;
+    };
+    const [baselineRow] = await env.sql<{ last_error: string | null }>`
+      SELECT last_error FROM jobs WHERE id = ${oldClaim.id}
+    `;
+    const baselineLastError = baselineRow?.last_error ?? null;
+    const baselineLockedAtMs = await lockedAtMs();
+
+    const staleHeartbeat = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/heartbeat`, {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'worker-old',
+        model: 'vision-vlm-test',
+        claimToken: oldClaim.claimToken,
+        attempt: oldClaim.attempt,
+      },
+    });
+    assert.equal(staleHeartbeat.status, 409);
+    const staleAttemptHeartbeat = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/heartbeat`, {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'worker-new',
+        model: 'vision-vlm-test',
+        claimToken: newClaim.claimToken,
+        attempt: oldClaim.attempt,
+      },
+    });
+    assert.equal(staleAttemptHeartbeat.status, 409);
+    assert.equal(await lockedAtMs(), baselineLockedAtMs);
+
+    const staleComplete = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/complete`, {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'worker-old',
+        model: 'vision-vlm-test',
+        claimToken: oldClaim.claimToken,
+        attempt: oldClaim.attempt,
+        durationMs: 5,
+        matches: [],
+        rawPages: [],
+      },
+    });
+    assert.equal(staleComplete.status, 409);
+    const staleAttemptComplete = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/complete`, {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'worker-new',
+        model: 'vision-vlm-test',
+        claimToken: newClaim.claimToken,
+        attempt: oldClaim.attempt,
+        durationMs: 5,
+        matches: [],
+        rawPages: [],
+      },
+    });
+    assert.equal(staleAttemptComplete.status, 409);
+
+    const staleFail = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/fail`, {
+      bearer: OCR_SECRET,
+      body: {
+        error: 'late stale failure',
+        workerId: 'worker-old',
+        model: 'vision-vlm-test',
+        claimToken: oldClaim.claimToken,
+        attempt: oldClaim.attempt,
+      },
+    });
+    assert.equal(staleFail.status, 409);
+    const staleAttemptFail = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/fail`, {
+      bearer: OCR_SECRET,
+      body: {
+        error: 'late stale attempt failure',
+        workerId: 'worker-new',
+        model: 'vision-vlm-test',
+        claimToken: newClaim.claimToken,
+        attempt: oldClaim.attempt,
+      },
+    });
+    assert.equal(staleAttemptFail.status, 409);
+
+    const [jobRow] = await env.sql<{
+      status: string;
+      attempts: number;
+      claim_token: string | null;
+      last_error: string | null;
+    }>`
+      SELECT status, attempts, claim_token, last_error FROM jobs WHERE id = ${oldClaim.id}
+    `;
+    assert.equal(jobRow.status, 'running');
+    assert.equal(Number(jobRow.attempts), 2);
+    assert.equal(jobRow.claim_token, newClaim.claimToken);
+    assert.equal(jobRow.last_error, baselineLastError);
+    assert.equal(await lockedAtMs(), baselineLockedAtMs);
+    assert.equal(baselineLockedAtMs, pinnedLockedAtMs);
+
+    const [runRow] = await env.sql<{
+      status: string;
+      attempt: number;
+      claim_token: string | null;
+      worker_id: string | null;
+      matches: unknown;
+      error: string | null;
+    }>`
+      SELECT status, attempt, claim_token, worker_id, matches, error
+      FROM submission_ocr_runs
+      WHERE job_id = ${oldClaim.id}
+    `;
+    assert.equal(runRow.status, 'processing');
+    assert.equal(Number(runRow.attempt), 2);
+    assert.equal(runRow.claim_token, newClaim.claimToken);
+    assert.equal(runRow.worker_id, 'worker-new');
+    assert.deepEqual(runRow.matches, []);
+    assert.equal(runRow.error, null);
+
+    // Legacy worker payloads without claim fields still update and finish the current claim.
+    const legacyHeartbeat = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/heartbeat`, {
+      bearer: OCR_SECRET,
+      body: { workerId: 'worker-new', model: 'vision-vlm-test', gpuFreeMb: 1000 },
+    });
+    assert.equal(legacyHeartbeat.status, 200);
+    assert.ok((await lockedAtMs())! > pinnedLockedAtMs);
+
+    const legacyFail = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/fail`, {
+      bearer: OCR_SECRET,
+      body: { error: 'legacy worker failure', workerId: 'worker-new', model: 'vision-vlm-test' },
+    });
+    assert.equal(legacyFail.status, 200);
+    assert.equal(legacyFail.json.status, 'queued');
+
+    const [requeuedJob] = await env.sql<{
+      status: string;
+      attempts: number;
+      claim_token: string | null;
+      last_error: string | null;
+    }>`
+      SELECT status, attempts, claim_token, last_error FROM jobs WHERE id = ${oldClaim.id}
+    `;
+    assert.equal(requeuedJob.status, 'pending');
+    assert.equal(Number(requeuedJob.attempts), 2);
+    assert.equal(requeuedJob.claim_token, null);
+    assert.equal(requeuedJob.last_error, 'legacy worker failure');
+
+    await env.sql`UPDATE jobs SET run_at = now() WHERE id = ${oldClaim.id}`;
+    const claim3 = await env.req('POST', '/api/worker/ocr/claim', {
+      bearer: OCR_SECRET,
+      body: { workerId: 'worker-new', model: 'vision-vlm-test' },
+    });
+    assert.equal(claim3.status, 200);
+    const finalClaim = claim3.json.job;
+    assert.ok(finalClaim);
+    assert.equal(finalClaim.id, oldClaim.id);
+    assert.equal(finalClaim.attempt, 3);
+
+    const legacyFinalHeartbeat = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/heartbeat`, {
+      bearer: OCR_SECRET,
+      body: { workerId: 'worker-new', model: 'vision-vlm-test' },
+    });
+    assert.equal(legacyFinalHeartbeat.status, 200);
+
+    const legacyComplete = await env.req('POST', `/api/worker/ocr/${oldClaim.id}/complete`, {
+      bearer: OCR_SECRET,
+      body: {
+        workerId: 'worker-new',
+        model: 'vision-vlm-test',
+        durationMs: 10,
+        matches: [],
+        rawPages: [],
+      },
+    });
+    assert.equal(legacyComplete.status, 200);
+
+    const [doneJob] = await env.sql<{ status: string; attempts: number; claim_token: string | null }>`
+      SELECT status, attempts, claim_token FROM jobs WHERE id = ${oldClaim.id}
+    `;
+    assert.equal(doneJob.status, 'done');
+    assert.equal(Number(doneJob.attempts), 3);
+    assert.equal(doneJob.claim_token, null);
+
+    const [doneRun] = await env.sql<{
+      status: string;
+      attempt: number;
+      claim_token: string | null;
+      error: string | null;
+    }>`
+      SELECT status, attempt, claim_token, error
+      FROM submission_ocr_runs
+      WHERE job_id = ${oldClaim.id}
+    `;
+    assert.equal(doneRun.status, 'done');
+    assert.equal(Number(doneRun.attempt), 3);
+    assert.equal(doneRun.claim_token, null);
+    assert.equal(doneRun.error, null);
   } finally {
     await env.cleanup();
   }

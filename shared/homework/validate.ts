@@ -25,8 +25,7 @@ import {
   type NoteInput,
 } from './types.ts';
 
-const text = (x: unknown, max = 1000): x is string =>
-  typeof x === 'string' && x.trim().length > 0 && x.length <= max;
+const text = (x: unknown, max = 1000): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= max;
 
 function validateVisual(visual: unknown): string | null {
   if (visual === undefined) return null;
@@ -35,11 +34,7 @@ function validateVisual(visual: unknown): string | null {
     return 'Укажите тип иллюстрации: plot, geometry, numberline, chart или image';
   }
   if (isDiagramKind(visual.kind)) {
-    if (
-      typeof visual.spec !== 'string' ||
-      !visual.spec.trim() ||
-      visual.spec.length > MAX_VISUAL_SPEC_LEN
-    ) {
+    if (typeof visual.spec !== 'string' || !visual.spec.trim() || visual.spec.length > MAX_VISUAL_SPEC_LEN) {
       return 'Для графической схемы укажите непустое поле spec до 8000 символов';
     }
     const parsed = parseDiagram(visual.kind, visual.spec);
@@ -74,7 +69,13 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
   const id = q.id;
   const prompt = q.prompt;
   const type = q.type;
-  if (!text(id, 80) || ids.has(id) || !text(prompt, MAX_PROMPT_LEN) || typeof type !== 'string' || !LEAF_TYPES.has(type)) {
+  if (
+    !text(id, 80) ||
+    ids.has(id) ||
+    !text(prompt, MAX_PROMPT_LEN) ||
+    typeof type !== 'string' ||
+    !LEAF_TYPES.has(type)
+  ) {
     return 'Проверьте id, условие и тип задания';
   }
   ids.add(id);
@@ -102,12 +103,10 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
   }
   if (
     type === 'number_set' &&
-    (
-      !Array.isArray(q.answer) ||
+    (!Array.isArray(q.answer) ||
       q.answer.length < 1 ||
       q.answer.length > 20 ||
-      q.answer.some((x) => typeof x !== 'number' || !Number.isFinite(x))
-    )
+      q.answer.some((x) => typeof x !== 'number' || !Number.isFinite(x)))
   ) {
     return 'Для задания с набором чисел укажите от 1 до 20 конечных чисел';
   }
@@ -116,15 +115,13 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
   }
   if (
     type === 'choice' &&
-    (
-      !Array.isArray(q.options) ||
+    (!Array.isArray(q.options) ||
       q.options.length < 2 ||
       q.options.length > 10 ||
       q.options.some((x) => !text(x, 300)) ||
       new Set(q.options).size !== q.options.length ||
       typeof q.answer !== 'string' ||
-      !q.options.includes(q.answer)
-    )
+      !q.options.includes(q.answer))
   ) {
     return 'У выбора должны быть разные варианты и ответ из списка';
   }
@@ -150,18 +147,10 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
     }
   }
   if (type === 'interval') {
-    if (
-      typeof q.answer !== 'string' ||
-      !q.answer.trim() ||
-      q.answer.length > 500 ||
-      !parseIntervalSet(q.answer).ok
-    ) {
+    if (typeof q.answer !== 'string' || !q.answer.trim() || q.answer.length > 500 || !parseIntervalSet(q.answer).ok) {
       return 'Для интервального задания укажите корректный числовой промежуток';
     }
-    if (
-      q.placeholder !== undefined &&
-      (typeof q.placeholder !== 'string' || q.placeholder.length > 160)
-    ) {
+    if (q.placeholder !== undefined && (typeof q.placeholder !== 'string' || q.placeholder.length > 160)) {
       return 'Подсказка ввода должна быть текстом до 160 символов';
     }
   }
@@ -205,21 +194,6 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
     }
   }
   if (type === 'expression') {
-    const expected = typeof q.answer === 'string' ? q.answer : q.correct;
-    if (
-      typeof expected !== 'string' ||
-      !expected.trim() ||
-      expected.length > 500 ||
-      !parseExpression(expected).ok
-    ) {
-      return 'Для алгебраического задания укажите корректное эталонное выражение';
-    }
-    if (
-      q.placeholder !== undefined &&
-      (typeof q.placeholder !== 'string' || q.placeholder.length > 160)
-    ) {
-      return 'Подсказка ввода должна быть текстом до 160 символов';
-    }
     if (
       q.variables !== undefined &&
       (!Array.isArray(q.variables) ||
@@ -227,6 +201,22 @@ function validateLeafQuestion(q: unknown, ids: Set<string>): string | null {
         q.variables.some((v) => typeof v !== 'string' || !v.trim() || v.trim().length > 16))
     ) {
       return 'Список переменных должен быть массивом коротких строк';
+    }
+    const declaredVariables = Array.isArray(q.variables)
+      ? q.variables.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+      : [];
+    const exprOptions = declaredVariables.length > 0 ? { variables: declaredVariables } : undefined;
+    const expected = typeof q.answer === 'string' ? q.answer : q.correct;
+    if (
+      typeof expected !== 'string' ||
+      !expected.trim() ||
+      expected.length > 500 ||
+      !parseExpression(expected, exprOptions).ok
+    ) {
+      return 'Для алгебраического задания укажите корректное эталонное выражение';
+    }
+    if (q.placeholder !== undefined && (typeof q.placeholder !== 'string' || q.placeholder.length > 160)) {
+      return 'Подсказка ввода должна быть текстом до 160 символов';
     }
   }
   return null;
@@ -260,10 +250,7 @@ export function validateHomework(h: unknown): string | null {
       ) {
         return 'Номер задания должен быть строкой до 24 символов';
       }
-      if (
-        groupRec.topic !== undefined &&
-        (typeof groupRec.topic !== 'string' || groupRec.topic.trim().length > 60)
-      ) {
+      if (groupRec.topic !== undefined && (typeof groupRec.topic !== 'string' || groupRec.topic.trim().length > 60)) {
         return 'Проверьте тему задания';
       }
       if (groupRec.hint !== undefined && typeof groupRec.hint !== 'string') {
@@ -321,10 +308,7 @@ export function validateNote(n: unknown): string | null {
   if (
     n.grade !== undefined &&
     n.grade !== null &&
-    (typeof n.grade !== 'number' ||
-      !Number.isInteger(n.grade) ||
-      n.grade < NOTE_GRADE_MIN ||
-      n.grade > NOTE_GRADE_MAX)
+    (typeof n.grade !== 'number' || !Number.isInteger(n.grade) || n.grade < NOTE_GRADE_MIN || n.grade > NOTE_GRADE_MAX)
   ) {
     return `Класс должен быть целым числом от ${NOTE_GRADE_MIN} до ${NOTE_GRADE_MAX}`;
   }
@@ -379,12 +363,7 @@ export function normalizeNote(n: NoteInput): NormalizedNote {
           n.grade <= NOTE_GRADE_MAX
         ? n.grade
         : null;
-  const normalizedSubject =
-    n.subject === undefined
-      ? undefined
-      : typeof n.subject === 'string'
-        ? n.subject.trim()
-        : '';
+  const normalizedSubject = n.subject === undefined ? undefined : typeof n.subject === 'string' ? n.subject.trim() : '';
   return {
     title: n.title.trim(),
     topic: typeof n.topic === 'string' ? n.topic.trim() : '',

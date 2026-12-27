@@ -50,7 +50,7 @@ bun run db:status    # Local PGlite only, stop dev first; db:new <name> creates 
 ## Verification & Deploy
 
 - Final verification: `bun run check`. For UI edits, verify real rendered surfaces at `1440×900` and `390×844` (no horizontal scroll, visible focus, ≥ 44px tap targets). For server/MCP changes, test live against `bun run dev` / `bun run mcp:smoke`.
-- Deploying on the production host after pushing `main`: `./deploy/update.sh` (fetches, resets to `origin/main`, rebuilds/restarts container, and waits up to 30s for `/api/health`). See `deploy/setup.sh`, `deploy/backup.sh`, `deploy/health-check.sh`, and `README.md`.
+- Deploying on the production host after pushing `main`: `./deploy/backup.sh` verifies a restore by default. `./deploy/update.sh` fast-forwards clean `main`, builds, replaces and checks the service. Failed replacements attempt image rollback only, never DB or content rollback. See `docs/deployment.md`.
 
 ## Gotchas
 

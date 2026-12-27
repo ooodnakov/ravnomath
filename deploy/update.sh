@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Pulls the latest main, rebuilds the image, restarts the container,
-# and waits until local /api/health returns HTTP 200 with migrations ready
-# while the container remains running (not crash-looping).
+# Fast-forward main and replace the Compose service. Restore only the image
+# on failure: migrations, files and external content are never rewound.
 # Usage: ./deploy/update.sh
 set -euo pipefail
 
@@ -46,98 +45,153 @@ load_dotenv ".env"
 PORT="${PORT:-8095}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:${PORT}/api/health}"
 WAIT_SECONDS="${WAIT_SECONDS:-30}"
-APP_CONTAINER="${APP_CONTAINER:-anymath}"
 SKIP_GIT_SYNC="${SKIP_GIT_SYNC:-0}"
-
-if [ "$SKIP_GIT_SYNC" != "1" ]; then
-  git fetch --quiet origin main
-  git reset --hard origin/main
-
-  CONTENT_HOST_DIR="${CONTENT_HOST_DIR:-./content}"
-  mkdir -p "$CONTENT_HOST_DIR"
-  if [ -d "$CONTENT_HOST_DIR/.git" ]; then
-    echo "[update] syncing external content repo in ${CONTENT_HOST_DIR}..."
-    git -C "$CONTENT_HOST_DIR" pull --ff-only --quiet
-  fi
-fi
-
-docker compose build anymath
-docker compose up -d anymath
-
-HEALTH_BODY_FILE="$(mktemp)"
-trap 'rm -f "$HEALTH_BODY_FILE"' EXIT
-
-get_container_state() {
-  local cid
-  cid="$(docker compose ps -q anymath 2>/dev/null | head -n 1 || true)"
-  if [ -z "$cid" ]; then
-    cid="$APP_CONTAINER"
-  fi
-  docker inspect -f '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.RestartCount}}|{{.State.ExitCode}}' "$cid" 2>/dev/null || true
-}
+previous_image=""
+replacement_started=0
 
 fail_deploy() {
-  local msg="$1"
-  echo "[update] FAIL: ${msg}" >&2
-  docker compose ps anymath >&2 || true
-  docker logs --tail 40 anymath >&2 || true
+  echo "[update] FAIL: $1" >&2
   exit 1
 }
 
-is_health_payload_ready() {
-  local compact
-  compact="$(tr -d '\n\r' < "$HEALTH_BODY_FILE")"
-  printf '%s' "$compact" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' \
-    && ! printf '%s' "$compact" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*false' \
-    && printf '%s' "$compact" | grep -Eq '"db"[[:space:]]*:[[:space:]]*"ok"' \
-    && printf '%s' "$compact" | grep -Eq '"migrations"[[:space:]]*:[[:space:]]*\{[^}]*"ready"[[:space:]]*:[[:space:]]*true' \
-    && printf '%s' "$compact" | grep -Eq '"migrations"[[:space:]]*:[[:space:]]*\{[^}]*"status"[[:space:]]*:[[:space:]]*"ready"'
+require_clean_main() {
+  local branch changes
+  branch="$(git symbolic-ref -q HEAD)" && [ "$branch" = refs/heads/main ] \
+    || fail_deploy 'expected a checkout of main'
+  changes="$(git status --porcelain --untracked-files=normal --ignore-submodules=none)" \
+    && [ -z "$changes" ] || fail_deploy 'expected a clean working tree and index'
 }
 
-INITIAL_STATE="$(get_container_state)"
-INITIAL_RESTARTS="0"
-if [ -n "$INITIAL_STATE" ]; then
-  IFS='|' read -r _ _ _ INITIAL_RESTARTS _ <<< "$INITIAL_STATE"
-fi
+sync_repositories() {
+  local target
+  require_clean_main
+  git fetch --quiet origin refs/heads/main >/dev/null 2>&1 || fail_deploy 'cannot fetch origin/main'
+  target="$(git rev-parse --verify FETCH_HEAD)" || fail_deploy 'cannot resolve fetched main'
+  git merge-base --is-ancestor HEAD "$target" || fail_deploy 'main is ahead of or diverged from origin/main'
+  git merge --ff-only --no-overwrite-ignore --quiet "$target" >/dev/null 2>&1 \
+    || fail_deploy 'fast-forward failed'
+  require_clean_main
 
-last_http_code="000"
-for i in $(seq 1 "$WAIT_SECONDS"); do
-  state="$(get_container_state)"
-  if [ -n "$state" ]; then
-    IFS='|' read -r c_status c_running c_restarting c_restarts c_exit_code <<< "$state"
-    if [ "$c_status" = "exited" ] || [ "$c_status" = "dead" ]; then
-      fail_deploy "container '${APP_CONTAINER}' stopped with status '${c_status}' (exit=${c_exit_code})"
+  CONTENT_HOST_DIR="${CONTENT_HOST_DIR:-./content}"
+  mkdir -p -- "$CONTENT_HOST_DIR"
+  if [ -d "$CONTENT_HOST_DIR/.git" ]; then
+    echo '[update] syncing external content repo...'
+    git -C "$CONTENT_HOST_DIR" pull --ff-only --quiet >/dev/null 2>&1 \
+      || fail_deploy 'external content fast-forward failed'
+  fi
+}
+
+# Empty output is legitimate only before the first deployment. Never guess a
+# container by name or infer the running image from the mutable :local tag.
+running_container() {
+  local cid
+  cid="$(docker compose ps -q --status running anymath 2>/dev/null)" || return 1
+  [[ "$cid" != *$'\n'* ]] || return 1
+  printf '%s' "$cid"
+}
+
+container_state() {
+  docker inspect -f '{{.Image}}|{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.RestartCount}}|{{.State.StartedAt}}' "$1" 2>/dev/null
+}
+
+health_ready() {
+  local code
+  code="$(curl -q -sS --max-time 3 -o "$HEALTH_BODY_FILE" -w '%{http_code}' -- "$HEALTH_URL" 2>/dev/null)" \
+    && [ "$code" = 200 ] || return 1
+
+  # A proxy or stale port can answer for a different process. Probe loopback
+  # inside this exact container too, using its Bun to parse both JSON bodies.
+  docker exec -i "$1" bun -e '
+    const ready = h => h?.ok === true && h.db === "ok" && h.storage?.ok === true &&
+      h.migrations?.ready === true && h.migrations.status === "ready";
+    if (!ready(await new Response(Bun.stdin.stream()).json())) process.exit(1);
+    const r = await fetch("http://127.0.0.1:8095/api/health", {
+      redirect: "error", signal: AbortSignal.timeout(3000)
+    });
+    if (r.status !== 200 || !ready(await r.json())) process.exit(1);
+  ' < "$HEALTH_BODY_FILE" >/dev/null 2>&1
+}
+
+wait_ready() {
+  local expected="$1" cid state current ready deadline=$((SECONDS + WAIT_SECONDS))
+  cid="$(running_container)" && [ -n "$cid" ] || return 1
+  state="$(container_state "$cid")" || return 1
+  # Both starts force a new container. Even a restart before the first probe
+  # is a failed release; StartedAt also catches manual restarts.
+  [[ "$state" == "$expected|running|true|false|0|"?* ]] || return 1
+  while :; do
+    ready=0
+    if health_ready "$cid"; then
+      ready=1
+    elif (( SECONDS + 1 >= deadline )); then
+      return 1
     fi
-    if [ "${c_restarts:-0}" -gt "$((INITIAL_RESTARTS + 1))" ] \
-      || { [ "$c_restarting" = "true" ] && [ "${c_restarts:-0}" -gt "$INITIAL_RESTARTS" ]; }; then
-      fail_deploy "container '${APP_CONTAINER}' appears to be crash-looping (restarts=${c_restarts}, status=${c_status}, exit=${c_exit_code})"
+    sleep 1 || return 1
+    current="$(running_container)" && [ "$current" = "$cid" ] || return 1
+    current="$(container_state "$cid")" && [ "$current" = "$state" ] || return 1
+    if [ "$ready" = 1 ]; then
+      return 0
+    fi
+  done
+}
+
+start_service() {
+  docker compose up -d --no-build --pull never --force-recreate anymath >/dev/null 2>&1
+}
+
+finish() {
+  local status=$?
+  trap - EXIT
+  if [ "$replacement_started" = 1 ]; then
+    status=1
+    if [ -z "$previous_image" ]; then
+      echo '[update] No previous running image; rollback unavailable.' >&2
+    elif docker image tag "$previous_image" anymath:local >/dev/null 2>&1 \
+      && start_service && wait_ready "$previous_image"; then
+      echo '[update] Rollback verified: previous image is ready.' >&2
+    else
+      echo '[update] ROLLBACK FAILED: manual intervention required (anymath:rollback).' >&2
     fi
   fi
+  rm -f -- "$HEALTH_BODY_FILE"
+  exit "$status"
+}
 
-  http_code="$(curl -sS --max-time 3 -o "$HEALTH_BODY_FILE" -w '%{http_code}' "$HEALTH_URL" 2>/dev/null || true)"
-  http_code="${http_code##*$'\n'}"
-  last_http_code="${http_code:-000}"
-
-  if [ "$last_http_code" = "200" ] && is_health_payload_ready; then
-    sleep 1
-    post_state="$(get_container_state)"
-    if [ -n "$post_state" ]; then
-      IFS='|' read -r p_status p_running p_restarting p_restarts p_exit_code <<< "$post_state"
-      baseline_restarts="${c_restarts:-$INITIAL_RESTARTS}"
-      if [ "$p_running" != "true" ] \
-        || [ "$p_restarting" = "true" ] \
-        || [ "$p_status" != "running" ] \
-        || [ "${p_restarts:-0}" -gt "$baseline_restarts" ]; then
-        fail_deploy "container '${APP_CONTAINER}' did not stay running stably after health check (status=${p_status}, running=${p_running}, restarts=${p_restarts}, exit=${p_exit_code})"
-      fi
-    fi
-
-    body="$(cat "$HEALTH_BODY_FILE")"
-    echo "[update] PASS (${i}s): ${HEALTH_URL} -> ${body}"
-    docker compose ps anymath
-    exit 0
+main() {
+  local cid state candidate
+  [[ "$WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]] || fail_deploy 'WAIT_SECONDS must be a positive integer'
+  command -v curl >/dev/null || fail_deploy 'curl is required'
+  # Serialize tag changes without leaving a lock file in the working tree.
+  exec 9<.
+  flock -n 9 || fail_deploy 'cannot lock deployment directory'
+  if [ "$SKIP_GIT_SYNC" != 1 ]; then
+    sync_repositories
   fi
-  sleep 1
-done
 
-fail_deploy "${HEALTH_URL} did not return HTTP 200 with ready migrations within ${WAIT_SECONDS}s (last_http=${last_http_code})"
+  HEALTH_BODY_FILE="$(mktemp)"
+  trap finish EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  cid="$(running_container)" || fail_deploy 'cannot identify Compose service'
+  if [ -n "$cid" ]; then
+    state="$(container_state "$cid")" || fail_deploy 'cannot inspect previous container'
+    [[ "$state" == ?*'|running|true|false|'* ]] || fail_deploy 'previous container not running'
+    previous_image="${state%%|*}"
+    docker image tag "$previous_image" anymath:rollback >/dev/null 2>&1 \
+      || fail_deploy 'cannot protect previous image'
+  fi
+
+  echo '[update] Building anymath:local...'
+  docker compose build anymath >/dev/null 2>&1 || fail_deploy 'build failed; service not replaced'
+  candidate="$(docker image inspect -f '{{.Id}}' anymath:local 2>/dev/null)" \
+    && [ -n "$candidate" ] || fail_deploy 'cannot identify built image'
+
+  replacement_started=1
+  start_service || fail_deploy 'Compose replacement failed'
+  wait_ready "$candidate" || fail_deploy 'new container is unstable or not ready'
+  replacement_started=0
+  echo '[update] PASS: new image is ready.'
+}
+
+main

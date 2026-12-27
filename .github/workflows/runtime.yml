@@ -53,6 +53,9 @@ jobs:
         with:
           bun-version: "1.4.5"
 
+      - name: Exercise deployment and rollback in an isolated sandbox
+        run: bash deploy/test-update.sh
+
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -107,12 +110,11 @@ jobs:
             running="$(docker inspect -f '{{.State.Running}}' "$RUNTIME_CONTAINER" 2>/dev/null || echo false)"
             if [ "$running" != "true" ]; then
               echo "Production container exited before becoming ready" >&2
-              docker logs "$RUNTIME_CONTAINER" || true
               exit 1
             fi
             health="$(curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/health" 2>/dev/null || true)"
             if [ -n "$health" ] && echo "$health" | jq -e \
-              '.ok == true and .db == "ok" and .migrations.ready == true and .migrations.status == "ready"' \
+              '.ok == true and .db == "ok" and .migrations.ready == true and .migrations.status == "ready" and .storage.ok == true' \
               >/dev/null 2>&1; then
               ready="true"
               break
@@ -120,11 +122,10 @@ jobs:
             sleep 2
           done
           if [ "$ready" != "true" ]; then
-            echo "Health check did not become ready: ${health:-<no response>}" >&2
-            docker logs "$RUNTIME_CONTAINER" || true
+            echo "Health check did not become ready" >&2
             exit 1
           fi
-          echo "Health ready: $health"
+          echo "Health ready"
 
           # The image must seed server/lessons/**/*.md into notes at boot.
           notes_json="$(curl -fsS "http://127.0.0.1:${RUNTIME_PORT}/api/notes")"
@@ -132,17 +133,11 @@ jobs:
             '[.notes[] | select(.id == "repo:examples/triangle-altitudes" and .source == "repo" and (.title | length > 0) and (.content | length > 0))] | length')"
           if [ "$note_count" != "1" ]; then
             echo "Bundled lesson repo:examples/triangle-altitudes is missing from the production image" >&2
-            echo "$notes_json" | jq -r '.notes[].id' >&2 || true
-            docker logs "$RUNTIME_CONTAINER" || true
             exit 1
           fi
           lesson_title="$(echo "$notes_json" | jq -r \
             '[.notes[] | select(.id == "repo:examples/triangle-altitudes") | .title][0] // ""')"
           echo "Bundled lesson verified: ${lesson_title}"
-
-      - name: Show production container logs on failure
-        if: failure()
-        run: docker logs "$RUNTIME_CONTAINER" || true
 
       - name: Stop container and drop temporary CI database
         if: always()

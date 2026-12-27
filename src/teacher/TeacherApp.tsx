@@ -3,26 +3,19 @@ import type { FormEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { CircleHelp, RefreshCw, UserRound } from 'lucide-react';
 import { ApiError, fetchTeacherHomeworks, fetchTeacherNotes } from '../api';
+import { isAbortError } from '../http';
 import { AppSelect } from '../components/AppSelect';
 import type { AppSelectOption } from '../components/AppSelect';
 import { showToast } from '../components/AppToaster';
 import { shouldAutoOpenOnboarding } from '../components/onboardingStorage';
-import {
-  decodeRouteSegment,
-  isPlainLeftClick,
-  navigate as defaultNavigate,
-} from '../navigation';
+import { decodeRouteSegment, isPlainLeftClick, navigate as defaultNavigate } from '../navigation';
 import { fetchChatUnread } from '../platform/chatApi';
 import { parseChatSearchParams } from '../platform/chat/chatFormat';
 import { openWhiteboardForChat } from '../whiteboard/whiteboardApi';
 import { flattenQuestions } from '../questions';
 import type { AdminHomeworkRow, Note } from '../types';
 import { ReviewQueueView } from './ReviewQueueView';
-import {
-  TeacherAuthHeader,
-  TeacherLoginView,
-  TeacherStudentOnlyView,
-} from './TeacherAuthGate';
+import { TeacherAuthHeader, TeacherLoginView, TeacherStudentOnlyView } from './TeacherAuthGate';
 import {
   fetchAuthMe,
   fetchCourses,
@@ -42,36 +35,20 @@ import type {
 } from './teacherTypes';
 import './teacher.css';
 
-const HomeworksManager = lazy(() =>
-  import('../admin/HomeworksManager').then((m) => ({ default: m.HomeworksManager })),
-);
-const NotesManager = lazy(() =>
-  import('../admin/NotesManager').then((m) => ({ default: m.NotesManager })),
-);
-const DirectChatView = lazy(() =>
-  import('../platform/DirectChatView').then((m) => ({ default: m.DirectChatView })),
-);
-const CoursesBankView = lazy(() =>
-  import('./CoursesBankView').then((m) => ({ default: m.CoursesBankView })),
-);
-const OcrMonitorView = lazy(() =>
-  import('./OcrMonitorView').then((m) => ({ default: m.OcrMonitorView })),
-);
+const HomeworksManager = lazy(() => import('../admin/HomeworksManager').then((m) => ({ default: m.HomeworksManager })));
+const NotesManager = lazy(() => import('../admin/NotesManager').then((m) => ({ default: m.NotesManager })));
+const DirectChatView = lazy(() => import('../platform/DirectChatView').then((m) => ({ default: m.DirectChatView })));
+const CoursesBankView = lazy(() => import('./CoursesBankView').then((m) => ({ default: m.CoursesBankView })));
+const OcrMonitorView = lazy(() => import('./OcrMonitorView').then((m) => ({ default: m.OcrMonitorView })));
 const SplitReviewWorkbench = lazy(() =>
   import('./SplitReviewWorkbench').then((m) => ({ default: m.SplitReviewWorkbench })),
 );
-const StudentDetailView = lazy(() =>
-  import('./StudentDetailView').then((m) => ({ default: m.StudentDetailView })),
-);
-const StudentsView = lazy(() =>
-  import('./StudentsView').then((m) => ({ default: m.StudentsView })),
-);
+const StudentDetailView = lazy(() => import('./StudentDetailView').then((m) => ({ default: m.StudentDetailView })));
+const StudentsView = lazy(() => import('./StudentsView').then((m) => ({ default: m.StudentsView })));
 const TeacherDashboardView = lazy(() =>
   import('./TeacherDashboardView').then((m) => ({ default: m.TeacherDashboardView })),
 );
-const UsersAdminView = lazy(() =>
-  import('./UsersAdminView').then((m) => ({ default: m.UsersAdminView })),
-);
+const UsersAdminView = lazy(() => import('./UsersAdminView').then((m) => ({ default: m.UsersAdminView })));
 const LazyOnboardingGuide = lazy(() =>
   import('../components/OnboardingGuide').then((m) => ({ default: m.OnboardingGuide })),
 );
@@ -87,6 +64,43 @@ const SECTION_FALLBACK = (
     Загружаем раздел…
   </p>
 );
+
+type CoreLoadKey = 'queue' | 'students' | 'courses' | 'homeworks' | 'notes' | 'ocr' | 'unread';
+
+type CoreLoadErrors = Partial<Record<CoreLoadKey, string>>;
+
+const CORE_LOAD_ERROR_MESSAGES: Record<CoreLoadKey, string> = {
+  queue: 'Не получилось загрузить очередь проверки.',
+  students: 'Не получилось загрузить список учеников.',
+  courses: 'Не получилось загрузить курсы.',
+  homeworks: 'Не получилось загрузить задания.',
+  notes: 'Не получилось загрузить уроки.',
+  ocr: 'Не получилось загрузить статус OCR.',
+  unread: 'Не получилось загрузить число непрочитанных сообщений.',
+};
+
+function coreLoadErrorMessage(key: CoreLoadKey, reason: unknown): string {
+  const base = CORE_LOAD_ERROR_MESSAGES[key];
+  const detail = reason instanceof ApiError ? reason.message.trim() : '';
+  if (!detail || detail === base) return base;
+  return `${base.slice(0, -1)}: ${detail}`;
+}
+
+interface CoreLoadFailureNoticeProps {
+  message: string;
+  onRetry: () => void;
+}
+
+function CoreLoadFailureNotice({ message, onRetry }: CoreLoadFailureNoticeProps) {
+  return (
+    <div className="notice notice--error teacher-error-box" role="alert">
+      <p>{message}</p>
+      <button type="button" className="btn btn--secondary" onClick={onRetry}>
+        Повторить
+      </button>
+    </div>
+  );
+}
 
 export interface TeacherAppProps {
   onNavigate?: (to: string) => void;
@@ -306,23 +320,10 @@ export function TeacherApp({ onNavigate }: TeacherAppProps) {
   }
 
   if (user.role === 'student') {
-    return (
-      <TeacherStudentOnlyView
-        user={user}
-        onAnchor={handleAnchor}
-        onLogout={() => void handleLogout()}
-      />
-    );
+    return <TeacherStudentOnlyView user={user} onAnchor={handleAnchor} onLogout={() => void handleLogout()} />;
   }
 
-  return (
-    <TeacherWorkspace
-      user={user}
-      onNavigate={go}
-      onAnchor={handleAnchor}
-      onLogout={() => void handleLogout()}
-    />
-  );
+  return <TeacherWorkspace user={user} onNavigate={go} onAnchor={handleAnchor} onLogout={() => void handleLogout()} />;
 }
 
 interface TeacherWorkspaceProps {
@@ -375,10 +376,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       setLoc({ pathname: '/teacher', search: '' });
     }
   }, [isAdmin, loc.pathname]);
-  const chatSearchParams = useMemo(
-    () => parseChatSearchParams(loc.search),
-    [loc.search],
-  );
+  const chatSearchParams = useMemo(() => parseChatSearchParams(loc.search), [loc.search]);
 
   const boardStudentIdFilter = useMemo(() => {
     if (!loc.search) return undefined;
@@ -399,11 +397,13 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [contentReady, setContentReady] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadErrors, setLoadErrors] = useState<CoreLoadErrors>({});
+  const [ocrAccessDenied, setOcrAccessDenied] = useState(false);
   const [dashboardRefreshToken, setDashboardRefreshToken] = useState(0);
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const coreLoadInFlightRef = useRef<Promise<boolean> | null>(null);
+  const loadRequestSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -466,13 +466,40 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
     [navigateLocal],
   );
 
+  const clearCoreLoadError = useCallback((key: CoreLoadKey) => {
+    setLoadErrors((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  const handleOcrStatusUpdated = useCallback(
+    (next: OcrDashboardStatus) => {
+      setOcrStatus(next);
+      setOcrAccessDenied(false);
+      clearCoreLoadError('ocr');
+    },
+    [clearCoreLoadError],
+  );
+
+  const handleUnreadChange = useCallback(
+    (count: number) => {
+      setUnreadMessages(count);
+      clearCoreLoadError('unread');
+    },
+    [clearCoreLoadError],
+  );
+
   const loadCoreData = useCallback(async (force = false) => {
     if (!force && coreLoadInFlightRef.current) {
       return coreLoadInFlightRef.current;
     }
+    const requestId = loadRequestSeqRef.current + 1;
+    loadRequestSeqRef.current = requestId;
     if (mountedRef.current) {
       setLoading(true);
-      setLoadError(null);
     }
 
     let request: Promise<boolean> | null = null;
@@ -489,55 +516,104 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             fetchChatUnread(),
           ]);
 
-        if (!mountedRef.current) return false;
+        if (!mountedRef.current || requestId !== loadRequestSeqRef.current) {
+          return false;
+        }
 
-        let firstCoreError: unknown = null;
+        const errorUpdates: Partial<Record<CoreLoadKey, string | null>> = {};
+        let allOk = true;
+        let ocrAccessDeniedUpdate: boolean | null = null;
+
+        const markSuccess = (key: CoreLoadKey) => {
+          errorUpdates[key] = null;
+          if (key === 'ocr') ocrAccessDeniedUpdate = false;
+        };
+
+        const markFailure = (key: CoreLoadKey, reason: unknown) => {
+          if (isAbortError(reason)) {
+            allOk = false;
+            return;
+          }
+          if (reason instanceof ApiError && reason.status === 403) {
+            errorUpdates[key] = null;
+            if (key === 'ocr') ocrAccessDeniedUpdate = true;
+            return;
+          }
+          allOk = false;
+          errorUpdates[key] = coreLoadErrorMessage(key, reason);
+          if (key === 'ocr') ocrAccessDeniedUpdate = false;
+        };
+
         if (queueRes.status === 'fulfilled') {
           setQueueItems(queueRes.value);
+          markSuccess('queue');
         } else {
-          firstCoreError = queueRes.reason;
+          markFailure('queue', queueRes.reason);
         }
 
         if (studentsRes.status === 'fulfilled') {
           setStudents(studentsRes.value);
-        } else if (!firstCoreError) {
-          firstCoreError = studentsRes.reason;
+          markSuccess('students');
+        } else {
+          markFailure('students', studentsRes.reason);
         }
 
         if (coursesRes.status === 'fulfilled') {
           setCourses(coursesRes.value);
+          markSuccess('courses');
+        } else {
+          markFailure('courses', coursesRes.reason);
         }
+
         if (homeworksRes.status === 'fulfilled') {
           setHomeworks(homeworksRes.value.homeworks);
+          markSuccess('homeworks');
+        } else {
+          markFailure('homeworks', homeworksRes.reason);
         }
+
         if (notesRes.status === 'fulfilled') {
           setNotes(notesRes.value.notes);
+          markSuccess('notes');
+        } else {
+          markFailure('notes', notesRes.reason);
         }
+
         if (ocrRes.status === 'fulfilled') {
           setOcrStatus(ocrRes.value);
+          markSuccess('ocr');
+        } else {
+          markFailure('ocr', ocrRes.reason);
         }
+
         if (chatUnreadRes.status === 'fulfilled') {
           setUnreadMessages(chatUnreadRes.value.unreadTotal);
+          markSuccess('unread');
+        } else {
+          markFailure('unread', chatUnreadRes.reason);
+        }
+
+        setLoadErrors((prev) => {
+          const next = { ...prev };
+          for (const key of Object.keys(errorUpdates) as CoreLoadKey[]) {
+            const value = errorUpdates[key];
+            if (value === null) delete next[key];
+            else if (value !== undefined) next[key] = value;
+          }
+          return next;
+        });
+        if (ocrAccessDeniedUpdate !== null) {
+          setOcrAccessDenied(ocrAccessDeniedUpdate);
         }
         setContentReady(true);
-
-        if (firstCoreError) {
-          if (firstCoreError instanceof DOMException && firstCoreError.name === 'AbortError') {
-            return false;
-          }
-          setLoadError(
-            firstCoreError instanceof ApiError
-              ? firstCoreError.message
-              : 'Не получилось загрузить данные.',
-          );
-          return false;
-        }
-        return true;
+        return allOk;
       } finally {
         if (coreLoadInFlightRef.current === request) {
           coreLoadInFlightRef.current = null;
         }
-        if (mountedRef.current) setLoading(false);
+        if (mountedRef.current && requestId === loadRequestSeqRef.current) {
+          setLoading(false);
+        }
       }
     })();
 
@@ -556,7 +632,10 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void fetchChatUnread()
         .then((res) => {
-          if (!disposed) setUnreadMessages(res.unreadTotal);
+          if (!disposed) {
+            setUnreadMessages(res.unreadTotal);
+            clearCoreLoadError('unread');
+          }
         })
         .catch(() => {
           // Ignore transient chat unread polling failures.
@@ -574,12 +653,10 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [clearCoreLoadError]);
 
   const pendingCount = useMemo(
-    () =>
-      queueItems.filter((item) => item.status === 'submitted' || item.status === 'in_review')
-        .length,
+    () => queueItems.filter((item) => item.status === 'submitted' || item.status === 'in_review').length,
     [queueItems],
   );
 
@@ -733,9 +810,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
             >
               <UserRound size={17} className="teacher-user-badge__icon" aria-hidden="true" />
               <span className="teacher-user-badge__name">{user.fullName}</span>
-              {showRoleInBadge ? (
-                <span className="teacher-user-badge__role meta">{roleLabel}</span>
-              ) : null}
+              {showRoleInBadge ? <span className="teacher-user-badge__role meta">{roleLabel}</span> : null}
             </a>
             <button
               type="button"
@@ -760,9 +835,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
         id="teacher-main"
         className={`teacher-wrap teacher-page page-enter${route.submissionId ? ' teacher-wrap--review' : ''}`}
       >
-        <h1 className="sr-only">
-          Кабинет — {pageTitleMap[route.tab]}
-        </h1>
+        <h1 className="sr-only">Кабинет — {pageTitleMap[route.tab]}</h1>
         <Tabs.Root
           value={route.tab}
           onValueChange={(val) => handleTabChange(val as TeacherTab)}
@@ -799,9 +872,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                     {
                       value: 'ocr',
                       label:
-                        ocrStatus && ocrStatus.onlineWorkersCount > 0
-                          ? `OCR (${ocrStatus.onlineWorkersCount})`
-                          : 'OCR',
+                        ocrStatus && ocrStatus.onlineWorkersCount > 0 ? `OCR (${ocrStatus.onlineWorkersCount})` : 'OCR',
                     },
                     ...(isAdmin ? [{ value: 'users', label: 'Пользователи' }] : []),
                   ] satisfies AppSelectOption[]
@@ -809,19 +880,13 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               />
             </div>
 
-            <Tabs.List
-              ref={tabListRef}
-              className="teacher-tablist"
-              aria-label="Разделы кабинета преподавателя"
-            >
+            <Tabs.List ref={tabListRef} className="teacher-tablist" aria-label="Разделы кабинета преподавателя">
               <Tabs.Tab className="teacher-tab" value="overview">
                 <span>Обзор</span>
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="queue">
                 <span>Проверка</span>
-                {pendingCount > 0 ? (
-                  <span className="teacher-tab__badge num">{pendingCount}</span>
-                ) : null}
+                {pendingCount > 0 ? <span className="teacher-tab__badge num">{pendingCount}</span> : null}
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="students">
                 <span>Ученики</span>
@@ -829,9 +894,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               <Tabs.Tab className="teacher-tab" value="messages">
                 <span>Сообщения</span>
                 {unreadMessages > 0 ? (
-                  <span className="teacher-tab__badge num">
-                    {unreadMessages > 99 ? '99+' : unreadMessages}
-                  </span>
+                  <span className="teacher-tab__badge num">{unreadMessages > 99 ? '99+' : unreadMessages}</span>
                 ) : null}
               </Tabs.Tab>
               <Tabs.Tab className="teacher-tab" value="boards">
@@ -853,17 +916,11 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 <span>OCR</span>
                 {ocrStatus ? (
                   ocrStatus.onlineWorkersCount > 0 ? (
-                    <span
-                      className="teacher-tab__badge num"
-                      title={`Воркеров онлайн: ${ocrStatus.onlineWorkersCount}`}
-                    >
+                    <span className="teacher-tab__badge num" title={`Воркеров онлайн: ${ocrStatus.onlineWorkersCount}`}>
                       {ocrStatus.onlineWorkersCount}
                     </span>
                   ) : (
-                    <span
-                      className="teacher-tab__dot teacher-tab__dot--off"
-                      aria-label="Воркеры офлайн"
-                    />
+                    <span className="teacher-tab__dot teacher-tab__dot--off" aria-label="Воркеры офлайн" />
                   )
                 ) : null}
               </Tabs.Tab>
@@ -894,15 +951,9 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 refreshToken={dashboardRefreshToken}
                 onOpenQueue={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
                 onOpenMessages={(peerId) =>
-                  navigateLocal(
-                    peerId
-                      ? `/teacher/messages?peer=${encodeURIComponent(peerId)}`
-                      : '/teacher/messages',
-                  )
+                  navigateLocal(peerId ? `/teacher/messages?peer=${encodeURIComponent(peerId)}` : '/teacher/messages')
                 }
-                onOpenStudent={(studentId) =>
-                  navigateLocal(`/teacher/students/${encodeURIComponent(studentId)}`)
-                }
+                onOpenStudent={(studentId) => navigateLocal(`/teacher/students/${encodeURIComponent(studentId)}`)}
                 onOpenCourses={() => navigateLocal('/teacher/courses')}
               />
             </Suspense>
@@ -914,9 +965,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 <SplitReviewWorkbench
                   submissionId={route.submissionId}
                   onBack={() => navigateLocal(isAdmin ? '/teacher/queue' : '/teacher')}
-                  onSelectSubmission={(id) =>
-                    navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-                  }
+                  onSelectSubmission={(id) => navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)}
                   onFinalized={handleSubmissionFinalized}
                   onDeleted={(deletedId) => {
                     handleSubmissionDeleted(deletedId);
@@ -925,17 +974,20 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 />
               </Suspense>
             ) : (
-              <ReviewQueueView
-                items={queueItems}
-                students={students}
-                loading={loading}
-                error={loadError}
-                onRetry={() => void loadCoreData(true)}
-                onOpenSubmission={(id) =>
-                  navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-                }
-                onSubmissionDeleted={handleSubmissionDeleted}
-              />
+              <div className="teacher-section">
+                {loadErrors.queue && queueItems.length > 0 ? (
+                  <CoreLoadFailureNotice message={loadErrors.queue} onRetry={() => void loadCoreData(true)} />
+                ) : null}
+                <ReviewQueueView
+                  items={queueItems}
+                  students={students}
+                  loading={loading}
+                  error={loadErrors.queue ?? null}
+                  onRetry={() => void loadCoreData(true)}
+                  onOpenSubmission={(id) => navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)}
+                  onSubmissionDeleted={handleSubmissionDeleted}
+                />
+              </div>
             )}
           </Tabs.Panel>
 
@@ -945,12 +997,8 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                 <StudentDetailView
                   studentId={route.studentId}
                   onBack={() => navigateLocal('/teacher/students')}
-                  onOpenSubmission={(id) =>
-                    navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-                  }
-                  onOpenChat={(studentId) =>
-                    navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)
-                  }
+                  onOpenSubmission={(id) => navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)}
+                  onOpenChat={(studentId) => navigateLocal(`/teacher/messages?peer=${encodeURIComponent(studentId)}`)}
                   onOpenBoards={(studentId) =>
                     navigateLocal(`/teacher/boards?studentId=${encodeURIComponent(studentId)}`)
                   }
@@ -962,35 +1010,43 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   }}
                 />
               ) : (
-                <StudentsView
-                  students={students}
-                  queueItems={queueItems}
-                  loading={loading}
-                  error={loadError}
-                  onRetry={() => void loadCoreData(true)}
-                  onSelectStudent={(id) =>
-                    navigateLocal(`/teacher/students/${encodeURIComponent(id)}`)
-                  }
-                  onGoToInvites={() => navigateLocal('/teacher/invites')}
-                  onStudentDeleted={handleStudentDeleted}
-                />
+                <div className="teacher-section">
+                  {loadErrors.students && students.length > 0 ? (
+                    <CoreLoadFailureNotice message={loadErrors.students} onRetry={() => void loadCoreData(true)} />
+                  ) : null}
+                  <StudentsView
+                    students={students}
+                    queueItems={queueItems}
+                    loading={loading}
+                    error={loadErrors.students ?? null}
+                    onRetry={() => void loadCoreData(true)}
+                    onSelectStudent={(id) => navigateLocal(`/teacher/students/${encodeURIComponent(id)}`)}
+                    onGoToInvites={() => navigateLocal('/teacher/invites')}
+                    onStudentDeleted={handleStudentDeleted}
+                  />
+                </div>
               )}
             </Suspense>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="messages">
-            <Suspense fallback={SECTION_FALLBACK}>
-              <DirectChatView
-                currentUser={user}
-                initialPeerId={chatSearchParams.peerId}
-                initialGroupId={chatSearchParams.groupId}
-                initialContextRef={chatSearchParams.contextRef}
-                mode="teacher"
-                onUnreadChange={setUnreadMessages}
-                onNavigate={navigateLocal}
-                onOpenWhiteboard={handleOpenWhiteboardFromChat}
-              />
-            </Suspense>
+            <div className="teacher-section">
+              {loadErrors.unread ? (
+                <CoreLoadFailureNotice message={loadErrors.unread} onRetry={() => void loadCoreData(true)} />
+              ) : null}
+              <Suspense fallback={SECTION_FALLBACK}>
+                <DirectChatView
+                  currentUser={user}
+                  initialPeerId={chatSearchParams.peerId}
+                  initialGroupId={chatSearchParams.groupId}
+                  initialContextRef={chatSearchParams.contextRef}
+                  mode="teacher"
+                  onUnreadChange={handleUnreadChange}
+                  onNavigate={navigateLocal}
+                  onOpenWhiteboard={handleOpenWhiteboardFromChat}
+                />
+              </Suspense>
+            </div>
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="boards">
@@ -1004,7 +1060,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   mode="teacher"
                   onBack={() => navigateLocal('/teacher/boards')}
                   onNavigate={navigateLocal}
-                  onUnreadChange={setUnreadMessages}
+                  onUnreadChange={handleUnreadChange}
                   onDeleted={() => navigateLocal('/teacher/boards')}
                 />
               ) : (
@@ -1012,9 +1068,7 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
                   mode="teacher"
                   studentIdFilter={boardStudentIdFilter}
                   students={students.map((s) => ({ id: s.id, fullName: s.fullName }))}
-                  onOpenBoard={(board) =>
-                    navigateLocal(`/teacher/boards/${encodeURIComponent(board.id)}`)
-                  }
+                  onOpenBoard={(board) => navigateLocal(`/teacher/boards/${encodeURIComponent(board.id)}`)}
                 />
               )}
             </Suspense>
@@ -1025,31 +1079,36 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               <p className="muted teacher-status-note" role="status">
                 Загружаем задания…
               </p>
+            ) : loadErrors.homeworks && homeworks.length === 0 ? (
+              <CoreLoadFailureNotice message={loadErrors.homeworks} onRetry={() => void loadCoreData(true)} />
             ) : (
-              <Suspense fallback={SECTION_FALLBACK}>
-                <HomeworksManager
-                  secret=""
-                  apiMode="teacher"
-                  homeworks={homeworks}
-                  topics={topics}
-                  canManageHomework={(hw) => isAdmin || hw.created_by === user.id}
-                  onHomeworkSaved={(saved) => {
-                    if (saved) {
-                      setHomeworks((prev) => {
-                        const exists = prev.some((item) => item.id === saved.id);
-                        return exists
-                          ? prev.map((item) => (item.id === saved.id ? saved : item))
-                          : [saved, ...prev];
-                      });
-                    }
-                    void loadCoreData(true);
-                  }}
-                  onHomeworkDeleted={(id) => {
-                    setHomeworks((prev) => prev.filter((item) => item.id !== id));
-                    void loadCoreData(true);
-                  }}
-                />
-              </Suspense>
+              <div className="teacher-section">
+                {loadErrors.homeworks ? (
+                  <CoreLoadFailureNotice message={loadErrors.homeworks} onRetry={() => void loadCoreData(true)} />
+                ) : null}
+                <Suspense fallback={SECTION_FALLBACK}>
+                  <HomeworksManager
+                    secret=""
+                    apiMode="teacher"
+                    homeworks={homeworks}
+                    topics={topics}
+                    canManageHomework={(hw) => isAdmin || hw.created_by === user.id}
+                    onHomeworkSaved={(saved) => {
+                      if (saved) {
+                        setHomeworks((prev) => {
+                          const exists = prev.some((item) => item.id === saved.id);
+                          return exists ? prev.map((item) => (item.id === saved.id ? saved : item)) : [saved, ...prev];
+                        });
+                      }
+                      void loadCoreData(true);
+                    }}
+                    onHomeworkDeleted={(id) => {
+                      setHomeworks((prev) => prev.filter((item) => item.id !== id));
+                      void loadCoreData(true);
+                    }}
+                  />
+                </Suspense>
+              </div>
             )}
           </Tabs.Panel>
 
@@ -1058,42 +1117,61 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
               <p className="muted teacher-status-note" role="status">
                 Загружаем уроки…
               </p>
+            ) : loadErrors.notes && notes.length === 0 ? (
+              <CoreLoadFailureNotice message={loadErrors.notes} onRetry={() => void loadCoreData(true)} />
             ) : (
-              <Suspense fallback={SECTION_FALLBACK}>
-                <NotesManager
-                  secret=""
-                  apiMode="teacher"
-                  notes={notes}
-                  topics={topics}
-                  canManageNote={(note) => isAdmin || note.createdBy === user.id}
-                  onNoteSaved={(saved) => {
-                    setNotes((prev) => {
-                      const rest = prev.filter((item) => item.id !== saved.id);
-                      return [saved, ...rest];
-                    });
-                    void loadCoreData(true);
-                  }}
-                  onNoteDeleted={(id) => {
-                    setNotes((prev) => prev.filter((item) => item.id !== id));
-                    void loadCoreData(true);
-                  }}
-                />
-              </Suspense>
+              <div className="teacher-section">
+                {loadErrors.notes ? (
+                  <CoreLoadFailureNotice message={loadErrors.notes} onRetry={() => void loadCoreData(true)} />
+                ) : null}
+                <Suspense fallback={SECTION_FALLBACK}>
+                  <NotesManager
+                    secret=""
+                    apiMode="teacher"
+                    notes={notes}
+                    topics={topics}
+                    canManageNote={(note) => isAdmin || note.createdBy === user.id}
+                    onNoteSaved={(saved) => {
+                      setNotes((prev) => {
+                        const rest = prev.filter((item) => item.id !== saved.id);
+                        return [saved, ...rest];
+                      });
+                      void loadCoreData(true);
+                    }}
+                    onNoteDeleted={(id) => {
+                      setNotes((prev) => prev.filter((item) => item.id !== id));
+                      void loadCoreData(true);
+                    }}
+                  />
+                </Suspense>
+              </div>
             )}
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="courses">
-            <Suspense fallback={SECTION_FALLBACK}>
-              <CoursesBankView
-                courses={courses}
-                onCoursesChange={setCourses}
-                onReloadCourses={async () => {
-                  const fresh = await fetchCourses();
-                  setCourses(fresh);
-                }}
-                onHomeworkCreated={() => void loadCoreData(true)}
-              />
-            </Suspense>
+            {!contentReady && loading ? (
+              <p className="muted teacher-status-note" role="status">
+                Загружаем курсы…
+              </p>
+            ) : loadErrors.courses && courses.length === 0 ? (
+              <CoreLoadFailureNotice message={loadErrors.courses} onRetry={() => void loadCoreData(true)} />
+            ) : (
+              <div className="teacher-section">
+                {loadErrors.courses ? (
+                  <CoreLoadFailureNotice message={loadErrors.courses} onRetry={() => void loadCoreData(true)} />
+                ) : null}
+                <Suspense fallback={SECTION_FALLBACK}>
+                  <CoursesBankView
+                    courses={courses}
+                    onCoursesChange={setCourses}
+                    onReloadCourses={async () => {
+                      await loadCoreData(true);
+                    }}
+                    onHomeworkCreated={() => void loadCoreData(true)}
+                  />
+                </Suspense>
+              </div>
+            )}
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="invites">
@@ -1103,15 +1181,30 @@ function TeacherWorkspace({ user, onNavigate, onAnchor, onLogout }: TeacherWorks
           </Tabs.Panel>
 
           <Tabs.Panel className="teacher-panel" value="ocr">
-            <Suspense fallback={SECTION_FALLBACK}>
-              <OcrMonitorView
-                initialStatus={ocrStatus}
-                onStatusUpdated={setOcrStatus}
-                onOpenSubmission={(id) =>
-                  navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)
-                }
-              />
-            </Suspense>
+            {!contentReady && loading ? (
+              <p className="muted teacher-status-note" role="status">
+                Загружаем статус OCR…
+              </p>
+            ) : loadErrors.ocr && !ocrStatus ? (
+              <CoreLoadFailureNotice message={loadErrors.ocr} onRetry={() => void loadCoreData(true)} />
+            ) : ocrAccessDenied && !ocrStatus ? (
+              <p className="muted teacher-status-note" role="status">
+                Мониторинг OCR недоступен для этого аккаунта.
+              </p>
+            ) : (
+              <div className="teacher-section">
+                {loadErrors.ocr ? (
+                  <CoreLoadFailureNotice message={loadErrors.ocr} onRetry={() => void loadCoreData(true)} />
+                ) : null}
+                <Suspense fallback={SECTION_FALLBACK}>
+                  <OcrMonitorView
+                    initialStatus={ocrStatus}
+                    onStatusUpdated={handleOcrStatusUpdated}
+                    onOpenSubmission={(id) => navigateLocal(`/teacher/submissions/${encodeURIComponent(id)}`)}
+                  />
+                </Suspense>
+              </div>
+            )}
           </Tabs.Panel>
 
           {isAdmin ? (

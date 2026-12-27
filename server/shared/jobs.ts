@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getChatHubForSql, type ChatHub } from '../modules/chat/ws.ts';
 import { buildSafeUrlButton, escapeHtml, type InlineKeyboardButton } from '../modules/telegram/api.ts';
+import { runInTx } from './http.ts';
 import { ensureVapidConfig, sendWebPushNotification } from './web-push.ts';
 import type {
   AppLogger,
@@ -56,65 +57,67 @@ export function createJobQueue({
   }
 
   async function recoverStaleLocks(): Promise<void> {
-    const recovered = await sql<{ id: string; queue: string; status: string; payload: DbRow }>`
-      UPDATE jobs
-      SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
-          locked_at = NULL,
-          claim_token = NULL,
-          last_error = COALESCE(last_error, 'Worker lock expired')
-      WHERE status = 'running'
-        AND locked_at IS NOT NULL
-        AND locked_at < now() - interval '5 minutes'
-      RETURNING id, queue, status, payload
-    `;
-    const failedOcrJobs = recovered.filter(
-      (job) => job.queue === 'ocr_homework' && job.status === 'failed',
-    );
-    if (!failedOcrJobs.length) return;
+    await runInTx(sql, async (txSql) => {
+      const recovered = await txSql<{ id: string; queue: string; status: string; payload: DbRow }>`
+        UPDATE jobs
+        SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
+            locked_at = NULL,
+            claim_token = NULL,
+            last_error = COALESCE(last_error, 'Worker lock expired')
+        WHERE status = 'running'
+          AND locked_at IS NOT NULL
+          AND locked_at < now() - interval '5 minutes'
+        RETURNING id, queue, status, payload
+      `;
+      const failedOcrJobs = recovered.filter((job) => job.queue === 'ocr_homework' && job.status === 'failed');
+      if (!failedOcrJobs.length) return;
 
-    const jobIds = failedOcrJobs.map((job) => String(job.id));
-    const submissionIds = [
-      ...new Set(
-        failedOcrJobs
-          .map((job) =>
-            job.payload && typeof job.payload === 'object' && typeof job.payload.submissionId === 'string'
-              ? job.payload.submissionId.trim()
-              : '',
-          )
-          .filter(Boolean),
-      ),
-    ];
+      const ocrRunsTable = await txSql<{ relation: string | null }>`
+        SELECT to_regclass('submission_ocr_runs')::text AS relation
+      `;
+      // submission_ocr_runs table may not exist on legacy schemas
+      if (!ocrRunsTable[0]?.relation) return;
 
-    try {
+      const jobIds = failedOcrJobs.map((job) => String(job.id));
+      const submissionIds = [
+        ...new Set(
+          failedOcrJobs
+            .map((job) =>
+              job.payload && typeof job.payload === 'object' && typeof job.payload.submissionId === 'string'
+                ? job.payload.submissionId.trim()
+                : '',
+            )
+            .filter(Boolean),
+        ),
+      ];
+
       if (submissionIds.length) {
-        await sql`
+        await txSql`
           UPDATE submission_ocr_runs
           SET status = 'failed',
               claim_token = NULL,
               error = COALESCE(NULLIF(error, ''), 'Превышено время ожидания OCR-воркера'),
               completed_at = COALESCE(completed_at, now()),
               updated_at = now()
-          WHERE status = 'processing'
+          WHERE status IN ('queued', 'processing')
             AND (
               job_id = ANY(${jobIds}::text[])
               OR (job_id IS NULL AND submission_id = ANY(${submissionIds}::text[]))
             )
         `;
       } else {
-        await sql`
+        await txSql`
           UPDATE submission_ocr_runs
           SET status = 'failed',
               claim_token = NULL,
               error = COALESCE(NULLIF(error, ''), 'Превышено время ожидания OCR-воркера'),
               completed_at = COALESCE(completed_at, now()),
               updated_at = now()
-          WHERE status = 'processing'
+          WHERE status IN ('queued', 'processing')
             AND job_id = ANY(${jobIds}::text[])
         `;
       }
-    } catch {
-      // submission_ocr_runs table may not exist on legacy schemas
-    }
+    });
   }
 
   async function claimNextJob(queue: string | string[] | null = null): Promise<JobRecord | null> {
@@ -257,8 +260,7 @@ export function createJobQueue({
   async function handleTelegramNotify(payload: DbRow): Promise<void> {
     if (!telegramBotToken) return;
     const kind = typeof payload?.kind === 'string' ? payload.kind.trim() : '';
-    const isChatNotify =
-      kind === 'chat_message' || kind === 'group_chat_message' || kind === 'group_broadcast';
+    const isChatNotify = kind === 'chat_message' || kind === 'group_chat_message' || kind === 'group_broadcast';
     const recipientUserId = typeof payload?.userId === 'string' ? payload.userId.trim() : '';
     const messageId = typeof payload?.messageId === 'string' ? payload.messageId.trim() : '';
 
@@ -267,9 +269,7 @@ export function createJobQueue({
         ? payload.groupId.trim()
         : null;
     let resolvedPeerId: string | null =
-      !resolvedGroupId && typeof payload?.peerId === 'string' && payload.peerId.trim()
-        ? payload.peerId.trim()
-        : null;
+      !resolvedGroupId && typeof payload?.peerId === 'string' && payload.peerId.trim() ? payload.peerId.trim() : null;
 
     if (isChatNotify && messageId) {
       const msgRows = await sql<{
@@ -349,7 +349,9 @@ export function createJobQueue({
 
     const rawUrl = typeof payload?.url === 'string' ? payload.url.trim() : '';
     const rawLink = typeof payload?.link === 'string' ? payload.link.trim() : '';
-    const cleanBase = String(appUrl || '').trim().replace(/\/+$/, '');
+    const cleanBase = String(appUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
     const url =
       rawUrl ||
       (/^https?:\/\//i.test(rawLink)
@@ -358,9 +360,7 @@ export function createJobQueue({
           ? `${cleanBase}${rawLink.startsWith('/') ? rawLink : `/${rawLink}`}`
           : '');
     const ctaLabel =
-      typeof payload?.ctaLabel === 'string' && payload.ctaLabel.trim()
-        ? payload.ctaLabel.trim()
-        : 'Открыть';
+      typeof payload?.ctaLabel === 'string' && payload.ctaLabel.trim() ? payload.ctaLabel.trim() : 'Открыть';
     const urlButton = url ? buildSafeUrlButton(ctaLabel, url) : null;
 
     if (url && !urlButton && !titleRaw.includes(url) && !bodyRaw.includes(url)) {
@@ -565,7 +565,7 @@ export function createJobQueue({
       if (running || stopped) return;
       running = (async () => {
         try {
-          while (!stopped && await processNext(handlers)) {
+          while (!stopped && (await processNext(handlers))) {
             // Drain due jobs, but don't claim another one during shutdown.
           }
         } catch (error) {

@@ -55,6 +55,7 @@ const STUDENT_STATUS_MESSAGES: Readonly<Record<number, string>> = {
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  headers?: Record<string, string>;
   signal?: AbortSignal;
 }
 
@@ -650,9 +651,11 @@ export async function saveAssignmentDraft(
 export function submitAssignment(
   assignmentId: string,
   payload: AssignmentSubmitPayload,
+  idempotencyKey: string,
 ): Promise<AssignmentSubmitResponse> {
   return platformRequest<AssignmentSubmitResponse>(`/api/assignments/${encodeURIComponent(assignmentId)}/submit`, {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: payload,
   });
 }

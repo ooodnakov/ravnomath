@@ -11,6 +11,7 @@ import { createMailer } from './shared/mailer.ts';
 import { checkAccess } from './shared/entitlements.ts';
 import { rateLimit } from './shared/rate-limit.ts';
 import { registerAnalyticsRoutes } from './modules/analytics.ts';
+import { registerClientErrorRoutes } from './modules/client-errors.ts';
 import { createAuthHelpers, registerAuthRoutes, seedDevPlatform } from './modules/auth.ts';
 import { registerEmailVerificationRoutes } from './modules/email-verification.ts';
 import { registerTelegramAuthRoutes } from './modules/telegram-auth.ts';
@@ -26,12 +27,7 @@ import { registerReviewRoutes } from './modules/review.ts';
 import { registerMasteryRoutes } from './modules/mastery.ts';
 import { registerExamVariantRoutes } from './modules/exam-variants.ts';
 import { registerNotificationRoutes } from './modules/notifications.ts';
-import {
-  createChatHub,
-  MAX_CHAT_TOTAL_UPLOAD_BYTES,
-  registerChatRoutes,
-  setChatHubForSql,
-} from './modules/chat.ts';
+import { createChatHub, MAX_CHAT_TOTAL_UPLOAD_BYTES, registerChatRoutes, setChatHubForSql } from './modules/chat.ts';
 import { registerBankRoutes } from './modules/bank.ts';
 import { registerLessonNotesRoutes } from './modules/lesson-notes.ts';
 import { registerOAuthRoutes } from './modules/oauth.ts';
@@ -95,8 +91,7 @@ export interface CreateAppOptions {
 export function redactRequestPath(rawPath: string): string {
   return rawPath.replace(
     /^(\/api(?:\/media)?\/qr\/)([^/]+)(\/.*)?$/i,
-    (_match, prefix: string, _token: string, suffix: string | undefined) =>
-      `${prefix}[redacted]${suffix || ''}`,
+    (_match, prefix: string, _token: string, suffix: string | undefined) => `${prefix}[redacted]${suffix || ''}`,
   );
 }
 
@@ -174,8 +169,7 @@ export function createApp({
   const chatHub = createChatHub({ sql, logger });
   setChatHubForSql(sql, chatHub);
   const resolvedJobs =
-    jobs ||
-    createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl, chatHub });
+    jobs || createJobQueue({ sql, logger, telegramBotToken, mailer: resolvedMailer, appUrl, fetchImpl, chatHub });
   const auth = createAuthHelpers({ sql, adminSecret, tutorSecret });
   const whiteboardHub = createWhiteboardHub({ sql, logger });
 
@@ -246,7 +240,8 @@ export function createApp({
   app.ensureInitialized = ensureInitialized;
   app.registerModule = (registerFn: AppModuleRegisterFn) => registerModule(app, registerFn, deps);
 
-  // Body size limits: 16 MB for media uploads, 22 MB for chat multipart uploads, 2 MB for OCR worker, 512 KB for JSON API
+  // Body size limits: 16 MB for media uploads, 22 MB for chat multipart uploads, 2 MB for OCR worker,
+  // 1 KB for client error beacons (enforced in client-errors.ts), 512 KB for JSON API
   const jsonBodyLimit = bodyLimit({
     maxSize: 512 * 1024,
     onError: (c) => c.json({ error: 'Слишком большое тело запроса' }, 413),
@@ -290,10 +285,7 @@ export function createApp({
     const p = c.req.path;
     const method = c.req.method;
     const contentType = (c.req.header('content-type') || '').trim().toLowerCase();
-    if (
-      method === 'POST' &&
-      (p === '/api/media/upload' || /^\/api\/media\/qr\/[^/]+\/upload$/.test(p))
-    ) {
+    if (method === 'POST' && (p === '/api/media/upload' || /^\/api\/media\/qr\/[^/]+\/upload$/.test(p))) {
       return uploadBodyLimit(c, next);
     }
     if (
@@ -309,6 +301,7 @@ export function createApp({
     if (method === 'PUT' && /^\/api\/whiteboards\/[^/]+\/scene$/.test(p)) {
       return whiteboardSceneBodyLimit(c, next);
     }
+    if (method === 'POST' && p === '/api/client-errors') return next();
     if (p === '/api/mcp') return next();
     return jsonBodyLimit(c, next);
   });
@@ -347,9 +340,10 @@ export function createApp({
     );
   });
 
-  // Ensure migrations & seeds are ready for all other /api/* routes, then resolve actor
+  // Ensure migrations & seeds are ready for all other /api/* routes, then resolve actor.
+  // Health checks and client error beacons are public and must not touch the database.
   app.use('/api/*', async (c, next) => {
-    if (c.req.path === '/api/health') return next();
+    if (c.req.path === '/api/health' || c.req.path === '/api/client-errors') return next();
     await ensureInitialized();
     return auth.resolveActor(c, next);
   });
@@ -381,6 +375,7 @@ export function createApp({
   registerNotificationRoutes(app, deps);
   registerChatRoutes(app, deps);
   registerAnalyticsRoutes(app, deps);
+  registerClientErrorRoutes(app, deps);
   registerBankRoutes(app, deps);
   registerLessonNotesRoutes(app, deps);
   const telegramBot = registerTelegramBotRoutes(app, deps);

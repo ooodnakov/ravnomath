@@ -35,11 +35,7 @@ function getJsxAttrName(prop: ts.JsxAttribute, sf: ts.SourceFile): string {
   return ts.isIdentifier(prop.name) ? prop.name.text : prop.name.getText(sf);
 }
 
-function getJsxStringAttr(
-  attrs: ts.JsxAttributes,
-  attrName: string,
-  sf: ts.SourceFile,
-): string | null {
+function getJsxStringAttr(attrs: ts.JsxAttributes, attrName: string, sf: ts.SourceFile): string | null {
   for (const prop of attrs.properties) {
     if (!ts.isJsxAttribute(prop)) continue;
     if (getJsxAttrName(prop, sf) !== attrName) continue;
@@ -50,14 +46,8 @@ function getJsxStringAttr(
   return null;
 }
 
-function hasJsxAttr(
-  attrs: ts.JsxAttributes,
-  attrName: string,
-  sf: ts.SourceFile,
-): boolean {
-  return attrs.properties.some(
-    (prop) => ts.isJsxAttribute(prop) && getJsxAttrName(prop, sf) === attrName,
-  );
+function hasJsxAttr(attrs: ts.JsxAttributes, attrName: string, sf: ts.SourceFile): boolean {
+  return attrs.properties.some((prop) => ts.isJsxAttribute(prop) && getJsxAttrName(prop, sf) === attrName);
 }
 
 function lineNumberAt(source: string, index: number): number {
@@ -147,11 +137,7 @@ const ACCENT_STRONG_BG_ALLOWLIST = new Set<string>([
  * click delegation on rendered lesson HTML) that are not fake interactive
  * buttons.
  */
-function isAllowedDivClickContainer(
-  relPath: string,
-  attrs: ts.JsxAttributes,
-  sf: ts.SourceFile,
-): boolean {
+function isAllowedDivClickContainer(relPath: string, attrs: ts.JsxAttributes, sf: ts.SourceFile): boolean {
   if (getJsxStringAttr(attrs, 'aria-hidden', sf) === 'true') return true;
   if (getJsxStringAttr(attrs, 'role', sf) === 'dialog') return true;
   if (
@@ -166,8 +152,7 @@ function isAllowedDivClickContainer(
 describe('UI design-system invariants (DESIGN.md)', () => {
   test('1. zero CSS gradients in src/**/*.css', () => {
     const violations: string[] = [];
-    const pattern =
-      /\b(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/gi;
+    const pattern = /\b(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/gi;
 
     for (const file of cssFiles) {
       const raw = readRel(file);
@@ -178,10 +163,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
       }
     }
 
-    assertNoViolations(
-      'CSS gradients are forbidden (use flat paper/surface tokens instead):',
-      violations,
-    );
+    assertNoViolations('CSS gradients are forbidden (use flat paper/surface tokens instead):', violations);
   });
 
   test('2. zero text-transform: uppercase in src/**/*.css', () => {
@@ -197,10 +179,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
       }
     }
 
-    assertNoViolations(
-      'text-transform: uppercase is forbidden by the typography contract:',
-      violations,
-    );
+    assertNoViolations('text-transform: uppercase is forbidden by the typography contract:', violations);
   });
 
   test('3. zero transition: all in src/**/*.css', () => {
@@ -216,10 +195,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
       }
     }
 
-    assertNoViolations(
-      'transition: all is forbidden (list explicit properties instead):',
-      violations,
-    );
+    assertNoViolations('transition: all is forbidden (list explicit properties instead):', violations);
   });
 
   test('4. zero will-change in src/**/*.css', () => {
@@ -272,9 +248,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
         if (!/-backdrop\b/i.test(block.selector)) continue;
         for (const match of block.body.matchAll(inkRgbPattern)) {
           const index = block.bodyStart + (match.index ?? 0);
-          violations.push(
-            `${file}:${lineNumberAt(raw, index)} (${block.selector}): ${linePreviewAt(raw, index)}`,
-          );
+          violations.push(`${file}:${lineNumberAt(raw, index)} (${block.selector}): ${linePreviewAt(raw, index)}`);
         }
       }
     }
@@ -287,8 +261,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
 
   test('7. zero unapproved background: var(--accent-strong) in src/**/*.css', () => {
     const violations: string[] = [];
-    const bgAccentStrongPattern =
-      /\bbackground(?:-color)?\s*:\s*var\(\s*--accent-strong\b/gi;
+    const bgAccentStrongPattern = /\bbackground(?:-color)?\s*:\s*var\(\s*--accent-strong\b/gi;
 
     for (const file of cssFiles) {
       const raw = readRel(file);
@@ -297,14 +270,11 @@ describe('UI design-system invariants (DESIGN.md)', () => {
         for (const match of block.body.matchAll(bgAccentStrongPattern)) {
           const selectors = block.selector.split(',').map((s) => s.trim());
           const allAllowlisted =
-            selectors.length > 0 &&
-            selectors.every((sel) => ACCENT_STRONG_BG_ALLOWLIST.has(`${file}::${sel}`));
+            selectors.length > 0 && selectors.every((sel) => ACCENT_STRONG_BG_ALLOWLIST.has(`${file}::${sel}`));
           if (allAllowlisted) continue;
 
           const index = block.bodyStart + (match.index ?? 0);
-          violations.push(
-            `${file}:${lineNumberAt(raw, index)} (${block.selector}): ${linePreviewAt(raw, index)}`,
-          );
+          violations.push(`${file}:${lineNumberAt(raw, index)} (${block.selector}): ${linePreviewAt(raw, index)}`);
         }
       }
     }
@@ -338,10 +308,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
       visit(sf);
     }
 
-    assertNoViolations(
-      'dangerouslySetInnerHTML is ONLY permitted inside src/math/MathText.tsx:',
-      violations,
-    );
+    assertNoViolations('dangerouslySetInnerHTML is ONLY permitted inside src/math/MathText.tsx:', violations);
     expect(mathTextHits).toBeGreaterThanOrEqual(1);
 
     const mathTextSource = readRel('src/math/MathText.tsx');
@@ -377,10 +344,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
       visit(sf);
     }
 
-    assertNoViolations(
-      'Exclamation marks (`!`) are forbidden in Russian UI copy:',
-      violations,
-    );
+    assertNoViolations('Exclamation marks (`!`) are forbidden in Russian UI copy:', violations);
   });
 
   test('10. index.html declares color-scheme and theme-color meta tags', () => {
@@ -412,10 +376,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
       visit(sf);
     }
 
-    assertNoViolations(
-      'Use semantic <button> or <a> elements instead of clickable <div>/<span>:',
-      violations,
-    );
+    assertNoViolations('Use semantic <button> or <a> elements instead of clickable <div>/<span>:', violations);
   });
 
   test('12. src/styles.css defines required dark/light contrast tokens without blanket animation kill', () => {
@@ -423,7 +384,8 @@ describe('UI design-system invariants (DESIGN.md)', () => {
     const clean = stripCssComments(raw);
 
     const lightBlock = extractRootBlock(clean, ':root');
-    const darkBlock = extractRootBlock(clean, ":root[data-theme='dark']");
+    const darkBlock =
+      extractRootBlock(clean, ":root[data-theme='dark']") ?? extractRootBlock(clean, ':root[data-theme="dark"]');
 
     expect(lightBlock).not.toBeNull();
     expect(darkBlock).not.toBeNull();
@@ -451,8 +413,7 @@ describe('UI design-system invariants (DESIGN.md)', () => {
     }
     assertNoViolations('Required contrast tokens missing in src/styles.css:', missing);
 
-    const blanketKillPattern =
-      /\*\s*,\s*\*::before\s*,\s*\*::after\s*\{[^}]*\banimation-name\s*:\s*none\b/i;
+    const blanketKillPattern = /\*\s*,\s*\*::before\s*,\s*\*::after\s*\{[^}]*\banimation-name\s*:\s*none\b/i;
     const killMatch = clean.match(blanketKillPattern);
     if (killMatch) {
       const line = lineNumberAt(raw, killMatch.index ?? 0);

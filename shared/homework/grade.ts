@@ -33,9 +33,7 @@ export function grade(
   const allowBlank = Boolean(options.allowBlank);
   const questions = flattenQuestions(h);
   const known = new Set(questions.map((q) => q.id));
-  const skip = [
-    ...new Set(skipped.filter((id): id is string => typeof id === 'string' && known.has(id))),
-  ];
+  const skip = [...new Set(skipped.filter((id): id is string => typeof id === 'string' && known.has(id)))];
   const skipSet = new Set(skip);
   const clean: Record<string, AnswerValue> = {};
   const results: Record<string, boolean | null> = {};
@@ -45,8 +43,7 @@ export function grade(
       results[q.id] = null;
       continue;
     }
-    const value =
-      answers && Object.prototype.hasOwnProperty.call(answers, q.id) ? answers[q.id] : undefined;
+    const value = answers && Object.prototype.hasOwnProperty.call(answers, q.id) ? answers[q.id] : undefined;
     if (q.type === 'open') {
       if (value === undefined || value === null) {
         if (allowBlank) {
@@ -96,9 +93,7 @@ export function grade(
         : null;
       clean[q.id] = unique;
       results[q.id] = Boolean(
-        expected &&
-          expected.size === unique.length &&
-          unique.every((item) => expected.has(item)),
+        expected && expected.size === unique.length && unique.every((item) => expected.has(item)),
       );
     } else if (q.type === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -117,10 +112,7 @@ export function grade(
         }
         return { error: 'Ответьте на все задания перед отправкой' };
       }
-      if (
-        value.length > 20 ||
-        value.some((item) => typeof item !== 'number' || !Number.isFinite(item))
-      ) {
+      if (value.length > 20 || value.some((item) => typeof item !== 'number' || !Number.isFinite(item))) {
         return { error: 'Укажите от 1 до 20 конечных чисел' };
       }
       const submittedNums = value as number[];
@@ -161,9 +153,12 @@ export function grade(
         return { error: 'Ответьте на все задания перед отправкой' };
       }
       const expected = typeof q.answer === 'string' ? q.answer : q.correct;
+      const declaredVariables = Array.isArray(q.variables)
+        ? q.variables.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+        : [];
+      const exprOptions = declaredVariables.length > 0 ? { variables: declaredVariables } : undefined;
       clean[q.id] = trimmed;
-      results[q.id] =
-        typeof expected === 'string' ? expressionsEquivalent(trimmed, expected) : false;
+      results[q.id] = typeof expected === 'string' ? expressionsEquivalent(trimmed, expected, exprOptions) : false;
     } else if (q.type === 'matching') {
       if (!isRecord(value) || !Array.isArray(q.left) || !Array.isArray(q.right)) {
         return { error: 'Укажите соответствие для каждого пункта' };
@@ -202,9 +197,7 @@ export function grade(
       }
       clean[q.id] = cleanMap;
       const expected = isRecord(q.answer) ? q.answer : null;
-      results[q.id] = Boolean(
-        expected && q.left.every((leftKey) => cleanMap[leftKey] === expected[leftKey]),
-      );
+      results[q.id] = Boolean(expected && q.left.every((leftKey) => cleanMap[leftKey] === expected[leftKey]));
     } else if (q.type === 'fraction') {
       const fracObj = isRecord(value) ? value : null;
       const numerator = fracObj ? fracObj.numerator : undefined;
@@ -245,9 +238,5 @@ export function shouldAutoFinalizeSubmission(params: {
   gradingMode?: string | null;
   attachmentCount: number;
 }): boolean {
-  return (
-    params.attachmentCount === 0 &&
-    params.gradingMode !== 'manual' &&
-    isAutoGradableHomework(params.hw)
-  );
+  return params.attachmentCount === 0 && params.gradingMode !== 'manual' && isAutoGradableHomework(params.hw);
 }

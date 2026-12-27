@@ -1,12 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import {
-  MINIMAL_PDF,
-  applyAuth,
-  loginTeacherViaUi,
-  markOnboardingDone,
-} from './support/helpers.ts';
+import { MINIMAL_PDF, applyAuth, loginTeacherViaUi, markOnboardingDone } from './support/helpers.ts';
 
 const journey = {
   createdTitle: '',
@@ -47,14 +42,10 @@ test.beforeAll(() => {
   journey.chatMessage = `Подскажите, пожалуйста, по работе ${tag}: как проверить ответ?`;
 });
 
-test('1. teacher signs in and creates a homework with an open question', async ({
-  page,
-}) => {
+test('1. teacher signs in and creates a homework with an open question', async ({ page }) => {
   await markOnboardingDone(page.context());
   await loginTeacherViaUi(page);
-  await expect(page.getByRole('link', { name: 'Открыть профиль и настройки' })).toContainText(
-    'Мария Петровна',
-  );
+  await expect(page.getByRole('link', { name: 'Открыть профиль и настройки' })).toContainText('Мария Петровна');
 
   await page.goto('/teacher/homeworks');
   await expect(page.getByRole('button', { name: 'Новая работа' })).toBeVisible();
@@ -83,14 +74,9 @@ test('1. teacher signs in and creates a homework with an open question', async (
 
   const [publishResponse] = await Promise.all([
     page.waitForResponse(
-      (response) =>
-        response.url().endsWith('/api/teacher/homework') &&
-        response.request().method() === 'POST',
+      (response) => response.url().endsWith('/api/teacher/homework') && response.request().method() === 'POST',
     ),
-    page
-      .locator('.editor-json__actions')
-      .getByRole('button', { name: 'Опубликовать' })
-      .click(),
+    page.locator('.editor-json__actions').getByRole('button', { name: 'Опубликовать' }).click(),
   ]);
   expect(publishResponse.status(), await publishResponse.text()).toBe(201);
   const published = (await publishResponse.json()) as { id: string; homework: { title: string } };
@@ -119,10 +105,7 @@ test('1. teacher signs in and creates a homework with an open question', async (
   expect(stored?.data.questions[0]?.type).toBe('open');
 });
 
-test('2. teacher assigns a published homework to a linked student', async ({
-  page,
-  request,
-}) => {
+test('2. teacher assigns a published homework to a linked student', async ({ page, request }) => {
   await applyAuth(page.context(), request, 'teacher');
   await page.goto('/teacher/students/dev-student-2');
   await expect(page.getByRole('heading', { name: 'Иван Кузнецов' })).toBeVisible();
@@ -135,9 +118,7 @@ test('2. teacher assigns a published homework to a linked student', async ({
 
   const [assignResponse] = await Promise.all([
     page.waitForResponse(
-      (response) =>
-        response.url().endsWith('/api/teacher/assignments') &&
-        response.request().method() === 'POST',
+      (response) => response.url().endsWith('/api/teacher/assignments') && response.request().method() === 'POST',
     ),
     panel.getByRole('button', { name: 'Назначить работу' }).click(),
   ]);
@@ -149,9 +130,7 @@ test('2. teacher assigns a published homework to a linked student', async ({
   expect(assigned.assignment.title).toBe(journey.assignedTitle);
 
   await expect(page.getByText('Работа назначена ученику')).toBeVisible();
-  await expect(
-    panel.locator('.teacher-flat-row__title').filter({ hasText: journey.assignedTitle }),
-  ).toBeVisible();
+  await expect(panel.locator('.teacher-flat-row__title').filter({ hasText: journey.assignedTitle })).toBeVisible();
 });
 
 test('3. student draft survives a reload and is restored from the server on a fresh session', async ({
@@ -165,11 +144,26 @@ test('3. student draft survives a reload and is restored from the server on a fr
 
   const answerInput = page.locator('[data-question-id="q1"] textarea');
   await expect(answerInput).toBeVisible();
-  const saved = page.waitForResponse((response) =>
-    response.request().method() === 'PUT' &&
-    response.url().endsWith(`/api/assignments/${journey.assignmentId}/draft`),
-  );
+  const draftUrl = `**/api/assignments/${journey.assignmentId}/draft`;
+  const retrySave = page.getByRole('button', { name: 'Повторить сохранение' });
+  await page.route(draftUrl, (route) => route.abort(), { times: 1 });
+  await answerInput.fill('x = 7');
+  await expect(page.getByRole('status').filter({ hasText: 'Черновик не синхронизирован' })).toBeVisible();
+  await expect(answerInput).toHaveValue('x = 7');
+  const [manualSave] = await Promise.all([page.waitForResponse(draftUrl), retrySave.click()]);
+  expect(manualSave.ok()).toBe(true);
+  expect(manualSave.request().postDataJSON().answers.q1).toBe('x = 7');
+  await expect(page.getByText('Черновик сохранён')).toBeVisible();
+
+  await page.route(draftUrl, (route) => route.abort(), { times: 1 });
   await answerInput.fill(journey.studentAnswer);
+  await expect(retrySave).toBeVisible();
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' &&
+      response.url().endsWith(`/api/assignments/${journey.assignmentId}/draft`),
+  );
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
   expect((await saved).ok()).toBe(true);
   await expect(page.getByText('Черновик сохранён')).toBeVisible({ timeout: 15_000 });
 
@@ -189,9 +183,7 @@ test('3. student draft survives a reload and is restored from the server on a fr
   const freshPage = await freshContext.newPage();
   await freshPage.goto(`/assignment/${journey.assignmentId}`);
   await expect(freshPage.getByRole('heading', { name: journey.homeworkTitle })).toBeVisible();
-  await expect(freshPage.locator('[data-question-id="q1"] textarea')).toHaveValue(
-    journey.studentAnswer,
-  );
+  await expect(freshPage.locator('[data-question-id="q1"] textarea')).toHaveValue(journey.studentAnswer);
   await freshContext.close();
 });
 
@@ -208,7 +200,9 @@ test('4. upload keeps submit disabled while in flight, then the student submits 
   writeFileSync(pdfPath, MINIMAL_PDF, 'latin1');
 
   let releaseUpload!: () => void;
-  const uploadGate = new Promise<void>((resolve) => { releaseUpload = resolve; });
+  const uploadGate = new Promise<void>((resolve) => {
+    releaseUpload = resolve;
+  });
   const uploadStarted = page.waitForRequest('**/api/media/upload');
   await page.route('**/api/media/upload', async (route) => {
     await uploadGate;
@@ -222,9 +216,7 @@ test('4. upload keeps submit disabled while in flight, then the student submits 
   const submitButton = page.locator('.submit-bar button[type="submit"]');
   await expect(submitButton).toBeDisabled();
   await expect(submitButton).toHaveText('Загружаем файлы…');
-  await expect(
-    page.getByText('Загружаем файлы, отправка откроется после завершения…'),
-  ).toBeVisible();
+  await expect(page.getByText('Загружаем файлы, отправка откроется после завершения…')).toBeVisible();
 
   releaseUpload();
   await expect(page.locator('.uploader__card-name', { hasText: 'solution.pdf' })).toBeVisible();
@@ -232,37 +224,62 @@ test('4. upload keeps submit disabled while in flight, then the student submits 
   await expect(submitButton).toHaveText('Отправить ответы');
   await page.unroute('**/api/media/upload');
 
+  // Commit on the real server, then lose the response before the browser sees it.
+  const submitUrl = `**/api/assignments/${journey.assignmentId}/submit`;
+  let committedId = '';
+  let firstKey = '';
+  await page.route(
+    submitUrl,
+    async (route) => {
+      firstKey = route.request().headers()['idempotency-key'];
+      const committed = await route.fetch();
+      expect(committed.status(), await committed.text()).toBe(201);
+      committedId = (await committed.json()).submission.id;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await submitButton.click();
+  const retrySubmit = page.getByRole('button', { name: 'Повторить', exact: true });
+  await expect(retrySubmit).toBeVisible();
+  await expect(page.locator('[data-question-id="q1"] textarea')).toHaveValue(journey.studentAnswer);
+  await expect(page.locator('.uploader__card-name', { hasText: 'solution.pdf' })).toBeVisible();
+  expect(firstKey).toBeTruthy();
   const [submitResponse] = await Promise.all([
     page.waitForResponse(
       (response) =>
         response.url().includes(`/api/assignments/${journey.assignmentId}/submit`) &&
         response.request().method() === 'POST',
     ),
-    submitButton.click(),
+    retrySubmit.click(),
   ]);
   expect(submitResponse.status(), await submitResponse.text()).toBeLessThan(300);
-  const submitted = (await submitResponse.json()) as { submission: { id: string } };
+  expect(submitResponse.request().headers()['idempotency-key']).toBe(firstKey);
+  const submitted = (await submitResponse.json()) as { idempotent: boolean; submission: { id: string } };
+  expect(submitted.idempotent).toBe(true);
+  expect(submitted.submission.id).toBe(committedId);
   journey.submissionId = submitted.submission.id;
   expect(journey.submissionId).toBeTruthy();
 
   await expect(page.getByRole('heading', { name: 'Работа отправлена' })).toBeVisible();
   await expect(page.getByText('Прикреплено файлов: 1.')).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  const detail = await page.request.get(`/api/assignments/${journey.assignmentId}`);
+  expect(await detail.json()).toMatchObject({
+    assignment: { attemptsUsed: 1 },
+    submissions: [{ id: committedId, attemptNo: 1 }],
+    draft: { updatedAt: null },
+  });
   await page.getByRole('button', { name: 'Открыть отправленную работу' }).click();
   await expect(page.getByRole('heading', { name: journey.homeworkTitle })).toBeVisible();
   await expect(page.locator('.review-head .status-pill')).toContainText('На проверке');
   await expect(page.locator('.review-pdf-row', { hasText: 'solution.pdf' })).toBeVisible();
 });
 
-test('5. teacher opens the submission and returns it for revision with feedback', async ({
-  page,
-  request,
-}) => {
+test('5. teacher opens the submission and returns it for revision with feedback', async ({ page, request }) => {
   await applyAuth(page.context(), request, 'teacher');
   await page.goto('/teacher/queue');
-  const queueRow = page
-    .locator('.queue-row__btn')
-    .filter({ hasText: journey.homeworkTitle })
-    .first();
+  const queueRow = page.locator('.queue-row__btn').filter({ hasText: journey.homeworkTitle }).first();
   await expect(queueRow).toBeVisible({ timeout: 15_000 });
   await queueRow.click();
   await expect(page.getByRole('heading', { name: journey.homeworkTitle })).toBeVisible();
@@ -300,11 +317,7 @@ test('5. teacher opens the submission and returns it for revision with feedback'
   await expect(page.locator('.split-review__topbar .teacher-status')).toContainText('На доработке');
 });
 
-test('6. student revises and resubmits, then teacher finalizes as reviewed', async ({
-  page,
-  request,
-  browser,
-}) => {
+test('6. student revises and resubmits, then teacher finalizes as reviewed', async ({ page, request, browser }) => {
   await applyAuth(page.context(), request, 'student2');
   await page.goto(`/submission/${journey.submissionId}`);
   await expect(page.getByRole('heading', { name: journey.homeworkTitle })).toBeVisible();
@@ -344,9 +357,7 @@ test('6. student revises and resubmits, then teacher finalizes as reviewed', asy
   await applyAuth(teacherContext, request, 'teacher');
   const teacherPage = await teacherContext.newPage();
   await teacherPage.goto(`/teacher/submissions/${journey.resubmissionId}`);
-  await expect(
-    teacherPage.getByRole('heading', { name: journey.homeworkTitle }),
-  ).toBeVisible();
+  await expect(teacherPage.getByRole('heading', { name: journey.homeworkTitle })).toBeVisible();
   await expect(teacherPage.getByText('Попытка 2').first()).toBeVisible();
 
   await teacherPage
@@ -365,9 +376,7 @@ test('6. student revises and resubmits, then teacher finalizes as reviewed', asy
   ]);
   expect(finalizeResponse.ok(), await finalizeResponse.text()).toBeTruthy();
   await expect(teacherPage.getByText('Проверка завершена')).toBeVisible();
-  await expect(teacherPage.locator('.split-review__topbar .teacher-status')).toContainText(
-    'Проверено',
-  );
+  await expect(teacherPage.locator('.split-review__topbar .teacher-status')).toContainText('Проверено');
   await teacherContext.close();
 
   await page.goto(`/submission/${journey.resubmissionId}`);
@@ -378,10 +387,7 @@ test('6. student revises and resubmits, then teacher finalizes as reviewed', asy
   await expect(page.locator('.review-view').getByText(journey.questionFinalComment)).toBeVisible();
 });
 
-test('7. lesson resizes on desktop and stores a personal selection note for the student', async ({
-  page,
-  request,
-}) => {
+test('7. lesson resizes on desktop and stores a personal selection note for the student', async ({ page, request }) => {
   await applyAuth(page.context(), request, 'student');
   const viewportWidth = page.viewportSize()?.width ?? 1440;
   const isMobileProject = viewportWidth <= 768;
@@ -414,10 +420,7 @@ test('7. lesson resizes on desktop and stores a personal selection note for the 
   const drawer = page.locator('.note-notes-drawer');
   await expect(drawer).toBeVisible();
 
-  const quoteParagraph = page
-    .locator('.note-body p')
-    .filter({ hasText: 'Знаменатель дроби не равен нулю' })
-    .first();
+  const quoteParagraph = page.locator('.note-body p').filter({ hasText: 'Знаменатель дроби не равен нулю' }).first();
   await quoteParagraph.scrollIntoViewIfNeeded();
   await quoteParagraph.selectText();
   const addNoteButton = page.getByRole('button', { name: 'Добавить заметку' });
@@ -442,11 +445,7 @@ test('7. lesson resizes on desktop and stores a personal selection note for the 
   }
 });
 
-test('8. student chat carries the assignment context and the teacher sees it', async ({
-  page,
-  request,
-  browser,
-}) => {
+test('8. student chat carries the assignment context and the teacher sees it', async ({ page, request, browser }) => {
   await applyAuth(page.context(), request, 'student2');
   await page.goto(`/assignment/${journey.assignmentId}`);
   await expect(page.getByRole('heading', { name: journey.homeworkTitle })).toBeVisible();
@@ -476,13 +475,41 @@ test('8. student chat carries the assignment context and the teacher sees it', a
   await applyAuth(teacherContext, request, 'teacher');
   const teacherPage = await teacherContext.newPage();
   await teacherPage.goto('/teacher/messages?peer=dev-student-2');
-  const teacherMessage = teacherPage
-    .locator('.chat-msg')
-    .filter({ hasText: journey.chatMessage })
-    .first();
+  const teacherMessage = teacherPage.locator('.chat-msg').filter({ hasText: journey.chatMessage }).first();
   await expect(teacherMessage).toBeVisible({ timeout: 15_000 });
-  await expect(teacherMessage.locator('.chat-context-card--message')).toContainText(
-    journey.homeworkTitle,
-  );
+  await expect(teacherMessage.locator('.chat-context-card--message')).toContainText(journey.homeworkTitle);
   await teacherContext.close();
+});
+
+test('9. a changed public answer starts a new submission, then a lost response replays it', async ({ page }) => {
+  await page.goto(`/homework/${journey.createdId}`);
+  const answer = page.locator('[data-question-id="q1"] textarea');
+  const submit = page.locator('.submit-bar button[type="submit"]');
+  const retry = page.getByRole('button', { name: 'Повторить', exact: true });
+  const url = '**/api/submit';
+  await answer.fill(journey.studentAnswer);
+  await page.route(url, (route) => route.abort(), { times: 1 });
+  const [first] = await Promise.all([page.waitForRequest(url), submit.click()]);
+  await expect(retry).toBeVisible();
+  await answer.fill(journey.correctedAnswer);
+
+  let committedId = '';
+  await page.route(
+    url,
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status(), await response.text()).toBe(201);
+      committedId = (await response.json()).submissionId;
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const [changed] = await Promise.all([page.waitForRequest(url), retry.click()]);
+  expect(changed.postDataJSON().answers.q1).toBe(journey.correctedAnswer);
+  expect(changed.headers()['idempotency-key']).not.toBe(first.headers()['idempotency-key']);
+  await expect(retry).toBeVisible();
+  const [replay] = await Promise.all([page.waitForResponse(url), retry.click()]);
+  expect(replay.request().headers()['idempotency-key']).toBe(changed.headers()['idempotency-key']);
+  expect(await replay.json()).toMatchObject({ idempotent: true, submissionId: committedId });
+  await expect(page.getByRole('heading', { name: 'Ответы отправлены' })).toBeVisible();
 });

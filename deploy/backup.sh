@@ -1,30 +1,43 @@
 #!/usr/bin/env bash
 # Creates a PostgreSQL custom-format dump from `$PG_CONTAINER` (default `postgres`), backs up
 # local `/data/uploads` or creates a timestamped snapshot archive of RustFS S3 media
-# matching the DB dump timestamp, optionally verifies DB + matching attachment snapshot
-# restoration (`--verify`), syncs offsite via `rclone`, rotates local backups older than
-# RETENTION_DAYS (default 14), and sends a Telegram failure alert when configured.
+# matching the DB dump timestamp, verifies DB + matching attachment snapshot restoration
+# by default (`--no-verify` explicitly opts out), syncs offsite via `rclone`, rotates local
+# backups older than RETENTION_DAYS (default 14), and sends a Telegram failure alert when
+# configured. Snapshots are staged until integrity and restore verification pass, so a
+# failed snapshot is never left as a final backup or sent/rotated.
 #
 # Usage:
 #   ./deploy/backup.sh
+#   ./deploy/backup.sh --no-verify
 #   ./deploy/backup.sh --verify
 #   ./deploy/backup.sh --verify-only
-#   BACKUP_DIR=/var/backups/anymath RETENTION_DAYS=14 RCLONE_REMOTE=offsite:anymath ./deploy/backup.sh --verify
+#   BACKUP_DIR=/var/backups/anymath RETENTION_DAYS=14 RCLONE_REMOTE=offsite:anymath ./deploy/backup.sh
 set -Eeuo pipefail
 umask 077
 
-VERIFY_RESTORE=0
+VERIFY_RESTORE=1
 VERIFY_ONLY=0
+NO_VERIFY_REQUESTED=0
+VERIFY_REQUESTED=0
 
 usage() {
   cat <<'EOF'
-Usage: ./deploy/backup.sh [--verify] [--verify-only]
+Usage: ./deploy/backup.sh [--verify|--no-verify] [--verify-only]
+
+Normal backups test-restore the new DB dump and verify all referenced attachment keys
+exist in the matching snapshot before finalizing, rotating, or sending offsite backups.
 
 Options:
-  --verify       After creating the dump and attachment snapshot, test-restore the DB dump
-                 and verify all referenced attachment keys exist in the matching snapshot.
-  --verify-only  Skip creating a new dump and verify the latest existing DB dump + matching
-                 attachment snapshot in BACKUP_DIR.
+  --no-verify    Explicitly skip the test-restore/attachment verification for a normal
+                 backup. Basic dump and archive integrity checks still run, and the
+                 snapshot is finalized, synced offsite, and rotated without restore
+                 proof. Cannot be combined with --verify or --verify-only.
+  --verify       Verify the new snapshot after creating it (default; kept for
+                 compatibility with existing cron/scripts).
+  --verify-only  Skip creating a new snapshot and verify the latest existing DB dump +
+                 matching attachment snapshot in BACKUP_DIR. Takes no offsite or retention
+                 actions.
   -h, --help     Show this help message.
 
 Environment variables (also read from .env when present):
@@ -54,6 +67,11 @@ for arg in "$@"; do
   case "$arg" in
     --verify)
       VERIFY_RESTORE=1
+      VERIFY_REQUESTED=1
+      ;;
+    --no-verify)
+      VERIFY_RESTORE=0
+      NO_VERIFY_REQUESTED=1
       ;;
     --verify-only)
       VERIFY_RESTORE=1
@@ -70,6 +88,11 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [ "$NO_VERIFY_REQUESTED" -eq 1 ] && { [ "$VERIFY_REQUESTED" -eq 1 ] || [ "$VERIFY_ONLY" -eq 1 ]; }; then
+  echo "[backup] --no-verify cannot be combined with --verify or --verify-only." >&2
+  exit 2
+fi
 
 cd "$(dirname "$0")/.."
 
@@ -231,6 +254,9 @@ resolve_s3_endpoint() {
 }
 
 CURRENT_STEP="init"
+STAGE_DIR=""
+PUBLISHED_FILES=()
+PUBLISH_COMMITTED=0
 DB_TMP=""
 UPLOADS_TMP=""
 S3_ARCHIVE_TMP=""
@@ -266,9 +292,17 @@ cleanup_verify_db() {
 }
 
 cleanup() {
+  if [ "$PUBLISH_COMMITTED" -eq 0 ] && [ "${#PUBLISHED_FILES[@]}" -gt 0 ]; then
+    rm -f -- "${PUBLISHED_FILES[@]}" || true
+    PUBLISHED_FILES=()
+  fi
   [ -n "$DB_TMP" ] && rm -f "$DB_TMP" || true
   [ -n "$UPLOADS_TMP" ] && rm -f "$UPLOADS_TMP" || true
   [ -n "$S3_ARCHIVE_TMP" ] && rm -f "$S3_ARCHIVE_TMP" || true
+  if [ -n "$STAGE_DIR" ]; then
+    rm -rf "$STAGE_DIR" || true
+    STAGE_DIR=""
+  fi
   [ -n "$VERIFY_TMP_DIR" ] && rm -rf "$VERIFY_TMP_DIR" || true
   cleanup_verify_db
 }
@@ -312,21 +346,23 @@ ARCHIVED_UPLOADS=0
 ARCHIVED_S3=0
 
 if [ "$VERIFY_ONLY" -eq 0 ]; then
+  if [ -e "$DB_FILE" ]; then
+    echo "[backup] Refusing to overwrite existing snapshot: $DB_FILE" >&2
+    exit 1
+  fi
+  STAGE_DIR="$(mktemp -d "$BACKUP_DIR/.anymath-backup-${STAMP}.XXXXXX")"
   CURRENT_STEP="pg_dump"
-  DB_TMP="${DB_FILE}.tmp"
+  DB_TMP="$STAGE_DIR/$(basename "$DB_FILE")"
   echo "[backup] Dumping database '${PG_DB}' from '${PG_CONTAINER}'..."
   docker exec "$PG_CONTAINER" pg_dump -U "$PG_USER" -d "$PG_DB" \
     --format=custom --no-owner --no-privileges > "$DB_TMP"
   if [ ! -s "$DB_TMP" ]; then
-    echo "[backup] Database dump is empty: $DB_TMP" >&2
+    echo "[backup] Database dump is empty: $(basename "$DB_FILE")" >&2
     exit 1
   fi
 
   CURRENT_STEP="pg_restore_list"
   docker exec -i "$PG_CONTAINER" pg_restore --list < "$DB_TMP" >/dev/null
-  mv "$DB_TMP" "$DB_FILE"
-  DB_TMP=""
-  echo "[backup] Database dump written: $DB_FILE ($(du -h "$DB_FILE" | cut -f1))"
 
   CURRENT_STEP="media_backup"
   if is_s3_configured; then
@@ -370,124 +406,91 @@ if [ "$VERIFY_ONLY" -eq 0 ]; then
         rclone --config /dev/null sync "$S3_REMOTE_PATH" "$S3_MIRROR_DIR"
     fi
 
-    S3_ARCHIVE_TMP="${S3_ARCHIVE_FILE}.tmp"
+    S3_ARCHIVE_TMP="$STAGE_DIR/$(basename "$S3_ARCHIVE_FILE")"
     tar -czf "$S3_ARCHIVE_TMP" -C "$S3_MIRROR_DIR" .
     if [ ! -s "$S3_ARCHIVE_TMP" ]; then
-      echo "[backup] S3 snapshot archive is empty: $S3_ARCHIVE_TMP" >&2
+      echo "[backup] S3 snapshot archive is empty: $(basename "$S3_ARCHIVE_FILE")" >&2
       exit 1
     fi
     tar -tzf "$S3_ARCHIVE_TMP" >/dev/null
-    mv "$S3_ARCHIVE_TMP" "$S3_ARCHIVE_FILE"
-    S3_ARCHIVE_TMP=""
     ARCHIVED_S3=1
-    echo "[backup] S3 snapshot archive written: $S3_ARCHIVE_FILE ($(du -h "$S3_ARCHIVE_FILE" | cut -f1))"
   else
     echo "[backup] Archiving local /data/uploads..."
-    UPLOADS_TMP="${UPLOADS_FILE}.tmp"
+    UPLOADS_TMP="$STAGE_DIR/$(basename "$UPLOADS_FILE")"
     if docker inspect -f '{{.State.Running}}' "$APP_CONTAINER" 2>/dev/null | grep -q true; then
       docker exec "$APP_CONTAINER" tar -czf - -C /data uploads > "$UPLOADS_TMP"
     else
       docker run --rm -v "${UPLOADS_VOLUME}:/data/uploads:ro" alpine:3.20 tar -czf - -C /data uploads > "$UPLOADS_TMP"
     fi
     if [ ! -s "$UPLOADS_TMP" ]; then
-      echo "[backup] Uploads archive is empty: $UPLOADS_TMP" >&2
+      echo "[backup] Uploads archive is empty: $(basename "$UPLOADS_FILE")" >&2
       exit 1
     fi
     tar -tzf "$UPLOADS_TMP" >/dev/null
-    mv "$UPLOADS_TMP" "$UPLOADS_FILE"
-    UPLOADS_TMP=""
     ARCHIVED_UPLOADS=1
-    echo "[backup] Uploads archive written: $UPLOADS_FILE ($(du -h "$UPLOADS_FILE" | cut -f1))"
   fi
 fi
 
-if [ "$VERIFY_RESTORE" -eq 1 ]; then
-  CURRENT_STEP="verify_restore"
-  LATEST_DUMP=""
-  if [ "$VERIFY_ONLY" -eq 0 ] && [ -f "$DB_FILE" ]; then
-    LATEST_DUMP="$DB_FILE"
-  else
-    LATEST_DUMP="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'anymath-db-*.dump' | sort | tail -n 1)"
-  fi
+verify_snapshot() {
+  local dump_file="$1"
+  local archive_file="$2"
+  local archive_kind="$3"
+  local dump_basename archive_entries expected_keys missing_keys migrations_count users_count key_prefix checked_keys missing_count
 
-  if [ -z "$LATEST_DUMP" ] || [ ! -s "$LATEST_DUMP" ]; then
-    echo "[backup] No non-empty dump found in $BACKUP_DIR for --verify." >&2
+  dump_basename="$(basename "$dump_file")"
+  if [ ! -s "$dump_file" ]; then
+    echo "[backup] No non-empty dump found in $BACKUP_DIR for restore verification." >&2
     exit 1
   fi
-
-  DUMP_BASENAME="$(basename "$LATEST_DUMP")"
-  DUMP_STAMP="${DUMP_BASENAME#anymath-db-}"
-  DUMP_STAMP="${DUMP_STAMP%.dump}"
-  if [ -z "$DUMP_STAMP" ] || [ "$DUMP_STAMP" = "$DUMP_BASENAME" ]; then
-    echo "[backup] Could not parse timestamp from dump filename: $DUMP_BASENAME" >&2
-    exit 1
-  fi
-
-  MATCHING_ARCHIVE=""
-  ARCHIVE_KIND=""
-  if is_s3_configured; then
-    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz"
-    ARCHIVE_KIND="s3"
-  elif [ -f "$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz" ]; then
-    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz"
-    ARCHIVE_KIND="local"
-  elif [ -f "$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz" ]; then
-    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz"
-    ARCHIVE_KIND="s3"
-  else
-    MATCHING_ARCHIVE="$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz"
-    ARCHIVE_KIND="local"
-  fi
-
-  if [ ! -s "$MATCHING_ARCHIVE" ]; then
-    echo "[backup] Missing matching ${ARCHIVE_KIND} attachment snapshot for dump '${DUMP_BASENAME}': ${MATCHING_ARCHIVE}" >&2
+  if [ ! -s "$archive_file" ]; then
+    echo "[backup] Missing matching ${archive_kind} attachment snapshot for dump '${dump_basename}': ${archive_file}" >&2
     exit 1
   fi
 
   VERIFY_TMP_DIR="$(mktemp -d)"
-  ARCHIVE_ENTRIES="$VERIFY_TMP_DIR/archive-entries.txt"
-  EXPECTED_KEYS="$VERIFY_TMP_DIR/expected-keys.txt"
-  MISSING_KEYS="$VERIFY_TMP_DIR/missing-keys.txt"
+  archive_entries="$VERIFY_TMP_DIR/archive-entries.txt"
+  expected_keys="$VERIFY_TMP_DIR/expected-keys.txt"
+  missing_keys="$VERIFY_TMP_DIR/missing-keys.txt"
 
-  echo "[backup] Verifying attachment snapshot integrity: $(basename "$MATCHING_ARCHIVE")..."
-  tar -tzf "$MATCHING_ARCHIVE" > "$ARCHIVE_ENTRIES"
+  echo "[backup] Verifying attachment snapshot integrity: $(basename "$archive_file")..."
+  tar -tzf "$archive_file" > "$archive_entries"
 
   VERIFY_DB="anymath_verify_${STAMP//-/}_$$"
-  echo "[backup] Verifying restore of ${DUMP_BASENAME} into temporary DB '${VERIFY_DB}'..."
+  echo "[backup] Verifying restore of ${dump_basename} into temporary DB '${VERIFY_DB}'..."
   docker exec "$PG_CONTAINER" createdb -U "$PG_USER" "$VERIFY_DB"
   docker exec -i "$PG_CONTAINER" pg_restore -U "$PG_USER" -d "$VERIFY_DB" \
-    --no-owner --no-privileges --exit-on-error < "$LATEST_DUMP"
+    --no-owner --no-privileges --exit-on-error < "$dump_file"
 
-  MIGRATIONS_COUNT="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
+  migrations_count="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
     "SELECT COUNT(*) FROM schema_migrations;")"
-  USERS_COUNT="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
+  users_count="$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
     "SELECT COUNT(*) FROM users;")"
 
-  : > "$EXPECTED_KEYS"
+  : > "$expected_keys"
   if [ "$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
     "SELECT to_regclass('public.submission_attachments') IS NOT NULL;")" = "t" ]; then
     docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
-      "SELECT DISTINCT storage_key FROM submission_attachments WHERE storage_key IS NOT NULL AND storage_key <> '';" >> "$EXPECTED_KEYS"
+      "SELECT DISTINCT storage_key FROM submission_attachments WHERE storage_key IS NOT NULL AND storage_key <> '';" >> "$expected_keys"
   fi
   if [ "$(docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
     "SELECT to_regclass('public.chat_attachments') IS NOT NULL;")" = "t" ]; then
     docker exec "$PG_CONTAINER" psql -U "$PG_USER" -d "$VERIFY_DB" -tAc \
-      "SELECT DISTINCT storage_key FROM chat_attachments WHERE storage_key IS NOT NULL AND storage_key <> '';" >> "$EXPECTED_KEYS"
+      "SELECT DISTINCT storage_key FROM chat_attachments WHERE storage_key IS NOT NULL AND storage_key <> '';" >> "$expected_keys"
   fi
 
   cleanup_verify_db
 
-  KEY_PREFIX=""
-  if [ "$ARCHIVE_KIND" = "local" ]; then
-    KEY_PREFIX="uploads/"
+  key_prefix=""
+  if [ "$archive_kind" = "local" ]; then
+    key_prefix="uploads/"
   elif [ -n "$S3_RCLONE_SOURCE" ] && [ -n "$S3_PREFIX_CLEAN" ]; then
     case "${S3_RCLONE_SOURCE%/}" in
-      *"/${S3_PREFIX_CLEAN}") KEY_PREFIX="" ;;
-      *) KEY_PREFIX="${S3_PREFIX_CLEAN}/" ;;
+      *"/${S3_PREFIX_CLEAN}") key_prefix="" ;;
+      *) key_prefix="${S3_PREFIX_CLEAN}/" ;;
     esac
   fi
 
-  awk -v key_prefix="$KEY_PREFIX" '
+  awk -v key_prefix="$key_prefix" '
     NR == FNR {
       sub(/^\.\//, "", $0)
       if ($0 != "" && substr($0, length($0), 1) != "/") {
@@ -511,21 +514,105 @@ if [ "$VERIFY_RESTORE" -eq 1 ]; then
     END {
       printf "%d %d\n", total + 0, missing + 0
     }
-  ' missing_file="$MISSING_KEYS" "$ARCHIVE_ENTRIES" "$EXPECTED_KEYS" > "$VERIFY_TMP_DIR/summary.txt"
+  ' missing_file="$missing_keys" "$archive_entries" "$expected_keys" > "$VERIFY_TMP_DIR/summary.txt"
 
-  read -r CHECKED_KEYS MISSING_COUNT < "$VERIFY_TMP_DIR/summary.txt"
-  if [ "${MISSING_COUNT:-0}" -gt 0 ]; then
-    echo "[backup] Attachment verification FAILED: ${MISSING_COUNT} of ${CHECKED_KEYS} referenced key(s) missing from $(basename "$MATCHING_ARCHIVE"):" >&2
-    head -n 10 "$MISSING_KEYS" | sed 's/^/  - /' >&2
+  read -r checked_keys missing_count < "$VERIFY_TMP_DIR/summary.txt"
+  if [ "${missing_count:-0}" -gt 0 ]; then
+    echo "[backup] Attachment verification FAILED: ${missing_count} of ${checked_keys} referenced key(s) missing from $(basename "$archive_file"):" >&2
+    head -n 10 "$missing_keys" | sed 's/^/  - /' >&2
     exit 1
   fi
 
   rm -rf "$VERIFY_TMP_DIR"
   VERIFY_TMP_DIR=""
-  echo "[backup] Restore verification passed (migrations=${MIGRATIONS_COUNT}, users=${USERS_COUNT}, attachments_checked=${CHECKED_KEYS:-0}, snapshot=$(basename "$MATCHING_ARCHIVE"))."
+  echo "[backup] Restore verification passed (migrations=${migrations_count}, users=${users_count}, attachments_checked=${checked_keys:-0}, snapshot=$(basename "$archive_file"))."
+}
+
+publish_snapshot() {
+  CURRENT_STEP="publish_snapshot"
+  if [ -e "$DB_FILE" ] \
+    || { [ "$ARCHIVED_S3" -eq 1 ] && [ -e "$S3_ARCHIVE_FILE" ]; } \
+    || { [ "$ARCHIVED_UPLOADS" -eq 1 ] && [ -e "$UPLOADS_FILE" ]; }; then
+    echo "[backup] Refusing to overwrite an existing snapshot for timestamp ${STAMP}." >&2
+    exit 1
+  fi
+
+  mv "$DB_TMP" "$DB_FILE"
+  PUBLISHED_FILES+=("$DB_FILE")
+  DB_TMP=""
+
+  if [ "$ARCHIVED_S3" -eq 1 ]; then
+    mv "$S3_ARCHIVE_TMP" "$S3_ARCHIVE_FILE"
+    PUBLISHED_FILES+=("$S3_ARCHIVE_FILE")
+    S3_ARCHIVE_TMP=""
+  elif [ "$ARCHIVED_UPLOADS" -eq 1 ]; then
+    mv "$UPLOADS_TMP" "$UPLOADS_FILE"
+    PUBLISHED_FILES+=("$UPLOADS_FILE")
+    UPLOADS_TMP=""
+  else
+    echo "[backup] Snapshot archive was not created." >&2
+    exit 1
+  fi
+
+  PUBLISH_COMMITTED=1
+  echo "[backup] Database dump written: $DB_FILE ($(du -h "$DB_FILE" | cut -f1))"
+  if [ "$ARCHIVED_S3" -eq 1 ]; then
+    echo "[backup] S3 snapshot archive written: $S3_ARCHIVE_FILE ($(du -h "$S3_ARCHIVE_FILE" | cut -f1))"
+  else
+    echo "[backup] Uploads archive written: $UPLOADS_FILE ($(du -h "$UPLOADS_FILE" | cut -f1))"
+  fi
+}
+
+if [ "$VERIFY_RESTORE" -eq 1 ]; then
+  CURRENT_STEP="verify_restore"
+  if [ "$VERIFY_ONLY" -eq 0 ]; then
+    VERIFY_DUMP="$DB_TMP"
+    if [ "$ARCHIVED_S3" -eq 1 ]; then
+      VERIFY_ARCHIVE="$S3_ARCHIVE_TMP"
+      VERIFY_ARCHIVE_KIND="s3"
+    elif [ "$ARCHIVED_UPLOADS" -eq 1 ]; then
+      VERIFY_ARCHIVE="$UPLOADS_TMP"
+      VERIFY_ARCHIVE_KIND="local"
+    else
+      echo "[backup] No staged attachment snapshot found for restore verification." >&2
+      exit 1
+    fi
+  else
+    VERIFY_DUMP="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'anymath-db-*.dump' | sort | tail -n 1)"
+    if [ -z "$VERIFY_DUMP" ] || [ ! -s "$VERIFY_DUMP" ]; then
+      echo "[backup] No non-empty dump found in $BACKUP_DIR for restore verification." >&2
+      exit 1
+    fi
+
+    DUMP_BASENAME="$(basename "$VERIFY_DUMP")"
+    DUMP_STAMP="${DUMP_BASENAME#anymath-db-}"
+    DUMP_STAMP="${DUMP_STAMP%.dump}"
+    if [ -z "$DUMP_STAMP" ] || [ "$DUMP_STAMP" = "$DUMP_BASENAME" ]; then
+      echo "[backup] Could not parse timestamp from dump filename: $DUMP_BASENAME" >&2
+      exit 1
+    fi
+
+    if is_s3_configured; then
+      VERIFY_ARCHIVE="$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz"
+      VERIFY_ARCHIVE_KIND="s3"
+    elif [ -f "$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz" ]; then
+      VERIFY_ARCHIVE="$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz"
+      VERIFY_ARCHIVE_KIND="local"
+    elif [ -f "$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz" ]; then
+      VERIFY_ARCHIVE="$BACKUP_DIR/anymath-s3-${DUMP_STAMP}.tar.gz"
+      VERIFY_ARCHIVE_KIND="s3"
+    else
+      VERIFY_ARCHIVE="$BACKUP_DIR/anymath-uploads-${DUMP_STAMP}.tar.gz"
+      VERIFY_ARCHIVE_KIND="local"
+    fi
+  fi
+
+  verify_snapshot "$VERIFY_DUMP" "$VERIFY_ARCHIVE" "$VERIFY_ARCHIVE_KIND"
 fi
 
 if [ "$VERIFY_ONLY" -eq 0 ]; then
+  publish_snapshot
+
   if [ -n "$RCLONE_REMOTE" ]; then
     CURRENT_STEP="rclone_offsite"
     if ! command -v rclone >/dev/null 2>&1; then

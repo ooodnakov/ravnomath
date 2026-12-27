@@ -1,14 +1,7 @@
 const CACHE_PREFIX = 'anymath-';
 const CACHE_NAME = `${CACHE_PREFIX}shell-v2`;
 const MAX_CACHE_ENTRIES = 80;
-const PRIVATE_ROUTE_PREFIXES = [
-  '/teacher',
-  '/admin',
-  '/login',
-  '/reset-password',
-  '/oauth',
-  '/upload',
-];
+const PRIVATE_ROUTE_PREFIXES = ['/teacher', '/admin', '/login', '/reset-password', '/oauth', '/upload', '/invite'];
 
 const OFFLINE_HTML = `<!doctype html>
 <html lang="ru">
@@ -79,11 +72,10 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys
-            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
-            .map((key) => caches.delete(key)),
+          keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key)),
         ),
       )
+      .then(() => prunePrivateCacheEntries().catch(() => {}))
       .then(() => self.clients.claim()),
   );
 });
@@ -93,20 +85,14 @@ function shouldBypass(url) {
   const p = url.pathname;
   if (p === '/api' || p.startsWith('/api/')) return true;
   if (p === '/sw.js') return true;
-  if (
-    p.startsWith('/@') ||
-    p.startsWith('/src/') ||
-    p.startsWith('/node_modules/')
-  ) {
+  if (p.startsWith('/@') || p.startsWith('/src/') || p.startsWith('/node_modules/')) {
     return true;
   }
   return false;
 }
 
 function isPrivateRoute(pathname) {
-  return PRIVATE_ROUTE_PREFIXES.some(
-    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-  );
+  return PRIVATE_ROUTE_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
 }
 
 function shouldCacheNavigation(url) {
@@ -136,6 +122,31 @@ async function putInBoundedCache(request, response) {
     const excess = keys.slice(0, keys.length - MAX_CACHE_ENTRIES);
     await Promise.all(excess.map((key) => cache.delete(key)));
   }
+}
+
+async function matchShellCache(request) {
+  const cache = await caches.open(CACHE_NAME);
+  const key = typeof request === 'string' ? new URL(request, self.location.origin).href : request;
+  return cache.match(key);
+}
+
+async function prunePrivateCacheEntries() {
+  const cache = await caches.open(CACHE_NAME);
+  const requests = await cache.keys();
+  await Promise.all(
+    requests.map(async (request) => {
+      try {
+        const keyUrl = typeof request === 'string' ? request : request.url;
+        if (!keyUrl) return;
+        const url = new URL(keyUrl, self.location.origin);
+        if (isPrivateRoute(url.pathname)) {
+          await cache.delete(request);
+        }
+      } catch {
+        // Ignore malformed cache keys during cleanup.
+      }
+    }),
+  );
 }
 
 function createCacheWriter(event) {
@@ -187,9 +198,9 @@ self.addEventListener('fetch', (event) => {
         .catch(async () => {
           writer?.done();
           if (cacheableNav) {
-            const cached = await caches.match(request).catch(() => undefined);
+            const cached = await matchShellCache(request).catch(() => undefined);
             if (cached) return cached;
-            const fallback = await caches.match('/').catch(() => undefined);
+            const fallback = await matchShellCache('/').catch(() => undefined);
             if (fallback) return fallback;
           }
           return new Response(OFFLINE_HTML, {
@@ -249,7 +260,7 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           writer.done();
-          const cached = await caches.match(request).catch(() => undefined);
+          const cached = await matchShellCache(request).catch(() => undefined);
           if (cached) return cached;
           return new Response('Ресурс недоступен без сети', {
             status: 503,
@@ -279,8 +290,7 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const title =
-    typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Математика';
+  const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'Математика';
   const body = typeof data.body === 'string' ? data.body : '';
   const url = typeof data.url === 'string' && data.url.trim() ? data.url.trim() : '/';
   const tag =
@@ -306,40 +316,33 @@ self.addEventListener('notificationclick', (event) => {
   const rawUrl = event.notification && event.notification.data ? event.notification.data.url : '/';
   let targetUrl;
   try {
-    const resolved = new URL(
-      typeof rawUrl === 'string' && rawUrl.trim() ? rawUrl.trim() : '/',
-      self.location.origin,
-    );
-    targetUrl =
-      resolved.origin === self.location.origin
-        ? resolved.href
-        : new URL('/', self.location.origin).href;
+    const resolved = new URL(typeof rawUrl === 'string' && rawUrl.trim() ? rawUrl.trim() : '/', self.location.origin);
+    targetUrl = resolved.origin === self.location.origin ? resolved.href : new URL('/', self.location.origin).href;
   } catch {
     targetUrl = new URL('/', self.location.origin).href;
   }
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      .then(async (clientList) => {
-        for (const client of clientList) {
-          try {
-            const clientUrl = new URL(client.url);
-            if (clientUrl.origin !== self.location.origin) continue;
-            if ('focus' in client) {
-              await client.focus();
-            }
-            if ('navigate' in client && client.url !== targetUrl) {
-              await client.navigate(targetUrl);
-            }
-            return client;
-          } catch {
-            // Try the next open window
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clientList) => {
+      for (const client of clientList) {
+        try {
+          const clientUrl = new URL(client.url);
+          if (clientUrl.origin !== self.location.origin) continue;
+          if ('focus' in client) {
+            await client.focus();
           }
+          if ('navigate' in client && client.url !== targetUrl) {
+            await client.navigate(targetUrl);
+          }
+          return client;
+        } catch {
+          // Try the next open window
         }
-        if (self.clients.openWindow) {
-          return self.clients.openWindow(targetUrl);
-        }
-        return null;
-      }),
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return null;
+    }),
   );
 });

@@ -27,6 +27,7 @@ export type ContentApiMode = 'admin' | 'teacher';
 interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
   body?: unknown;
+  headers?: Record<string, string>;
   secret?: string;
   signal?: AbortSignal;
 }
@@ -47,9 +48,10 @@ export function fetchHomeworks(signal?: AbortSignal): Promise<HomeworkListRespon
   return request<HomeworkListResponse>('/api/homework', { signal });
 }
 
-export function submitHomework(payload: SubmitPayload): Promise<SubmitResponse> {
+export function submitHomework(payload: SubmitPayload, idempotencyKey: string): Promise<SubmitResponse> {
   return request<SubmitResponse>('/api/submit', {
     method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
     body: payload,
   });
 }

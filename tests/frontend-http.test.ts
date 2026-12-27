@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { ApiError as ApiModuleError } from '../src/api.ts';
+import { ApiError as ApiModuleError, submitHomework } from '../src/api.ts';
 import { formatFileSize } from '../src/format.ts';
 import {
   ApiError,
@@ -21,17 +21,11 @@ import {
 } from '../src/http.ts';
 import { ApiError as AnalyticsApiError } from '../src/platform/analyticsApi.ts';
 import { ApiError as ChatApiError } from '../src/platform/chatApi.ts';
-import {
-  ApiError as MediaApiError,
-  normalizeAnnotation,
-  normalizeAttachment,
-} from '../src/platform/mediaApi.ts';
+import { ApiError as MediaApiError, normalizeAnnotation, normalizeAttachment } from '../src/platform/mediaApi.ts';
 import { ApiError as PracticeApiError } from '../src/platform/practiceApi.ts';
+import { submitAssignment } from '../src/platform/studentApi.ts';
 import { ApiError as RpcApiError, unwrapRpc } from '../src/rpc.ts';
-import {
-  ApiError as TeacherApiError,
-  fetchAuthMe as teacherFetchAuthMe,
-} from '../src/teacher/teacherApi.ts';
+import { ApiError as TeacherApiError, fetchAuthMe as teacherFetchAuthMe } from '../src/teacher/teacherApi.ts';
 
 const originalFetch = globalThis.fetch;
 
@@ -39,9 +33,7 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
-function mockFetch(
-  fn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>,
-): void {
+function mockFetch(fn: (input: string | URL | Request, init?: RequestInit) => Promise<Response>): void {
   globalThis.fetch = fn as unknown as typeof fetch;
 }
 
@@ -85,6 +77,30 @@ describe('src/http.ts: unified ApiError and fetchAuthMe identity', () => {
   });
 });
 
+test('submission keys travel in headers without changing public or assignment answers', async () => {
+  const sent: { url: string; key: string | null; body: unknown }[] = [];
+  mockFetch(async (input, init) => {
+    sent.push({
+      url: String(input),
+      key: new Headers(init?.headers).get('idempotency-key'),
+      body: JSON.parse(String(init?.body)),
+    });
+    return new Response(JSON.stringify({ ok: true, submission: { id: 's1' } }), { status: 201 });
+  });
+
+  const answers = { answers: { q1: '7' }, skipped: [], hintsOpened: ['q1'], selfChecks: {} };
+  const homework = { homeworkId: 'hw', ...answers };
+  const assignment = { ...answers, attachmentIds: ['pdf'] };
+  const publicKey = crypto.randomUUID();
+  const assignmentKey = crypto.randomUUID();
+  await submitHomework(homework, publicKey);
+  await submitAssignment('a/b', assignment, assignmentKey);
+  expect(sent).toEqual([
+    { url: '/api/submit', key: publicKey, body: homework },
+    { url: '/api/assignments/a%2Fb/submit', key: assignmentKey, body: assignment },
+  ]);
+});
+
 describe('src/http.ts: httpJson', () => {
   test('sends JSON payload, credentials same-origin, and bearer secret header', async () => {
     let capturedUrl = '';
@@ -117,7 +133,9 @@ describe('src/http.ts: httpJson', () => {
 
   test('applies Russian status fallbacks, custom statusMessages, server error text, and Retry-After', async () => {
     // Server JSON error takes priority
-    mockFetch(async () => new Response(JSON.stringify({ error: 'Собственная ошибка', code: 'E_CUSTOM' }), { status: 400 }));
+    mockFetch(
+      async () => new Response(JSON.stringify({ error: 'Собственная ошибка', code: 'E_CUSTOM' }), { status: 400 }),
+    );
     try {
       await httpJson('/api/test');
       throw new Error('Expected ApiError');
@@ -159,9 +177,7 @@ describe('src/http.ts: httpJson', () => {
 
     // Custom statusMessages override defaults
     mockFetch(async () => new Response('', { status: 404 }));
-    await expect(
-      httpJson('/api/missing', { statusMessages: { 404: 'Диалог не найден.' } }),
-    ).rejects.toMatchObject({
+    await expect(httpJson('/api/missing', { statusMessages: { 404: 'Диалог не найден.' } })).rejects.toMatchObject({
       status: 404,
       message: 'Диалог не найден.',
     });
@@ -251,28 +267,29 @@ describe('src/http.ts: httpFormData', () => {
 
 describe('src/http.ts: fetchAuthMe and normalizers', () => {
   test('fetchAuthMe normalizes user profile and flags', async () => {
-    mockFetch(async () =>
-      new Response(
-        JSON.stringify({
-          user: {
-            id: 'u1',
-            email: 'student@math.local',
-            full_name: 'Софья Орлова',
-            role: 'student',
-            grammatical_gender: 'female',
-            grade: '9 класс',
-            telegram_id: '12345',
-            timezone: 'Europe/Moscow',
-            active: true,
-            created_at: '2026-01-10T00:00:00Z',
-          },
-          unreadNotifications: '3',
-          hasUsers: true,
-          emailVerificationEnabled: true,
-          publicSignupEnabled: false,
-        }),
-        { status: 200 },
-      ),
+    mockFetch(
+      async () =>
+        new Response(
+          JSON.stringify({
+            user: {
+              id: 'u1',
+              email: 'student@math.local',
+              full_name: 'Софья Орлова',
+              role: 'student',
+              grammatical_gender: 'female',
+              grade: '9 класс',
+              telegram_id: '12345',
+              timezone: 'Europe/Moscow',
+              active: true,
+              created_at: '2026-01-10T00:00:00Z',
+            },
+            unreadNotifications: '3',
+            hasUsers: true,
+            emailVerificationEnabled: true,
+            publicSignupEnabled: false,
+          }),
+          { status: 200 },
+        ),
     );
 
     const me = await fetchAuthMe();

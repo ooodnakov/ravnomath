@@ -565,7 +565,6 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
       const submissions = rows.map((row) => {
         const isReviewed = row.status === 'reviewed';
         const hasFeedback = isReviewed || row.status === 'needs_revision';
-        const canSeeAnswers = isReviewed && row.show_answers_after_review !== false;
         return {
           id: String(row.id),
           homework_id: String(row.homework_id),
@@ -573,7 +572,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           title: String(row.title_override || row.homework_title || 'Работа'),
           attempt_no: Number(row.attempt_no || 1),
           status: String(row.status),
-          auto_score: canSeeAnswers && row.auto_score !== null ? Number(row.auto_score) : null,
+          auto_score: isReviewed && row.auto_score !== null ? Number(row.auto_score) : null,
           manual_score: hasFeedback && row.manual_score !== null ? Number(row.manual_score) : null,
           max_score: row.max_score !== null ? Number(row.max_score) : null,
           summary_comment: hasFeedback ? String(row.summary_comment || '') : '',
@@ -731,7 +730,7 @@ export function registerStudentMcpTools(server: McpServer, ctx: McpToolContext):
           canSeeFeedback && sub.comments && typeof sub.comments === 'object'
             ? (sub.comments as Record<string, string>)
             : {},
-        auto_score: canSeeAnswers && sub.auto_score !== null ? Number(sub.auto_score) : null,
+        auto_score: isReviewed && sub.auto_score !== null ? Number(sub.auto_score) : null,
         manual_score: canSeeFeedback && sub.manual_score !== null ? Number(sub.manual_score) : null,
         max_score: sub.max_score !== null ? Number(sub.max_score) : null,
         summary_comment: canSeeFeedback ? String(sub.summary_comment || '') : '',

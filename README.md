@@ -51,13 +51,21 @@ bun run check
 | `bun run db:new <name>` | Создать следующую SQL-миграцию `server/migrations/NNNN_<name>.sql` |
 | `bun run content:check` | Проверить подключённый внешний контент: уроки, учебники, стартовую работу и банк |
 | `bun run test:unit` / `bun run test:integration` | Быстрые unit-тесты / интеграционные тесты |
-| `bun run test:watch` / `bun run test:e2e` | Тесты в режиме наблюдения / E2E Playwright |
+| `bun run test:watch` / `bun run test:e2e` | Тесты в режиме наблюдения / E2E Playwright (Chromium desktop + mobile; production-сборка — `ANYMATH_E2E_PRODUCTION=1 bun run test:e2e`) |
 | `bun run check:fast` | `typecheck` + `test:unit` |
 | `bun run lint` / `bun run format` | Проверка / автоформатирование Biome |
 | `bun run deadcode` / `bun run deps:check` | Проверка неиспользуемого кода и зависимостей через Knip |
 | `bun run mcp:smoke` | MCP smoke-тест против запущенного сервера; по умолчанию только чтение, `--write` включает запись, `--review` с `SUBMISSION_ID=<id>` проверяет ревью |
 | `bun run s3:smoke` | Проверка хранилища; по умолчанию только здоровье/чтение (локально с временным файлом и удалением), `--write` выполняет тестовый цикл put/get/delete |
 | `bun run docs:mcp` / `bun run docs:mcp --check` | Обновить / проверить сгенерированный список инструментов MCP в `docs/mcp.md` |
+
+Проверка production-сборки в браузерах:
+
+```sh
+bunx playwright install chromium firefox webkit
+bun run build:client
+ANYMATH_E2E_PRODUCTION=1 bun run test:e2e
+```
 
 - Для dev-сервера реальная отправка SMTP- и Telegram-уведомлений включается только явным `DEV_EXTERNAL_DELIVERY=1`; по умолчанию внешние уведомления из `bun run dev` не отправляются.
 - `ANYMATH_DEV_DIR` переопределяет каталог локальных данных (по умолчанию `.dev`).
@@ -76,7 +84,7 @@ bun run check
 
 | Раздел | Описание |
 | --- | --- |
-| [Деплой и эксплуатация](./docs/deployment.md) | Docker Compose, переменные окружения ([`.env.example`](./.env.example)), S3, маршрутизация доменов, бэкапы, smoke-проверки и мониторинг |
+| [Деплой и эксплуатация](./docs/deployment.md) | Docker Compose, переменные окружения ([`.env.example`](./.env.example)), S3, маршрутизация доменов, обновление с откатом образа, бэкапы с проверкой восстановления по умолчанию (`--no-verify` / `--verify-only`), мониторинг диска (`MIN_FREE_DISK_MIB`), smoke-проверки |
 | [Задания, уроки и CLI](./docs/content-and-homework.md) | JSON-формат домашних работ, типы заданий, Markdown + KaTeX + SVG-диаграммы, банк заданий, локальные команды и CLI-скрипты |
 | [MCP-интеграция](./docs/mcp.md) | Подключение по OAuth 2.1 и персональным ключам, сгенерированный список инструментов и ролей, проверка работ по фото и [пакет плагина](./plugins/anymath/README.md) |
 | [Архитектура](./docs/architecture.md) | Структура репозитория (`shared/*`, `lib.ts` как реэкспорт), идемпотентные миграции, инварианты безопасности и FSRS |

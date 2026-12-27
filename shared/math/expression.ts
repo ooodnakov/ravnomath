@@ -65,9 +65,7 @@ export type ParseExpressionResult =
   | { ok: true; ast: ExpressionAst; variables: string[]; error: null }
   | { ok: false; ast: null; variables: string[]; error: string };
 
-type NormalizeResult =
-  | { ok: true; value: string; error: null }
-  | { ok: false; value: string; error: string };
+type NormalizeResult = { ok: true; value: string; error: null } | { ok: false; value: string; error: string };
 
 type Token =
   | { type: 'number'; value: number; raw: string }
@@ -81,9 +79,7 @@ type Token =
   | { type: 'underscore' }
   | { type: 'deg' };
 
-type TokenizeResult =
-  | { ok: true; tokens: Token[]; error: null }
-  | { ok: false; tokens: Token[]; error: string };
+type TokenizeResult = { ok: true; tokens: Token[]; error: null } | { ok: false; tokens: Token[]; error: string };
 
 const MAX_INPUT_LENGTH = 500;
 const MAX_AST_NODES = 256;
@@ -184,93 +180,41 @@ const SUPERSCRIPT_MAP: Record<string, string> = {
 
 // 12 deterministic irrational sample values (6 negative, 6 positive)
 const BASE_SAMPLES_12: readonly number[] = [
-  -4.3172849123,
-  -2.7182818285,
-  -1.6180339887,
-  -0.9142135624,
-  -0.4320508076,
-  -0.1732050808,
-  0.2360679775,
-  0.5772156649,
-  1.1415926536,
-  1.8320508076,
-  2.9182818285,
-  4.6180339887,
+  -4.3172849123, -2.7182818285, -1.6180339887, -0.9142135624, -0.4320508076, -0.1732050808, 0.2360679775, 0.5772156649,
+  1.1415926536, 1.8320508076, 2.9182818285, 4.6180339887,
 ];
 
 // Dense irrational samples inside (-1, 1) for bounded-domain functions like arcsin/arccos
 const UNIT_INTERVAL_SAMPLES_12: readonly number[] = [
-  -0.9412783419,
-  -0.7836194207,
-  -0.6291407358,
-  -0.3718294061,
-  -0.2149083726,
-  -0.0684192735,
-  0.0917384625,
-  0.2184930716,
-  0.3917284063,
-  0.5294182736,
-  0.7318492065,
-  0.8937162849,
+  -0.9412783419, -0.7836194207, -0.6291407358, -0.3718294061, -0.2149083726, -0.0684192735, 0.0917384625, 0.2184930716,
+  0.3917284063, 0.5294182736, 0.7318492065, 0.8937162849,
 ];
 
 // Extended shifted samples for domain-restricted expressions like sqrt(x - 5) or ln(x - 10)
 const EXTENDED_SAMPLES_12: readonly number[] = [
-  -37.7320508076,
-  -25.4142135624,
-  -18.2360679775,
-  -12.6180339887,
-  -8.7182818285,
-  -6.1415926536,
-  6.1415926536,
-  8.7182818285,
-  12.6180339887,
-  18.2360679775,
-  25.4142135624,
-  37.7320508076,
+  -37.7320508076, -25.4142135624, -18.2360679775, -12.6180339887, -8.7182818285, -6.1415926536, 6.1415926536,
+  8.7182818285, 12.6180339887, 18.2360679775, 25.4142135624, 37.7320508076,
 ];
 
 // Wide irrational bands for larger domain shifts like sqrt(x - 40) or ln(x - 100)
 const WIDE_SAMPLES_12: readonly number[] = [
-  -314.159265359,
-  -217.828182846,
-  -141.421356237,
-  -89.618033989,
-  -58.732050808,
-  -42.236067978,
-  42.236067978,
-  58.732050808,
-  89.618033989,
-  141.421356237,
-  217.828182846,
-  314.159265359,
+  -314.159265359, -217.828182846, -141.421356237, -89.618033989, -58.732050808, -42.236067978, 42.236067978,
+  58.732050808, 89.618033989, 141.421356237, 217.828182846, 314.159265359,
 ];
 
 const VERY_WIDE_SAMPLES_12: readonly number[] = [
-  -3141.59265359,
-  -2178.28182846,
-  -1414.21356237,
-  -896.18033989,
-  -587.32050808,
-  -422.36067978,
-  422.36067978,
-  587.32050808,
-  896.18033989,
-  1414.21356237,
-  2178.28182846,
-  3141.59265359,
+  -3141.59265359, -2178.28182846, -1414.21356237, -896.18033989, -587.32050808, -422.36067978, 422.36067978,
+  587.32050808, 896.18033989, 1414.21356237, 2178.28182846, 3141.59265359,
 ];
+
+// Bounded deterministic shrinking bands around zero for narrow domains like
+// sqrt(1 - 25x^2) or sqrt(1 - (5x)^2), where the only valid samples lie near zero.
+const NEAR_ZERO_SCALES: readonly number[] = [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12];
 
 // Irrational steps per variable index so multi-variable points stay linearly independent
 const VAR_STEPS: readonly number[] = [
-  0.6180339887498949,
-  0.4142135623730951,
-  0.7320508075688772,
-  0.2360679774997897,
-  0.6457513110645907,
-  0.3166247903553998,
-  0.6055512754639891,
-  0.1231056256176605,
+  0.6180339887498949, 0.4142135623730951, 0.7320508075688772, 0.2360679774997897, 0.6457513110645907,
+  0.3166247903553998, 0.6055512754639891, 0.1231056256176605,
 ];
 
 function readLatexArg(str: string, startIndex: number): { content: string; nextIndex: number } | null {
@@ -589,8 +533,7 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
       // Optional scientific notation suffix `[eE][+-]?[0-9]+`
       // Skip lowercase `e` when the caller explicitly declared `e` as a variable (e.g. `2e-3`).
       const expCh = source[j];
-      const allowSciExp =
-        (expCh === 'e' && !treatEAsVariable) || (expCh === 'E' && !treatUpperEAsVariable);
+      const allowSciExp = (expCh === 'e' && !treatEAsVariable) || (expCh === 'E' && !treatUpperEAsVariable);
       if (allowSciExp) {
         let expIdx = j + 1;
         if (source[expIdx] === '+' || source[expIdx] === '-') {
@@ -647,10 +590,7 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
         const lowerRest = rest.toLowerCase();
 
         // Check if remaining suffix is a function name followed by '(' (or `log`/`sqrt` followed by '_')
-        if (
-          followedByParen ||
-          (followedByUnderscore && (lowerRest === 'log' || lowerRest === 'sqrt'))
-        ) {
+        if (followedByParen || (followedByUnderscore && (lowerRest === 'log' || lowerRest === 'sqrt'))) {
           let matchedFunc: ExpressionFunctionName | null = null;
           for (const fn of FUNC_NAMES_DESC) {
             if (lowerRest === fn && (followedByParen || fn === 'log' || fn === 'sqrt')) {
@@ -733,10 +673,7 @@ function tokenize(source: string, userVariables: ReadonlySet<string>): TokenizeR
 /**
  * Parses an algebraic expression string into an AST without `eval`/`new Function`.
  */
-export function parseExpression(
-  input: string,
-  options?: ParseExpressionOptions,
-): ParseExpressionResult {
+export function parseExpression(input: string, options?: ParseExpressionOptions): ParseExpressionResult {
   const norm = normalizeInput(input);
   if (!norm.ok) {
     return { ok: false, ast: null, variables: [], error: norm.error };
@@ -927,9 +864,7 @@ export function parseExpression(
           fnBase = parseExpr(depth + 1);
           const closeBase = peek();
           if (!closeBase || closeBase.type !== 'rparen') {
-            throw new Error(
-              isRoot ? 'Не закрыта скобка степени корня' : 'Не закрыта скобка основания логарифма',
-            );
+            throw new Error(isRoot ? 'Не закрыта скобка степени корня' : 'Не закрыта скобка основания логарифма');
           }
           consume();
         } else if (baseTok.type === 'number') {
@@ -943,9 +878,7 @@ export function parseExpression(
           variableSet.add(baseTok.name);
           fnBase = makeNode({ type: 'var', name: baseTok.name });
         } else {
-          throw new Error(
-            isRoot ? 'Укажите корректную степень корня' : 'Укажите корректное основание логарифма',
-          );
+          throw new Error(isRoot ? 'Укажите корректную степень корня' : 'Укажите корректное основание логарифма');
         }
       }
 
@@ -962,9 +895,7 @@ export function parseExpression(
         }
         consume();
         return makeNode(
-          fnBase
-            ? { type: 'call', name: tok.name, arg, base: fnBase }
-            : { type: 'call', name: tok.name, arg },
+          fnBase ? { type: 'call', name: tok.name, arg, base: fnBase } : { type: 'call', name: tok.name, arg },
         );
       }
 
@@ -1047,10 +978,7 @@ export function parseExpression(
  * Evaluates a parsed expression AST with a variable scope.
  * Returns a finite number or `NaN` on domain/pole/overflow errors. Never throws.
  */
-export function evaluateExpression(
-  ast: ExpressionAst | null | undefined,
-  scope: Record<string, number> = {},
-): number {
+export function evaluateExpression(ast: ExpressionAst | null | undefined, scope: Record<string, number> = {}): number {
   if (!ast || typeof ast !== 'object') return Number.NaN;
 
   switch (ast.type) {
@@ -1066,10 +994,7 @@ export function evaluateExpression(
     }
 
     case 'var': {
-      const val =
-        scope && Object.prototype.hasOwnProperty.call(scope, ast.name)
-          ? scope[ast.name]
-          : Number.NaN;
+      const val = scope && Object.prototype.hasOwnProperty.call(scope, ast.name) ? scope[ast.name] : Number.NaN;
       return typeof val === 'number' && Number.isFinite(val) ? val : Number.NaN;
     }
 
@@ -1122,9 +1047,7 @@ export function evaluateExpression(
             if (arg < 0) {
               const rounded = Math.round(degree);
               const isOddInteger =
-                Math.abs(degree - rounded) < 1e-12 &&
-                Math.abs(rounded) >= 1 &&
-                Math.abs(rounded) % 2 === 1;
+                Math.abs(degree - rounded) < 1e-12 && Math.abs(rounded) >= 1 && Math.abs(rounded) % 2 === 1;
               if (!isOddInteger) return Number.NaN;
               res = -Math.pow(-arg, 1 / rounded);
             } else if (arg === 0) {
@@ -1284,16 +1207,22 @@ function buildSampleScopes(
   return scopes;
 }
 
+function buildNearZeroSampleScopes(variables: readonly string[], scale: number): Array<Record<string, number>> {
+  const scopes = buildSampleScopes(variables, UNIT_INTERVAL_SAMPLES_12);
+  for (const scope of scopes) {
+    for (const variable of variables) {
+      scope[variable] *= scale;
+    }
+  }
+  return scopes;
+}
+
 /**
  * Checks whether two algebraic expressions are numerically equivalent over their
  * shared variable union using deterministic irrational point sampling.
  * Never throws; returns `false` on syntax error.
  */
-export function expressionsEquivalent(
-  a: string,
-  b: string,
-  options?: ParseExpressionOptions,
-): boolean {
+export function expressionsEquivalent(a: string, b: string, options?: ParseExpressionOptions): boolean {
   const pa = parseExpression(a, options);
   if (!pa.ok) return false;
   const pb = parseExpression(b, options);
@@ -1311,8 +1240,7 @@ export function expressionsEquivalent(
   let validCount = 0;
   let domainMismatchCount = 0;
 
-  const runBatch = (baseSamples: readonly number[]): boolean => {
-    const scopes = buildSampleScopes(variables, baseSamples);
+  const runScopes = (scopes: readonly Record<string, number>[]): boolean => {
     for (const scope of scopes) {
       const va = evaluateExpression(pa.ast, scope);
       const vb = evaluateExpression(pb.ast, scope);
@@ -1331,6 +1259,8 @@ export function expressionsEquivalent(
     return true;
   };
 
+  const runBatch = (baseSamples: readonly number[]): boolean => runScopes(buildSampleScopes(variables, baseSamples));
+
   if (!runBatch(BASE_SAMPLES_12)) return false;
 
   if (validCount < MIN_VALID_SAMPLES) {
@@ -1347,6 +1277,13 @@ export function expressionsEquivalent(
 
   if (validCount < MIN_VALID_SAMPLES) {
     if (!runBatch(VERY_WIDE_SAMPLES_12)) return false;
+  }
+
+  if (validCount < MIN_VALID_SAMPLES) {
+    for (const scale of NEAR_ZERO_SCALES) {
+      if (!runScopes(buildNearZeroSampleScopes(variables, scale))) return false;
+      if (validCount >= MIN_VALID_SAMPLES) break;
+    }
   }
 
   if (validCount < MIN_VALID_SAMPLES) {
@@ -1492,9 +1429,7 @@ function astToLatex(node: ExpressionAst): string {
           node.left.type === 'binary' ||
           isSciNumberNode(node.left) ||
           (node.left.type === 'call' && node.left.name !== 'abs');
-        const renderedBase = baseNeedsParens
-          ? wrapParens(baseLatex, hasTallLatex(node.left))
-          : baseLatex;
+        const renderedBase = baseNeedsParens ? wrapParens(baseLatex, hasTallLatex(node.left)) : baseLatex;
         return `${renderedBase}^{${astToLatex(node.right)}}`;
       }
 

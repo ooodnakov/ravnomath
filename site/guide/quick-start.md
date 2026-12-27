@@ -57,13 +57,23 @@ DEV_EXTERNAL_DELIVERY=1 bun run dev
 | `bun run test:unit` | Быстрые unit-тесты из группы `unit` (`scripts/test-group.ts`) |
 | `bun run test:integration` | Интеграционные тесты (остальные наборы, включая PGlite и HTTP) |
 | `bun run test:watch` | Тесты в режиме наблюдения (`bun test --watch ./tests`) |
-| `bun run test:e2e` | Сквозные браузерные тесты Playwright (`playwright test`; перед первым запуском установите браузер: `bunx playwright install chromium`) |
+| `bun run test:e2e` | Сквозные браузерные тесты Playwright (`playwright test`); перед первым запуском установите все браузеры: `bunx playwright install chromium firefox webkit` |
 
 Запуск отдельного набора во время работы:
 
 ```sh
 bun test tests/math-engine.test.ts
 ```
+
+Проверка production-сборки клиента в браузерах (Chromium, WebKit и Firefox):
+
+```sh
+bunx playwright install chromium firefox webkit
+bun run build:client
+ANYMATH_E2E_PRODUCTION=1 bun run test:e2e
+```
+
+Обычный `bun run test:e2e` поднимает изолированный Vite-dev стенд с PGlite и проверяет desktop- и mobile-сценарии в Chromium; с `ANYMATH_E2E_PRODUCTION=1` тесты работают против собранного `dist/` и дополнительно запускают production smoke в WebKit и Firefox.
 
 ### Локальная база, контент и диагностика
 

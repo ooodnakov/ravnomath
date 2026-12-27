@@ -42,6 +42,7 @@ PDF_RENDER_DPI = 200
 MAX_PDF_PAGES = 25
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
+HEARTBEAT_INTERVAL_SEC = 25.0
 
 
 _LOG_LOCK = threading.Lock()
@@ -997,6 +998,21 @@ def process_job(
     attachments = job.get("attachments") or []
     started = time.time()
 
+    # Older servers do not include claim fields; only forward what the claim returned.
+    raw_claim_token = job.get("claimToken")
+    claim_token = raw_claim_token.strip() if isinstance(raw_claim_token, str) else ""
+    raw_attempt = job.get("attempt")
+    claim_attempt = (
+        raw_attempt
+        if isinstance(raw_attempt, int) and not isinstance(raw_attempt, bool) and raw_attempt > 0
+        else None
+    )
+    claim_fields: dict[str, Any] = {}
+    if claim_token:
+        claim_fields["claimToken"] = claim_token
+    if claim_attempt is not None:
+        claim_fields["attempt"] = claim_attempt
+
     log(
         f"Job {job_id[:8]} (submission {submission_id[:8]}): "
         f"{len(attachments)} file(s), {len(questions)} question(s)"
@@ -1006,7 +1022,7 @@ def process_job(
 
     def heartbeat_loop() -> None:
         hw_title = str(job.get("homeworkTitle") or "").strip()
-        while not stop_hb.wait(25.0):
+        while not stop_hb.wait(HEARTBEAT_INTERVAL_SEC):
             try:
                 gpu_free, gpu_total = query_gpu_memory_mb()
                 http_json(
@@ -1020,6 +1036,7 @@ def process_job(
                         "gpuTotalMb": gpu_total,
                         "submissionId": submission_id,
                         "homeworkTitle": hw_title,
+                        **claim_fields,
                     },
                     timeout=10.0,
                 )
@@ -1292,6 +1309,7 @@ def process_job(
                 "durationMs": duration_ms,
                 "matches": all_matches,
                 "rawPages": raw_pages,
+                **claim_fields,
             },
             timeout=30.0,
             attempts=3,
@@ -1316,6 +1334,7 @@ def process_job(
                     "model": model_label,
                     "gpuFreeMb": gpu_free_fail,
                     "gpuTotalMb": gpu_total_fail,
+                    **claim_fields,
                 },
                 timeout=15.0,
                 attempts=2,
