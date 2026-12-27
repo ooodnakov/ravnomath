@@ -10,7 +10,7 @@
     "build": "bun run typecheck && bun run build:client",
     "build:client": "vite build",
     "preview": "vite preview",
-    "typecheck": "bun run typecheck:client && bun run typecheck:server && bun run typecheck:tests",
+    "typecheck": "tsc -b --noEmit --incremental tsconfig.json tsconfig.server.json tsconfig.tests.json",
     "typecheck:client": "tsc -p tsconfig.json",
     "typecheck:server": "tsc -p tsconfig.server.json",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
@@ -88,7 +88,8 @@
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.3.1",
     "knip": "^6.58.0",
-    "typescript": "5.9",
+    "oxc-parser": "^0.162.0",
+    "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "ws": "^8.23.3"
   },

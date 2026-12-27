@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import ts from 'typescript';
+import { type JSXOpeningElement, parseSync, Visitor, type VisitorObject } from 'oxc-parser';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
@@ -26,28 +26,16 @@ function stripCssComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, ' '));
 }
 
-function parseSourceFile(relPath: string, source: string): ts.SourceFile {
-  const kind = relPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  return ts.createSourceFile(relPath, source, ts.ScriptTarget.Latest, false, kind);
+function visitSource(file: string, source: string, visitor: VisitorObject): void {
+  const { program, errors } = parseSync(file, source);
+  if (errors.length) throw new Error(`${file}: ${errors.map((error) => error.message).join('; ')}`);
+  new Visitor(visitor).visit(program);
 }
 
-function getJsxAttrName(prop: ts.JsxAttribute, sf: ts.SourceFile): string {
-  return ts.isIdentifier(prop.name) ? prop.name.text : prop.name.getText(sf);
-}
-
-function getJsxStringAttr(attrs: ts.JsxAttributes, attrName: string, sf: ts.SourceFile): string | null {
-  for (const prop of attrs.properties) {
-    if (!ts.isJsxAttribute(prop)) continue;
-    if (getJsxAttrName(prop, sf) !== attrName) continue;
-    if (prop.initializer && ts.isStringLiteral(prop.initializer)) {
-      return prop.initializer.text;
-    }
+function jsxAttr(element: JSXOpeningElement, name: string) {
+  for (const attr of element.attributes) {
+    if (attr.type === 'JSXAttribute' && attr.name.type === 'JSXIdentifier' && attr.name.name === name) return attr;
   }
-  return null;
-}
-
-function hasJsxAttr(attrs: ts.JsxAttributes, attrName: string, sf: ts.SourceFile): boolean {
-  return attrs.properties.some((prop) => ts.isJsxAttribute(prop) && getJsxAttrName(prop, sf) === attrName);
 }
 
 function lineNumberAt(source: string, index: number): number {
@@ -137,16 +125,16 @@ const ACCENT_STRONG_BG_ALLOWLIST = new Set<string>([
  * click delegation on rendered lesson HTML) that are not fake interactive
  * buttons.
  */
-function isAllowedDivClickContainer(relPath: string, attrs: ts.JsxAttributes, sf: ts.SourceFile): boolean {
-  if (getJsxStringAttr(attrs, 'aria-hidden', sf) === 'true') return true;
-  if (getJsxStringAttr(attrs, 'role', sf) === 'dialog') return true;
-  if (
-    relPath === 'src/notes/LessonSelectionNotes.tsx' &&
-    getJsxStringAttr(attrs, 'className', sf) === 'note-body-stage'
-  ) {
-    return true;
+function isAllowedDivClickContainer(relPath: string, element: JSXOpeningElement): boolean {
+  function literal(name: string) {
+    const value = jsxAttr(element, name)?.value;
+    return value?.type === 'Literal' ? value.value : null;
   }
-  return false;
+  return (
+    literal('aria-hidden') === 'true' ||
+    literal('role') === 'dialog' ||
+    (relPath === 'src/notes/LessonSelectionNotes.tsx' && literal('className') === 'note-body-stage')
+  );
 }
 
 describe('UI design-system invariants (DESIGN.md)', () => {
@@ -292,20 +280,15 @@ describe('UI design-system invariants (DESIGN.md)', () => {
     for (const file of tsFiles) {
       const raw = readRel(file);
       if (!raw.includes('dangerouslySetInnerHTML')) continue;
-      const sf = parseSourceFile(file, raw);
-
-      const visit = (node: ts.Node): void => {
-        if (ts.isIdentifier(node) && node.text === 'dangerouslySetInnerHTML') {
-          const pos = node.getStart(sf);
-          if (file === 'src/math/MathText.tsx') {
-            mathTextHits += 1;
-          } else {
-            violations.push(`${file}:${lineNumberAt(raw, pos)}: ${linePreviewAt(raw, pos)}`);
-          }
+      const checkIdentifier = ({ name, start }: { name: string; start: number }) => {
+        if (name !== 'dangerouslySetInnerHTML') return;
+        if (file === 'src/math/MathText.tsx') {
+          mathTextHits += 1;
+        } else {
+          violations.push(`${file}:${lineNumberAt(raw, start)}: ${linePreviewAt(raw, start)}`);
         }
-        ts.forEachChild(node, visit);
       };
-      visit(sf);
+      visitSource(file, raw, { Identifier: checkIdentifier, JSXIdentifier: checkIdentifier });
     }
 
     assertNoViolations('dangerouslySetInnerHTML is ONLY permitted inside src/math/MathText.tsx:', violations);
@@ -322,26 +305,22 @@ describe('UI design-system invariants (DESIGN.md)', () => {
     for (const file of tsxFiles) {
       const raw = readRel(file);
       if (!raw.includes('!')) continue;
-      const sf = parseSourceFile(file, raw);
-
-      const visit = (node: ts.Node): void => {
-        if (
-          ts.isStringLiteral(node) ||
-          ts.isNoSubstitutionTemplateLiteral(node) ||
-          ts.isTemplateHead(node) ||
-          ts.isTemplateMiddle(node) ||
-          ts.isTemplateTail(node) ||
-          ts.isJsxText(node)
-        ) {
-          const text = node.text;
-          if (cyrillic.test(text) && text.includes('!')) {
-            const pos = node.getStart(sf);
-            violations.push(`${file}:${lineNumberAt(raw, pos)}: ${linePreviewAt(raw, pos)}`);
-          }
+      const checkText = (text: string, pos: number) => {
+        if (text.includes('!') && cyrillic.test(text)) {
+          violations.push(`${file}:${lineNumberAt(raw, pos)}: ${linePreviewAt(raw, pos)}`);
         }
-        ts.forEachChild(node, visit);
       };
-      visit(sf);
+      visitSource(file, raw, {
+        Literal({ value, start }) {
+          if (typeof value === 'string') checkText(value, start);
+        },
+        TemplateElement({ value, start }) {
+          checkText(value.cooked ?? value.raw, start);
+        },
+        JSXText({ value, start }) {
+          checkText(value, start);
+        },
+      });
     }
 
     assertNoViolations('Exclamation marks (`!`) are forbidden in Russian UI copy:', violations);
@@ -359,21 +338,16 @@ describe('UI design-system invariants (DESIGN.md)', () => {
     for (const file of tsxFiles) {
       const raw = readRel(file);
       if (!raw.includes('onClick')) continue;
-      const sf = parseSourceFile(file, raw);
-
-      const visit = (node: ts.Node): void => {
-        if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-          const tag = node.tagName.getText(sf);
-          if ((tag === 'div' || tag === 'span') && hasJsxAttr(node.attributes, 'onClick', sf)) {
-            if (!(tag === 'div' && isAllowedDivClickContainer(file, node.attributes, sf))) {
-              const pos = node.getStart(sf);
-              violations.push(`${file}:${lineNumberAt(raw, pos)}: ${linePreviewAt(raw, pos)}`);
-            }
-          }
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(sf);
+      visitSource(file, raw, {
+        JSXOpeningElement(element) {
+          if (element.name.type !== 'JSXIdentifier') return;
+          const tag = element.name.name;
+          if ((tag !== 'div' && tag !== 'span') || !jsxAttr(element, 'onClick')) return;
+          if (tag === 'div' && isAllowedDivClickContainer(file, element)) return;
+          const pos = element.start;
+          violations.push(`${file}:${lineNumberAt(raw, pos)}: ${linePreviewAt(raw, pos)}`);
+        },
+      });
     }
 
     assertNoViolations('Use semantic <button> or <a> elements instead of clickable <div>/<span>:', violations);
